@@ -21,7 +21,14 @@ from core.inference.diffusion_memory import DeviceMemory
 
 from . import test_diffusion_q21_host_prefix as one_card
 from .test_diffusion_backend import _FakeImage, fake_runtime  # noqa: F401
-from .test_diffusion_q21_host_prefix import ENV, _edit, _Pipe, fast_forward, qmod  # noqa: F401
+from .test_diffusion_q21_host_prefix import (  # noqa: F401
+    ENV,
+    _edit,
+    _Pipe,
+    fast_forward,
+    lock_limit,
+    qmod,
+)
 from .test_diffusion_unified_edit import _Fake21Pipe, backend21  # noqa: F401
 
 torch = pytest.importorskip("torch")
@@ -136,6 +143,25 @@ def test_out_of_memory_gives_the_kept_parts_up_on_both_cards(place, monkeypatch)
     monkeypatch.setattr(one_card, "_active", full_once)
     assert len(_edit(backend, 4)["images"]) == 1
     assert all(k > 0 for k in keeps[0]) and keeps[1:] == [(0, 0)]
+
+
+def test_refused_locks_on_both_cards_stay_in_the_memory_that_is_free(lock_limit):  # noqa: F811
+    stores = [hp.Store(0, 32, 257 << 20), hp.Store(0, 32, 257 << 20)]
+    whole = 2 * sum(stores[0].chunks()) >> 20
+    hp._share_budget(stores, (whole + 1_024) << 20)
+    assert sum(mib for store in stores for mib, _ in lock_limit(store, 10_000)) <= whole + 1_024
+
+    # the kept part moves only if both whole stores fit, and they share the same memory again
+    pipe = types.SimpleNamespace(
+        transformer = types.SimpleNamespace(**{hp._ACTIVE_ATTR: tuple(stores)})
+    )
+    stores[1].keep_bytes, stores[1].kept = 2_000 << 20, True
+    hp._share_budget(stores, (whole - 1) << 20)
+    assert not hp.give_up_room(pipe) and stores[1].keep_bytes
+    hp._share_budget(stores, whole << 20)
+    assert hp.give_up_room(pipe) and not stores[1].keep_bytes
+    assert [store.budget for store in stores] == [(whole << 20) / 2] * 2
+    assert sum(mib for store in stores for mib, _ in lock_limit(store, 10_000)) <= whole
 
 
 class _RealPipe(_Fake21Pipe):

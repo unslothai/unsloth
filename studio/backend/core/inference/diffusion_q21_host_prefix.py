@@ -32,8 +32,7 @@ _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 # What an edit the request check lets in must leave free to keep its store on the card.
 _CARD_SPARE_MIB = 512
-# torch rounds each page-locked block up to a power of two, so K and V alone would take up to twice their size. A chunk
-# is this size or up to 8 times it, whichever wastes least (``_chunks``).
+# torch rounds page-locked blocks to powers of two: a chunk is this size or up to 8 times it, whichever wastes least.
 _CHUNK_BYTES = 512 << 20
 _CHUNK_DOUBLINGS = 3
 # entry -> its ``Store``; not an attribute: a second card's mirror copies every attribute of an entry
@@ -45,14 +44,13 @@ class Need(NamedTuple):
 
     on_card: int  # with the store on the card
     card: int  # with the store in system memory
-    host: int  # all of the store
-    tensor_bytes: int  # K or V of one block in one guidance branch
+    host: int
+    tensor_bytes: int
 
 
 class Store:
     """System memory for one edit's keys and values, page-locked where that helps. A chunk lives as long as an entry
-    in it. ``keep_bytes`` of the ``entries`` one render stores stay on the card, spread evenly over the blocks.
-    ``tensor_bytes``: the largest K or V to come."""
+    in it. ``keep_bytes`` of the entries stay on the card, spread evenly; ``tensor_bytes``: the largest K or V."""
 
     def __init__(
         self,
@@ -63,8 +61,11 @@ class Store:
         self.chunk: Any = None
         self.used = 0
         self.tensor_bytes = tensor_bytes
-        self.plan: Optional[list] = None  # sizes of this render's chunks still to come
-        self.all_fits = True  # whether system memory has room for the kept part too
+        self.plan: Optional[list] = None
+        self.copied = self.taken = 0
+        self.budget: float = math.inf
+        self.stale = False  # the last attempt's chunks may have other sizes: give them back first
+        self.released = self.refused = False
         self.keep_bytes = keep_bytes
         self.entries = entries
         self.stored = 0
@@ -83,18 +84,18 @@ class Store:
         return keep
 
     def chunks(self) -> list:
-        """Sizes of the chunks one render takes."""
-        if not self.tensor_bytes:
-            return []
+        return _chunks(self.tensor_bytes, self._tensors()) if self.tensor_bytes else []
+
+    def _tensors(self) -> int:
         kept = min(self.keep_bytes // (2 * self.tensor_bytes), self.entries)
-        return _chunks(self.tensor_bytes, 2 * (self.entries - kept))
+        return 2 * (self.entries - kept)
 
     def end_render(self) -> None:
         self.stored, self.kept = 0, False
-        self.chunk, self.plan = (
-            None,
-            None,
-        )  # the next render takes the same sizes, which torch has kept
+        self.copied = self.taken = 0
+        self.stale, self.refused = self.stale or self.refused, False
+        # the next render takes the same sizes, which torch has kept
+        self.chunk = self.plan = None
         self.ahead.close()
 
     def copy(self, tensor: Any) -> Any:
@@ -102,24 +103,50 @@ class Store:
         if self.chunk is None or self.used + size > self.chunk.numel():
             if self.plan is None:
                 self.plan = self.chunks()
+                if self.stale:
+                    self._release()
             planned = self.plan.pop(0) if self.plan else _CHUNK_BYTES
-            self.chunk, self.used = self._new_chunk(max(size, planned), tensor.device), 0
+            self.chunk, self.used = self._new_chunk(max(size, planned), tensor.device, size), 0
+            self.taken += self.chunk.numel()
         out = self.chunk[self.used : self.used + size].view(tensor.dtype).view(tensor.shape)
         self.used += -(-size // 64) * 64
+        self.copied += 1
         return out.copy_(tensor)
 
-    @staticmethod
-    def _new_chunk(size: int, device: Any) -> Any:
+    def _release(self) -> None:
+        from .diffusion_cuda_graph import release_when_capture_idle
+        from .diffusion_memory import release_pinned_host_memory
+
+        self.stale = False
+        release_when_capture_idle(release_pinned_host_memory)
+
+    def _new_chunk(self, size: int, device: Any, needed: int) -> Any:
+        """``size`` bytes, page-locked; if refused (Windows locks half the RAM): smaller chunks, then plain memory."""
         import torch
 
         from .host_pinning import host_pinning_allowed
 
-        if torch.cuda.is_available() and host_pinning_allowed(device):
+        if not (torch.cuda.is_available() and host_pinning_allowed(device)):
+            return torch.empty(size, dtype = torch.uint8)
+        while True:
             try:
                 return torch.empty(size, dtype = torch.uint8, pin_memory = True)
-            except Exception:  # noqa: BLE001 - pinned allocation refused: the pageable copy is slower, not wrong
-                pass
-        return torch.empty(size, dtype = torch.uint8)
+            except Exception:  # noqa: BLE001
+                self.refused = True
+            if not self.released:  # once per edit
+                self.released = True
+                self._release()
+                continue
+            smaller = self._smaller_plan(size // 2, needed)
+            if not smaller:
+                return torch.empty(size, dtype = torch.uint8)
+            size, *self.plan = smaller
+
+    def _smaller_plan(self, largest: int, needed: int) -> list:
+        if largest < max(needed, self.tensor_bytes, _CHUNK_BYTES) or not self.tensor_bytes:
+            return []
+        plan = _chunks(self.tensor_bytes, self._tensors() - self.copied, largest)
+        return plan if self.taken + sum(plan) <= self.budget else []
 
 
 class _Slot:
@@ -265,11 +292,14 @@ class Ahead:
         self.misses, self.off = 0, False
 
 
-def _chunks(tensor_bytes: int, count: int) -> list:
-    """Chunk sizes for ``count`` tensors, each a power of two: the least memory per tensor first."""
+def _chunks(
+    tensor_bytes: int,
+    count: int,
+    largest: float = math.inf,
+) -> list:
     size, out = -(-int(tensor_bytes) // 64) * 64, []
     sizes = [_CHUNK_BYTES << i for i in range(_CHUNK_DOUBLINGS + 1)]
-    sizes = [s for s in sizes if s >= size] or [1 << (size - 1).bit_length()]
+    sizes = [s for s in sizes if size <= s <= largest] or [1 << (size - 1).bit_length()]
     while count > 0:
         chunk = min(sizes, key = lambda s: (s / min(count, s // size), s))
         out.append(chunk)
@@ -285,8 +315,13 @@ def _picture_tokens(size: tuple, resolution: int) -> int:
 
 
 def prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
-    """Tokens whose keys and values the longest of ``prompts`` stores: the text as the pipeline words it, and the
-    pictures. None if this pipeline's template or tokenizer cannot be read."""
+    try:
+        return _prefix_tokens(pipe, prompts, pictures, resolution)
+    except Exception:  # noqa: BLE001 - not the published tokenizer or template
+        return None
+
+
+def _prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
     marks = "<image{}><|vision_start|><|image_pad|><|vision_end|>"
     template = getattr(pipe, "prompt_template_ti2i", None)
     tokenizer = getattr(getattr(pipe, "processor", None), "tokenizer", None)
@@ -361,15 +396,25 @@ def end_render(pipe: Any) -> None:
 
 
 def give_up_room(pipe: Any) -> bool:
-    """After an out-of-memory error: True if part of the store is on the card and system memory has room for it; from
-    now on all of it goes there."""
     stores = _stores(pipe)
-    if not any(store.kept for store in stores) or not all(store.all_fits for store in stores):
+    if not any(store.kept for store in stores):
+        return False
+    budget = sum(store.budget for store in stores)
+    if sum(sum(_chunks(store.tensor_bytes, 2 * store.entries)) for store in stores) > budget:
         return False
     for store in stores:
         store.keep_bytes = 0
         store.end_render()
+        store.stale = True  # its chunks may have other sizes than those of the whole store
+    _share_budget(stores, budget)
     return True
+
+
+def _share_budget(stores: list, budget: float) -> None:
+    """Two cards' stores take the same system memory: each gets its own chunks and an even part of the rest."""
+    takes = [sum(store.chunks()) for store in stores]
+    for store, own in zip(stores, takes):
+        store.budget = own + (budget - sum(takes)) / len(stores)
 
 
 def _weights_to_come_mib(transformer: Any) -> int:
@@ -474,9 +519,7 @@ def admit(
 ) -> tuple[Any, Optional[Callable[[], None]]]:
     """``(verdict, undo)`` for an edit that the card can only run with the store in system memory: the request check
     refuses it, or lets it in although the measured need is higher (it counts a guided edit's store once, and nothing
-    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. System memory is priced from
-    the texts (the negative one too) and the ``pictures``' sizes; with too little of it free the refusal says how much
-    would do."""
+    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer."""
     from . import diffusion_memory as dm
 
     # the slow fallback attention needs memory with the square of the tokens: not priced here
@@ -538,8 +581,7 @@ def admit(
             f"{verdict.message} It would also run with {(host_mib + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
-    for store in spilled:
-        store.all_fits = need.host * len(spilled) + _HOST_RESERVE_MIB <= free_host
+    _share_budget(spilled, (free_host - _HOST_RESERVE_MIB) << 20)
     logger.info(
         "diffusion.host_prefix: the input pictures' keys and values take ~%d MiB of system memory for this edit, up "
         "to %d MiB of them stay on the card; ~%d MiB needed on the card, %d MiB usable",

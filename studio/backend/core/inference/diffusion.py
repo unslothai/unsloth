@@ -5599,6 +5599,11 @@ def _pipeline_quant_uncompilable_reason(
             "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
+        from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
+
+        blocked = precision_blocked_reason()
+        if blocked is not None:
+            return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
             "family/device that does not compile), and a quantised transformer that is not "
@@ -16905,6 +16910,17 @@ class DiffusionBackend:
                         or getattr(plan, "layer_split", None) is not None
                     ):
                         engage_pinned_denoisers(pipe, speed_applied, logger)
+                    if pinned_scales:
+                        from .diffusion_int8_lora_columns import install as _lora_columns
+
+                        # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
+                        for _attr, _root in denoiser_modules(pipe):
+                            try:
+                                _lora_columns(_root, logger)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    "diffusion.int8_lora_columns: not installed: %s", exc
+                                )
                     # Whole-forward graph holds only while no hook moves the denoiser; else, or if unsafe, per-block.
                     if not speed_deferred:
                         if _denoiser_hooked(pipe):
