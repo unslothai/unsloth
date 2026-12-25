@@ -3125,7 +3125,7 @@ def test_clearing_the_record_reprobes_the_rocm_runtime(fake_settings, monkeypatc
 
     from core.inference import sd_cpp_backend
 
-    # This module only: with the real os.name changed, pathlib cannot build a path on Windows.
+    # This module only: with the real os.name changed, pathlib reads a Windows path as one long name.
     monkeypatch.setattr(
         sd_cpp_backend, "os", types.SimpleNamespace(**{**vars(os), "name": "posix"})
     )
