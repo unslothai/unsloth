@@ -293,23 +293,35 @@ def studio(client, encoder, monkeypatch):  # noqa: F811
     return run
 
 
-def test_queued_clips_share_one_pass_over_the_encoder(studio, encoder):
+def test_queued_clips_share_one_pass_over_the_encoder(studio, encoder, monkeypatch):
+    from core.inference import video_minimax_h3_shared_encode as shared
+
     encoder.encode("a")
     one_pass = encoder.uploaded
     encoder.forget()
     picture = _picture(CLIP["width"], CLIP["height"])
-    studio(
-        [
-            {"prompt": "sings", "first_frame": picture},
-            *({"prompt": p} for p in (*PROMPTS[1:], "a dog")),
-        ],
-        drop = 3,
-    )
+    clips = [
+        {"prompt": "sings", "first_frame": picture},
+        *({"prompt": p} for p in (*PROMPTS[1:], "a dog")),
+    ]
+    studio(clips, drop = 3)
     assert encoder.uploaded < one_pass * 1.5, "the queued prompts are read in the first clip's pass"
     assert len(prompt_cache.cache_for(encoder.pipe)) == 3, "a clip taken off the queue is not read"
-    shared = [encoder.encode(p) for p in PROMPTS[1:]]
+
+    def kept():
+        before = encoder.uploaded
+        embeddings = [encoder.encode(p) for p in PROMPTS[1:]]
+        assert encoder.uploaded == before, "read from the cache"
+        return embeddings
+
+    together = kept()
     encoder.forget()
-    assert all(torch.equal(encoder.encode(p), kept) for p, kept in zip(PROMPTS[1:], shared))
+    # Against each clip's own encode in a render, not one made here: a render can run with more CPU threads than this
+    # thread (4 against 2 on GitHub's Ubuntu runner), which changes the last bit of a matrix product.
+    monkeypatch.setenv(shared.ENV, "0")
+    studio(clips[:-1])
+    assert encoder.uploaded > one_pass * 2.5, "every clip encodes for itself"
+    assert all(torch.equal(a, b) for a, b in zip(together, kept(), strict = True))
 
 
 def test_only_prompts_the_loaded_model_encodes_as_typed(monkeypatch):
