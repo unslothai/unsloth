@@ -89,7 +89,8 @@ def build_generation_timings(
     predicted_ms,
     cached_n = 0,
 ):
-    """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented."""
+    """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented.
+    As in llama-server, the first token is not rated: it comes from the prefill logits."""
     if prompt_ms is None or predicted_ms is None:
         return None
     prompt_n = int(prompt_n or 0)
@@ -106,7 +107,8 @@ def build_generation_timings(
     if prompt_n > 0 and prompt_ms > 0:
         timings["prompt_per_token_ms"] = prompt_ms / prompt_n
         timings["prompt_per_second"] = prompt_n / (prompt_ms / 1000.0)
-    if predicted_n > 0 and predicted_ms > 0:
-        timings["predicted_per_token_ms"] = predicted_ms / predicted_n
-        timings["predicted_per_second"] = predicted_n / (predicted_ms / 1000.0)
+    decode_steps = predicted_n - 1
+    if decode_steps > 0 and predicted_ms > 0:
+        timings["predicted_per_token_ms"] = predicted_ms / decode_steps
+        timings["predicted_per_second"] = decode_steps / (predicted_ms / 1000.0)
     return timings

@@ -13,6 +13,7 @@ from utils.paths.storage_roots import own_entry, within_account
 from utils.paths import (
     normalize_path,
     is_local_path,
+    local_path_is_missing,
     is_model_cached,
     get_cache_path,
     resolve_cached_repo_id_case,
@@ -3664,6 +3665,31 @@ def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> 
     return found
 
 
+class LocalModelMissingError(ValueError):
+    """Raised while resolving, so the running model stays."""
+
+
+def local_model_label(path: str) -> str:
+    from core.inference.model_ids import hf_cache_repo_id
+
+    repo_id = hf_cache_repo_id(path)
+    if repo_id:
+        return repo_id
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    keep = 2 if parts and re.fullmatch(r"checkpoint-\d+", parts[-1]) else 1
+    return "/".join(parts[-keep:]) or path
+
+
+def _refuse_missing_local_model(path: str) -> None:
+    if not local_path_is_missing(path):
+        return
+    kind = "file" if path.lower().endswith(".gguf") else "folder"
+    raise LocalModelMissingError(
+        f"Model {kind} '{local_model_label(path)}' was not found. It may have been moved or "
+        "deleted, or its drive may not be connected."
+    )
+
+
 class GgufRepoUnreadableError(ValueError):
     """A ValueError so /load and /validate answer 400 with its text; also the from_identifier sink for the Hub error behind a detect_gguf_model_remote None."""
 
@@ -4925,6 +4951,8 @@ class ModelConfig:
             return audio_cpp_config
         is_local = is_local_path(identifier)
         path = normalize_path(identifier) if is_local else identifier
+        if is_local:
+            _refuse_missing_local_model(identifier)
 
         if not is_local and "/" not in identifier:
             identifier = f"unsloth/{identifier}"
