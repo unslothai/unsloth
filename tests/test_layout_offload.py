@@ -365,6 +365,36 @@ def test_a_replica_that_does_not_fit_offloads_the_layers_again(monkeypatch, gath
     assert tp_replica._REPLICA not in model.__dict__
 
 
+def test_memory_the_allocator_holds_unused_counts_as_free(monkeypatch):
+    import torch.distributed as dist
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(dist, "all_reduce", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    tensor = torch.tensor
+    monkeypatch.setattr(torch, "tensor", lambda data, device = None: tensor(data))
+    monkeypatch.setattr(_utils, "_memory_fraction", lambda device: 1.0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (10, 1000))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 500)
+    for allocated, fits in ((100, True), (450, False)):
+        monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None, a = allocated: a)
+        model, removed = Model(), []
+        model.__dict__[layout_offload.INSTALLED] = True
+        model.__dict__["_unsloth_block_swap"] = types.SimpleNamespace(
+            indices = [1],
+            depth = 2,
+            host_bytes = lambda: 300,
+            pool_bytes = lambda: 100,
+            remove = lambda: removed.append(1),
+        )
+        if fits:
+            layout_offload.bring_back(model, None, "generate")
+        else:
+            with pytest.raises(RuntimeError, match = "too large for the free memory"):
+                layout_offload.bring_back(model, None, "generate")
+        assert bool(removed) is fits
+
+
 def test_auto_moves_out_what_the_step_needs(monkeypatch):
     # 4 layers of 10 + 40 for the step fit 100 bytes; in 70 bytes 20 are missing: 2 layers, and 3 slots to fetch into.
     assert _stage(monkeypatch, ("auto", 2), range(0, 4)).indices == []

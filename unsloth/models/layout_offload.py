@@ -303,13 +303,13 @@ def bring_back(model, group, what):
         return  # the same answer on every rank
     import torch.distributed as dist
 
-    from ._utils import capped_cuda_free_bytes
+    from ._utils import usable_cuda_bytes
 
     swapper = _swapper(model)
     held = swapper is not None and bool(swapper.indices)
     device = torch.device("cuda", torch.cuda.current_device())
     need = swapper.host_bytes() - swapper.pool_bytes() if held else 0
-    short = torch.tensor([max(0, need - capped_cuda_free_bytes(device))], device = device)
+    short = torch.tensor([max(0, need - usable_cuda_bytes(device))], device = device)
     dist.all_reduce(short, op = dist.ReduceOp.MAX, group = group)
     if short.item() > 0:
         raise RuntimeError(
