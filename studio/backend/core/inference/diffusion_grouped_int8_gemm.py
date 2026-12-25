@@ -20,6 +20,7 @@ _OFF = ("0", "off", "false", "no")
 _ON = ("1", "on", "true", "yes", "force")
 _LOCK = threading.Lock()
 _STATE: dict = {}
+_CALLS = [0]
 # torch._int_mm's row floor; the caller's int8 path owns smaller batches
 _MIN_ROWS = 17
 
@@ -75,6 +76,10 @@ def arch_tiles(capability: Optional[tuple], mode: Optional[str] = None) -> tuple
     if rules is None and mode == "force" and cap >= (8, 0):
         rules = _FALLBACK_TILES
     return tuple(rules or ())
+
+
+def fused_call_count() -> int:
+    return _CALLS[0]
 
 
 def _interpreting() -> bool:
@@ -474,4 +479,5 @@ def grouped_mm_dequant(
                 _DEVICE[index] = None
             _STATE["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         return None
+    _CALLS[0] += 1
     return out
