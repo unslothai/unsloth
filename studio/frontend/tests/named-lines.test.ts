@@ -185,6 +185,9 @@ test("a follow-up is about the file named last", () => {
   const aside = [user("And line 91 of the same file?")];
   addNamedLines(aside, [...sent, user("line 90 of app.py?")]);
   assert.match(aside[0].attachments[0].content[0].text, /name=app\.py>\nLine 91:\nrow_91\n/);
+  const away = [user("And line 13 of the same file?")];
+  addNamedLines(away, [...sent, user("line 12 of other.py?")]);
+  assert.deepEqual(away[0].attachments, []);
 });
 
 test("a line that may be of a snippet or a code block since the file is left alone", () => {

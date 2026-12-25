@@ -414,33 +414,31 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     sent = current = attached.length > 0 || read.includes(null) ? attached : own;
     elsewhere = 0;
   };
-  const readText = (message: MessageWithFiles) => {
-    if (files.length === 0) return "";
+  // The lines the message names; the same for the main chat a side chat goes on from.
+  const read = (message: MessageWithFiles): Map<TextFile, Range[]> | undefined => {
+    if (message.role === "user") readFiles(message);
+    if (files.length === 0) return;
     const text = textsOf(message.content).join("\n");
     if (message.role !== "user") {
       elsewhere = Math.max(elsewhere, longestCodeBlock(text));
-      return text;
+      return;
     }
     const count = text.trim().split("\n").length;
     if (count > 1) elsewhere = Math.max(elsewhere, count);
     // "line 91 of the same file" is about the file just named, and about one sent along with that question.
     const named = filesIn(placesOf(plainText(text), files));
     if (named.length > 0) current = sent.some((file) => named.includes(file)) ? named : [...sent, ...named];
-    return text;
+    if (!/\p{Nd}/u.test(text)) return;
+    const { wanted, leaves } = namedLines(text, files, current, elsewhere);
+    if (leaves) current = [];
+    return wanted;
   };
   let next = 0;
   for (const [index, message] of messages.entries()) {
     // A file sent later must not change what an answered question was about.
-    while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
-      readFiles(earlier[next]);
-      readText(earlier[next++]);
-    }
-    if (message.role === "user") readFiles(message);
-    const typed = readText(message);
-    if (message.role !== "user" || !/\p{Nd}/u.test(typed)) continue;
-    const { wanted, leaves } = namedLines(typed, files, current, elsewhere);
-    if (leaves) current = [];
-    const text = excerpts(wanted);
+    while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) read(earlier[next++]);
+    const wanted = read(message);
+    const text = wanted && excerpts(wanted);
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
     messages[index] = { ...message, attachments: [...(message.attachments ?? []), lines] };
