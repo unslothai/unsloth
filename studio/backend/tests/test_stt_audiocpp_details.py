@@ -148,6 +148,7 @@ class Fake:
 
     @property
     def starts(self):
+        """One entry per load: a start again on a new port, after a lost one, keeps its model id."""
         return list({start["entry"]["id"]: start for start in self.log("starts.jsonl")}.values())
 
 

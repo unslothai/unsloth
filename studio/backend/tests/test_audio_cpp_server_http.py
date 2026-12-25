@@ -230,6 +230,7 @@ def test_cuda_graphs_are_off_only_for_families_that_wedge_with_them(
     nemotron = _model("Nemotron-3.5-ASR-Streaming-0.6B-GGUF", "nemotron_asr", "asr")
     for model, disabled in ((nemotron, "1"), (CANARY, None)):
         srv.AudioCppServer.start(model, str(tmp_path / "m.gguf")).stop()
+        # The last launch, not one per start: a lost port launches again.
         assert seen[-1].get("GGML_CUDA_DISABLE_GRAPHS") == disabled
 
 
