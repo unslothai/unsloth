@@ -27,6 +27,7 @@ from test_h3_video_preload_host_ram import GB, H3, _target, host  # noqa: E402,F
 from utils.paths import path_utils  # noqa: E402
 from test_video_backend import (  # noqa: E402,F401
     _FakeComponentsManager,
+    _FakeModularPipe,
     _FakeModularPipeline,
     _load_h3_modular,
     fake_runtime,
@@ -405,6 +406,77 @@ def test_an_8_to_12_gb_card_renders_what_it_loaded(host, fake_runtime, monkeypat
         _render_streamed(monkeypatch, usable_gb)
 
 
+def _load_on_cuda(backend, transformer_quant):
+    backend._load_h3_modular_pipeline(
+        diffusers = sys.modules["diffusers"],
+        torch = sys.modules["torch"],
+        fam = H3,
+        target = _target(),
+        repo_id = H3.base_repo,
+        base = H3.base_repo,
+        kind = "pipeline",
+        dtype = "bf16",
+        device = "cuda",
+        hf_token = None,
+        memory_mode = None,
+        transformer_quant = transformer_quant,
+        text_encoder_quant = "none",
+    )
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_the_load_says_which_blocks_the_pins_decided(
+    host, card, fake_runtime, monkeypatch, deferred
+):
+    """The clip's RAM check reads ``budgeted_pins``: set where every block streamed, not where some never got a copy."""
+    from core.inference import diffusion_prequant as prequant
+
+    host(total_gb = 67.0, available_gb = 60.0)
+    card(12282)
+    seen = []
+
+    class Residency(_Residency):
+        def __init__(self, *_a, **_k):
+            super().__init__(on_card = 0)
+            self.blocks = [types.SimpleNamespace(low_cpu_mem_usage = True)] * 50
+
+        def fit(self, *_a, **_k):
+            seen.append(self.budgeted_pins)
+            raise v.VideoLoadStopped("far enough")
+
+    _cuda_torch()
+    diffusers = sys.modules["diffusers"]
+    diffusers.ComponentsManager = _FakeComponentsManager
+    diffusers.ModularPipeline = _FakeModularPipeline
+    diffusers.MiniMaxH3Transformer3DModel = object
+    monkeypatch.setattr(
+        _FakeModularPipe,
+        "update_components",
+        lambda self, **parts: vars(self).update(parts),
+        raising = False,
+    )
+    for module, name, value in (
+        (prequant, "resolve_prequant_source", types.SimpleNamespace(location = "here")),
+        (prequant, "load_prequantized_transformer", types.SimpleNamespace()),
+        (prequant, "stream_prequantized_module", "stream_lazy"),
+        (v, "video_family_prequant_available", True),
+        (v, "_h3_free_device_bytes", 12 * GB),
+        (v, "_h3_dense_denoiser_resident_bytes", (20 * GB, 36 * GB)),
+        (v, "_h3_resident_pin_deferral", 3 * GB if deferred else None),
+        (v, "_h3_residency_budget_bytes", 3 * GB),
+        (residency_mod, "pin_streamed_top_level_group", True),
+        (residency_mod, "defer_resident_block_pins", True),
+        (residency_mod, "streamed_rest_pins_up_front", False),
+        (residency_mod, "defer_streamed_block_pins", types.SimpleNamespace(join = lambda: None)),
+        (residency_mod, "install_h3_stream_prefetch", 50),
+    ):
+        monkeypatch.setattr(module, name, lambda *_a, _value = value, **_k: _value)
+    monkeypatch.setattr(residency_mod, "H3Residency", Residency)
+    with pytest.raises(v.VideoLoadStopped):
+        _load_on_cuda(v.VideoBackend(), transformer_quant = "int8")
+    assert seen == [not deferred]
+
+
 @pytest.mark.parametrize(
     "case, needs",
     [
@@ -718,21 +790,7 @@ def test_a_load_refused_at_placement_frees_the_model_and_says_why(
     backend._loading = v._VideoLoadingState(repo_id = H3.base_repo, base_repo = None)
 
     def load(*_a, **_k):
-        backend._load_h3_modular_pipeline(
-            diffusers = diffusers,
-            torch = sys.modules["torch"],
-            fam = H3,
-            target = _target(),
-            repo_id = H3.base_repo,
-            base = H3.base_repo,
-            kind = "pipeline",
-            dtype = "bf16",
-            device = "cuda",
-            hf_token = None,
-            memory_mode = None,
-            transformer_quant = "none",
-            text_encoder_quant = "none",
-        )
+        _load_on_cuda(backend, transformer_quant = "none")
 
     # The worker's first step without the download: its failure handling.
     monkeypatch.setattr(v, "_detect_load_family", load)
