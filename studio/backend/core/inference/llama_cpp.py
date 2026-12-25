@@ -57103,6 +57103,14 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
+                # NVIDIA files on a PC without a usable card, or a launch sent to the CPU: not measured.
+                _parking_planned = _parking_planned and (
+                    _preempt.parking_asked(extra_args)
+                    or (
+                        bool(_detected_gpus)
+                        and not self._child_runs_on_cpu(binary, extra_args, os.environ)
+                    )
+                )
                 if _parking_planned and n_parallel > 1:
                     # The budget the server will read: the user's (argv, any spelling, or LLAMA_ARG_PREEMPT_RAM),
                     # else Studio's from host RAM at the final geometry (target + drafter state per slot).

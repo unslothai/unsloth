@@ -899,6 +899,26 @@ def test_windows_parks_only_when_asked(plans):
     assert _p(plans, g, "kvpre_r15", "cuda-win", 16)["argv"] == today
 
 
+def test_a_launch_on_the_cpu_parks_only_when_asked(tmp_path):
+    """NVIDIA files on a PC without a usable card, or a model the user sends to the CPU."""
+    build = {"preempt_lib": True, "kvres_lib": True}
+    cpu = ["--device", "none"]
+    profiles = {
+        "card": build,
+        "no_card": {**build, "no_card": True},
+        "no_card_on": {**build, "no_card": True, "env": {preempt.PREEMPT_ENV: "1"}},
+        "cpu": {**build, "extra_args": cpu},
+        "cpu_ram": {**build, "extra_args": [*cpu, "--preempt-ram", "4096"]},
+    }
+    ids = {p: _cid("gemma4_e4b_q4kxl", p) for p in profiles}
+    [plans] = H.plan_variants(tmp_path, [(list(ids.values()), {})], profiles)
+    argv = {p: plans[cid][2] for p, cid in ids.items()}
+    assert all(int(H.flag(a, "--parallel", "-np")) > 1 for a in argv.values())
+    assert {p for p, a in argv.items() if "--preempt-ram" in a} == {"card", "no_card_on", "cpu_ram"}
+    assert argv["cpu_ram"].count("--preempt-ram") == 1
+    assert H.flag(argv["cpu_ram"], "--preempt-ram") == "4096"
+
+
 @pytest.mark.parametrize("model,vram", [(HYBRID, 24), ("inkling2_mini_q4kxl", 16)])
 def test_a_hybrid_model_keeps_todays_launch(plans, model, vram):
     """Without the free-row fix a saved chat that goes on can stop every chat for a while; with it hybrid models are

@@ -2095,6 +2095,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    if PROFILES[cell["profile"]].get("no_card"):
+        vendor, spec, total, free = "cpu", None, 0, 0
     if plans_release(cell):
         os.environ["LLAMA_SERVER_PATH"] = os.path.join(_TOOL_ROOT, "release", "llama-server")
     held = PROFILES[cell["profile"]].get("vram_used_mib", 0)

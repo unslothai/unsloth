@@ -7,15 +7,15 @@ park grace, RAM sizing.
 A llama-server that parks swaps a sequence's KV to host RAM when the shared ``--kv-unified`` pool is
 full, instead of failing a request; Studio admits by slots once the running server reports it in
 ``/props.preempt``. Studio never changes today's plan for it (slots, cache types, drafter, placement,
-single-slot opt-ins): with the resident-window contract (KV_RESIDENT_CONTRACT) it may cap the resident
-sliding windows (``--kv-resident-seqs R``) and spend what that frees on context in the same memory,
-at the throughput-safe R unless ``UNSLOTH_KV_RESIDENT_SEQS`` or the user names one.
+single-slot opt-ins). Only when ``UNSLOTH_KV_RESIDENT_SEQS`` (a count or ``auto``) or the user asks, and the
+build has the resident-window contract (KV_RESIDENT_CONTRACT), it caps the resident sliding windows
+(``--kv-resident-seqs R``) and spends what that frees on context in the same memory.
 
 The gate is the server Studio spawns and the libraries it links, read without spawning it. A build
 without the preemption marker gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0``
-(or false / no / off) turns the feature off everywhere; ``1`` also parks on a build without the
-resident-window contract (r14.2: no VRAM gain) and where parking was not measured (all but NVIDIA on Linux). Parking is by swap only: every recompute opt-in is
-dropped from the final argv and environment.
+(or false / no / off) turns the feature off everywhere; ``1`` also parks on a build without the contract
+and where parking was not measured (all but Gemma 4 on NVIDIA under x86-64 Linux). Parking is by swap
+only: every recompute opt-in is dropped from the final argv and environment.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ PREEMPT_RAM_ARG_ENV = "LLAMA_ARG_PREEMPT_RAM"
 PREEMPT_RECOMPUTE_ARG_ENV = "LLAMA_ARG_PREEMPT_RECOMPUTE"
 # Opt-in: Studio's own resident count (e.g. 1 = most context for one user, others wait in host RAM).
 STUDIO_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT_SEQS"
-# R = 1 is chosen without the opt-in only when the throughput-safe count leaves less than this.
+# ``auto`` goes below the throughput-safe count only when that leaves less context than this.
 KV_RESIDENT_NEEDED_CTX = 32768
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -151,6 +151,12 @@ def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
     """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even on a build without the resident-window pins."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
     return value is not None and value.strip().lower() in _ON_VALUES
+
+
+def parking_asked(extra_args, env: Optional[Mapping[str, str]] = None) -> bool:
+    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1`` or the user's own ``--preempt-ram``: park where it was not measured too."""
+    env = os.environ if env is None else env
+    return preempt_switch_forced(env) or extra_args_preempt_ram(extra_args, env) is not None
 
 
 def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -377,9 +383,9 @@ def parking_planned(
 ) -> bool:
     """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
     and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
-    the fair share until it does. Unset switch: only builds with the resident-window contract, since
-    parking alone frees no VRAM (every slot still holds its own sliding window); =1 parks on any
-    build with the preemption marker. ``measured`` = the model family, system and backend were timed with parking;
+    the fair share until it does. Unset switch: only builds with the resident-window contract, whose
+    markers also name the builds with the parking fixes; =1 parks on any build with the preemption
+    marker. ``measured`` = the model family, system and backend were timed with parking;
     elsewhere it takes =1 or the user's own --preempt-ram. ``hybrid_unfixed`` = a model with recurrent
     state rows on a build without HYBRID_RESTORE_MARKERS: the same two ways only."""
     env = os.environ if env is None else env
@@ -387,11 +393,7 @@ def parking_planned(
         return False
     if not has_resident_marker and not preempt_switch_forced(env):
         return False
-    if (
-        (not measured or hybrid_unfixed)
-        and not preempt_switch_forced(env)
-        and extra_args_preempt_ram(extra_args, env) is None
-    ):
+    if (not measured or hybrid_unfixed) and not parking_asked(extra_args, env):
         return False
     if not caps.get("supports_kv_unified"):
         return False
