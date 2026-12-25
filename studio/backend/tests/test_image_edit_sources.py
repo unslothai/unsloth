@@ -55,6 +55,16 @@ def test_uploads_are_kept_once_and_go_with_the_last_edit(gallery):
     assert list(stored.iterdir()) == []
 
 
+def test_deleting_an_edit_spares_the_upload_of_one_still_being_saved(gallery):
+    first = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    being_saved = image_sources.record(gallery, init_image = _url("red"))
+    image_gallery.delete(first)
+    second = _save(2.0, being_saved)
+    assert image_gallery.source_image(second, "init").is_file()
+    image_gallery.delete(second)
+    assert list((gallery / image_sources.SOURCES_DIR).iterdir()) == []
+
+
 def test_clear_releases_uploads_but_spares_an_archived_edit(gallery):
     keep = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
     _save(2.0, image_sources.record(gallery, init_image = _url("blue")))
