@@ -310,6 +310,7 @@ def _media_studio(
     plan = None,
     chat_statuses = None,
     catalog = None,
+    listing = None,
 ):
     """``progress`` and ``statuses`` are consumed in order; the last one repeats."""
     prefix = "/api/inference/images" if kind == "image" else "/api/inference/video"
@@ -317,7 +318,8 @@ def _media_studio(
         {
             **({STATUS_ROUTE: sequence(*chat_statuses)} if chat_statuses else {}),
             **({("GET", "/api/inference/media/catalog"): catalog} if catalog is not None else {}),
-            ("GET", "/api/hub/gguf-variants"): {
+            ("GET", "/api/hub/gguf-variants"): listing
+            or {
                 "repo_id": FLUX_GGUF,
                 "default_variant": "Q4_K_S",
                 "variants": [{"filename": f"flux1-schnell-{q}.gguf", "quant": q} for q in QUANTS],
