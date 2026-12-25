@@ -44,6 +44,7 @@ they take the cached tensor; traced (per-block compile) they call an opaque op t
 same GEMM, so the compiled graph does not depend on what is cached and nothing recompiles."""
 
 import collections
+import contextlib
 import gc
 import os
 import sys
@@ -227,11 +228,12 @@ def _put(key, entry):
     old = _CACHE.pop(key, None)
     if old is not None:
         _HELD[old[4].device.index] -= _nbytes(old[4])
-    if _sweep_after_gc not in gc.callbacks:
-        # Only while something is cached: any gc callback makes _gc_passes.collect_garbage run every pass.
-        gc.callbacks.append(_sweep_after_gc)
     _CACHE[key] = entry
     _HELD[entry[4].device.index] += _nbytes(entry[4])
+    # After the insert, so a clear from a finalizer in between cannot leave an entry without its sweep.
+    # Only while something is cached: any gc callback makes _gc_passes.collect_garbage run every pass.
+    if _sweep_after_gc not in gc.callbacks:
+        gc.callbacks.append(_sweep_after_gc)
 
 
 def _pop(key):
@@ -251,7 +253,7 @@ def clear_dequant_cache(oom = False, release = False):
         held = bool(_CACHE)
         shrunk = [index for index, size in _HELD.items() if size > 0]
         _CACHE.clear()
-        if _sweep_after_gc in gc.callbacks:
+        with contextlib.suppress(ValueError):
             gc.callbacks.remove(_sweep_after_gc)
         _SHARED.clear()
         _HELD.clear()
