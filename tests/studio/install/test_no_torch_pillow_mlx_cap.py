@@ -2,7 +2,7 @@
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
 """The no-torch runtime picks exactly one Pillow per environment, and on Apple Silicon it stays
-inside the MLX image engine's range."""
+inside the MLX image engine's Pillow range."""
 
 from __future__ import annotations
 
