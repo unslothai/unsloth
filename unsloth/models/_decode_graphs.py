@@ -540,14 +540,31 @@ _CLAIM_LOCK = threading.Lock()
 _STREAM_POOL_TRIES = 64
 
 
+# Per device, the streams captured on so far, as torch.cuda.Stream arguments (not objects: a stream may hold its claim).
+_CAPTURED_ON = {}
+
+
 def capture_stream(claim, device = None):
-    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
+    """A stream no other live claim holds, if possible one whose graph is gone: torch keeps the BLAS workspaces of
+    every stream used once (8 MB on NVIDIA, 32 MB and more on ROCm), so a new stream per capture adds up.
+    New ones: high priority first (torch.cuda.graph() uses the default pool)."""
+    index = torch.cuda._utils._get_device_index(device, optional = True)
     with _CLAIM_LOCK:
         used = {i for other in list(_CLAIMS) for i in other.ids}
+        known = _CAPTURED_ON.setdefault(index, {})
+        for pointer, arguments in known.items():
+            if pointer not in used:
+                claim.ids.append(pointer)
+                _CLAIMS.add(claim)
+                return torch.cuda.Stream(**arguments)
         for priority in (-1, 0):
             for _ in range(_STREAM_POOL_TRIES):
-                stream = torch.cuda.Stream(device = device, priority = priority)
+                stream = torch.cuda.Stream(device = index, priority = priority)
                 if stream.cuda_stream not in used:
+                    known[stream.cuda_stream] = {
+                        name: getattr(stream, name)
+                        for name in ("stream_id", "device_index", "device_type")
+                    }
                     claim.ids.append(stream.cuda_stream)
                     _CLAIMS.add(claim)
                     return stream
@@ -2002,7 +2019,8 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = capture_stream(StreamClaim())
+                claim = StreamClaim()  # held while the graph below lives
+                stream = capture_stream(claim)
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):
