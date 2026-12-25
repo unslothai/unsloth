@@ -3729,7 +3729,7 @@ def rl_trainer_row_tools_prompts(function_name, function):
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
-    if function_name != "_tokenize_prompts":
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
@@ -3747,6 +3747,21 @@ for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer
         "    row_tools as _unsloth_row_tools,\n"
         ")\n"
     )
+
+
+def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name != "_generate_single_turn":
+        return function
+    return function.replace(
+        'maybe_apply_chat_template({"prompt": prompt}, self.processing_class)["prompt"] for prompt in prompts',
+        'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
+RL_PRE_ITEMS["rloo_trainer"].append(
+    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
+)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
