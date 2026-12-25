@@ -737,9 +737,9 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        main_source = inspect.getsource(Q.main)
-        assert "compressed_ignore_patterns(config)" in main_source
-        assert "re:.*mtp.*" not in main_source, "main() must not rebuild the list"
+        export_source = inspect.getsource(Q._export)
+        assert "compressed_ignore_patterns(config)" in export_source
+        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:
