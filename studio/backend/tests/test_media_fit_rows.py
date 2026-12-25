@@ -112,29 +112,41 @@ def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
             assert tier["requires_quantised_streaming"] is False
 
 
-def _shared(*names: str) -> list:
-    rows = _route(False, *names).get("minimaxai/minimax-h3") or []
+def _pc(monkeypatch, system: str, ram_gib: float) -> None:
+    import platform
+
+    import core.inference.video_minimax_h3 as h3
+
+    monkeypatch.setattr(sys, "platform", {"Windows": "win32", "Linux": "linux"}[system])
+    monkeypatch.setattr(platform, "system", lambda: system)
+    for reading in ("h3_host_total_bytes", "h3_host_capacity_bytes"):
+        monkeypatch.setattr(h3, reading, lambda *_a: int(ram_gib * 2**30))
+
+
+def _shared(*names: str, repo: str = "minimaxai/minimax-h3") -> list:
+    rows = _route(False, *names).get(repo) or []
     return [(t["gpu_gb"], t["system_ram_gb"]) for t in rows if t.get("shared_memory")]
 
 
-def test_a_ryzen_ai_max_gets_the_video_row_it_was_run_on(monkeypatch):
+def test_a_ryzen_ai_max_gets_the_rows_it_was_run_on(monkeypatch):
     import utils.hardware.amd as amd
     from utils.hardware import hardware
 
+    _pc(monkeypatch, "Linux", 124.9)
     monkeypatch.setattr(hardware, "IS_ROCM", True)
     chips: list = []
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: chips or None)
     for found, rows in (
-        (["gfx1151"], [(76.0, 0.0)]),
+        (["gfx1151"], [(72.0, 0.0)]),
         (["gfx1150"], []),
         (["gfx1151", "gfx1201"], []),  # a card beside it: the load goes there
         (["gfx1201"], []),
     ):
         chips[:] = found
-        assert _shared() == rows
+        assert _shared() == _shared(repo = _IMAGE) == rows
     chips.clear()
-    monkeypatch.setattr(sys, "platform", "win32")  # no chip file there, only the names
-    assert _shared("AMD Radeon(TM) 8060S Graphics") == [(76.0, 0.0)]
+    _pc(monkeypatch, "Windows", 127.15)  # no chip file there, only the names
+    assert _shared("AMD Radeon(TM) 8060S Graphics") == [(72.0, 0.0)]
     assert _shared("AMD Radeon(TM) 8060S Graphics", "AMD Radeon RX 9070 XT") == []
     assert _shared("AMD Radeon(TM) 890M Graphics") == [] and _shared() == []
     monkeypatch.setenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", "0")
@@ -142,6 +154,28 @@ def test_a_ryzen_ai_max_gets_the_video_row_it_was_run_on(monkeypatch):
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS")
     monkeypatch.setattr(hardware, "IS_ROCM", False)
     assert _shared("AMD Radeon(TM) 8060S Graphics") == []
+
+
+@pytest.mark.parametrize(
+    "system, ram_gib, offered",
+    [
+        ("Windows", 127.15, True),  # 0.5 GB set aside in the firmware
+        ("Windows", 63.6, True),  # 64 GB set aside
+        ("Windows", 31.8, False),  # 96 GB set aside: the GPU has 107.9 GiB
+        ("Linux", 31.1, True),  # the same PC: that load keeps nothing in RAM
+        ("Linux", 15.0, False),
+    ],
+)
+def test_no_row_where_the_load_refuses_for_ram(monkeypatch, system, ram_gib, offered):
+    import core.inference.video_minimax_h3 as h3
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    _pc(monkeypatch, system, ram_gib)
+    name = "AMD Radeon(TM) 8060S Graphics"
+    assert bool(_shared(name)) == bool(_shared(name, repo = _IMAGE)) == offered
+    refusal = h3.h3_diffusers_preload_host_shortfall(whole_set_resident = system != "Windows")
+    assert (refusal is None) == offered
 
 
 def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):
