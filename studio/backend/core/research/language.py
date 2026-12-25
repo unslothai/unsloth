@@ -15,7 +15,8 @@ _WORD = re.compile(r"[^\W\d_]+")
 # Words of another script; a lone Greek letter is a symbol.
 _OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u02ff\u0370-\u03ff\u1e00-\u1eff]+|[\u0370-\u03ff]{3,}")
 _LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
-_SENTENCE_END = re.compile(r"[.!?\n\"]+")
+_SENTENCE_END = re.compile(r"[.!?:\n\"]+")
+_QUOTE = re.compile('"[^"]*"|“[^”]*”|„[^“”]*[“”]|«[^»]*»')
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
     "with would you your".split()
@@ -112,11 +113,14 @@ def _is_english(message: str, question: str) -> bool:
     known = _known_words(question)
     # Makes "CO₂" plain "CO2".
     message = unicodedata.normalize("NFKC", _URL.sub(" ", message))
+    asked = _QUOTE.sub("\n", message)
+    message = asked if _WORD.search(asked) else message
     # One English sentence is enough: the rest may be a quote.
     sentences = [_WORD.findall(sentence) for sentence in _SENTENCE_END.split(message)]
     for sentence in ([word.lower() for word in sentence] for sentence in sentences):
         share = _english_share(sentence, known)
-        if len(sentence) > 1 and share >= 0.5 and not _ONLY_ENGLISH_WORDS.isdisjoint(sentence):
+        english = len(sentence) > 1 and not _ONLY_ENGLISH_WORDS.isdisjoint(sentence)
+        if english and (share >= 0.5 or not _is_foreign(sentence, known)):
             return True
         if len(sentence) > 3 and share >= 0.4 and _english_share(sentence, set()) >= 0.25:
             return True
