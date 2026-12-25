@@ -81,7 +81,7 @@ def _fp8(weight):
 
 @pytest.fixture
 def checkpoint(tmp_path):
-    """Experts in FP8 and in the repos' layout, everything else in 16 bit; and the values in the model's layout."""
+    """Experts in FP8 and in the repos' layout, everything else in 16 bit; and the experts' values."""
     model = _model()
     state, want, skip = {}, {}, set()
     for name, value in model.state_dict().items():
@@ -90,10 +90,14 @@ def checkpoint(tmp_path):
             if value.dim() == 2 and name.endswith(".weight"):
                 skip.add(name[: -len(".weight")])
             continue
-        parts = [_fp8(expert) for expert in value]
+        # The repos' layout, whatever layout the model in memory has: (experts, in, out).
+        inputs = H if name.endswith("gate_up_proj") else I
+        stored = value if value.shape[1] == inputs else value.transpose(1, 2)
+        assert stored.shape[1] == inputs
+        parts = [_fp8(expert) for expert in stored]
         codes, scale, values = (torch.stack(p) for p in zip(*parts))
-        state[name] = codes.transpose(1, 2).contiguous()
-        state[name + "_scale_inv"] = scale.transpose(1, 2).contiguous()
+        state[name] = codes
+        state[name + "_scale_inv"] = scale
         want[name] = values
     assert len(want) == 2
     path = str(tmp_path)
