@@ -120,7 +120,7 @@ def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
     assert given["cache_position"] is not None and given["input_ids"].shape == (ROWS, 1)
     told = []
     driver = types.SimpleNamespace(
-        _decode_step = lambda: object(),
+        fast_step = True,
         told_slow = False,
         numbers = iter([1]),
         dropped_records = [],
@@ -209,6 +209,7 @@ def test_a_stage_knows_the_padding_and_positions_without_reading_the_gpu(monkeyp
         _decode_step = lambda: step,
         _real_world = contextlib.nullcontext,
         _watch_kv = lambda on: None,
+        _agree_on_decode = lambda: None,
     )
     driver._stage_view = lambda: pp_driver.PipelineDriver._stage_view(driver)
     monkeypatch.setattr(_decode_graphs, "enabled", lambda: False)
@@ -231,3 +232,39 @@ def test_a_stage_knows_the_padding_and_positions_without_reading_the_gpu(monkeyp
     assert _decode_graphs._TLS.call == {} and _decode_graphs.MAX_LEN_HINT == 32
     pp_driver.PipelineDriver._generation(driver, False, None)
     assert _decode_graphs._TLS.call is before and driver.graphs is None
+
+
+@pytest.mark.parametrize("swapped", [None, 0, 1])
+def test_all_stages_take_the_one_token_step_or_none(swapped, monkeypatch, capsys):
+    """offload_layers can put layers of one stage alone into host RAM: that stage has no one-token step, so the other
+    one must not ask it for one."""
+    from unsloth.models import pp_driver
+
+    drivers = []
+    for rank in range(2):
+        layers = types.SimpleNamespace(_unsloth_block_swap = object() if rank == swapped else None)
+        driver = types.SimpleNamespace(
+            decode_step = object(),
+            parts = types.SimpleNamespace(layers = layers),
+            control = "control",
+            _real_world = contextlib.nullcontext,
+            told_slow = False,
+            is_driver = rank == 1,
+        )
+        driver._decode_step = lambda d = driver: pp_driver.PipelineDriver._decode_step(d)
+        drivers.append(driver)
+    answers = [
+        (d._decode_step() is not None, d.parts.layers._unsloth_block_swap is not None)
+        for d in drivers
+    ]
+
+    def gather(found, mine, group):
+        assert group == "control" and mine in answers
+        found[:] = answers
+
+    dist = types.SimpleNamespace(get_world_size = lambda group: 2, all_gather_object = gather)
+    monkeypatch.setattr(pp_driver, "_dist", lambda: dist)
+    for driver in drivers:
+        pp_driver.PipelineDriver._agree_on_decode(driver)
+    assert [d.fast_step for d in drivers] == [swapped is None] * 2
+    assert capsys.readouterr().out.count("offload_layers") == (swapped is not None)

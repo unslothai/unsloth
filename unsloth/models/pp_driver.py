@@ -431,6 +431,7 @@ class PipelineDriver:
         self.decoder_forward = None
         self.layer_work = None
         self.decode_step = None
+        self.fast_step = False  # every stage has the one-token step in this generate
         self.told_slow = False
         self.view = None
         self.graphs = None  # the scope of a generate whose decode steps may be captured
@@ -1084,24 +1085,45 @@ class PipelineDriver:
                 and self.tp_group is None
                 and self.stage.carry is None
                 and self.ctx.ple is None
-                and getattr(self.parts.layers, "_unsloth_block_swap", None) is None
                 and os.environ.get("UNSLOTH_PP_FAST_DECODE", "1") != "0"
             )
             self.decode_step = step if supported else False
+        # Asked every time: offload_layers = "auto" may swap layers after the split.
+        if getattr(self.parts.layers, "_unsloth_block_swap", None) is not None:
+            return None
         return self.decode_step or None
+
+    def _agree_on_decode(self):
+        """Around one generate, on every stage: the one-token step runs on all stages or on none. A stage can have
+        swapped layers (offload_layers) where the others have none."""
+        dist = _dist()
+        mine = (
+            self._decode_step() is not None,
+            getattr(self.parts.layers, "_unsloth_block_swap", None) is not None,
+        )
+        found = [None] * dist.get_world_size(self.control)
+        with self._real_world():
+            dist.all_gather_object(found, mine, group = self.control)
+        self.fast_step = all(fast for fast, _ in found)
+        if self.is_driver and not self.told_slow and any(swapped for _, swapped in found):
+            self.told_slow = True
+            print(
+                "Unsloth: pipeline generation with layers in host RAM (offload_layers) runs the whole forward for "
+                "every token, which is slower."
+            )
 
     def _decode(self, cache, kwargs):
         """One token for every row through the stages, or None when the whole forward has to run it."""
         unknown = {k for k, v in kwargs.items() if v is not None} - _DECODE_ARGUMENTS
         mask = kwargs.get("attention_mask")
-        if self._decode_step() is not None and unknown and not self.told_slow:
+        if self.fast_step and unknown and not self.told_slow:
             self.told_slow = True
             print(
                 f"Unsloth: pipeline generation passes {sorted(unknown)}, which the fast one-token step does not take: "
                 "every token runs the whole forward, which is slower."
             )
         if (
-            self._decode_step() is None
+            not self.fast_step
             or unknown
             or torch.is_grad_enabled()
             # A multimodal wrapper hands on masks it has built, one per kind of layer.
@@ -1229,6 +1251,8 @@ class PipelineDriver:
     def _generation(self, on, plan_len):
         """Around one generate, on every stage: captured decode steps and buffers sized for the whole call."""
         self._watch_kv(on)
+        if on:
+            self._agree_on_decode()
         if on and plan_len is not None:
             self.graphs = contextlib.ExitStack()
             self.graphs.enter_context(_StageGeneration())
