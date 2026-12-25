@@ -27,17 +27,25 @@ type ModuleGraph = {
 export function runOrder(graph: ModuleGraph, root: string): string[] {
   const order: string[] = [];
   const seen = new Set([root]);
-  const stack = [{ id: root, next: 0 }];
+  // Once per module: Rolldown builds the info anew on every call, and the icon index imports 6,059.
+  const visit = (id: string) => ({
+    id,
+    imports: graph.getModuleInfo(id)?.importedIds ?? [],
+    next: 0,
+  });
+  const stack = [visit(root)];
   while (stack.length > 0) {
     const top = stack[stack.length - 1];
-    const id = graph.getModuleInfo(top.id)?.importedIds[top.next];
-    top.next += 1;
-    if (id === undefined) {
+    if (top.next === top.imports.length) {
       order.push(top.id);
       stack.pop();
-    } else if (!seen.has(id)) {
+      continue;
+    }
+    const id = top.imports[top.next];
+    top.next += 1;
+    if (!seen.has(id)) {
       seen.add(id);
-      stack.push({ id, next: 0 });
+      stack.push(visit(id));
     }
   }
   return order;

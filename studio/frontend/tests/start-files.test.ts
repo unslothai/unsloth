@@ -99,6 +99,24 @@ test("modules run after what they import, in the order it is written", () => {
   assert.deepEqual(order, ["shared", "deep", "b", "a", "main"]);
 });
 
+test("a module with many imports is read once", () => {
+  const names = Array.from({ length: 50 }, (_, index) => `icon${index}`);
+  const icons = graph({ index: { importedIds: names } });
+  let reads = 0;
+  const order = runOrder(
+    {
+      ...icons,
+      getModuleInfo: (id) => {
+        reads += id === "index" ? 1 : 0;
+        return icons.getModuleInfo(id);
+      },
+    },
+    "index",
+  );
+  assert.deepEqual(order, [...names, "index"]);
+  assert.equal(reads, 1);
+});
+
 test("the parts are even, run in order and never split a cycle", () => {
   const code = "x".repeat(100);
   const modules: Record<string, Info> = {};
