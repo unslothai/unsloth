@@ -189,6 +189,17 @@ def test_an_earlier_oversized_attachment_keeps_only_its_path():
     assert count(fitted) <= 2048 - 512
 
 
+def test_an_earlier_oversized_project_file_still_names_the_file_to_edit():
+    for reader, edit in (
+        ("", '; to change the file, edit "docs/notes.txt" in the project'),
+        ("; fitz.open(path)", '; to change the file, save your change to "a.pptx" in the project'),
+    ):
+        marker = note().replace("]\n", f"{reader}{edit}]\n")
+        earlier = _fit(_follow_up(_messages(marker = marker)))[3]["content"]
+
+        assert earlier.endswith(f"so read the part you need with python{edit}.]")
+
+
 def test_a_small_file_beside_an_earlier_oversized_one_stays_whole():
     small_path = '".unsloth_attachments/def456/small.txt"'
     small = note("small.txt", small_path) + attachment("one short line", "small.txt")

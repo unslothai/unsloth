@@ -9,6 +9,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401
 from unsloth.kernels import hip_runtime
@@ -62,9 +63,7 @@ def test_which_cards(monkeypatch):
     assert not llama._head_as_gemm(torch.device("cpu"))
 
 
-@pytest.mark.skipif(
-    torch.version.hip is None or not torch.cuda.is_available(), reason = "needs a Radeon"
-)
+@pytest.mark.skipif(torch.version.hip is None or not has_real_cuda(), reason = "needs a Radeon")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_on_a_radeon(dtype):
     if not llama._head_as_gemm(torch.device("cuda", 0)):
