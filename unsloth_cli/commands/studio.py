@@ -3137,6 +3137,8 @@ def run(
         getattr(run_mod, "_wait_for_server_shutdown", lambda: None)()
         raise
 
+    if result.get("memory_warning"):
+        typer.echo(f"Warning: {result['memory_warning']}", err = True)
     loaded_model = result.get("model", model)
     display_variant = f" ({gguf_variant})" if gguf_variant else ""
     context_length_line = _format_context_length_line(result)

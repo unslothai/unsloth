@@ -156,7 +156,7 @@ def _write() -> None:
 def _save() -> None:
     try:
         _write()
-    except OSError as error:
+    except Exception as error:  # noqa: BLE001 - a note must never stop a load
         logger.debug("Could not update %s: %s", _FILE_NAME, error)
 
 
