@@ -14250,6 +14250,9 @@ class _AutoCheckpointSkip:
         self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
+        self.pp_pass = (
+            None  # (micro-batches, rows of one) of a pass a pp_driver.PipelineDriver starts
+        )
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -14415,9 +14418,9 @@ class _AutoCheckpointSkip:
         kwargs = None,
     ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or (self.pp_pass is not None and module is not None):
             return
-        if not module.training or not torch.is_grad_enabled():
+        if not (module or self.model).training or not torch.is_grad_enabled():
             return
         device = self._plan_device()
         if device is None:
@@ -15248,6 +15251,8 @@ class _AutoCheckpointSkip:
 
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0] * self.pp_pass[1]
         stage = self._pp_stage()
         shapes = getattr(stage, "_shapes", None)
         if not shapes:
@@ -15266,7 +15271,21 @@ class _AutoCheckpointSkip:
         except Exception:
             return None
 
+    def pipeline_pass(self, microbatches, rows, shape):
+        """Every stage of a pp_driver.PipelineDriver, before a training forward: all its micro-batches are held until
+        the backward. Stands in for the hooks on the model's forward, which only the last stage's trainer calls."""
+        self.pp_pass = (int(microbatches), int(rows))
+        if not self.handles:
+            return
+        if self.kept is None:
+            self._model_pre_hook(None, (), {"input_ids": torch.empty(tuple(shape), device = "meta")})
+        if self.kept is not None and self.handles:
+            self._pp_step_pre_hook(None, ())
+
     def _pp_step_pre_hook(self, module, args):
+        if self.pp_pass is not None and module is not None:
+            return
+        module = module or self.model
         if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
             return
         rows = self._pp_step_rows()
@@ -15379,6 +15398,8 @@ class _AutoCheckpointSkip:
     def _pp_in_flight(self):
         """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
         1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0], self.pp_pass[0]
         stage = self._pp_stage()
         if stage is None:
             return None, None
