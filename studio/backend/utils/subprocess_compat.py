@@ -146,7 +146,15 @@ def turn_windows_loader_error_boxes_off() -> None:
         kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
 
 
-def survive_refused_windows_libraries() -> None:
+def survive_refused_windows_libraries(
+    names = (
+        "_windows_refused_libraries",
+        "_windows_without_scipy",
+        "_onednn_amx_env",
+        "_windows_clean_exit",
+        "_windows_hub_refs",
+    ),
+) -> None:
     """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
@@ -158,7 +166,7 @@ def survive_refused_windows_libraries() -> None:
         spec = importlib.util.find_spec("unsloth")
         for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
             found = False
-            for name in ("_windows_refused_libraries", "_windows_without_scipy"):
+            for name in names:
                 path = os.path.join(folder, f"{name}.py")
                 if os.path.isfile(path):
                     found = True

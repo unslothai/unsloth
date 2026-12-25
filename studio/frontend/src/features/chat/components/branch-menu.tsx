@@ -26,7 +26,7 @@ import { refreshChatProjects } from "../hooks/use-chat-projects";
 import { gitErrorText } from "../lib/git-actions";
 import { moveDraftFiles } from "../utils/draft-files";
 import { unsentChatFiles } from "./chat-summary";
-import { useStartInProject } from "./folder-chooser";
+import { chatOnScreen, useStartInProject } from "./folder-chooser";
 import { useGitAction, useReplyElsewhere, useReplyRunning } from "./git-common";
 import {
   MenuSearch,
@@ -101,10 +101,13 @@ function Branches({
     });
   const openWorktree = (branch: string) =>
     act(async () => {
+      const chat = chatOnScreen();
       const project = await gitOpenWorktree(projectId, branch);
-      moveDraftFiles(unsentChatFiles(), sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!);
+      if (chat.onScreen()) {
+        moveDraftFiles(unsentChatFiles(), sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!);
+      }
       refreshChatProjects();
-      await start(project.id);
+      await start(project.id, chat);
       toast.success(
         t("chatExtras.git.worktreeReady", {
           path: project.workingFolderDisplay ?? project.name,

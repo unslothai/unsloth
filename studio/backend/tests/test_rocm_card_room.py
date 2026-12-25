@@ -16,6 +16,7 @@ import torch
 from core.inference import host_pinning
 from core.inference import rocm_bf16
 from core.inference import rocm_card_room as R
+from core.inference import video_ltx2_vae_tiles
 from core.inference import video_stream_residency
 from utils import hardware
 
@@ -329,6 +330,77 @@ def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
         assert card.fraction == 1.0 and not R.lift_for_decode(state)
 
 
+def _start_16gb(card, native = 241):
+    """RX 9060 XT, a later start: PyTorch holds the loaded model, ``native`` MiB are in use outside it."""
+    card.total, card.used, card.cached, card.native = 16_304, 7_192, 694, native
+    return SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+
+
+@pytest.mark.parametrize("desktop", [0, 300])
+def test_the_first_clips_decode_leaves_room_after_its_own_kernels(card, desktop):
+    """1,022 MiB came between the start of the first clip and its decode: more than the room. The card ran full and the
+    next kernel ended the server."""
+    state = _start_16gb(card, 241 + desktop)
+    with R.render_room(state, clip = True):
+        assert round(card.fraction * card.total) == 15_295 - desktop
+        card.native += 1_022
+        assert not R.lift_for_decode(state)
+        card.fill()
+        assert abs(card.free - R.DECODE_ROOM_MIB) <= 1
+        # LTX-2.5's largest request there; refused, its decode takes minutes
+        assert desktop or card.fraction * card.total >= 14_753
+        assert (
+            R.give_up("cuda") and card.fraction == 1.0
+        )  # the slower routes still get the whole card
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_first_clips_decode_never_raises_the_limit(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        card.native += 500  # the room is not used up
+        assert not R.lift_for_decode(state) and card.fraction == limit
+        card.native -= 400
+        assert not R.lift_for_decode(state) and card.fraction == limit
+
+
+def test_memory_given_back_before_the_first_decode_does_not_lower_the_limit(card):
+    """The driver still counts what the denoiser gave back a moment ago."""
+    card.late_s = 0.6
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.fill()
+        card.native += 1_022
+        card._empty()
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == card.total - card.native - R.DECODE_ROOM_MIB
+
+
+def test_a_first_clip_whose_card_cannot_be_read_keeps_its_limit(card, monkeypatch):
+    state = _start_16gb(card)
+
+    def fail(index):
+        raise RuntimeError("unreadable")
+
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        monkeypatch.setattr(hardware, "trusted_mem_get_info", fail)
+        with pytest.raises(RuntimeError):  # the clip logs it and decodes under the limit
+            R.lift_for_decode(state)
+        assert card.fraction == limit
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_next_clip_of_a_full_16gb_card_still_gets_the_whole_card(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.native += 1_022
+        R.lift_for_decode(state)
+    with R.render_room(state, clip = True):
+        assert R.lift_for_decode(state) and card.fraction == 1.0
+
+
 def test_a_decode_that_runs_out_on_the_whole_card_takes_the_slower_routes(card):
     state = _second_clip(card)
     with R.render_room(state):
@@ -405,7 +477,7 @@ def test_a_decode_tries_the_whole_card_before_a_slower_route(monkeypatch, limite
     session = SimpleNamespace(free_others = lambda pipe: True, offload_vae = lambda: True)
     stats, tried = {}, []
 
-    def attempt(tiled, eager):
+    def attempt(tiled, eager, name):
         tried.append(tiled)
         if not limited and not tiled:
             raise _FakeOutOfMemoryError("CUDA out of memory")
@@ -576,3 +648,64 @@ def test_the_background_compile_has_its_own_room(tmp_path, monkeypatch):
     B._background_compile(tmp_path, torch.randn(2, 5, 16))
     assert order == ["in", "out"]
     torch._dynamo.reset()
+
+
+def _after_the_first_steps(card, native, held, used):
+    """The first clip's decode begins: PyTorch holds ``held`` MiB, ``used`` of them in use."""
+    card.native, card.used, card.cached = native, used, held - used
+
+
+def _ltx25_tile():
+    """The tile LTX-2.5's decode of a 1280x704 clip with 121 frames takes, by the planner itself."""
+    vae = SimpleNamespace(
+        spatial_compression_ratio = 32,
+        temporal_compression_ratio = 8,
+        decoder = torch.nn.Linear(1, 1, dtype = torch.bfloat16),
+    )
+    latents = SimpleNamespace(shape = (1, 128, 16, 22, 40), device = torch.device("cuda", 0))
+    return video_ltx2_vae_tiles.plan_tiles(vae, latents)
+
+
+# The first decode of a later start on an RX 9060 XT: MiB outside PyTorch, held, in use, and the limit that was set.
+# With the 22x19 tile each of them was refused memory 8 times and took 247 to 276 s; the 22x16 tile took 18 to 42 s.
+_REFUSED = {
+    "GGUF INT8": (1_274, 14_290, 7_301, 14_809),
+    "GGUF bf16": (1_341, 13_832, 7_349, 14_771),
+    "Diffusers INT8": (1_234, 14_616, 7_430, 14_755),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFUSED))
+def test_the_first_decode_takes_the_tile_that_fits_the_limit(card, monkeypatch, name):
+    native, held, used, limit = _REFUSED[name]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda index = None: card.used * MIB)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda index = None: (card.free * MIB, card.total * MIB)
+    )
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        _after_the_first_steps(card, native, held, used)
+        assert _ltx25_tile() == (22, 19)  # what the free memory alone gives
+        card.native = card.total - limit - R.DECODE_ROOM_MIB
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == limit
+        card.native = native  # what the decode reads a moment later
+        assert _ltx25_tile() == (22, 16)
+    assert _ltx25_tile() == (22, 19)  # without a limit as before
+
+
+def test_a_choice_from_free_memory_fits_the_limit(card, monkeypatch):
+    reading = lambda index = None: (card.free * MIB, card.total * MIB)  # noqa: E731
+    monkeypatch.setattr(torch.cuda, "mem_get_info", reading)
+    card.used, card.cached = 20_000, 3_000
+    assert R.mem_get_info("cuda") == reading()
+    with R.card_room("cuda"):
+        for device in ("cuda", "cuda:0", 0, None, torch.device("cuda")):
+            free, total = R.mem_get_info(device)
+            assert abs(free / MIB - (card.free - R.NEW_KERNELS_MIB)) <= 1 and total == reading()[1]
+        assert R.mem_get_info("cuda:1") == reading() and R.over_limit_bytes("cpu") == 0
+        card.cached += 9_000  # more than the limit: free plus cache still ends at the limit
+        free = R.mem_get_info("cuda")[0]
+        assert abs(free / MIB + card.cached + card.used - card.fraction * card.total) <= 1
+        assert R.give_up("cuda") and R.mem_get_info("cuda") == reading()
+    assert R.mem_get_info("cuda") == reading()

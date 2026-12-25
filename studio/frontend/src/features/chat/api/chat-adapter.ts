@@ -7,6 +7,7 @@ import {
   prepareCharacterCountRun,
   prepareCharacterRun,
   resolveCharacterTurn,
+  type CharacterRun,
 } from "@/features/characters/chat-runtime";
 import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
@@ -125,6 +126,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -495,6 +497,7 @@ import {
   createStreamPublishGate,
   withTrailingPublish,
 } from "../utils/stream-pacing";
+import { createToolOutputBuffer } from "../utils/tool-output-buffer";
 import {
   countReasoningGroups,
   createReasoningDurationTracker,
@@ -4562,9 +4565,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
     if (inventoryIncomplete) hadNonTrustFailure = true;
 
-    // A deferred verdict admits non-GGUF caches a chat-only host refuses; GGUF-only caches skip the probe.
+    // An unmeasured verdict, a running check included, admits non-GGUF caches a chat-only host refuses; GGUF-only skips it.
     if (
-      usePlatformStore.getState().detectionDeferred &&
+      usePlatformStore.getState().capabilitiesUnknown() &&
       (allModelRepos.some(isChattableCachedRepo) ||
         localRows.some(
           (row) =>
@@ -5007,6 +5010,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
+  characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5085,13 +5089,15 @@ async function deepResearchRunSettings(
   const projectRagEnabled = researchProjectId
     ? await projectHasSources(researchProjectId)
     : false;
-  const researchInstructions = await resolveChatInstructions(
-    threadId,
-    params.systemPrompt,
-    params.systemVariables,
-    readThreadRecord,
-    { agentsMd: true },
-  );
+  const researchInstructions = characterRun?.assistant
+    ? await withProjectInstructions(threadId, characterRun.researchSystem, readThreadRecord, { agentsMd: true })
+    : await resolveChatInstructions(
+        threadId,
+        params.systemPrompt,
+        params.systemVariables,
+        readThreadRecord,
+        { agentsMd: true },
+      );
   const ragScope =
     runtime.ragEnabled || projectRagEnabled
       ? {
@@ -5376,6 +5382,7 @@ export function createOpenAIStreamAdapter(
         const researchSettings = await deepResearchRunSettings(
           runtime,
           resolvedThreadId,
+          characterRun,
           readThreadRecord,
         );
         if (transitionSignal.aborted) return;
@@ -5524,6 +5531,11 @@ export function createOpenAIStreamAdapter(
       const scopedToolOutputKey = (id: string) =>
         toolOutputKey(toolOutputPaneScope, id);
       const runToolLiveOutputKeys = new Set<string>();
+      const toolOutputBuffer = createToolOutputBuffer({
+        has: (key) => key in useChatRuntimeStore.getState().toolLiveOutput,
+        append: (key, text) =>
+          useChatRuntimeStore.getState().appendToolLiveOutput(key, text),
+      });
       const resolvedThreadKey = resolvedThreadId ?? null;
       // Which conversation was on screen when this run started; a first turn has no id yet.
       const activeThreadIdAtRunStart =
@@ -6734,7 +6746,7 @@ export function createOpenAIStreamAdapter(
         ...roleplayCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
-      // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
+      // Where MLX gave no finish_reason, an exhausted budget is the only truncation signal.
       let requestedMaxTokens: number | undefined;
       // Served window: null if unknown, Infinity if only the output cap can bind.
       let servedContextLength: number | null = null;
@@ -7345,6 +7357,10 @@ export function createOpenAIStreamAdapter(
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
         noteStoppedByUser(unstable_assistantMessageId);
+        const { toolConfirmations } = useChatRuntimeStore.getState();
+        for (const { toolCallId, toolApprovalId } of toolCallParts) {
+          if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -8040,7 +8056,7 @@ export function createOpenAIStreamAdapter(
                         requestPayload,
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
+                              runtime, resolvedThreadId!, characterRun, readThreadRecord,
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
@@ -8640,9 +8656,7 @@ export function createOpenAIStreamAdapter(
                   if (liveId && liveText) {
                     const liveKey = scopedToolOutputKey(liveId);
                     runToolLiveOutputKeys.add(liveKey);
-                    useChatRuntimeStore
-                      .getState()
-                      .appendToolLiveOutput(liveKey, liveText);
+                    toolOutputBuffer.append(liveKey, liveText);
                   }
                   continue;
                 }
@@ -8798,6 +8812,7 @@ export function createOpenAIStreamAdapter(
                   useChatRuntimeStore.getState().clearToolConfirmation(id);
                   // Use the shared predicate, not length: a footer or __IMAGES__ tail can lengthen the result.
                   const liveKey = scopedToolOutputKey(id);
+                  toolOutputBuffer.flush();
                   const liveOutput =
                     useChatRuntimeStore.getState().toolLiveOutput[liveKey] ??
                     "";
@@ -9786,6 +9801,7 @@ export function createOpenAIStreamAdapter(
             isMlx: isMlxRequest,
             maxTokens: requestedMaxTokens,
             completionTokens: meta?.usage?.completion_tokens,
+            finishReason: lastFinishReason,
           })
         ) {
           incompleteReason = "length";
@@ -10212,6 +10228,7 @@ export function createOpenAIStreamAdapter(
         // Scoped by thread AND by run: a global clear wiped every other running chat's badge.
         runtime.setToolStatus(cleanupKey, null, serverCancel);
         // Promote stdout of keys that never reached tool_end before clearing, or diagnostics vanish.
+        toolOutputBuffer.flush();
         for (const liveKey of runToolLiveOutputKeys) {
           const store = useChatRuntimeStore.getState();
           const liveOutput = store.toolLiveOutput[liveKey] ?? "";

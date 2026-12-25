@@ -9,7 +9,7 @@ import codecs
 import copy
 import dataclasses
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import fnmatch
 import functools
 import hashlib
@@ -13863,7 +13863,6 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
-# What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 
@@ -13937,8 +13936,8 @@ def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
 def _edit_not_found(
     before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
 ) -> str:
-    """Names every edit of the call that has no match and shows the text each comes nearest to: one
-    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    """Names each edit without a match and the text nearest to it: told only that it is off, a model
+    sends it again as it was."""
     missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
     error = (
         f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
@@ -17247,7 +17246,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     budget = scope.get("budget_tokens")
     if transcript:
         page_fits = scope.get("page_fits")
-        return conversation_archive.transcript_page(
+        page = conversation_archive.transcript_page(
             str(thread_id),
             scope.get("branch_messages"),
             arguments,
@@ -17258,6 +17257,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
                 or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
             ),
         )
+        # A question is hardly ever in the chat word for word: without "exact" it is looked up as one.
+        if (
+            page != conversation_archive.NO_TURNS_MATCHED
+            or not query.strip()
+            or arguments.get("exact") is True
+            or conversation_archive.cursor_in(arguments.get("cursor"))
+        ):
+            return page
     if budget is not None:
         default_k = 1
         try:
@@ -17502,6 +17509,55 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     # Leave room for tool XML wrappers, citation metadata, and chat-template overhead.
     available = context - headroom - used - 512
     return min(budget, max(0, available))
+
+
+_DOCUMENT_MOVED_NOTE = (
+    "The full text of the attached files is in the newest search_knowledge_base result."
+)
+
+
+def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
+    # What follows the attachments is project passages that nothing newer repeats.
+    return [
+        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
+        for msg in conversation
+        if msg.get("role") == "tool"
+        and msg.get("name") == "search_knowledge_base"
+        and isinstance(msg.get("content"), str)
+        and msg["content"].startswith(document)
+    ]
+
+
+def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
+    shorter = {id(msg): content for msg, content in copies}
+    return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
+
+
+def _document_chunks(text: str) -> list[tuple[str, str]]:
+    chunks = [chunk.partition(">\n") for chunk in re.split(r'\n\n(?=<chunk id=")', text)]
+    return [(head, rest.rpartition("\n</chunk>")[0]) for head, _, rest in chunks]
+
+
+def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
+    """The passages a search finds in a sent document, under the numbers already cited."""
+    # On, the search has no budget of its own, which would charge turns the prompt has dropped.
+    scope = {**(rag_scope or {}), "autoinject": True}
+    found = build_rag_autoinject(conversation, scope, passages_only = True)
+    if not found:
+        return ""
+    chunks = _document_chunks(document)
+    kept: dict[int, str] = {}
+    for head, passage in _document_chunks(found["messages"][1]["content"]):
+        place = head.partition(" source=")[2]
+        # The document leaves out what a chunk repeats from the one before it.
+        same = [
+            i
+            for i, (at, body) in enumerate(chunks)
+            if body and passage.endswith(body) and at.partition(" source=")[2] == place
+        ]
+        if same:
+            kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
+    return "\n\n".join(f"{chunks[i][0]}>\n{kept[i]}\n</chunk>" for i in sorted(kept))
 
 
 def _last_searchable_text(messages):
@@ -17759,18 +17815,28 @@ def build_rag_autoinject(
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
     # The thread retry, the hybrid retry and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
 
 
@@ -17821,11 +17887,24 @@ def _cover_thread_attachments(
     return [dict(hit) for hit in required + extra[:remaining]], len(required)
 
 
+def _document_exchange(query: str, text: str, sources: list[dict] | None) -> dict:
+    return build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = query,
+        text = text,
+        sources = sources,
+    )
+
+
 def _build_rag_autoinject(
     conversation: list[dict],
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
@@ -17862,14 +17941,17 @@ def _build_rag_autoinject(
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
     )
 
+    # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
+    def price(text) -> float:
+        return _text_token_cost(text, ctx_tokens)
+
     def _fits(candidate_text, max_tokens) -> bool:
         # None means the estimate itself failed; zero is a measured no room left.
         if max_tokens is None:
             return True
         if max_tokens <= 0:
             return False
-        # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
-        return _text_token_cost(candidate_text, ctx_tokens) <= max_tokens
+        return price(candidate_text) <= max_tokens
 
     def _trim(
         hit_text,
@@ -17886,10 +17968,48 @@ def _build_rag_autoinject(
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
     # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
+    copies: list[tuple[dict, str]] = []
+    long_document = False
     if whole_doc_requested:
         try:
+            from core.rag import config as _rag_config
+
             budget = _whole_doc_budget(rag_scope, conversation)
-            whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            whole = None
+            if not passages_only:
+                whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            # Counting the prompt is for files over WHOLE_DOC_MAX_TOKENS only, so nothing else pays for it.
+            if (
+                whole is None
+                and not passages_only
+                and prompt_room is not None
+                and _rag_config.WHOLE_DOC_FILLS_CONTEXT
+                and _thread_document_ids(thread_id)
+                and not whole_document_context(
+                    scope_thread_id = thread_id, max_tokens = _rag_config.WHOLE_DOC_MAX_TOKENS
+                )
+            ):
+                document = whole_document_context(
+                    scope_thread_id = thread_id,
+                    max_tokens = prompt_room([{"role": "user", "content": query}]),
+                    count_tokens = lambda _text: 0,
+                )
+                if document is not None:
+                    copies = _document_copies(conversation, document[0])
+                    rest = with_shorter_copies(conversation, copies)
+                    free = prompt_room(rest)
+
+                    def price_in_prompt(text) -> float:
+                        exchange = _document_exchange(query, text, None)["messages"]
+                        try:
+                            return free - prompt_room([*rest, *exchange])
+                        except Exception:  # noqa: BLE001
+                            return float("inf")
+
+                    room = free - 512
+                    if room > 0 and price_in_prompt(document[0]) <= room:
+                        whole, budget, price = document, room, price_in_prompt
+                        long_document = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
@@ -18082,16 +18202,11 @@ def _build_rag_autoinject(
     if text is None:
         return None
 
-    built = build_synthetic_search_exchange(
-        tool_name = "search_knowledge_base",
-        call_prefix = "rag_auto_",
-        status_label = "Searching documents",
-        query = query,
-        text = text,
-        sources = sources,
-    )
+    built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
+    built["earlier_copies"] = copies if whole_document else []
+    built["long"] = long_document
     return built
 
 
@@ -18420,6 +18535,23 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
+# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+_WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
+_WEB_PDF_TEXTS_LOCK = threading.Lock()
+_WEB_PDF_TEXTS_MAX = 8
+
+
+def _kept_web_pdf_text(key: tuple, text: str | None = None) -> str | None:
+    with _WEB_PDF_TEXTS_LOCK:
+        if text is None:
+            text = _WEB_PDF_TEXTS.pop(key, None)
+        if text is not None:
+            _WEB_PDF_TEXTS[key] = text
+            while len(_WEB_PDF_TEXTS) > _WEB_PDF_TEXTS_MAX:
+                _WEB_PDF_TEXTS.popitem(last = False)
+    return text
+
+
 _USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -18428,6 +18560,32 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
+_STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+_WIKIMEDIA_DOMAINS = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "wikifunctions.org",
+    "mediawiki.org",
+    "w.wiki",
+)
+
+
+def _user_agent_for(host: str, browser_ua: str) -> str:
+    from .web_access_policy import _matches_domain
+
+    host = host.rstrip(".").lower()
+    wikimedia = any(_matches_domain(host, domain) for domain in _WIKIMEDIA_DOMAINS)
+    return _STUDIO_USER_AGENT if wikimedia else browser_ua
+
 
 _tls_ctx = ssl.create_default_context()
 
@@ -19495,6 +19653,7 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
+            headers["User-Agent"] = _user_agent_for(current_host, headers["User-Agent"])
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
@@ -19634,23 +19793,28 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
-            from ..rag.parsers import MUPDF_LOCK
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, _MAX_WEB_PDF_PAGES)
+            pdf_text = _kept_web_pdf_text(text_key)
+            if pdf_text is None:
+                from ..rag.parsers import MUPDF_LOCK
 
-            queued_at = time.monotonic()
-            # Indexing can hold the lock for minutes, so Stop must still work while queued.
-            while not MUPDF_LOCK.acquire(timeout = 0.25):
-                if cancel_event is not None and cancel_event.is_set():
-                    return "Failed to fetch URL: cancelled.", "", content_type
-            try:
-                # Time queued behind another PDF is not spent on this read.
-                if deadline is not None:
-                    deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
-            except Exception as exc:
-                logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
-                return "(PDF content could not be read as text)", "", content_type
-            finally:
-                MUPDF_LOCK.release()
+                queued_at = time.monotonic()
+                # Indexing can hold the lock for minutes, so Stop must still work while queued.
+                while not MUPDF_LOCK.acquire(timeout = 0.25):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return "Failed to fetch URL: cancelled.", "", content_type
+                try:
+                    if deadline is not None:
+                        deadline += time.monotonic() - queued_at
+                    pdf_text = _kept_web_pdf_text(text_key)
+                    if pdf_text is None:
+                        pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
+                        _kept_web_pdf_text(text_key, pdf_text)
+                except Exception as exc:
+                    logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
+                    return "(PDF content could not be read as text)", "", content_type
+                finally:
+                    MUPDF_LOCK.release()
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
@@ -19851,7 +20015,7 @@ def _result_char_budget(cap: int) -> int:
 def _tool_result_char_budget() -> int:
     """The terminal/python cap, sized to the window. See `_result_char_budget`."""
     cap = _tool_result_max_chars()
-    if not _request_context_tokens() and _request_result_room() is None:
+    if not _request_context_tokens() and _request_result_room(0) is None:
         # No window and no priced room (a hosted provider, a server reporting none): a raised setting is not applied blind.
         cap = min(cap, _MAX_OUTPUT_CHARS)
     return _result_char_budget(cap)
@@ -19872,11 +20036,28 @@ def _page_char_budget() -> int:
     return max(_MIN_PAGE_CHARS, min(_MAX_PAGE_CHARS, int(ctx * 4 * _PAGE_CONTEXT_SHARE)))
 
 
-def _request_result_room() -> int | None:
-    """None when the caller cannot price its prompt; external and hosted paths get the old caps."""
+# With this much room a result is made before all of its room is worked out: most results are smaller.
+ROOM_FOR_MOST = 1024
+
+
+class LaterRoom(int):
+    """Tokens a result can have at least. ``grown`` works out all it can have, which takes a while near
+    the limit and is only needed for a result that would be cut."""
+
+    def __new__(cls, tokens: int, grown: Callable[[], int]):
+        room = super().__new__(cls, tokens)
+        room.grown = functools.cache(grown)
+        return room
+
+
+def _request_result_room(enough: float = math.inf) -> int | None:
+    """None when the caller cannot price its prompt; external and hosted paths get the old caps.
+    ``enough``: with this much, more room would change nothing."""
     room = _REQUEST_RESULT_BUDGET.get()
     if room is None:
         return None
+    if isinstance(room, LaterRoom) and room < enough:
+        room = room.grown()
     try:
         return max(0, int(room))
     except (TypeError, ValueError):
@@ -20172,6 +20353,7 @@ def _exact_prefix_chars(
     token_budget: float,
     ctx: int,
     floor: int | None = None,
+    passes: int = _EXACT_FIT_PASSES,
 ) -> int:
     """Shrinks chars until the prefix costs token_budget (tokenizer when one serves); never grows"""
     if floor is None:
@@ -20186,7 +20368,7 @@ def _exact_prefix_chars(
     # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
     goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
-    for _ in range(_EXACT_FIT_PASSES):
+    for _ in range(passes):
         # A count that already fits can skip pricing the baseline. See `_count`.
         spent = counter(text[:chars], token_budget)
         if spent is None:
@@ -20249,8 +20431,26 @@ def _dense_char_limit(
     reserve_tokens: float = 0.0,
 ) -> int:
     """Lowers the cap for dense text, since English-sized caps can cost most of the prompt budget."""
+    whole = min(max_chars, len(text))
+    room = _REQUEST_RESULT_BUDGET.get()
+    # Tried with the sure room only if the estimate allows it, and with one count: where to cut is not asked yet.
+    if (
+        isinstance(room, LaterRoom)
+        and _charged_quarters(text[:whole]) / 4 + reserve_tokens <= room
+        and _char_limit(text, max_chars, reserve_tokens, room, 1) >= whole
+    ):
+        return whole
+    return _char_limit(text, max_chars, reserve_tokens, _request_result_room())
+
+
+def _char_limit(
+    text: str,
+    max_chars: int,
+    reserve_tokens: float,
+    room: int | None,
+    passes: int = _EXACT_FIT_PASSES,
+) -> int:
     ctx = _window_context_tokens()
-    room = _request_result_room()
     if room is None and (not ctx or len(text) <= _MIN_PAGE_CHARS):
         # Nothing measured, so the cap is the only budget; the reserve uses the usual 4 chars/token.
         return max(0, max_chars - int(reserve_tokens * 4))
@@ -20274,10 +20474,10 @@ def _dense_char_limit(
             # No window to measure against, so the estimate above stands, already halved for being unmeasurable.
             return min(max_chars, room_chars)
         # Bottomed at zero so a full thread gets the cheap stub, not the ~90-token notice.
-        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0))
+        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0, passes))
     fitted = _dense_prefix_chars(text, share)
     # Measured when possible; the floor goes with it or a nearly full thread gets 2,000 chars.
-    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor)
+    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor, passes)
     # An explicit cap smaller than the floor still wins.
     return min(max_chars, max(floor, fitted))
 
@@ -20297,8 +20497,7 @@ _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), r
 
 
 def _between_lines(text: str, cut: int) -> int:
-    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
-    over two reads is whole in neither."""
+    """``cut`` moved back to the end of a line, sentence or word: a fact split over two reads is lost."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
     since = cut - min(cut // 8, 400)
@@ -20331,15 +20530,13 @@ def _truncate_page_text(
 
 
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
-    """Where the page ends with ``beside`` characters of matches: they take room the window has
-    left, else the page's own."""
+    """Where the page ends beside ``beside`` characters of matches."""
     room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
     return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
-    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
-    from all of the rest, so the reads that follow need not say them again."""
+    """Passages from all of the page past ``cut`` that bear on the request."""
     request = _REQUEST_TEXT.get()
     if not request or cut <= 0:
         return ""
@@ -20506,9 +20703,9 @@ def _render_page(
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    return (
-        message.startswith("DNSError:")
-        and " > DNS error: error response: Server Failure" in message
+    # 11002: WSATRY_AGAIN from the system lookup on Windows, whose text is localized.
+    return message.startswith("DNSError:") and (
+        " > DNS error: error response: Server Failure" in message or "(os error 11002)" in message
     )
 
 
@@ -20559,11 +20756,17 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        connect = _search_connect_timeout(kwargs.get("timeout"))
-        try:
-            return self._module.Client(*args, **{"connect_timeout": connect, **kwargs})
-        except TypeError:  # primp 0.15 (ddgs 9.8.0) has no connect_timeout
-            return self._module.Client(*args, **kwargs)
+        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        if sys.platform == "win32":
+            # primp's own lookup binds a UDP socket on every address, so Windows Firewall asks about python.exe.
+            ours["dns_resolver"] = "system"
+        while True:
+            try:
+                return self._module.Client(*args, **{**ours, **kwargs})
+            except TypeError:
+                if not ours:
+                    raise
+                ours.popitem()  # newest option first: primp 1.2 lacks only dns_resolver
 
 
 def _ddgs_wait_recording(
@@ -20991,7 +21194,6 @@ def _wikipedia_search(query, max_results, timeout, deadline, cancel_event, websi
         cancel_event = cancel_event,
         website_policy = website_policy,
         raw_bytes_max = 1024 * 1024,
-        extra_headers = {"User-Agent": "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"},
     )
     if error:
         raise RuntimeError(error)
@@ -21111,9 +21313,9 @@ def found_nothing(web_result: str) -> bool:
 
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
-    room = _request_result_room()
+    cap = _other_tool_result_char_budget("web_search")
+    room = _request_result_room(cap / 4 / _UNMEASURED_ROOM_MARGIN)
     if room is not None and len(parts) > 1:
-        cap = _other_tool_result_char_budget("web_search")
         overhead = len(footer) + len(separator) * (len(parts) - 1)
         overhead += sum(_charged_quarters(header) for header, _ in parts)
         sizes = [_charged_quarters(body) for _, body in parts]
@@ -24986,13 +25188,11 @@ def _truncate(
         limit = _dense_char_limit(text, limit, cost)
     if len(text) <= limit:
         return text + hint
-    if _request_result_room() is not None:
+    if _request_result_room(0) is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
         from .tool_call_parser import starved_result_message  # noqa: PLC0415
-
-        # What is said instead takes as much room as the result itself.
         if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
             return text + hint
     if reader in _TOOL_TEXT_READERS:
@@ -25069,10 +25269,10 @@ def _truncate(
 
 def _model_text_fits(text: str) -> bool:
     """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
-    room = _request_result_room()
-    if room is None:
+    if _request_result_room(0) is None:
         return True
-    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+    cost = _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text)
+    return cost <= _request_result_room(cost)
 
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
@@ -25151,7 +25351,7 @@ def _fit_result_to_room(
     """Only real results get readers. Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
-    if _request_result_room() is None:
+    if _request_result_room(0) is None:
         # Against the shipped default: an environment cap sets `_MAX_OUTPUT_CHARS` too.
         lowered = _tool_result_max_chars() < tool_result_limit.DEFAULT_MAX_CHARS
         if not (lowered and isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)):
@@ -25218,7 +25418,7 @@ def _fit_result_to_room(
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
-    if read_on or _request_result_room() is None:
+    if read_on or _request_result_room(0) is None:
         reader = None
     fitted = _truncate(body, cap, session_id = session_id, reader = reader)
     return fitted + suffix if fitted is not body else text
@@ -25751,6 +25951,86 @@ def _is_attachment_copy(sandbox: str, parent: str, name: str) -> bool:
         return False
     digest = _file_digest(path)
     return digest is not None and digest.startswith(prefix)
+
+
+def drop_attachment_copies(
+    files: "Iterable[tuple[str, str]]",
+    thread_ids: "Iterable[str]" = (),
+    deleted_project: "dict | None" = None,
+) -> None:
+    """Delete the unedited copies of these (sha256, name) attachments from the folders of these chats
+    and of every project, except where a chat using the folder still holds the file. Never raises."""
+    from storage.studio_db import available_project_working_folder, list_chat_projects
+
+    copies = {sandbox_attachment_path(sha256, name): sha256 for sha256, name in files}
+    if not copies:
+        return
+    try:
+        folders: "dict[str, set[str]]" = {}
+        for thread_id in thread_ids:
+            folder = os.path.realpath(resolve_sandbox_workdir(thread_id))
+            folders.setdefault(folder, set()).add(thread_id)
+        projects = list_chat_projects(include_archived = True)
+        for project in [*projects, deleted_project] if deleted_project else projects:
+            session = project_session_id(project["id"])
+            if is_owner_context():
+                # The one in use and Studio's own, which an earlier chat may have used.
+                paths = (available_project_working_folder(project), project.get("sandboxPath"))
+            else:
+                paths = (resolve_sandbox_workdir(session),)
+            for path in paths:
+                if path and not os.path.islink(path):
+                    folders.setdefault(os.path.realpath(path), set()).add(session)
+        for folder, sessions in folders.items():
+            if not os.path.isdir(os.path.join(folder, _ATTACHMENTS_DIR)) or not any(
+                os.path.lexists(os.path.join(folder, path)) for path in copies
+            ):
+                continue
+            if not _drop_attachment_copies(folder, sessions, copies, wait = False):
+                account_thread(
+                    target = _drop_attachment_copies,
+                    args = (folder, sessions, copies, True),
+                    name = "attachment-copies",
+                    daemon = True,
+                ).start()
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not delete the copies of deleted attachments", exc_info = True)
+
+
+def _drop_attachment_copies(
+    folder: str, sessions: "set[str]", copies: "dict[str, str]", wait: bool
+) -> bool:
+    from storage.studio_db import chat_attachment_files
+
+    keys = {_session_key(session) for session in sessions}
+    with _sessions_free:
+        while any(key in _active_sessions or key in _removing_sessions for key in keys):
+            if not wait:
+                return False
+            _sessions_free.wait(0.5)
+        _removing_sessions.update(keys)
+    try:
+        held = {
+            sandbox_attachment_path(sha256, name).casefold()
+            for sha256, name in chat_attachment_files(sessions)
+        }
+        for path, sha256 in copies.items():
+            copy = os.path.join(folder, *path.split("/"))
+            parent = os.path.dirname(copy)
+            if (
+                path.casefold() in held
+                or os.path.realpath(parent) != parent
+                or _file_digest(copy) != sha256
+            ):
+                continue
+            _quiet_unlink(copy)
+            with contextlib.suppress(OSError):
+                os.rmdir(parent)
+    finally:
+        with _sessions_free:
+            _removing_sessions.difference_update(keys)
+            _sessions_free.notify_all()
+    return True
 
 
 def _forget_spill_record(path: str) -> None:

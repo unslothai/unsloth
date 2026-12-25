@@ -726,8 +726,8 @@ class TranscribeRequest(SttContextSettings):
     )
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -745,8 +745,8 @@ class SttLoadRequest(SttContextSettings):
     model: Optional[str] = Field(None, description = "STT model id; defaults server-side")
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -3278,6 +3278,7 @@ class ChatCompletionRequest(BaseModel):
     _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
     _scheduled_seed: Optional[int] = PrivateAttr(default = None)
+    _scheduled_pictures: Optional[list] = PrivateAttr(default = None)
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
     _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
@@ -6870,7 +6871,7 @@ class DiffusionDownloadPlanResponse(BaseModel):
     memory_notice: Optional[str] = Field(
         None,
         description = "What to know before the download of a pick that loads but runs slowly here: its weights do "
-        "not fit free RAM and are read from disk. Null when nothing is known.",
+        "not fit free RAM and are read from disk, or a clip may take an hour or more on its chip. Null when nothing is known.",
     )
     incompatible_code: Optional[str] = Field(
         None,
@@ -7141,6 +7142,11 @@ class DiffusionStatusResponse(BaseModel):
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
         "(the binary itself is checked when a load asks for it).",
+    )
+    gguf_diffusers_allowed: Optional[bool] = Field(
+        None,
+        description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
+        "engine only. Null unless native_engine_eligible.",
     )
     lora_via_native: bool = Field(
         False,
@@ -8281,7 +8287,8 @@ class VideoLoadRequest(BaseModel):
         description = "LoRA adapters to BAKE into the denoiser at load time, by discovery id (the same "
         "catalog the Images load reads, family-gated by the adapter's sidecar). Each is merged into the "
         "dense bfloat16 DiT before any quantisation, compile or offload, so changing the set or a weight "
-        "needs a reload. Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
+        "needs a reload (on MiniMax-H3 a load that only changes weights is applied to the loaded model). "
+        "Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
         "pre-quantized denoiser (the dense load peak is paid) and, on MiniMax-H3, pins the released "
         "bfloat16 denoiser. null / empty / all weights 0 = a plain load.",
     )
@@ -9064,7 +9071,11 @@ class VideoStatusResponse(BaseModel):
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "
-        "it: baked (merged into the bf16 denoiser at load, the only video LoRA path); null without LoRAs",
+        "it: baked (merged into the bf16 denoiser at load) or side_branch (kept beside the weights); null without LoRAs",
+    )
+    lora_strength_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
     lora_refusal: Optional[str] = Field(
         None,

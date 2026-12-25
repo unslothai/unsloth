@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -11,11 +11,12 @@ const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
   // Keep the prior headroom when measured startup imports move out of the entry graph.
-  transferBytes: 1_278_376,
-  rawBytes: 3_971_182,
+  transferBytes: 1_147_560,
+  rawBytes: 3_803_950,
+  // vite-plugin-start-files.ts ships the start as a few large files plus the boot scripts. Without
+  // it a start fetched over 250, which cost more time than running them.
+  files: 30,
 };
-
-// Chunk count is not budgeted: splitting a page out raises it while lowering bytes.
 
 type StartTag = { name: string; attrs: Map<string, string> };
 
@@ -253,6 +254,30 @@ export function eagerChunksContaining(
   return found;
 }
 
+const STATIC_IMPORT = /(?:\bfrom|\bimport)\s*["']\.\/([\w.$-]+\.js)["']/g;
+
+/** Built files the given chunks import statically that are not among them. */
+export function unlistedImports(distDir: string, chunks: string[]): string[] {
+  const listed = new Set(chunks);
+  const missing = new Set<string>();
+  for (const chunk of chunks) {
+    let text: string;
+    try {
+      text = readFileSync(join(distDir, chunk), "utf8");
+    } catch {
+      continue; // measure() reports a missing chunk.
+    }
+    for (const [, file] of text.matchAll(STATIC_IMPORT)) {
+      const path = `assets/${file}`;
+      // A code sample in a string can look like an import; it names no built file.
+      if (!listed.has(path) && existsSync(join(distDir, path))) {
+        missing.add(path);
+      }
+    }
+  }
+  return [...missing];
+}
+
 type Measured = { name: string; raw: number; transfer: number };
 
 /** Only the `/assets` mount is gzipped by the backend; elsewhere raw size is transfer size. */
@@ -296,26 +321,25 @@ function main(): number {
   const { entry, preloads, blocking } = eagerSetFromHtml(html);
   const names = [...blocking, ...entry, ...preloads];
 
-  // Shape guard: one or no Vite chunks means the build shape changed and the number is fiction.
-  // Require an entry too: preloads without an entry means the entry was mis-parsed.
-  const fromVite = entry.length + preloads.length;
-  if (entry.length === 0 || fromVite < 2) {
-    console.error(
-      entry.length === 0
-        ? `dist/index.html yielded no module entry (and ${preloads.length} preload link(s)), so there is nothing trustworthy to measure here.`
-        : `dist/index.html yielded ${fromVite} eager chunk(s) from Vite, so there is nothing trustworthy to measure here.`,
-    );
-    console.error(
-      'A code-split build served from the site root gives a `<script type="module" src="/assets/...">` plus one `<link rel="modulepreload" href="/assets/...">` per statically imported chunk. If the shape changed on purpose -- `build.modulePreload` turned off, a non-root or relative `base`, a different `build.assetsDir`, `renderBuiltUrl` pointing at a CDN -- teach scripts/check-bundle-budget.ts the new shape rather than leaving a gate that measures nothing.',
-    );
-    return 2;
-  }
-
   const sized = measure(names);
   if (typeof sized === "string") {
     console.error(sized);
     return 2;
   }
+  // Shape guard: a start file the page does not list would load unmeasured.
+  const unlisted = unlistedImports(DIST, [...entry, ...preloads]);
+  if (entry.length === 0 || unlisted.length > 0) {
+    console.error(
+      entry.length === 0
+        ? `dist/index.html yielded no module entry (and ${preloads.length} preload link(s)), so there is nothing trustworthy to measure here.`
+        : `the startup files import ${unlisted.join(", ")}, which dist/index.html does not list, so there is nothing trustworthy to measure here.`,
+    );
+    console.error(
+      'A build served from the site root gives a `<script type="module" src="/assets/...">` plus one `<link rel="modulepreload" href="/assets/...">` per statically imported chunk. If the shape changed on purpose -- `build.modulePreload` turned off, a non-root or relative `base`, a different `build.assetsDir`, `renderBuiltUrl` pointing at a CDN -- teach scripts/check-bundle-budget.ts the new shape rather than leaving a gate that measures nothing.',
+    );
+    return 2;
+  }
+
   const measured = sized.sort((a, b) => b.raw - a.raw);
   const raw = measured.reduce((sum, c) => sum + c.raw, 0);
   const transfer = measured.reduce((sum, c) => sum + c.transfer, 0);
@@ -350,15 +374,20 @@ function main(): number {
     over.push(`raw ${kb(raw)} > ${kb(BUDGET.rawBytes)}`);
   }
 
+  if (measured.length > BUDGET.files) {
+    console.error(
+      `\n${measured.length} startup files > ${BUDGET.files}: the start is split again. See joinStartFiles in vite-plugin-start-files.ts.`,
+    );
+    return 1;
+  }
+
   if (over.length > 0) {
     console.error(`\nover the startup budget: ${over.join(", ")}`);
     console.error(
       "Something is now imported statically that the first screen does not need. " +
         "Either load it on use (React.lazy, lazyRouteComponent, or a dynamic import " +
         "at the point of use), or raise BUDGET in this file in the same PR, with the " +
-        "measurement that justifies it. If the chunk count above went up, check the " +
-        "opposite first: a dynamic import of a module the startup set already carries " +
-        "loads nothing later, and splits that module's graph into extra startup chunks.",
+        "measurement that justifies it.",
     );
     return 1;
   }

@@ -35,6 +35,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,
@@ -350,14 +351,47 @@ def _trainable_tokens_weight_meta(lm_head_module):
 
 
 def output_head_weight(lm_head_module):
-    """Packed GGUF and active trainable-tokens heads return (None, meta): reading `.weight` would decode or merge them."""
+    """Packed GGUF and active trainable-tokens heads return (None, meta): reading `.weight` would decode or merge them.
+    So does a head accelerate keeps in RAM or on disk: its weight is empty outside the head's own call."""
     if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
         return None, lm_head_module.unsloth_weight_meta()
     meta = _trainable_tokens_weight_meta(lm_head_module)
     if meta is not None:
         return None, meta
     weight = lm_head_module.weight
+    if weight.device.type == "meta":
+        return None, weight
     return weight, weight
+
+
+@functools.lru_cache(maxsize = None)
+def _head_as_gemm(device):
+    """The Radeon 8060S (gfx1151): rocBLAS multiplies the output head with one vector 2 to 7 times slower than with a
+    one-row matrix, on Linux and Windows. Other cards are not measured. UNSLOTH_ROCM_HEAD_GEMM=0 keeps the vector."""
+    if device.type != "cuda" or torch.version.hip is None:
+        return False
+    if os.environ.get("UNSLOTH_ROCM_HEAD_GEMM", "1") == "0":
+        return False
+    try:
+        from ..kernels.hip_runtime import arch
+        index = torch.cuda.current_device() if device.index is None else device.index
+        return arch(index) == "gfx1151"
+    except Exception:
+        return False
+
+
+def one_token_logits(lm_head, hidden_states):
+    """[1, 1, vocab] logits of one hidden state through a plain output head weight."""
+    x = hidden_states.ravel()
+    if _head_as_gemm(lm_head.device):
+        return torch.mm(x.unsqueeze(0), lm_head.t()).unsqueeze(0)
+    return torch.mv(lm_head, x).unsqueeze(0).unsqueeze(0)
+
+
+def output_head_device(lm_head_meta, hidden_states):
+    """Where the head runs; accelerate moves the inputs of an offloaded head itself."""
+    device = lm_head_meta.device
+    return hidden_states.device if device.type == "meta" else device
 
 
 def lm_head_needs_forward(lm_head_module):
@@ -713,9 +747,13 @@ def _fast_prepare_inputs_for_generation(
     if kwargs.get("position_ids", None) is None:
         if original_attention_mask is not None and original_attention_mask.dim() == 2:
             position_ids = original_attention_mask.long().cumsum(-1) - 1
+            # Before the fill: after right padding the next token continues the count, not the 1.
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
             position_ids.masked_fill_(original_attention_mask == 0, 1)
             position_ids = position_ids[:, -seq_length:]
-            if _decode_graphs.enabled():
+            if end is not None:
+                position_ids._unsloth_position_end = end
+            elif _decode_graphs.enabled():
                 # Positions from the mask stay below its length: graphed decode skips a host read.
                 position_ids._unsloth_position_bound = original_attention_mask.shape[-1]
             kwargs["position_ids"] = position_ids
@@ -725,7 +763,18 @@ def _fast_prepare_inputs_for_generation(
                 cp = cp.unsqueeze(0).expand(bs, -1)
             kwargs["position_ids"] = cp
     else:
-        kwargs["position_ids"] = _slice_position_ids(kwargs["position_ids"], seq_length)
+        # transformers 5.2+: generate() makes the positions and appends one per token.
+        position_ids = kwargs["position_ids"]
+        kwargs["position_ids"] = _slice_position_ids(position_ids, seq_length)
+        if position_ids.numel():
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
+            if end is not None:
+                kwargs["position_ids"]._unsloth_position_end = end
+
+    if attention_mask is original_attention_mask and getattr(attention_mask, "ndim", 0) == 2:
+        full = _decode_graphs.full_mask(self, attention_mask, seq_length == 1)
+        if full is not None:
+            attention_mask._unsloth_full = full
 
     result = {
         "attention_mask": attention_mask,
@@ -1186,6 +1235,10 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
     """softmax(Q K^T) V of one decode token inside a whole-step graph: over the first static.span
     cache rows, rows past the true length masked by the device-side static.keep. The same ops as
     _decode_attention_core on a longer (masked) row, so only the reduction order differs."""
+    if static.drop is None:
+        # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
+        from ..kernels.decode_attention import decode_attention
+        return decode_attention(Qn, self.paged_attention, static.keep, static.slot, self.scalar)
     span = static.span
     keep = static.keep[..., :span]
     drop = static.drop[..., :span]
@@ -2113,7 +2166,7 @@ def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
     """The decode step's attention mask: None, or a bool keep mask for every layer."""
     if attention_mask is None:
         return None
-    attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+    attention_mask = _decode_graphs.step_sdpa_mask(
         attention_mask,
         (bsz, q_len),
         X,
@@ -2169,7 +2222,7 @@ def _LlamaModel_fast_forward_inference(
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
         elif attention_mask is not None:
-            attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask = _decode_graphs.step_sdpa_mask(
                 attention_mask,
                 (bsz, q_len),
                 X,
@@ -2186,7 +2239,7 @@ def _LlamaModel_fast_forward_inference(
         if static is not None:
             rotary_seq_len = static.rope_len
         else:
-            rotary_seq_len = int(position_ids.max().item()) + 1
+            rotary_seq_len = _decode_graphs.step_positions(position_ids)
             # LongRoPE picks factors from positions, as prefill does, not the (padded) KV length.
             if not isinstance(getattr(self.model, "rotary_emb", None), LongRopeRotaryEmbedding):
                 rotary_seq_len = max(kv_seq_len, rotary_seq_len)
@@ -2403,10 +2456,11 @@ def _decode_logits(self, hidden_states):
     dtype = lm_head_meta.dtype
     if (
         hidden_states.shape[0] == 1
+        and lm_head is not None
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(dtype)).unsqueeze(0).unsqueeze(0)
+        logits = one_token_logits(lm_head, hidden_states.to(dtype))
     else:
         logits = self.lm_head(hidden_states.to(dtype))
     logits = logits.to(_get_dtype(dtype_from_config(self.config)))
@@ -2519,7 +2573,7 @@ def CausalLM_fast_forward(fast_forward_inference):
         unsloth_fsdp_unshard(self.lm_head)
         # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
         lm_head, lm_head_meta = output_head_weight(self.lm_head)
-        lm_head_device = lm_head_meta.device
+        lm_head_device = output_head_device(lm_head_meta, hidden_states)
 
         dtype = lm_head_meta.dtype
         keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
@@ -2561,12 +2615,12 @@ def CausalLM_fast_forward(fast_forward_inference):
         elif (
             bsz == 1
             and q_len == 1
+            and lm_head is not None
             and type(self.lm_head) is torch.nn.Linear
             and self.lm_head.bias is None
             and not getattr(self.lm_head, "_unsloth_vocab_parallel", False)
         ):
-            logits = torch.mv(lm_head, hidden_states.ravel().to(dtype))
-            logits = logits.unsqueeze(0).unsqueeze(0)
+            logits = one_token_logits(lm_head, hidden_states.to(dtype))
         elif num_logits_to_keep != 0:
             logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(dtype))
         else:
@@ -2870,7 +2924,7 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
         and floor >= max_position_embeddings
     ):
         return kv_seq_len
-    return max(kv_seq_len, int(position_ids.max().item()) + 1)
+    return max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
 
 class _PerDeviceRopeCache:
@@ -5301,18 +5355,6 @@ class FastLlamaModel:
         except:
             raise RuntimeError("Unsloth: Unsuccessfully patched inner_training_loop")
 
-        import transformers.trainer
-
-        items_in_trainer = dir(transformers.trainer)
-        good_items = []
-        for item in items_in_trainer:
-            if item in inner_training_loop:
-                good_items.append(item)
-        exec(
-            "from transformers.trainer import (" + ", ".join(x for x in good_items) + ")",
-            globals(),
-        )
-
         start = re.search(r"logger\.info\([\"\'].+?Running training", inner_training_loop).span(0)[
             0
         ]
@@ -5387,8 +5429,9 @@ class FastLlamaModel:
             "    except Exception: pass",
             1,
         )
-        exec(inner_training_loop, globals())
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        namespace = trainer_source_namespace(globals())
+        exec(inner_training_loop, namespace)
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         model.max_seq_length = max_seq_length
         m = model
@@ -5424,7 +5467,7 @@ class FastLlamaModel:
         patch_saving_functions(model)
         # The GGUF export keeps its converter to this consent, as FastBaseModel's stamp does.
         model._unsloth_trust_remote_code = trust_remote_code
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         # Fix gradient accumulation; see #4982.
         apply_accepts_loss_kwargs_fix(model)

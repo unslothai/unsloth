@@ -27,7 +27,16 @@ import {
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import { readRtfAttachmentContent } from "./rtf";
+import {
+  DOCX_NOTE_SKIP,
+  OMML_NAMESPACES,
+  childElements,
+  docxMathText,
+  docxNoteText,
+  isDocxPlaceholder,
+} from "../../lib/office-math";
 import { pdfDataOptions } from "../../lib/pdf-data";
+import { listNumber, romanNumeral } from "../../lib/list-number";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -776,119 +785,6 @@ const WORDPROCESSINGML_NAMESPACES = new Set([
   "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
   "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ]);
-const DOCX_NOTE_BREAKS = new Set(["p", "tab", "br", "cr"]);
-const DOCX_NOTE_SKIP = new Set(["del", "moveFrom", "rt", "Fallback"]);
-
-function childElements(node: Node, ns: string, name: string): Element[] {
-  return Array.from(node.childNodes).filter(
-    (child): child is Element =>
-      child.nodeType === 1 &&
-      (child as Element).localName === name &&
-      (child as Element).namespaceURI === ns,
-  );
-}
-
-/** An unfilled content control holds Word's prompt, not a value. */
-function isDocxPlaceholder(element: Element, ns: string): boolean {
-  const flag = childElements(element, ns, "sdtPr").flatMap((pr) =>
-    childElements(pr, ns, "showingPlcHdr"),
-  )[0];
-  return (
-    flag !== undefined &&
-    !["0", "false", "off"].includes(flag.getAttributeNS(ns, "val") ?? "")
-  );
-}
-
-function docxNoteText(node: Node, ns: string): string {
-  let text = "";
-  for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType !== 1) continue;
-    const element = child as Element;
-    const name = element.localName;
-    if (DOCX_NOTE_SKIP.has(name)) continue;
-    if (name === "sdt" && isDocxPlaceholder(element, ns)) continue;
-    if (name === "t" && element.namespaceURI === ns) {
-      text += element.textContent ?? "";
-    } else if (name === "noBreakHyphen") {
-      text += "-";
-    } else {
-      text +=
-        (DOCX_NOTE_BREAKS.has(name) ? " " : "") + docxNoteText(element, ns);
-    }
-  }
-  return text;
-}
-
-const OMML_NAMESPACES = new Set([
-  "http://schemas.openxmlformats.org/officeDocument/2006/math",
-  "http://purl.oclc.org/ooxml/officeDocument/math",
-]);
-const OMML_ROWS: Record<string, [string, string]> = {
-  oMathPara: ["oMath", "\n"],
-  eqArr: ["e", "\n"],
-  m: ["mr", " \\\\ "],
-  mr: ["e", " & "],
-};
-
-/** Linear LaTeX-style text for an equation; mirrors the backend's _docx_math_text. */
-function docxMathText(element: Element, w: string): string {
-  const name = element.localName;
-  const ns = element.namespaceURI ?? "";
-  if (DOCX_NOTE_SKIP.has(name) || (name === "sdt" && isDocxPlaceholder(element, w))) return "";
-  if (ns === w && name === "r") return docxNoteText(element, w);
-  if (OMML_NAMESPACES.has(ns) && name === "t") return element.textContent ?? "";
-  const children = (key: string) => childElements(element, ns, key);
-  const join = (nodes: Element[], sep = "") => nodes.map((node) => docxMathText(node, w)).join(sep);
-  const arg = (key: string) =>
-    ["0", "false", "off"].includes(prop(`${key}Hide`, "off")) ? join(children(key).slice(0, 1)) : "";
-  const prop = (key: string, fallback: string) => {
-    const node = children(`${name}Pr`).flatMap((pr) => childElements(pr, ns, key))[0];
-    return node ? (node.getAttributeNS(ns, "val") ?? "") : fallback;
-  };
-  const scripts = (sub: string, sup: string) => (sub ? `_{${sub}}` : "") + (sup ? `^{${sup}}` : "");
-  const all = Array.from(element.childNodes).filter((node): node is Element => node.nodeType === 1);
-  if (!OMML_NAMESPACES.has(ns)) return join(all);
-  switch (name) {
-    case "f":
-      return prop("type", "bar") === "noBar"
-        ? `{${arg("num")} \\atop ${arg("den")}}`
-        : `\\frac{${arg("num")}}{${arg("den")}}`;
-    case "phant":
-      return ["0", "false", "off"].includes(prop("show", "on")) ? "" : join(all);
-    case "sSub":
-    case "sSup":
-    case "sSubSup":
-      return arg("e") + scripts(arg("sub"), arg("sup"));
-    case "sPre":
-      return `{}${scripts(arg("sub"), arg("sup"))}${arg("e")}`;
-    case "limLow":
-      return arg("e") + scripts(arg("lim"), "");
-    case "limUpp":
-      return arg("e") + scripts("", arg("lim"));
-    case "nary":
-      return prop("chr", "∫") + scripts(arg("sub"), arg("sup")) + arg("e");
-    case "rad": {
-      const deg = arg("deg");
-      return deg ? `\\sqrt[${deg}]{${arg("e")}}` : `\\sqrt{${arg("e")}}`;
-    }
-    case "acc":
-      return arg("e") + prop("chr", "̂");
-    case "bar":
-    case "groupChr": {
-      const side = prop("pos", "bot") === "top" ? "over" : "under";
-      if (name === "bar") return `\\${side}line{${arg("e")}}`;
-      const mark = prop("chr", "⏟");
-      if (mark === "⏞" || mark === "⏟") return `\\${side}brace{${arg("e")}}`;
-      return `\\${side}set{${mark}}{${arg("e")}}`;
-    }
-    case "func":
-      return `${arg("fName")} ${arg("e")}`;
-    case "d":
-      return prop("begChr", "(") + join(children("e"), prop("sepChr", "|")) + prop("endChr", ")");
-  }
-  const row = OMML_ROWS[name];
-  return row ? join(children(row[0]), row[1]) : join(all);
-}
 
 /** Each equation becomes a plain run where it sits; extractRawText drops OMML. */
 export function linearizeDocxMath(archive: Uint8Array): Uint8Array {
@@ -1230,26 +1126,6 @@ function writeDocxTableRowParts(select: DocxPartSelect): Record<string, Uint8Arr
   return Object.keys(rewritten).length ? rewritten : null;
 }
 
-function listNumber(n: number, format: string | undefined): string {
-  if (format === "none") return "";
-  if (format === "ordinal" && Number.isSafeInteger(n) && n >= 1) {
-    const suffix = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-    return `${n}${suffix}`;
-  }
-  const lower = format?.startsWith("lower");
-  // Out-of-range counters read as decimals, like CSS (roman stops at 3999); this also bounds the loops below.
-  const limit = format?.endsWith("Roman") ? 3999 : format?.endsWith("Alpha") ? Number.MAX_SAFE_INTEGER : 26 * 256;
-  if (n < 1 || n > limit || !Number.isInteger(n) || !(lower || format?.startsWith("upper"))) {
-    return format === "decimalZero" && n >= 0 && n < 10 ? `0${n}` : String(n);
-  }
-  let text = "";
-  if (format!.endsWith("Roman")) text = romanNumeral(n);
-  // CSS lower-alpha is bijective (z, aa, ab); Word's lowerLetter repeats the letter (z, aa, bb).
-  else if (format!.endsWith("Alpha")) for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) text = String.fromCharCode(97 + ((k - 1) % 26)) + text;
-  else text = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
-  return lower ? text : text.toUpperCase();
-}
-
 function wordValue(node: Element | undefined, name: string): string | undefined {
   const ns = node?.namespaceURI ?? "";
   return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
@@ -1470,29 +1346,6 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
 const DOCX_NOTE_REFERENCE_RE =
   /<(?:([\w.-]+):)?(footnote|endnote)Reference\b([^>]*?)(\/?)>(\s*<\/(?:[\w.-]+:)?\2Reference\s*>)?/g;
 const DOCX_NOTE_ID_RE = /(?:^|\s)(?:[\w.-]+:)?id\s*=\s*["']([^"']*)["']/;
-
-function romanNumeral(n: number): string {
-  let out = "";
-  for (const [value, digits] of [
-    [1000, "m"],
-    [900, "cm"],
-    [500, "d"],
-    [400, "cd"],
-    [100, "c"],
-    [90, "xc"],
-    [50, "l"],
-    [40, "xl"],
-    [10, "x"],
-    [9, "ix"],
-    [5, "v"],
-    [4, "iv"],
-    [1, "i"],
-  ] as const) {
-    for (; n >= value; n -= value) out += digits;
-  }
-  return out;
-}
-
 
 /** Sentinels after note references; `label` numbers those extractRawText kept (1, 2 / i, ii) and appends the notes. */
 export function markDocxNotes(archive: Uint8Array): {
@@ -2546,7 +2399,7 @@ export async function extractOfficeAttachmentText(
       if (budget.cut) break;
       const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
-        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
+        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.number ? `${p.number} ${p.text}` : p.text));
         if (box.caption) lines.push(budget.take(box.caption));
         for (const row of box.table ?? []) lines.push(row.map((cell) => budget.take(cell)).join("\t"));
       }
@@ -2562,7 +2415,7 @@ export async function extractOfficeAttachmentText(
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {
         if (!row || budget.cut) continue;
-        const line = Array.from(row, (cell) => budget.take(cell?.text ?? "")).join("\t").trimEnd();
+        const line = Array.from(row, (cell) => budget.take(cell?.plain ?? cell?.text ?? "")).join("\t").trimEnd();
         if (line) lines.push(line);
       }
       if (sheet.truncated) {

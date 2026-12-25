@@ -21,6 +21,8 @@ import type { ImageDisclosure } from "../api/mcp-image";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the hub index pulls in React.
+import { shareRows } from "@/features/hub/inventory/share-rows";
 import {
   mirrorHfTokenInto,
   useHfTokenStore,
@@ -3271,6 +3273,8 @@ type ChatRuntimeStore = {
   presetEditedKeys: RecommendedSamplingKey[];
   models: ChatModelRow[];
   loras: ChatLoraSummary[];
+  /** Moves on every setLoras: equal rows keep `loras`, while the folders behind them may have changed. */
+  loraRefresh: number;
   loraInventorySettled: boolean;
   runningByThreadId: Record<string, boolean>;
   localRunByThreadId: Record<string, boolean>;
@@ -3545,6 +3549,8 @@ type ChatRuntimeStore = {
   activeProjectId: string | null;
   /** Lives only in memory, never studio.db, so a refresh always exits incognito. */
   incognito: boolean;
+  /** Unsent chats with memory off: "" for the new chat, else a comparison's pair id. */
+  draftMemoryOff: readonly string[];
   settingsPanelOpen: boolean;
   editingMessageId: string | null;
   pendingAudioBase64: string | null;
@@ -3632,6 +3638,7 @@ type ChatRuntimeStore = {
   ) => void;
   setActiveProjectId: (projectId: string | null) => void;
   setIncognito: (incognito: boolean) => void;
+  setDraftMemoryOff: (off: boolean, pairId?: string) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   setEditingMessageId: (id: string | null) => void;
   clearCheckpoint: (options?: { persist?: boolean; preserveChatRuns?: boolean }) => void;
@@ -5598,6 +5605,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   presetEditedKeys: [],
   models: [],
   loras: [],
+  loraRefresh: 0,
   loraInventorySettled: false,
   runningByThreadId: {},
   localRunByThreadId: {},
@@ -5708,6 +5716,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
+  draftMemoryOff: [],
   settingsPanelOpen: false,
   editingMessageId: null,
   pendingAudioBase64: null,
@@ -6155,8 +6164,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     });
   },
-  setModels: (models) => set({ models }),
-  setLoras: (loras) => set({ loras, loraInventorySettled: true }),
+  // Each picker open refreshes both: an unchanged answer keeps the array, or every picker row is rebuilt.
+  setModels: (models) =>
+    set((state) => ({ models: shareRows(state.models, models) })),
+  setLoras: (loras) =>
+    set((state) => ({
+      loras: shareRows(state.loras, loras),
+      loraRefresh: state.loraRefresh + 1,
+      loraInventorySettled: true,
+    })),
   setThreadRunning: (threadId, running, options) =>
     set((state) => {
       const next = { ...state.runningByThreadId };
@@ -6523,6 +6539,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
+        ...(activeThreadId || state.activeThreadId
+          ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
+          : {}),
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
           own && own.modelId && own.modelId !== state.params.checkpoint ? null : own,
@@ -6818,6 +6837,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     else applyRememberedModelPills(get());
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setDraftMemoryOff: (off, pairId = "") =>
+    set((state) => ({
+      draftMemoryOff: [
+        ...state.draftMemoryOff.filter((id) => id !== pairId),
+        ...(off ? [pairId] : []),
+      ],
+    })),
   setIncognito: (incognito) => {
     if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     set(

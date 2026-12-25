@@ -21,9 +21,9 @@ function elements(node: unknown): StubElement[] {
   return [element, ...elements(element.props.children)];
 }
 
-function worktreeMenu(attachments: { file?: File }[], messages: unknown[]) {
+function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switchedChat = false) {
   const cleanups: (() => void)[] = [];
-  const effects = { useEffect: (run: () => unknown) => void cleanups.push((run() as () => void) ?? (() => {})), useRef: (current: unknown) => ({ current }) };
+  const effects = { useEffect: (run: () => unknown) => void cleanups.push((run() as () => void) ?? (() => {})), useRef: (current: unknown) => ({ current }), createContext: () => ({}) };
   const chat = { thread: { isRunning: false, messages }, threadListItem: { id: "t" } };
   const summary = loadWithStubs<typeof import("../src/features/chat/components/chat-summary.tsx")>(
     new URL("../src/features/chat/components/chat-summary.tsx", import.meta.url),
@@ -54,7 +54,10 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[]) {
       "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop" }) },
       "../utils/draft-files": draftFiles,
       "./chat-summary": summary,
-      "./folder-chooser": { useStartInProject: () => async (id: string) => void started.push(id) },
+      "./folder-chooser": {
+        chatOnScreen: () => ({ onScreen: () => !switchedChat }),
+        useStartInProject: () => async (id: string) => void started.push(id),
+      },
       "./git-common": {
         useGitAction: () => ({ busy: false, act: (run: () => Promise<void>) => run() }),
         useReplyElsewhere: () => false,
@@ -88,5 +91,11 @@ test("a new worktree opens from the browser overlay, and an unsent chat's projec
 test("a chat with messages stays in its project, so its files do too", async () => {
   const file = picked();
   assert.deepEqual(await worktreeMenu([{ file }], [{}]).open(), ["shop-fix"]);
+  assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
+});
+
+test("files of a chat opened while the worktree was being made stay in their project", async () => {
+  const file = picked();
+  await worktreeMenu([{ file }], [], true).open();
   assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
 });
