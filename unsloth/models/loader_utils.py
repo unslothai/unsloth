@@ -3381,7 +3381,7 @@ def _offline_quantize_to_fp8(
         readable = re.sub(r"[^0-9A-Za-z_-]", "_", revision)[:40]
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
-        cache_name += "-text-only"
+        cache_name += "-text-only-own-names"  # copies named "-text-only" do not load again
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3435,7 +3435,13 @@ def _offline_quantize_to_fp8(
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
-            model.save_pretrained(partial, safe_serialization = False)
+            names = {}
+            if text_config is not None and (
+                "save_original_format" in inspect.signature(model.save_pretrained).parameters
+            ):
+                # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
+                names["save_original_format"] = False
+            model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
