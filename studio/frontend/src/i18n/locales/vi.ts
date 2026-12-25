@@ -5281,6 +5281,7 @@ export const vi = {
       modelLabel: "Mô hình",
       modelTooltip: "Mô hình gốc mà bạn muốn tinh chỉnh.",
       methodLabel: "Phương pháp",
+      methodNeedsTextDataset: "Cần tập dữ liệu văn bản, không có hình ảnh hay âm thanh",
       methodTooltip:
         "Cách mô hình được huấn luyện. LoRA và QLoRA cập nhật các adapter nhỏ thay vì toàn bộ trọng số.",
       trainAsLabel: "Huấn luyện thành",
@@ -6013,8 +6014,8 @@ export const vi = {
         grpoGroupSize: "Kích thước batch nhân tích lũy gradient phải là bội số của số lần sinh GRPO mỗi prompt.",
         grpoPatternRequired: "Mỗi phần thưởng regex cần một mẫu hợp lệ.",
         grpoCompletionLength: "Độ dài câu trả lời tối đa của GRPO phải ngắn hơn độ dài ngữ cảnh.",
-        grpoTextOnly: "GRPO huấn luyện mô hình văn bản trên GPU với tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
-        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản trên GPU từ tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
+        grpoTextOnly: "GRPO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
+        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
         preferenceBeta: "Beta phải lớn hơn 0 và tối đa là 10.",
         preferenceKtoBatchSize: "KTO cần kích thước batch tối thiểu là 2.",
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
