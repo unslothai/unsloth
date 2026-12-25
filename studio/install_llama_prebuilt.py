@@ -12333,6 +12333,7 @@ _CUDA_RUNTIME_WHEELS = {
 
 
 def _bare_cuda_install_kind(asset: str) -> str | None:
+    """Install kind from the asset name, since the install marker records none."""
     if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]|-linux-arm64[-.]", asset):
         return None
     if re.search(r"-win(dows)?-", asset):
