@@ -2974,13 +2974,17 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
         raise RuntimeError("CUDA error: out of memory")
 
     monkeypatch.setattr(embeddings, "encode", _broken_encode)
+    assert conversation_archive.known_degraded() is False
     assert conversation_archive.reachable() is False
+    # A preview asks for this instead of probing again.
+    assert conversation_archive.known_degraded() is True
 
     calls = []
     monkeypatch.setattr(
         embeddings, "encode", lambda texts, **kwargs: calls.append(texts) or [[0.0]]
     )
     assert conversation_archive.reachable() is True
+    assert conversation_archive.known_degraded() is False
     # Not the empty string: an empty input is documented to upset the llama embed server.
     assert calls == [["x"]]
 
