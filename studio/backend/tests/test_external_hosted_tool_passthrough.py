@@ -54,6 +54,9 @@ class FakeExternalClient:
     async def served_chat_template(self, model):
         return FakeExternalClient.served_template
 
+    async def ask_ahead(self, model, **questions):
+        return None
+
     async def serves_ollama(self):
         return False
 

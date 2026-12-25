@@ -52,6 +52,8 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   /** Best first. Empty until system info arrives, and on older backends. */
   denseQuantSchemes: readonly string[];
+  /** As reported; read it through `useSlowMediaRows`. */
+  slowMediaRows?: Readonly<Record<string, boolean>>;
   nvfp4Diffusion: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") this host runs natively. Empty until system info arrives. */
   checkpointQuantFormats: readonly string[];
@@ -207,6 +209,7 @@ function toGpuInfo(
     backend: data?.device_backend ?? "",
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
+    slowMediaRows: data?.slow_media_rows,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
