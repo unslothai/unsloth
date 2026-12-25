@@ -69,8 +69,7 @@ def _ademamix_class():
 
 
 def supports_local_shards(optimizer_or_cls):
-    """bnb Adam/AdamW and AdEMAMix (Optimizer2State) or Lion, SGD, RMSprop and Adagrad (Optimizer1State), plain
-    bitsandbytes classes."""
+    """Plain bitsandbytes Adam/AdamW, AdEMAMix, Lion, SGD, RMSprop or Adagrad."""
     bases = _bnb_base_classes()
     if bases is None:
         return False
@@ -871,7 +870,6 @@ class _LocalShardMixin:
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
 # through _LocalShardMixin._import_state.
 def _state_keys(optimizer):
-    """The moment keys this optimizer keeps: an Optimizer1State has state1 only."""
     one_state = getattr(optimizer, "optimizer_name", None) in ONE_STATE_NAMES
     return _STATE_KEYS[:1] if one_state else _STATE_KEYS
 

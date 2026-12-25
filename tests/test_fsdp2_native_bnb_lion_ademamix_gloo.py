@@ -604,7 +604,6 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
 
 
 def test_the_stand_in_steps_shards_and_refuses_lamb_and_lars():
-    """The SGD, Adagrad, LAMB and LARS cases again, with Unsloth's stand-in as `bitsandbytes`."""
     here = os.path.dirname(os.path.abspath(__file__))
     shim = os.path.join(os.path.dirname(here), "unsloth", "bnb_shim")
     path = os.pathsep.join([shim, *filter(None, [os.environ.get("PYTHONPATH")])])

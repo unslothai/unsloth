@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""SGD (momentum), RMSprop, Adagrad, LARS and LAMB in plain torch (CPU, or no Triton): IEEE float32, so the last bit
-can differ from bitsandbytes. Its CPU and CUDA kernels differ in two details, followed per device: CPU LARS counts this
-step's weight decay in the update norm, and only CUDA rounds a decayed float16 gradient (32-bit state)."""
+"""Plain torch path in IEEE float32, so the last bit can differ from bitsandbytes. CPU LARS counts the step's weight
+decay in the update norm; only CUDA rounds a decayed float16 gradient (32-bit state)."""
 
 import torch
 
@@ -51,7 +50,6 @@ def one_state_torch(
     max_unorm = 0.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes' "momentum" / "rmsprop" / "adagrad" / "lars" update in place, on an Optimizer1State state dict."""
     n = p.numel()
     if n == 0:
         return
@@ -102,8 +100,7 @@ def one_state_torch(
 
 @torch.no_grad()
 def one_state_many_torch(name, members, step, *scalars):
-    """one_state_torch for weights [(p, g, state)] of one device, dtype, state kind and hyperparameters, with the same
-    bits; small ones are stepped as one, since a launch per weight and operation costs more than the maths."""
+    """one_state_torch for weights sharing device, dtype, state kind and hyperparameters: same bits, fewer launches."""
     while members:
         count = total = 0
         while count < len(members) and (not count or total + members[count][0].numel() <= _MANY):
@@ -144,7 +141,6 @@ def lamb_torch(
     max_unorm = 0.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes' "lamb" update (Adam with the trust scale) in place, on an Optimizer2State state dict."""
     n = p.numel()
     if n == 0:
         return
