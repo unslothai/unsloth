@@ -111,8 +111,12 @@ def test_pp2_padding_free_moe_dpo_matches_one_process(tmp_path):
     kw = dict(trainer = "dpo", args = dict(padding_free = True, router_aux_loss_coef = 0.5))
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
-    assert one["padding_free"] and all(res["padding_free"] for res in two)
+    assert [res["padding_free"] for res in two] == [one["padding_free"]] * 2
     same_training(two, one)
+    if not one["padding_free"]:
+        pytest.skip(
+            reason = "one process turns padding_free off with this TRL too: only padded rows compared"
+        )
 
 
 @pytest.mark.parametrize(
@@ -125,7 +129,9 @@ def test_pp2_padding_free_moe_dpo_matches_one_process(tmp_path):
     ids = ["label_smoothing", "label_smoothing_packed", "dft"],
 )
 def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
-    pytest.importorskip("trl")
+    trl = pytest.importorskip("trl")
+    if "loss_type" in args and "loss_type" not in trl.SFTConfig.__dataclass_fields__:
+        pytest.skip(reason = "this TRL's SFTConfig has no loss_type and refuses the argument")
     checkpoint("llama", str(tmp_path / "model"))
     path = str(tmp_path / "model")
     kw = dict(trainer = "sft", args = dict(args, gradient_accumulation_steps = 2), eval = True)
