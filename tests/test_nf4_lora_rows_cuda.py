@@ -478,3 +478,29 @@ def test_two_threads_do_not_mix_their_launches(card, before):
         assert len(set(mine)) == 1, (name, mine)
     if before:
         assert all(low[1][0] == main[1][0] for low, main in zip(card[::2], card[1::2]))
+
+
+@pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])
+def test_a_trainable_bias_or_lora_leaves_the_peft_layer_to_autograd(card, monkeypatch, trainable):
+    monkeypatch.setattr(
+        D, "torch", SimpleNamespace(Tensor = _OnCard, nn = torch.nn, is_grad_enabled = torch.is_grad_enabled)
+    )  # fmt: skip
+    monkeypatch.setattr(D, "_PLAIN_EAGER", [lambda x: True])
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", L.nf4_lora_linear)
+    monkeypatch.setattr(D.K, "_nf4_lora_takes", L.takes)
+    w, state = _layer(128, 128)
+    w.quant_state = state
+    A, B, bias = *_adapters(128, 128), _on_card(128)
+    base = SimpleNamespace(_parameters = {"weight": w}, bias = bias, compute_dtype = torch.float16)
+    layer = SimpleNamespace(
+        active_adapters = ["a"], disable_adapters = False, merged = False, base_layer = base,
+        lora_A = {"a": SimpleNamespace(weight = A, bias = None)},
+        lora_B = {"a": SimpleNamespace(weight = B, bias = None)},
+        lora_variant = {}, lora_dropout = {"a": torch.nn.Identity()}, scaling = {"a": 0.5},
+    )  # fmt: skip
+    if trainable is not None:
+        (bias if trainable == "base bias" else B).requires_grad_()
+    x = _on_card(8, 1, 128)
+    assert (D._with_lora(layer, x) is None) == (trainable is not None)
+    with torch.no_grad():
+        assert D._with_lora(layer, x) is not None

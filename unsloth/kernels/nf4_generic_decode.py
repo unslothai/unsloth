@@ -121,7 +121,9 @@ def _with_lora(layer, x):
         or (dropout.training and type(dropout) is not torch.nn.Identity)
         or (
             torch.is_grad_enabled()
-            and (x.requires_grad or lora_A.weight.requires_grad or lora_B.weight.requires_grad)
+            and any(
+                t is not None and t.requires_grad for t in (x, lora_A.weight, lora_B.weight, bias)
+            )
         )
         or not _PLAIN_EAGER[0](x)
     ):
