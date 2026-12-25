@@ -104,7 +104,6 @@ assert_eq "UV_INDEX_URL keeps the old window" "no" "$(UV_INDEX_URL=https://mirro
 _UVCFG="$VENV_DIR/uv.toml"; printf '[[index]]\nurl = "https://mirror.example/simple"\ndefault = true\n' > "$_UVCFG"
 assert_eq "uv.toml index keeps the old window" "no" "$(UV_CONFIG_FILE="$_UVCFG" _cu130_torch213_route "$CU130")"
 
-# install.sh's own lines around the fallback, with a fallback that finds PyPI slow.
 _MIRROR_CALL=$(sed -n '/^_uv_index_by_user=no$/,/^_mirror_fallback$/p' "$INSTALL_SH")
 _route_after_fallback() (
     _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple; }
@@ -137,7 +136,7 @@ PY
 python3 "$VENV_DIR/mirror.py" > "$VENV_DIR/port" & _MIRROR_PID=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$VENV_DIR/port" ] && break; sleep 1; done
 _MIRROR="http://127.0.0.1:$(cat "$VENV_DIR/port")"
-_answer_through() (  # $1 the mirror path; pypi.org is unreachable
+_answer_through() (
     unset UNSLOTH_PYPI_JSON_URL http_proxy HTTP_PROXY all_proxy ALL_PROXY
     export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
     _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX="$_MIRROR/$1/pypi/web/simple"; }
@@ -150,7 +149,7 @@ assert_eq "PyPI blocked: the mirror's release opens the route" "yes" "$(_answer_
 assert_eq "the mirror's no is final" "the newest Unsloth release does not allow it yet" "$(_answer_through capped)"
 assert_eq "an old copy without torch is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through old)"
 assert_eq "a mirror without the file is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through missing)"
-_asked() (  # the URLs the check would ask, in order
+_asked() (
     unset UNSLOTH_PYPI_JSON_URL
     _run_bounded() { shift 5; echo "$*" > "$VENV_DIR/asked"; }
     "$@" >/dev/null; cat "$VENV_DIR/asked"
@@ -165,7 +164,7 @@ unset _uv_index_by_user
 kill "$_MIRROR_PID" 2>/dev/null || true
 
 echo "=== an asked-for upgrade says why it does not happen ==="
-_said() (  # $1 the resident torch, $2 the answer
+_said() (
     substep() { printf '%s' "$1"; }
     _PREV_TORCH_VER="$1"; UNSLOTH_TORCH_UPGRADE="${3-1}"
     _torch_route_open "$2" && printf open; true

@@ -6254,8 +6254,6 @@ _macos_torch213_host_ok() {
     [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
-# `studio update` runs the installed release's setup, which would downgrade a newer torch.
-# "yes", or why not (_torch_route_open prints it).
 _pypi_unsloth_admits_torch() {
     _pua_off=$(printf '%s' "${UV_OFFLINE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$_pua_off" in 1|t|true|y|yes|on) echo "offline mode is on (UV_OFFLINE)"; return ;; esac
@@ -6331,7 +6329,6 @@ PY
     esac
 }
 
-# $1 is _pypi_unsloth_admits_torch's answer. An asked-for upgrade that cannot happen says why.
 _torch_route_open() {
     [ "$1" != yes ] || return 0
     [ "${UNSLOTH_TORCH_UPGRADE:-0}" = 1 ] || return 1

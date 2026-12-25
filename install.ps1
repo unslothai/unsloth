@@ -10235,7 +10235,6 @@ main()
         $result.PreserveSpec = "torch>=2.4,<$($script:Cu130TorchCeiling)"
         if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1')) {
             $result.NewInstall = Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor
-            # An asked-for upgrade that cannot happen says why.
             if (-not $result.NewInstall -and $env:UNSLOTH_TORCH_UPGRADE -eq '1' -and "$script:PrevTorchVer" -notmatch '^2\.1[4-9]') {
                 substep "[WARN] not upgrading PyTorch to 2.14: $script:TorchRouteClosed" "Yellow"
             }
@@ -10294,11 +10293,10 @@ main()
         return $true
     }
 
-    # Not Invoke-RestMethod: in Windows PowerShell 5.1 it neither unpacks gzip nor limits the time the body takes.
+    # Not Invoke-RestMethod: in Windows PowerShell 5.1 it neither unpacks gzip nor bounds the body's time.
     function Get-UnslothReleaseJson {
         param([Parameter(Mandatory = $true)][string]$Url, [int]$Seconds = 15)
         Add-Type -AssemblyName System.Net.Http
-        # 5.1 may pin TLS 1.0/1.1, which PyPI and the mirrors refuse.
         $savedProtocol = [System.Net.ServicePointManager]::SecurityProtocol
         if ([int]$savedProtocol -ne 0) { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 }
         $handler = New-Object System.Net.Http.HttpClientHandler
@@ -10335,7 +10333,6 @@ main()
         }
         foreach ($url in $urls) {
             try { $requires = @((Get-UnslothReleaseJson -Url $url).info.requires_dist) } catch { continue }
-            # An answer without one torch requirement says nothing.
             if (@($requires | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' }).Count -ne 1) { continue }
             if (Test-RequiresDistAdmitsTorch -RequiresDist $requires -Want $Want) { return $true }
             $script:TorchRouteClosed = "the newest Unsloth release does not allow it yet"

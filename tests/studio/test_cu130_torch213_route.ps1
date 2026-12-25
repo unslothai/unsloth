@@ -42,7 +42,6 @@ foreach ($n in @("Cu130NewInstallTorchSpec", "Cu130NewInstallVisionSpec", "Cu130
     Set-Variable -Scope Script -Name $n -Value $m.Groups[1].Value
 }
 
-# Stubs. Get-UnslothReleaseJson is not extracted above, so nothing here reaches the network.
 $script:HostArch = "x86_64"
 $script:VenvAnswer = "3.13 win-amd64"
 $script:VenvOk = $true

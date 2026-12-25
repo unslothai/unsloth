@@ -170,7 +170,6 @@ _MIRROR = wr._INSTALLER_PYPI_MIRROR
     ],
 )
 def test_a_mirror_inherited_from_the_installer_is_not_the_users(monkeypatch, env, eligible):
-    # A Studio the installer starts keeps the installer's UV_DEFAULT_INDEX.
     monkeypatch.setattr(wr._platform, "machine", lambda: "AMD64")
     assert wr._managed_route_host(env) is eligible
 
