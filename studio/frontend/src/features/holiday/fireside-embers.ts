@@ -3,7 +3,7 @@
 
 import { type Ctx2D, surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
-import { holidayTime } from "./hold.ts";
+import { holidayHeld, holidayTime } from "./hold.ts";
 
 /** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
 export function emberDrag30(dt: number): [number, number, number] {
@@ -233,9 +233,11 @@ export function createEmbers(
   resize();
   const observer = new ResizeObserver(() => {
     resize();
-    // Resizing clears the canvas after this frame's draw.
-    lastDraw = Number.NEGATIVE_INFINITY;
-    frame(holidayTime());
+    // Resizing clears the canvas, and a held clock would leave it empty.
+    if (holidayHeld()) {
+      lastDraw = Number.NEGATIVE_INFINITY;
+      frame(holidayTime());
+    }
   });
   observer.observe(host);
 
