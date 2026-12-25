@@ -113,3 +113,10 @@ test("an image picked during a run takes the stage from the live preview until t
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
   assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
 });
+
+test("the spinner of a tile scrolled out of the strip does not run", () => {
+  const video = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
+  for (const source of [page, video]) {
+    assert.match(source, /\[content-visibility:auto\]">\s*<Spinner className="size-4 text-muted-foreground" \/>/);
+  }
+});

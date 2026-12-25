@@ -1910,7 +1910,8 @@ const GalleryStripTile = memo(function GalleryStripTile({
             className="size-full object-cover"
           />
         ) : (
-          <span className="flex size-full items-center justify-center">
+          // A tile scrolled out of the strip waits with its spinner: stop it from turning unseen.
+          <span className="flex size-full items-center justify-center [content-visibility:auto]">
             <Spinner className="size-4 text-muted-foreground" />
           </span>
         )}
