@@ -383,3 +383,34 @@ def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
         torch.testing.assert_close(
             model.eval()(input_ids = ids).logits, full(input_ids = ids).logits, rtol = 1e-5, atol = 1e-5
         )
+
+
+def test_text_class_source_is_what_the_compiler_copies(muse):
+    """The zoo's compiler reads the class source and runs it in a file with the names of transformers' module: only then
+    does the text class get the fused loss instead of full logits."""
+    import ast
+    import inspect
+
+    from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
+
+    from unsloth.models.muse_glimmer import muse_glimmer_causal_lm
+
+    cls = muse_glimmer_causal_lm()
+    assert mg.MuseGlimmerForCausalLM is cls
+    source = inspect.getsource(cls)
+    assert source.startswith("class MuseGlimmerForCausalLM(")
+    tree = ast.parse(source)
+    own = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    own |= {
+        a.arg
+        for n in ast.walk(tree)
+        if isinstance(n, ast.arguments)
+        for a in [*n.args, n.kwarg]
+        if a
+    }
+    read = (
+        {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        - own
+        - set(dir(__builtins__) if not isinstance(__builtins__, dict) else __builtins__)
+    )
+    assert not [n for n in read if not hasattr(mg, n)]
