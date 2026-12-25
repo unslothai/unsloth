@@ -14,6 +14,7 @@ torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_gguf_int8 as gi8
 from core.inference import diffusion_gguf_w8a8 as w8a8
+from core.inference import diffusion_native_w8a8_rdna as rdna
 from core.inference import media_row_speed as speed
 from core.inference import rocm_bf16
 from core.inference.diffusion_families import detect_family
@@ -72,6 +73,25 @@ def test_t4_other_radeons_and_a_switched_off_kernel_keep_the_old_labels(monkeypa
     monkeypatch.setenv(gi8.GGUF_INT8_ENV, "0")
     monkeypatch.setenv(w8a8.GGUF_W8A8_ENV, "0")
     assert speed.slow_media_rows(_target()) == {}
+
+
+@pytest.mark.parametrize(
+    "backend, switch",
+    [
+        ("cuda", "UNSLOTH_DIFFUSION_INT8_GEMM"),
+        ("cuda", "UNSLOTH_NATIVE_INT8_EAGER"),
+        ("cuda", "UNSLOTH_NATIVE_INT8_GEMM"),
+        ("cuda", "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"),
+        ("rocm", "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"),
+        ("rocm", "UNSLOTH_DIFFUSION_ROCM_COMPILE"),
+        ("rocm", rdna.RDNA_TRITON_ENV),
+    ],
+)
+def test_any_switch_that_stops_the_kernels_brings_the_old_labels_back(monkeypatch, backend, switch):
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1151")
+    assert speed.slow_media_rows(_target(backend))
+    monkeypatch.setenv(switch, "0")
+    assert speed.slow_media_rows(_target(backend)) == {}
 
 
 def test_every_listed_gguf_with_int8_kernels_is_asked_about():

@@ -69,8 +69,27 @@ def _video_gguf_keeps_up(repo: str, target: Any) -> bool:
     )
 
 
+def _switched_off(target: Any) -> bool:
+    """An environment switch keeps the packed GGUF multiply or its compiled unpacking off on this card."""
+    from . import diffusion_gguf_compile
+
+    if not diffusion_gguf_compile._enabled(diffusion_gguf_compile._ENV_COMPILE_DEQUANT):
+        return True
+    if getattr(target, "backend", None) == "rocm":
+        from .diffusion_native_w8a8_rdna import rdna_triton_disabled
+        from .diffusion_speed import rocm_compile_switched_off
+        return rdna_triton_disabled() or rocm_compile_switched_off(target)
+    from . import diffusion_native_w8a8_cuda
+
+    return diffusion_native_w8a8_cuda.eager_disabled() or not all(
+        diffusion_native_w8a8_cuda.load_switches()
+    )
+
+
 def slow_media_rows(target: Any) -> dict[str, bool]:
     """Lowercased repo id -> whether the row is slow on ``target``, only where that differs from the list's own rule."""
+    if _switched_off(target):
+        return {}
     rows = {repo: False for repo in IMAGE_GGUF_ROWS if _image_gguf_keeps_up(repo, target)}
     if getattr(target, "backend", None) != "rocm":
         rows.update({bnb: True for bnb, gguf in SLOW_BNB_ROWS.items() if gguf in rows})
