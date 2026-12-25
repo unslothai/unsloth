@@ -577,62 +577,6 @@
       "reason": "Installs tokenizer helpers this file generates from a fixed template."
     },
     {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "eval",
-      "digest": "876b82a666155684",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "eval",
-      "digest": "bb2efe71038ee862",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "0531bad2da0f6ae6",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "16b70ffbbdbad15f",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "334b23e645ea4deb",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "5af2e964be736252",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "82ee463f140c695e",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "f9d16814a82a1e43",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
       "file": "unsloth/trainer.py",
       "sink": "exec",
       "digest": "affd1e4daaf31ae7",

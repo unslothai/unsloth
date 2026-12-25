@@ -216,15 +216,13 @@ def test_trl_is_conversational_export(tag: str):
 
 
 def test_trl_sft_trainer_module_internals(tag: str):
-    """sft_trainer symbols for the `from trl.trainer.sft_trainer import *` at tokenizer_utils.py:1538."""
+    """sft_trainer symbols that unsloth/models/rl.py patches in place."""
     src = fetch_text("huggingface/trl", tag, "trl/trainer/sft_trainer.py")
     assert src is not None, (
         f"{tag}: trl/trainer/sft_trainer.py missing; "
-        f"unsloth/tokenizer_utils.py:1538 wildcard import fails"
+        f"`import trl.trainer.sft_trainer` in unsloth/models/rl.py fails"
     )
     assert has_def(src, "SFTTrainer", "class"), f"{tag}: class SFTTrainer missing in sft_trainer.py"
-    if "neftune_post_forward_hook" not in src:
-        pass
 
 
 def test_trl_dpo_trainer_module_exists(tag: str):

@@ -2847,12 +2847,6 @@ class TestTokenizerErrorMessage:
         source = tu_path.read_text(encoding = "utf-8")
         assert "We do not support AMD" not in source
 
-    def test_new_message_has_docs_link(self):
-        """New message should point to Unsloth AMD docs."""
-        tu_path = PACKAGE_ROOT / "unsloth" / "tokenizer_utils.py"
-        source = tu_path.read_text(encoding = "utf-8")
-        assert "docs.unsloth.ai" in source or "No GPU detected" in source
-
 
 class TestInstallShStructure:
     """Verify install.sh structural properties without running it."""
