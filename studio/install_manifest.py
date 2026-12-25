@@ -1102,7 +1102,8 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
 
 
 def _unsafe_to_remove(name: str) -> bool:
-    """uv deletes metadata first; a locked file, an unwritable folder, or a link out of the venv strands the package."""
+    """uv deletes metadata first, so a file in use (Windows) or an unwritable folder strands the package.
+    It also deletes through links: Dockerfile.studio links nvidia/*/lib to the notebooks' environment."""
     from importlib.metadata import distributions
 
     folders: set = set()
