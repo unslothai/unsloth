@@ -162,7 +162,7 @@ export function fadeAlpha(
 const DOT_SHADES = 64;
 const DOT_SIZE_STEP = Math.log(1.05);
 
-/** Draws a dot at `x`, `y` in canvas pixels, `radius` in canvas pixels, in the colour of `age` (0 to 1). */
+/** All lengths in canvas pixels; `age` (0 to 1) picks the colour. */
 export type DotPainter = (
   x: number,
   y: number,
@@ -172,10 +172,8 @@ export type DotPainter = (
 ) => void;
 
 /**
- * Dots with the one-pixel soft edge of `arc()` + `fill()` and the same area. Filling a path makes Chromium keep a
- * multisampled copy of the whole canvas and its depth buffer (162 MB on a 2880x1800 window); filling a rectangle
- * does not. The gradients are kept and scaled by up to 2.5 %: one made per dot and frame is memory the browser frees
- * late (36 MB more after 24 seconds). Sets the transform and `globalAlpha`; the caller puts them back.
+ * Dots that look like `arc()` + `fill()`, without a path: filling one makes Chromium keep a multisampled copy of the
+ * whole canvas. Gradients are kept, since the browser frees them late. The caller restores transform and `globalAlpha`.
  */
 export function dotPainter(ctx: Ctx2D): DotPainter {
   const dots = new Map<number, { end: number; light: number; fill: CanvasGradient }>();
@@ -192,7 +190,7 @@ export function dotPainter(ctx: Ctx2D): DotPainter {
       const [r, g, b] = color((shade + 0.5) / DOT_SHADES);
       fill.addColorStop(0, `rgb(${r | 0},${g | 0},${b | 0})`);
       fill.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      // Too small for a one-pixel edge: dimmed to the light of its area, as a filled circle is (zoomed-out pages).
+      // `light` dims a dot smaller than its one-pixel edge to the light of its area.
       dot = { end, light: Math.min(1, 3 * size * size), fill };
       dots.set(key, dot);
     }
@@ -235,8 +233,7 @@ export function createEmbers(
   resize();
   const observer = new ResizeObserver(() => {
     resize();
-    // Resizing clears the canvas after this frame's draw: without another one, a sidebar or window being resized
-    // shows no embers, and a held clock leaves it empty.
+    // Resizing clears the canvas after this frame's draw.
     lastDraw = Number.NEGATIVE_INFINITY;
     frame(holidayTime());
   });
@@ -261,7 +258,7 @@ export function createEmbers(
       return;
     }
     lastDraw = now;
-    // A frame can carry a stamp from just before `last`; a negative alpha would be ignored, not drawn as none.
+    // A frame's stamp can be just before `last`, and the canvas ignores a negative alpha.
     const dt = Math.min(Math.max(0, now - last) / 1000, 0.1);
     last = now;
 

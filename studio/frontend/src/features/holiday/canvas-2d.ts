@@ -3,11 +3,9 @@
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 
-// Where the CPU draws the page, Chromium re-uploads every <canvas> on each main-frame commit, drawn or not: with the
-// window-wide snow or ember canvas up, every frame of the page (an animation's follow-up frame, a pending reply's
-// spinner, typing) copied its whole bitmap. A canvas handed to an OffscreenCanvas sends a frame only when it is drawn.
-// With a GPU the canvas is a texture and is not copied, while the hand-off keeps several more window-sized ones
-// (about 90 MB on a 2880x1800 window), so there the canvas is drawn on directly.
+// Where the CPU draws the page, Chromium re-uploads every <canvas> on each main-frame commit, drawn or not; one handed
+// to an OffscreenCanvas is sent only when drawn. With a GPU nothing is copied and the hand-off only adds window-sized
+// textures.
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -50,7 +48,7 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  // softwareCompositing() last: it creates a WebGL context, which WebKit and Firefox need not do here.
+  // softwareCompositing() last: it creates a WebGL context.
   const offscreen =
     blinkOffscreen(
       typeof navigator === "undefined" ? "" : navigator.userAgent,
