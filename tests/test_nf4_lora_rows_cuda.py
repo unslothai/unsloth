@@ -110,6 +110,51 @@ def test_the_result_is_float32_rounded_once(everywhere, dtype, nested, N, K, row
     assert everywhere() == {"calls": 3, "refused": 0}
 
 
+def _share_of_a_small_lora(product, w, rows, dtype):
+    """What is left of a LoRA of 0.02% of the base output, over 2**19 output values: one rounding keeps 1 +- 0.012 of it
+    in bf16, rounding the base first keeps about 0.1 (0.7 in fp16)."""
+    N, K = w.shape
+    g = torch.Generator(w.device).manual_seed(rows)
+    kept = whole = 0.0
+    for _ in range(2**19 // (rows * N)):
+        X, A = (torch.randn(n, K, generator = g, device = w.device).to(dtype) for n in (rows, 20))
+        B = torch.randn(N, 20, generator = g, device = w.device).to(dtype)
+        base = X.float() @ w.t()
+        lora = (X.float() @ A.float().t()) @ B.float().t()
+        scale = 2e-4 * (base.norm() / lora.norm()).item()
+        kept += ((product(X, A, B, scale).float() - base) * lora).sum().item()
+        whole += scale * lora.square().sum().item()
+    return kept / whole
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_the_share_tells_one_rounding_from_two(dtype):
+    w = torch.randn(2048, 64, generator = torch.Generator().manual_seed(0)) * 0.02
+
+    def once(X, A, B, scale):
+        return (X.float() @ w.t() + scale * (X.float() @ A.float().t()) @ B.float().t()).to(dtype)
+
+    def twice(X, A, B, scale):
+        lora = scale * (X.float() @ A.float().t()) @ B.float().t()
+        return (X.float() @ w.t()).to(dtype) + lora.to(dtype)
+
+    assert abs(_share_of_a_small_lora(once, w, 32, dtype) - 1) < 0.05
+    assert _share_of_a_small_lora(twice, w, 32, dtype) < 0.8
+
+
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("rows", [1, 8, 32])
+def test_a_small_lora_is_not_lost(everywhere, dtype, rows):
+    w = _weight(2048, 1536, True, dtype)
+
+    def kernel(X, A, B, scale):
+        return L.nf4_lora_linear(X[:, None], w, w.quant_state, A, B, scale)[:, 0]
+
+    assert abs(_share_of_a_small_lora(kernel, _float32(w), rows, dtype) - 1) < 0.05
+    assert everywhere()["refused"] == 0
+
+
 @needs_gpu
 @pytest.mark.parametrize("dtype", _dtypes())
 @pytest.mark.parametrize("N, K", [(250, 1536), (1536, 8192)])
