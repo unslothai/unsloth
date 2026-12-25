@@ -15,6 +15,7 @@ import copy
 import math
 import os
 import weakref
+from dataclasses import replace
 from typing import Any, Callable, NamedTuple, Optional
 
 HOST_PREFIX_ENV = "UNSLOTH_DIFFUSION_Q21_HOST_PREFIX"
@@ -256,10 +257,26 @@ def on_host(entry: Any) -> bool:
     return getattr(entry, _HOME_ATTR, None) is not None and entry.k.device.type == "cpu"
 
 
+def _stores(pipe: Any) -> list:
+    """The current render's stores: one, or one per card that keeps its half in system memory."""
+    held = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
+    return [s for s in (held if isinstance(held, tuple) else (held,)) if s is not None]
+
+
+def card_stores(stack: Any) -> Optional[tuple]:
+    """Per card of a two-card denoiser: its ``Store``, or None where the card keeps everything."""
+    return stack.__dict__.get(_ACTIVE_ATTR)
+
+
 def offload(model: Any, entry: Any) -> bool:
     """Move one block's fresh K/V to system memory if this render keeps them there. The copy waits for the block, so
     the card's memory is free after it."""
     store = model.__dict__.get(_ACTIVE_ATTR)
+    # a two-card denoiser stores per card (``card_stores``); the entries the model itself holds stay empty
+    return isinstance(store, Store) and offload_to(store, entry)
+
+
+def offload_to(store: Optional[Store], entry: Any) -> bool:
     if store is None or store.keeps(entry):
         return False
     home = entry.k.device
@@ -285,20 +302,19 @@ def onload(entry: Any) -> Any:
 
 def end_render(pipe: Any) -> None:
     """The denoiser made its last call of this picture, or failed: give the copies on the card back."""
-    store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
-    if store is not None:
+    for store in _stores(pipe):
         store.end_render()
 
 
 def give_up_room(pipe: Any) -> bool:
     """After an out-of-memory error: True if part of the store is on the card; from now on all of it goes to system
     memory."""
-    store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
-    if store is None or not store.kept:
-        return False
-    store.keep_bytes = 0
-    store.end_render()
-    return True
+    kept = any(store.kept for store in _stores(pipe))
+    if kept:
+        for store in _stores(pipe):
+            store.keep_bytes = 0
+            store.end_render()
+    return kept
 
 
 def _weights_to_come_mib(transformer: Any) -> int:
@@ -312,17 +328,44 @@ def _weights_to_come_mib(transformer: Any) -> int:
     return 0
 
 
+def _two_card_stack(pipe: Any) -> Any:
+    """The block stack of a denoiser that runs half of every block on each card (``diffusion_tp2``), else None."""
+    from .diffusion_tp2 import _tp_stack
+    return _tp_stack(pipe.transformer)
+
+
+def _room_mib(memory: Any, refused: bool) -> int:
+    from . import diffusion_memory as dm
+
+    if refused:
+        return int(dm._safe_device_budget_mib(memory) or 0)
+    kept_free = dm._device_user_budget_reserve_mib(memory, memory.total_mib or memory.free_mib)
+    return int(memory.free_mib) - max(_CARD_SPARE_MIB, kept_free)
+
+
+def _other_card_memory(device: Any, primary: Any) -> Any:
+    from types import SimpleNamespace
+
+    from .diffusion_device import diffusion_device_scope
+    from .diffusion_memory import reclaimable_snapshot_device_memory
+
+    with diffusion_device_scope(int(device.index)):
+        return reclaimable_snapshot_device_memory(
+            SimpleNamespace(device = primary.device, backend = primary.backend)
+        )
+
+
 def _runs_plain(pipe: Any) -> bool:
-    """One card and Studio's own forward: the only path that knows a store in system memory."""
+    """Studio's own forward on one card or in halves on two: the paths that know a store in system memory."""
     from .diffusion_layer_split_plan import applied_layer_split
     from .diffusion_qwenimage21 import fast_step_disabled
-    from .diffusion_tp2 import TP_ATTR
+    from .diffusion_tp2 import is_installed
 
     forward = vars(type(pipe.transformer)).get("forward")
     return (
         not fast_step_disabled()
         and getattr(forward, "__unsloth_q21_fast_step__", False)
-        and TP_ATTR not in pipe.transformer.__dict__
+        and (not is_installed(pipe.transformer) or _two_card_stack(pipe) is not None)
         and applied_layer_split(pipe) is None
     )
 
@@ -335,12 +378,14 @@ def need_mib(
     reference_pixels: int,
     branches: int,
     itemsize: int = 2,
+    cards: int = 1,
 ) -> Need:
+    """What each card needs; ``cards`` = 2 where each runs half of every block and so stores half of the K/V."""
     from .diffusion_memory import _prefix_kv_bytes_per_token, _reference_pixels_per_token
 
     mp = 1024 * 1024
     tokens = reference_pixels / _reference_pixels_per_token(pipe)
-    stored = tokens * _prefix_kv_bytes_per_token(pipe, itemsize) / mp
+    stored = tokens * _prefix_kv_bytes_per_token(pipe, itemsize) / mp / cards
     activations = (
         _OUTPUT_MIB_PER_MP * width * height + _PICTURE_MIB_PER_MP * reference_pixels
     ) / mp
@@ -380,6 +425,8 @@ def admit(
         )
         if verdict.overridden or verdict.budget_mib is None or not _runs_plain(pipe):
             return None, None
+        stack = _two_card_stack(pipe)
+        devices = [None] if stack is None else list(stack._devices)
         need = need_mib(
             pipe,
             width = int(guard_kwargs["width"]),
@@ -387,53 +434,64 @@ def admit(
             reference_pixels = reference_pixels,
             branches = 1 if cfg is False else 2,
             itemsize = itemsize,
+            cards = len(devices),
         )
         refused = verdict.action == dm.ACTIVATION_REFUSE
-        room = int(verdict.budget_mib)
-        if not refused:
-            memory = guard_kwargs["device_memory"]
-            kept_free = dm._device_user_budget_reserve_mib(
-                memory, memory.total_mib or memory.free_mib
-            )
-            room = int(memory.free_mib) - max(_CARD_SPARE_MIB, kept_free)
-        room -= _weights_to_come_mib(pipe.transformer)
+        memory = guard_kwargs["device_memory"]
+        rooms = [_room_mib(memory, refused) - _weights_to_come_mib(pipe.transformer)]
+        rooms += [_room_mib(_other_card_memory(d, memory), refused) for d in devices[1:]]
+        room = min(rooms)
         if need.card > room if refused else need.on_card <= room:
             return None, None
+        if stack is not None and need.on_card <= room:
+            # each card has room for its half: only the one-card price refused it
+            return replace(
+                verdict, action = dm.ACTIVATION_TILE, tiled_needed_mib = need.on_card, message = None
+            ), None
+        spills = [stack is None or need.on_card > r for r in rooms]
+        host_mib = need.host * sum(spills)
         free_host = dm._available_system_memory_mib() or 0
-        if need.host + _HOST_RESERVE_MIB > free_host:
+        if host_mib + _HOST_RESERVE_MIB > free_host:
             dm.release_pinned_host_memory()  # an earlier edit's
             free_host = dm._available_system_memory_mib() or 0
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
-    if need.host + _HOST_RESERVE_MIB > free_host:
+    if host_mib + _HOST_RESERVE_MIB > free_host:
         if not refused:
             return None, None
         logger.error("diffusion.memory: refusing oversized generation: %s", verdict.message)
         raise dm.ImageActivationShortfallError(
-            f"{verdict.message} It would also run with {(need.host + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
+            f"{verdict.message} It would also run with {(host_mib + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
     keep = max(0, room - need.card)
     logger.info(
         "diffusion.host_prefix: the input pictures' keys and values (~%d MiB) stay in system memory for this edit, up "
         "to %d MiB of them on the card; ~%d MiB needed on the card, %d MiB usable",
-        need.host,
+        host_mib,
         keep,
         need.card,
         room,
     )
     branches = 1 if cfg is False else 2
-    pipe.transformer.__dict__[_ACTIVE_ATTR] = Store(
-        keep << 20, branches * pipe.transformer.config.num_layers
+    entries = branches * pipe.transformer.config.num_layers
+    stores = tuple(
+        Store(max(0, r - need.card) << 20, entries) if spill else None
+        for r, spill in zip(rooms, spills)
     )
+    pipe.transformer.__dict__[_ACTIVE_ATTR] = stores[0] if stack is None else stores
+    if stack is not None:
+        stack.__dict__[_ACTIVE_ATTR] = stores
 
     def undo() -> None:
         end_render(pipe)
         pipe.transformer.__dict__.pop(_ACTIVE_ATTR, None)
+        if stack is not None:
+            stack.__dict__.pop(_ACTIVE_ATTR, None)
         # torch keeps the page-locked chunks for the next edit (locking them again takes seconds) until the unload,
         # unless that leaves the computer short
-        if (dm._available_system_memory_mib() or 0) < need.host + _HOST_RESERVE_MIB:
+        if (dm._available_system_memory_mib() or 0) < host_mib + _HOST_RESERVE_MIB:
             from .diffusion_cuda_graph import release_when_capture_idle
             release_when_capture_idle(dm.release_pinned_host_memory)
 
