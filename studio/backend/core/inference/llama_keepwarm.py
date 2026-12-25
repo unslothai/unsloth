@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import contextvars
 import shutil
+import math
 import threading
 import time
 from pathlib import Path
@@ -39,8 +40,10 @@ _preview_swap_generation = 0
 # Non-zero while a preview swap loads; catches requests captured after the bump but before release.
 _preview_swap_inflight = 0
 _last_active = time.monotonic()
-# Skips scheduled runs and swaps, else one run looks attended; unused Studio is away (-inf).
-_last_attended = float("-inf")
+# Skips scheduled runs and swaps, else one run looks attended; away means idle time seen since start.
+# Just below the clock, so a use in the same tick (15.6 ms on Windows) still changes the stamp.
+STARTED_AT = math.nextafter(_last_active, float("-inf"))
+_last_attended = STARTED_AT
 _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "keepwarm_unattended", default = False
 )

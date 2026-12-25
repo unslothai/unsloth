@@ -14,7 +14,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from typing import Callable
+import urllib.error
 import urllib.request
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -64,7 +66,9 @@ def _redacted(text: str, url: str) -> str:
 # A mirror with the public registry behind it gets less time per socket operation: a mirror
 # that drops packets must not stall setup for long before the fallback.
 _MIRROR_TIMEOUT_S = 20
-_LAST_SOURCE_TIMEOUT_S = 60
+_PUBLIC_TIMEOUT_S = 60
+_RETRY_PAUSE_S = 2
+_BUSY_DELAYS_S = (0.5, 1, 2, 4)
 
 
 def _download(destination: Path, url: str, size: int, timeout: float) -> None:
@@ -83,21 +87,39 @@ def _download(destination: Path, url: str, size: int, timeout: float) -> None:
             os.fsync(out.fileno())
 
 
+def _worth_another_try(exc: Exception) -> bool:
+    """Not a stalled source: that already took its full time."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code == 429
+    reason = getattr(exc, "reason", None)
+    return not isinstance(exc, (TimeoutError, ValueError)) and not isinstance(reason, TimeoutError)
+
+
 def _download_verified(destination: Path, pin: mxc_runtime.MxcPin) -> None:
+    failures = {}
     urls = pin.urls
-    failures = []
-    for index, url in enumerate(urls):
-        timeout = _LAST_SOURCE_TIMEOUT_S if index == len(urls) - 1 else _MIRROR_TIMEOUT_S
-        try:
-            _download(destination, url, pin.archive_size, timeout)
-            _verify_archive(destination, pin)
-            return
-        # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
-        except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
-            destination.unlink(missing_ok = True)
-            failures.append(_redacted(f"{url.split('@microsoft/')[0]}: {exc}", url))
+    for attempt in range(2):
+        again = []
+        for url in urls:
+            mirror = not url.startswith(mxc_runtime.PUBLIC_NPM_REGISTRIES)
+            timeout = _MIRROR_TIMEOUT_S if mirror else _PUBLIC_TIMEOUT_S
+            try:
+                _download(destination, url, pin.archive_size, timeout)
+                _when_released(lambda: _verify_archive(destination, pin))
+                return
+            # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
+            except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
+                _when_released(lambda: destination.unlink(missing_ok = True))
+                failures[url] = _redacted(f"{url.split('@microsoft/')[0]}: {exc}", url)
+                if _worth_another_try(exc):
+                    again.append(url)
+        if not again:
+            break
+        urls = again
+        if attempt == 0:
+            time.sleep(_RETRY_PAUSE_S)
     raise MxcInstallError(
-        f"could not download the pinned Microsoft MXC package: {'; '.join(failures)}"
+        f"could not download the pinned Microsoft MXC package: {'; '.join(failures.values())}"
     )
 
 
@@ -123,8 +145,8 @@ def _validate_install(install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
 
 def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
-        _validate_install(install_dir, pin)
-    except (mxc_runtime.MxcRuntimeUnavailable, OSError):
+        _when_released(lambda: _validate_install(install_dir, pin))
+    except (BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable, OSError):
         # OSError: a folder an elevated run left unreadable (#24860) is replaced, not fatal.
         return False
     # A wxc-host-prep left beside a pin without one is an unapproved binary.
@@ -167,8 +189,7 @@ def _share_with_the_user(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
         for target, _size in _approved_members(pin).values():
             shutil.copyfile(install_dir / target, stage / target)
-        _validate_install(stage, pin)
-        swap_into_place(stage, install_dir)
+        _put_in_place(stage, install_dir, pin)
     except (OSError, BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable) as exc:
         # Not fatal: administrators can still use it, and the next install retries.
         print(f"[mxc-prebuilt] could not reset the runtime folder's permissions: {exc}")
@@ -317,6 +338,25 @@ class KeptCurrentRuntime(Exception):
     """No verdict on the primary candidate, so the working runtime already installed stays."""
 
 
+def _when_released(step: Callable):
+    """Runs ``step`` again for a few seconds while a virus scanner holds its files."""
+    for delay in (*_BUSY_DELAYS_S, None):
+        try:
+            return step()
+        except (BusyInstallConflict, mxc_runtime.MxcRuntimeBusy, PermissionError) as exc:
+            if delay is None:
+                raise BusyInstallConflict(str(exc)) from exc
+            time.sleep(delay)
+
+
+def _put_in_place(stage: Path, install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
+    def step() -> None:
+        _validate_install(stage, pin)  # a scanner may have removed a file since the last check
+        swap_into_place(stage, install_dir)
+
+    _when_released(step)
+
+
 def _require_builtin_container(
     root: Path,
     *,
@@ -329,8 +369,13 @@ def _require_builtin_container(
     """
     pin = pin or mxc_runtime.PRIMARY_PIN
     try:
-        tier = mxc_runtime.probe_tier(root, pin = pin)
-    except (mxc_runtime.MxcRuntimeUnavailable, OSError, subprocess.SubprocessError) as exc:
+        tier = _when_released(lambda: mxc_runtime.probe_tier(root, pin = pin))
+    except (
+        BusyInstallConflict,
+        mxc_runtime.MxcRuntimeUnavailable,
+        OSError,
+        subprocess.SubprocessError,
+    ) as exc:
         problem = f"MXC {pin.version} could not be probed: {exc}"
     else:
         if tier != "base-container":
@@ -394,7 +439,7 @@ def install_mxc_release(
             archive = stage / ".mxc-sdk.tgz"
             _download_verified(archive, pin)
             try:
-                with tarfile.open(archive, "r:gz") as bundle:
+                with _when_released(lambda: tarfile.open(archive, "r:gz")) as bundle:
                     for target, entry in _validate_archive_entries(bundle, pin).items():
                         # Never tar.extract: the member path is not trusted.
                         source = bundle.extractfile(entry)
@@ -406,13 +451,13 @@ def install_mxc_release(
                             os.fsync(output.fileno())
             except (OSError, tarfile.TarError) as exc:
                 raise MxcInstallError("the pinned Microsoft MXC archive is invalid") from exc
-            archive.unlink()
-            _validate_install(stage, pin)
+            _when_released(archive.unlink)
+            _when_released(lambda: _validate_install(stage, pin))
             if qualify is not None:
                 qualify(stage)
             if install_dir.is_dir():
                 _replay_retiring_journal(install_dir, pin)
-            swap_into_place(stage, install_dir)
+            _put_in_place(stage, install_dir, pin)
             mxc_runtime.forget_verified_runtime()
         finally:
             shutil.rmtree(stage, ignore_errors = True)
@@ -631,6 +676,17 @@ def _drop_the_spare(install_dir: Path) -> None:
         shutil.rmtree(spare, ignore_errors = True)
 
 
+def _too_old_for_mxc() -> str | None:
+    """Why this Windows cannot run MXC; None when it can, or when the build is unreadable."""
+    release = mxc_runtime._windows_release()
+    if release is None or release[1] >= mxc_runtime.MIN_WINDOWS_BUILD:
+        return None
+    return (
+        f"{mxc_runtime._release_text(release)} cannot run Microsoft MXC, which needs build "
+        f"{mxc_runtime.MIN_WINDOWS_BUILD} or newer"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--install-dir", type = Path)
@@ -661,6 +717,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--install-dir is required")
     install_dir = args.install_dir.expanduser().resolve()
     try:
+        too_old = _too_old_for_mxc()
+        if too_old:
+            print(f"[mxc-prebuilt] skipped: {too_old}")
+            return 0
         pin, reason = mxc_runtime.selection()
         print(f"[mxc-prebuilt] selected MXC {pin.version}: {reason}")
         if pin in mxc_runtime.BASE_CONTAINER_PINS and mxc_runtime.forced_pin() is None:
@@ -670,8 +730,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeptCurrentRuntime as exc:
         print(f"[mxc-prebuilt] {exc}")
         return 0
-    except BusyInstallConflict as exc:
-        print(f"[mxc-prebuilt] install blocked by an active MXC process: {exc}", file = sys.stderr)
+    except (BusyInstallConflict, mxc_runtime.MxcRuntimeBusy) as exc:
+        print(
+            "[mxc-prebuilt] the files are in use by a running Python or Terminal call or by a virus "
+            f"scanner; try again in a minute: {exc}",
+            file = sys.stderr,
+        )
         return 3
     except (MxcInstallError, mxc_runtime.MxcRuntimeUnavailable, OSError) as exc:
         print(f"[mxc-prebuilt] {exc}", file = sys.stderr)

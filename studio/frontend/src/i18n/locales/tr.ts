@@ -9846,6 +9846,7 @@ export const tr = {
         branchName: "Git bu dal adına izin vermiyor",
         tooLarge: "Bu dosyalar sonradan geri alınamayacak kadar büyük. Tek seferde daha azını atın.",
         worktreeDirty: "Bu worktree'de commit edilmemiş dosyalar var. Önce onları commit edin veya atın.",
+        edits: "Burada düzenlenen bir ek başka bir yere kaydedilemedi, bu nedenle worktree korundu",
       },
     },
     projectFiles: {
