@@ -3,6 +3,8 @@
 
 """A raw call after text leaves nothing of its opener behind, however the stream is cut; other text comes out whole."""
 
+import time
+
 import pytest
 
 from routes.inference import (
@@ -95,3 +97,42 @@ def test_ordinary_text_is_not_held():
 
 def test_with_auto_heal_off_nothing_is_held():
     assert _hold_pending_mention("Next: [TOOL_CALLS]", False, NAMES) == "Next: [TOOL_CALLS]"
+
+
+@pytest.mark.parametrize("route", [_chat, _messages])
+@pytest.mark.parametrize(
+    "call",
+    [
+        '[TOOL_CALLS]mcp.search[ARGS]{"q": "x"}',
+        '[TOOL_CALLS]mcp.search{"q": "x',
+        '[TOOL_CALLS]terminal [ARGS]{"command": "ls"}',
+        '[TOOL_CALLS]terminal[CALL_ID]abc[ARGS]{"command": "ls"}',
+    ],
+)
+def test_every_call_shape_the_parser_runs_stays_hidden(route, call):
+    text = TEXT + call
+    assert route(text, range(1, len(text) + 1)) == TEXT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See <|tool<|tool twice.",
+        "See `[<|toolterminal` here.",
+        "[TOOL_CALLS] marks. Then [TOOL_CALLS] a.b is text.",
+    ],
+)
+def test_a_held_opener_is_never_released_and_held_again(text):
+    cuts = [
+        n if (cut := _pending_mention_cut(text[:n], NAMES)) < 0 else cut
+        for n in range(1, len(text) + 1)
+    ]
+    assert cuts == sorted(cuts)
+    assert _chat(text, range(1, len(text) + 1)) == text
+
+
+def test_hostile_openers_are_scanned_in_linear_time():
+    text = ("<|tool" + " " * 7) * 9 + "<!"
+    start = time.perf_counter()
+    assert _pending_mention_cut(text, NAMES) == -1
+    assert time.perf_counter() - start < 1
