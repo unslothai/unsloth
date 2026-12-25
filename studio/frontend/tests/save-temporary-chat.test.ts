@@ -229,19 +229,23 @@ test("opening another temporary chat during the save leaves that chat untouched"
   assert.equal(world.chats["temp-2"], second);
 });
 
-test("a temporary chat's request says so, which keeps its pictures out of Images; a side chat's does not", () => {
+test("a temporary chat's requests say so, which keeps what it makes out of Images and Audio; a side chat's do not", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  const mark = adapter.match(/if \(browserTemporary && [^{]+\{\s*requestPayload = [^;]+;\s*\}/)?.[0];
-  assert.ok(mark, "the request is never marked temporary");
-  const send = new Function(
-    "browserTemporary",
-    "options",
-    "SIDE_CHAT_TOOL_SCOPE",
-    "requestPayload",
-    `${mark}\nreturn requestPayload;`,
-  );
-  const request = { thread_id: "t" };
-  assert.deepEqual(send(true, {}, "side", request), { thread_id: "t", temporary_chat: true });
-  assert.equal(send(true, { toolScope: "side" }, "side", request), request);
-  assert.equal(send(false, {}, "side", request), request);
+  const value = adapter.match(/const temporaryChatField =\s*([^;]+);/)?.[1];
+  assert.ok(value, "the temporary mark is never made");
+  const field = new Function("browserTemporary", "options", "SIDE_CHAT_TOOL_SCOPE", `return ${value};`);
+  assert.deepEqual(field(true, {}, "side"), { temporary_chat: true });
+  assert.deepEqual(field(true, { toolScope: "side" }, "side"), {});
+  assert.deepEqual(field(false, {}, "side"), {});
+  assert.match(adapter, /requestPayload = \{ \.\.\.requestPayload, \.\.\.temporaryChatField \};/);
+  // A speech model's reply has a request of its own.
+  const speech = adapter.slice(adapter.indexOf("await generateAudio("));
+  assert.match(speech.slice(0, speech.indexOf("runSignal")), /\.\.\.temporaryChatField,/);
+});
+
+test("a recording transcribed into a temporary chat is not saved to Audio's history", () => {
+  const upload = readSrc("features/chat/hooks/use-chat-audio-upload.ts");
+  assert.match(upload, /persist: !useChatRuntimeStore\.getState\(\)\.incognito,/);
+  assert.match(readSrc("features/audio/transcribe-recording.ts"), /\.\.\.options,/);
+  assert.match(readSrc("features/audio/transcribe-api.ts"), /options\.persist === false && \{ persist: false \}/);
 });

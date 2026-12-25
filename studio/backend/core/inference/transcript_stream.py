@@ -17,7 +17,11 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 
-async def stream_transcript(transcribe, title: str):
+async def stream_transcript(
+    transcribe,
+    title: str,
+    persist: bool = True,
+):
     loop = asyncio.get_running_loop()
     # Text progress is latest-wins; phase changes are never replaced, so "loading" is never lost.
     updates = collections.deque()
@@ -52,7 +56,7 @@ async def stream_transcript(transcribe, title: str):
     async def run():
         result = await transcribe(on_progress)
         record = None
-        if result.get("text", "").strip():
+        if persist and result.get("text", "").strip():
             try:
                 record = await asyncio.to_thread(transcript_gallery.save, result, title)
             except Exception as exc:

@@ -5184,6 +5184,9 @@ export function createOpenAIStreamAdapter(
         ? isThreadIncognito(resolvedThreadId) ||
           (resolvedThreadId === runtime.activeThreadId && runtime.incognito)
         : runtime.incognito;
+      // A side chat carries the temporary mark too, but its pictures stay in Images.
+      const temporaryChatField =
+        browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
       }
@@ -6504,6 +6507,7 @@ export function createOpenAIStreamAdapter(
               messages: outboundMessages,
               // Same run in both registries, or the stop-chats prompt counts it twice.
               ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+              ...temporaryChatField,
               stream: false,
               temperature: params.temperature,
               top_p: params.topP,
@@ -7990,10 +7994,7 @@ export function createOpenAIStreamAdapter(
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
-              // A side chat carries the temporary mark too, but its pictures stay in Images.
-              if (browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE) {
-                requestPayload = { ...requestPayload, temporary_chat: true };
-              }
+              requestPayload = { ...requestPayload, ...temporaryChatField };
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {

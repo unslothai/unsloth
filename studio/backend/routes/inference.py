@@ -31544,6 +31544,7 @@ async def transcribe_audio_source(
             stream_transcript(
                 lambda _on_progress: _external_source_transcript(body, source, request),
                 body.title or source.name,
+                body.persist,
             ),
             media_type = "application/x-ndjson",
             headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -31600,7 +31601,7 @@ async def transcribe_audio_source(
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
-        stream_transcript(_run, body.title or source.name),
+        stream_transcript(_run, body.title or source.name, body.persist),
         media_type = "application/x-ndjson",
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

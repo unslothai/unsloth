@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -430,6 +431,30 @@ def test_a_chat_saved_while_the_sweep_runs_keeps_its_media(isolated, monkeypatch
     temporary_media.sweep()
     assert checks == [False]
     assert on_page(kind) == [item]
+
+
+def test_a_speech_models_reply_in_a_temporary_chat_is_listed_once_it_is_saved(
+    isolated, monkeypatch
+):
+    async def synthesize(*args, **kwargs):
+        return b"RIFF", 8000, "tts", "tts"
+
+    monkeypatch.setattr(inference, "_generate_tts_wav", synthesize)
+    message = {"role": "user", "content": "a private line"}
+    payload = ChatCompletionRequest(messages = [message])
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+
+    def speak():
+        # The hook in_chat runs this from, which the speech route calls too.
+        monkeypatch.setattr(inference, "_reject_unsupported_content_parts", lambda payload: None)
+        reply = inference._generate_audio(payload, request, "unsloth")
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(contextvars.copy_context().run, asyncio.run, reply).result()
+
+    assert in_chat(monkeypatch, speak).status_code == 200
+    assert listed("audio") == []
+    save_chat()
+    assert listed("audio") == ["a private line"]
 
 
 @pytest.mark.parametrize("moved", [False, True])
