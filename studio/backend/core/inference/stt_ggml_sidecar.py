@@ -53,6 +53,7 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
+    WHISPER_LANGUAGE_CODES,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
@@ -69,6 +70,7 @@ from core.inference.stt_sidecar import (
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -343,6 +345,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scrubs secrets and points home vars at a scratch dir so the binary cannot read token caches; WSL2 ROCm system HIP libs go first."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
+    strip_torch_blas_env(env)
     isolate_home(env, str(_managed_whisper_cpp_dir() / ".child_home"))
     bin_dir = str(Path(binary).parent)
     # CUDA bundles need PyTorch's nvidia wheel lib dirs; after bin_dir so co-located libs win.
@@ -932,11 +935,13 @@ class GgmlSttSidecar:
         lang = normalize_whisper_language(language)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        known_languages = _known_whisper_languages()
-        if lang is not None and known_languages is not None and lang not in known_languages:
-            raise SttLanguageError(
-                f"Language '{language}' is not supported by STT model '{model_id}'."
-            )
+        if lang is not None and lang not in WHISPER_LANGUAGE_CODES:
+            # The import waits until here: it takes seconds, and only a code it may refuse needs it.
+            known_languages = _known_whisper_languages()
+            if known_languages is not None and lang not in known_languages:
+                raise SttLanguageError(
+                    f"Language '{language}' is not supported by STT model '{model_id}'."
+                )
         # Reject a missing model before decoding, so a long clip does not burn CPU just to 409.
         self._ensure_model_downloaded(model_id)
         decoded_audio = _decode_audio_bounded(audio, cancel_event)

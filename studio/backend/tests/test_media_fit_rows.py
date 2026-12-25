@@ -20,7 +20,11 @@ _LTX = "lightricks/ltx-2.5-diffusers"
 _TURBO = "qwen/qwen-image-2.1-turbo"
 
 
-def _route(nvidia: bool = True, *names: str) -> dict:
+def _route(
+    nvidia: bool = True,
+    *names: str,
+    pool: float | None = None,
+) -> dict:
     node = next(
         n
         for n in ast.walk(ast.parse(_MAIN))
@@ -28,7 +32,8 @@ def _route(nvidia: bool = True, *names: str) -> dict:
     )
     namespace: dict = {"_nvidia_backend": lambda: nvidia}
     exec(ast.get_source_segment(_MAIN, node), namespace)  # noqa: S102 -- the real body
-    return namespace["_diffusers_offload_tiers"]({"devices": [{"name": n} for n in names]})
+    devices = [{"name": n, "memory_total_gb": pool} for n in names]
+    return namespace["_diffusers_offload_tiers"]({"devices": devices})
 
 
 @pytest.fixture(autouse = True)
@@ -123,8 +128,12 @@ def _pc(monkeypatch, system: str, ram_gib: float) -> None:
         monkeypatch.setattr(h3, reading, lambda *_a: int(ram_gib * 2**30))
 
 
-def _shared(*names: str, repo: str = "minimaxai/minimax-h3") -> list:
-    rows = _route(False, *names).get(repo) or []
+def _shared(
+    *names: str,
+    repo: str = "minimaxai/minimax-h3",
+    pool: float | None = None,
+) -> list:
+    rows = _route(False, *names, pool = pool).get(repo) or []
     return [(t["gpu_gb"], t["system_ram_gb"]) for t in rows if t.get("shared_memory")]
 
 
@@ -144,7 +153,7 @@ def test_a_ryzen_ai_max_gets_the_rows_it_was_run_on(monkeypatch):
         (["gfx1201"], []),
     ):
         chips[:] = found
-        assert _shared() == _shared(repo = _IMAGE) == rows
+        assert _shared() == _shared(repo = _IMAGE) == _shared(repo = _LTX) == rows
     chips.clear()
     with monkeypatch.context() as m:
         assert _shared("Radeon 8060S Graphics") == [(72.0, 0.0)]
@@ -178,9 +187,30 @@ def test_no_row_where_the_load_refuses_for_ram(monkeypatch, system, ram_gib, off
     monkeypatch.setattr(hardware, "IS_ROCM", True)
     _pc(monkeypatch, system, ram_gib)
     name = "AMD Radeon(TM) 8060S Graphics"
-    assert bool(_shared(name)) == bool(_shared(name, repo = _IMAGE)) == offered
+    for repo in ("minimaxai/minimax-h3", _IMAGE, _LTX):
+        assert bool(_shared(name, repo = repo)) == offered
     refusal = h3.h3_diffusers_preload_host_shortfall(whole_set_resident = system != "Windows")
     assert (refusal is None) == offered
+
+
+@pytest.mark.parametrize(
+    "system, pool, offered",
+    [
+        ("Windows", 76.8, True),
+        ("Windows", 78.5, True),
+        ("Windows", 80.0, False),  # Auto would load bf16
+        ("Windows", 96.0, False),
+        ("Linux", 108.0, True),
+    ],
+)
+def test_ltx25_only_where_a_click_loads_int8(monkeypatch, system, pool, offered):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    _pc(monkeypatch, system, 95.0)
+    name = "AMD Radeon(TM) 8060S Graphics"
+    assert bool(_shared(name, repo = _LTX, pool = pool)) == offered
+    assert _shared(name, pool = pool) and _shared(name, repo = _IMAGE, pool = pool)
 
 
 def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):

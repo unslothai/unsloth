@@ -64,6 +64,7 @@ import {
   updateResearchPlan,
 } from "../api/research-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { withChatMaxTokens } from "../stores/compare-settings-store";
 import { isExternalModelId } from "../external-providers";
 import { clampReasoningEffortToLevels, researchReasoningRequested } from "../provider-capabilities";
 import {
@@ -813,7 +814,7 @@ function localInferenceRequest(
     ),
     temperature: runtime.params.temperature,
     topP: runtime.params.topP,
-    maxTokens: runtime.params.maxTokens,
+    maxTokens: withChatMaxTokens(runtime, runtime.activeThreadId).params.maxTokens,
     reasoningRequested: researchReasoningRequested(runtime),
     reasoningStyle: runtime.reasoningStyle,
     reasoningEffort: runtime.reasoningEffort,

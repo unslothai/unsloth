@@ -3781,6 +3781,17 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _wrapper
 
 
+def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``replans_on_apu_pool`` for loads that were measured under Linux only: elsewhere their refusal stands."""
+    replanned = replans_on_apu_pool(fn)
+
+    @functools.wraps(fn)
+    def _wrapper(*args: Any, **kwargs: Any) -> Any:
+        return (replanned if sys.platform.startswith("linux") else fn)(*args, **kwargs)
+
+    return _wrapper
+
+
 def system_ram_reserve_mib(available_mib: int) -> int:
     """RAM that such a load and its pictures leave to the desktop and other programs."""
     return max(4096, int(available_mib * 0.10))
@@ -3818,7 +3829,8 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
 
     The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
     memory does not count against that pool, so weights kept there free room for the GPU, as on a discrete card."""
-    if _env_off(APU_POOL_OFFLOAD_ENV):
+    # MiniMax-H3 has its own offload and RAM checks.
+    if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
     try:
         memory = plan.device_memory
@@ -3863,6 +3875,15 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
+
+
+def apu_pool_replans(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether a refusal of ``plan`` in the first run would start the second one."""
+    return (
+        _APU_POOL_CARD.get() is False
+        and not _unified_oversize_override()
+        and apu_pool_offload_fits(plan, family)
+    )
 
 
 def apu_pool_takes(

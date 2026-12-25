@@ -52,6 +52,8 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   /** Best first. Empty until system info arrives, and on older backends. */
   denseQuantSchemes: readonly string[];
+  /** As reported; read it through `useSlowMediaRows`. */
+  slowMediaRows?: Readonly<Record<string, boolean>>;
   nvfp4Diffusion: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") this host runs natively. Empty until system info arrives. */
   checkpointQuantFormats: readonly string[];
@@ -60,6 +62,7 @@ export interface GpuInfo {
   checkpointQuantDequantOnly?: readonly string[];
   /** Group offload can stream torchao weights. Absent or false until resolved and on older backends. */
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: Readonly<
     Record<string, readonly ReportedOffloadFitTier[]>
   >;
@@ -207,6 +210,7 @@ function toGpuInfo(
     backend: data?.device_backend ?? "",
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
+    slowMediaRows: data?.slow_media_rows,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -215,6 +219,7 @@ function toGpuInfo(
       data?.checkpoint_quant_dequant_only,
     ),
     quantisedStreaming: data?.quantised_streaming === true,
+    mediaCapabilitiesPending: data?.media_capabilities_pending === true,
     extraOffloadFitTiers: normalizeReportedOffloadFitTiers(
       data?.diffusers_offload_tiers,
     ),

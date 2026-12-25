@@ -88,7 +88,9 @@ def test_the_purge_rule_follows_the_stash_origin(
 
 def test_purge_with_an_origin_leaves_another_origin_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(kw, "_kv_resume", {"origin": "swap", "dir": str(tmp_path), "slots": []})
+    monkeypatch.setattr(kw, "_unload_kv", [{"origin": "idle"}, {"kept": None}])
     kw.purge_kv_resume(origin = "idle")
+    assert kw._unload_kv == [{"kept": None}]
     assert kw._kv_resume is not None
     kw.purge_kv_resume(origin = "swap")
     assert kw._kv_resume is None
