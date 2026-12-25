@@ -10,6 +10,7 @@ import torch
 
 __all__ = [
     "adapters_on_execution_device",
+    "call_tuned_model_with_its_hooks",
     "install_accelerate_onload",
     "keep_loaded_adapters_on_execution_device",
     "onloaded_call",
@@ -142,6 +143,9 @@ def keep_loaded_adapters_on_execution_device():
                 for hook in filter(_is_offloading, _hooks_of(module)):
                     remove_hook_from_module(module)
                     module.to(hook.execution_device)
+        base = self.get_base_model()
+        if any(_MODULES in vars(module) for module in base.modules()):
+            install_accelerate_onload(base)  # other layers may be offloaded now
         return result
 
     @functools.wraps(add)
@@ -151,6 +155,25 @@ def keep_loaded_adapters_on_execution_device():
 
     load_adapter._unsloth_keeps_adapters = True
     PeftModel.load_adapter, PeftModel.add_adapter = load_adapter, add_adapter
+
+
+def call_tuned_model_with_its_hooks():
+    """PEFT before 0.21 calls model.forward, which skips the hook that onloads the final norm and lm_head: the fused
+    kernels then read meta weights (illegal memory access at the first step)."""
+    from peft.tuners.tuners_utils import BaseTuner
+
+    original = BaseTuner.forward
+    if getattr(original, "_unsloth_calls_hooks", False):
+        return
+
+    @functools.wraps(original)
+    def forward(self, *args, **kwargs):
+        if _MODULES in vars(self.model):
+            return self.model(*args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    forward._unsloth_calls_hooks = True
+    BaseTuner.forward = forward
 
 
 def _onload(modules):
@@ -271,3 +294,4 @@ def install_accelerate_onload(model):
 
 
 keep_loaded_adapters_on_execution_device()
+call_tuned_model_with_its_hooks()

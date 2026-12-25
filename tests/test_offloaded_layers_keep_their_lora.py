@@ -17,6 +17,8 @@ save = pytest.importorskip("unsloth.save", exc_type = ImportError)
 from datasets import Dataset  # noqa: E402
 from safetensors.torch import load_file  # noqa: E402
 from unsloth.models._accelerate_onload import (  # noqa: E402
+    call_tuned_model_with_its_hooks,
+    install_accelerate_onload,
     keep_loaded_adapters_on_execution_device,
 )
 
@@ -41,6 +43,7 @@ def _patched(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "NoGPU")
     monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
     keep_loaded_adapters_on_execution_device()
+    call_tuned_model_with_its_hooks()
 
 
 def _base(folder):
@@ -70,8 +73,8 @@ def folder(tmp_path):
     return str(tmp_path / "base")
 
 
-def _config():
-    return peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "down_proj"])
+def _config(**kwargs):
+    return peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "down_proj"], **kwargs)
 
 
 def _lora(model):
@@ -211,3 +214,39 @@ def test_layers_on_disk_name_the_reason(folder, tmp_path, monkeypatch):
     monkeypatch.setattr(peft.peft_model, "dispatch_model", missing)
     with pytest.raises(RuntimeError, match = "layers on disk"):
         peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
+
+
+def _devices_while_running(model, owner, *modules):
+    """Fused kernels read weights without calling the module: note where they are during owner's forward."""
+    seen, forward = [], owner.forward
+
+    def spy(*args, **kwargs):
+        seen.extend(module.weight.device.type for module in modules)
+        return forward(*args, **kwargs)
+
+    owner.forward = spy
+    model(input_ids = torch.arange(8)[None])
+    assert {module.weight.device.type for module in modules} == {"meta"}, "parked again"
+    return seen
+
+
+def test_a_lora_runs_with_the_final_norm_and_head_on_the_device(folder):
+    """The default load of a model that does not fit puts the last modules on the CPU."""
+    base = _base(folder)
+    norm, head = base.model.norm, base.lm_head
+    for module in (norm, head):
+        accelerate.cpu_offload(module, execution_device = CPU)
+    assert install_accelerate_onload(base)
+    model = peft.get_peft_model(base, _config(task_type = "CAUSAL_LM"))
+    assert _devices_while_running(model, base.model, norm, head) == ["cpu", "cpu"]
+
+
+def test_layers_that_a_load_puts_on_the_cpu_are_onloaded(folder, tmp_path):
+    peft.get_peft_model(_base(folder), _config()).save_pretrained(str(tmp_path / "first"))
+    base = _base(folder)
+    accelerate.cpu_offload(base.model.layers[0].mlp.up_proj, execution_device = CPU)
+    assert install_accelerate_onload(base)
+    model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
+    layer = model.base_model.model.model.layers[1]
+    seen = _devices_while_running(model, layer, layer.input_layernorm, layer.mlp.up_proj)
+    assert seen == ["cpu", "cpu"]
