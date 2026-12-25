@@ -61,6 +61,9 @@ import torch._dynamo
 config = torch._dynamo.config
 out["option"], out["other"] = config.use_recursive_dict_tags_for_guards, config.other
 out["left"] = finders()
+import copy, pickle
+pickle.dumps(copy.deepcopy(config.__spec__))
+out["loaders"] = [type(config.__spec__.loader).__module__, type(config.__loader__).__module__]
 print("OUT " + json.dumps(out))
 """
 
@@ -75,6 +78,7 @@ def test_the_option_is_off_once_the_compiler_loads(old_torch, platform):
         "option": not windows,
         "other": True,
         "left": 0,
+        "loaders": ["_frozen_importlib_external"] * 2,
     }
 
 
@@ -97,7 +101,7 @@ print("OUT " + json.dumps([out["before"], config.use_recursive_dict_tags_for_gua
 def test_the_real_torch_still_compiles():
     torch = pytest.importorskip("torch")
     if not hasattr(torch, "compile"):
-        pytest.skip("no torch.compile")
+        pytest.skip("this torch build has no torch.compile, so it never loads the option")
     code = """
 load("one").install()
 sys.platform = real

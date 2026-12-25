@@ -31,6 +31,8 @@ class _Loader:
         return self.loader.create_module(spec)
 
     def exec_module(self, module):
+        # Hand the module back first: neither pickle nor copy can take this class.
+        module.__spec__.loader = module.__loader__ = self.loader
         self.loader.exec_module(module)
         turn_option_off(module)
 
