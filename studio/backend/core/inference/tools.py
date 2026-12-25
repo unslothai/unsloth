@@ -17534,7 +17534,8 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
     # On, the search has no budget of its own, which would charge turns the prompt has dropped.
-    scope = {**(rag_scope or {}), "autoinject": True}
+    # The passages are looked up in the document by their stored text.
+    scope = {**(rag_scope or {}), "autoinject": True, "column_names": False}
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
@@ -18034,6 +18035,8 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
+        if rag_scope.get("column_names") is False:
+            scope["column_names"] = False
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
