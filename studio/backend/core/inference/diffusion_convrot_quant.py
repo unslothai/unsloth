@@ -1477,7 +1477,7 @@ def _rotq_run(
     if _h16_ok(x2d, group, v2d):
         try:
             _H16_CALLS[0] += 1
-            return _h16_launch(x2d, kind, v2d, tail = tail)
+            return _h16_launch(x2d, kind, v2d, **({"tail": tail} if tail else {}))
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -1557,7 +1557,8 @@ def _producer_run(
     (_PRODUCER_CALLS, _SITU_CALLS, _GELU_CALLS)[act][0] += 1
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
-            return _h16x_launch(prefix, gate, value, kind, act = act, tail = tail)
+            extra = {"tail": tail} if tail else {}
+            return _h16x_launch(prefix, gate, value, kind, act = act, **extra)
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise

@@ -649,7 +649,6 @@ def tile_for(index: Any, m: int, n: int, k: int) -> Optional[tuple]:
     cfg = _DEVICE_CFG.get(index)
     if cfg is None or m < _SHAPE_MIN_M:
         return cfg
-    k = _LORA_WIDE_K.get(k, k)
     for n_lo, n_hi, k_lo, k_hi, tile in _DEVICE_TILES.get(index, ()):
         if n_lo <= n <= n_hi and k_lo <= k <= k_hi:
             return tile
@@ -728,24 +727,27 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
+    # a GEMM widened by LoRA columns runs the tile its layer's own K won with: the race code only sees that K
+    own = _LORA_WIDE_K.get(a.shape[1])
+    ka, kw = (a, w) if own is None else (a[:, :own], w[:, :own])
     notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
     if notes and _CUT_DEFER_KEYS.get(index):
-        _defer_note_rows(index, a, w, xs, ws, bias)
+        _defer_note_rows(index, ka, kw, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
-        _huge_later(index, w, xs, ws, bias)
+        _huge_later(index, kw, xs, ws, bias)
     if index in _CUT_SETTLED:
-        _settle_call(index, w, xs, ws, bias)
+        _settle_call(index, kw, xs, ws, bias)
     elif notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
-                index, a, w, xs, ws, bias
+                index, ka, kw, xs, ws, bias
             )  # an image load: never a race inside the render
         else:
-            _live_row_race(index, a, w, xs, ws, bias)
+            _live_row_race(index, ka, kw, xs, ws, bias)
     mix = _CUT_MIX.get(index)
     if mix is not None:
-        _count_step_call(mix, a, w, xs, ws, bias)
-    tile = _cutlass_tile(index, a, w, xs, ws, bias)
+        _count_step_call(mix, ka, kw, xs, ws, bias)
+    tile = _cutlass_tile(index, ka, kw, xs, ws, bias)
     if tile is not None:
         import torch
         from . import diffusion_int8_cutlass as cut
@@ -755,7 +757,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             if _is_oom(exc):
                 raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
-    cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
+    cfg = tile_for(index, a.shape[0], w.shape[0], ka.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
         tma = tma_tile_for(index, a.shape[0])
         if tma is not None:
@@ -826,8 +828,7 @@ def _cut_forget_card(index: Any) -> None:
 
 
 def _cut_key(n: int, k: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> tuple:
-    # a GEMM widened by LoRA columns runs the tile its layer's own K won with
-    return (int(n), int(_LORA_WIDE_K.get(k, k)), str(xs_dtype), str(ws_dtype), bool(bias))
+    return (int(n), int(k), str(xs_dtype), str(ws_dtype), bool(bias))
 
 
 def _cutlass_tile(

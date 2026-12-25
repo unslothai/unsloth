@@ -239,7 +239,68 @@ def test_every_weight_stays_readable_at_its_own_width():
     assert all(torch.equal(a, b) for a, b in zip(before, after))
     assert cols.REC not in m.to_out.__dict__ and after[0].stride(0) == K + 64
     assert cols.WIDE_K == {K + 64: K}
-    assert gemm._cut_key(256, K + 64, BF, BF, False) == gemm._cut_key(256, K, BF, BF, False)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_widened_gemm_runs_the_tile_its_own_width_won(monkeypatch, wide):
+    """The race code (the key of the shipped tables) sees the layer's own weight, the kernel the widened operands."""
+    from core.inference import diffusion_int8_cutlass as cut
+
+    index, seen = None, {"race": [], "tile": []}
+    if wide:
+        cols.WIDE_K[K + 64] = K
+    k = K + 64 if wide else K
+    a, w = torch.ones(8, k, dtype = torch.int8), torch.ones(256, k, dtype = torch.int8)
+    xs, ws = torch.ones(8), torch.ones(256)
+    key = gemm._cut_key(256, K, xs.dtype, ws.dtype, False)
+    monkeypatch.setattr(gemm, "_CUT_PLAN", {index: {key: {8: 3}}})
+    monkeypatch.setattr(gemm, "_CUT_FAMILY", {index: 80})
+    monkeypatch.setattr(gemm, "_CUT_MIX", {index: {}})
+    monkeypatch.setattr(gemm, "_CUT_DEFER_KEYS", {index: {key}})
+    monkeypatch.setattr(cut, "slot", lambda _m, entry: entry[8])
+    monkeypatch.setattr(cut, "eligible", lambda *_a: True)
+    monkeypatch.setattr(gemm, "_note_rows", lambda *_a: None)
+    for name in ("_defer_note_rows", "_live_row_race"):
+        monkeypatch.setattr(
+            gemm, name, lambda _i, a_, w_, *_r: seen["race"].append((a_.shape[1], w_.shape[1]))
+        )
+    monkeypatch.setattr(
+        gemm,
+        "_count_step_call",
+        lambda _m, a_, w_, *_r: seen["race"].append((a_.shape[1], w_.shape[1])),
+    )
+    launched = []
+    monkeypatch.setattr(
+        cut, "launch", lambda a_, w_, *r: launched.append((a_ is a, w_ is w, r[4])) or "cutlass"
+    )
+    assert gemm._run(a, w, xs, ws, None) == "cutlass"
+    assert launched == [(True, True, 3)]
+    assert seen["race"] == [(K, K)] * 3
+    # no CUTLASS tile: the Triton kernel takes the widened operands with the tile of the own width
+    monkeypatch.setattr(gemm, "_CUT_PLAN", {})
+    monkeypatch.setattr(gemm, "_DEVICE_CFG", {index: "default"})
+    monkeypatch.setattr(gemm, "_SHAPE_MIN_M", 1)
+    monkeypatch.setattr(gemm, "_DEVICE_TILES", {index: ((1, 512, K, K, "own"),)})
+    monkeypatch.setattr(gemm, "_aligned", lambda *_a: True)
+    monkeypatch.setattr(gemm, "_launch", lambda a_, w_, _x, _s, _b, cfg: (a_ is a, w_ is w, cfg))
+    assert gemm._run(a, w, xs, ws, None) == (True, True, "own")
+
+
+def test_the_fused_quant_kernels_are_called_as_before_without_columns(monkeypatch):
+    monkeypatch.undo()
+    calls = []
+    note = lambda *a, **kw: calls.append((len(a), kw))  # noqa: E731
+    monkeypatch.setattr(rotq, "_h16_launch", note)
+    monkeypatch.setattr(rotq, "_h16x_launch", note)
+    monkeypatch.setattr(rotq, "_h16_ok", lambda *_a: True)
+    monkeypatch.setattr(rotq, "producer_layout_ok", lambda *_a: True)
+    monkeypatch.setattr(rotq, "_PRODUCER_DEVICE", {None: True})
+    x = torch.zeros(4, 256, dtype = BF)
+    rotq._rotq_run(x, 256, True, x)
+    rotq._producer_run(None, x, x, 256, True)
+    rotq._rotq_run(x, 256, True, x, tail = 64)
+    rotq._producer_run(None, x, x, 256, True, tail = 64)
+    assert calls == [(3, {}), (4, {"act": 0}), (3, {"tail": 64}), (4, {"act": 0, "tail": 64})]
 
 
 @pytest.mark.parametrize("change", ["dora", "dropout", "float", "off", "env"])
