@@ -4549,6 +4549,8 @@ def _update_docker_image_install() -> None:
         typer.echo("  docker exec -u root <container> unsloth-studio-update", err = True)
         raise typer.Exit(code = 1)
     typer.echo("Docker image: updating with unsloth-studio-update.")
+    if os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY") or os.environ.get("UNSLOTH_TORCH_INDEX_URL"):
+        typer.echo("The image has its own CUDA version, so UNSLOTH_TORCH_INDEX_* is ignored here.")
     raise typer.Exit(code = subprocess.run([str(_DOCKER_UPDATER)]).returncode)
 
 

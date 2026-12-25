@@ -51,6 +51,15 @@ def test_the_image_updater_runs_and_its_exit_code_counts(update):
     assert "unsloth-studio-update" in result.output
 
 
+@pytest.mark.parametrize("pin", ["", "cu130"])
+def test_a_pinned_cuda_version_is_named_as_ignored(update, monkeypatch, pin):
+    monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", pin)
+    monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
+    result, ran = update()
+    assert ran == "0 arguments"
+    assert ("own CUDA version" in result.output) == bool(pin)
+
+
 def test_an_image_without_an_updater_names_the_image_to_pull(update):
     update.updater.unlink()
     update.marker.write_text("unsloth/unsloth-rocm:studio\n")
