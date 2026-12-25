@@ -51,12 +51,13 @@ def test_inputs_stay_when_the_model_names_no_card(monkeypatch, module, device):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
-@pytest.mark.parametrize("offload_embedding", (False, True))
 @pytest.mark.parametrize(
-    "name",
+    "name, offload_embedding",
     (
-        "trl-internal-testing/tiny-LlamaForCausalLM-3.2",
-        "trl-internal-testing/tiny-Qwen3ForCausalLM",
+        ("trl-internal-testing/tiny-LlamaForCausalLM-3.2", False),
+        ("trl-internal-testing/tiny-Qwen3ForCausalLM", False),
+        # Only an embedding of its own can wait in RAM; the tiny Llama's is also its output head.
+        ("trl-internal-testing/tiny-Qwen3ForCausalLM", True),
     ),
 )
 def test_cuda_ids_in_host_ram_write_the_same_tokens(name, offload_embedding):
