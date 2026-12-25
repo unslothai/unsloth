@@ -468,5 +468,13 @@ def test_a_check_that_fails_on_another_rank_decides_here_too(monkeypatch, listed
     assert packed_rows._checked_packed_rows(model, model.config)[0] == "mixes"
 
 
+def test_the_switch_is_named_only_where_it_works():
+    from unsloth._packed_rows import _unchecked_packed_rows
+
+    model = _unlisted(_llama())
+    assert "UNSLOTH_PACK_UNCHECKED_ROWS" not in _unchecked_packed_rows(model, "x")
+    assert "UNSLOTH_PACK_UNCHECKED_ROWS=1" in _unchecked_packed_rows(model, RuntimeError("x"), True)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

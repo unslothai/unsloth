@@ -237,7 +237,7 @@ def _unchecked_packed_rows(
     if asked and os.environ.get(_PACK_UNCHECKED_ENV, "0") == "1":
         logger.warning(f"Unsloth: {name} {why}; packed all the same ({_PACK_UNCHECKED_ENV}=1).")
         return None
-    return f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1"
+    return f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1" if asked else why
 
 
 def _checked_packed_rows(
@@ -266,7 +266,12 @@ def _checked_packed_rows(
     if not failed:
         return verdict, None
     reason = _unchecked_packed_rows(model, failure or "the check failed on another rank", asked)
-    return None if reason is None else "unchecked", reason
+    if reason is None:
+        return None, None
+    if not asked:
+        name = type(model.get_base_model() if hasattr(model, "get_base_model") else model).__name__
+        reason = f"{reason}; padding_free = True with {_PACK_UNCHECKED_ENV}=1 trains {name} on such rows unchecked"
+    return "unchecked", reason
 
 
 def _dpo_padding_free_allowed(model):
