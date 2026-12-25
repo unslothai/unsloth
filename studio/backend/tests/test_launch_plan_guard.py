@@ -54,6 +54,7 @@ def plan(tmp_path_factory):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -310,7 +311,6 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
 
 
 def test_short_chat_turns_on_strix_halo(plan):
-    """LLAMA_SERVER_CKPT_MIN_SPAN: the measured models on Linux only, and nothing else of the launch changes."""
     res = plan["results"]
     cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
     want = {
@@ -320,7 +320,7 @@ def test_short_chat_turns_on_strix_halo(plan):
         cell.format("rocm-linux", "qwen4_35b_a3b_q4kxl", ""): "64",
         cell.format("rocm-linux", "gemma4_26b_a4b_q4kxl", ""): None,
         cell.format("rocm-linux", "qwen38_27b_q4kxl", "_off"): None,
-        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): None,
+        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): "64",
     }
     got = {c: (res[c].get("env_added") or {}).get("LLAMA_SERVER_CKPT_MIN_SPAN") for c in want}
     assert got == want
@@ -508,6 +508,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

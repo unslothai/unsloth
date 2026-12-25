@@ -82,6 +82,8 @@ class FamilyProfile:
     int8_rotate_hosted: tuple[str, ...] = ()
     # Prefixes whose Linears keep int8 weights but take unquantised inputs.
     int8_hosted_weight_only: tuple[str, ...] = ()
+    # (Linear, input width) an int8 build keeps in floating point, hosted files included (``diffusion_int8_text_input``)
+    int8_float_input: tuple[tuple[str, int], ...] = ()
     # nvfp4 Linears reachable with an EMPTY activation (zero-row guard after quantization).
     nvfp4_zero_row_tokens: tuple[str, ...] = ()
     # Schemes denied per model (even explicit); a passing NVFP4 gate lifts nvfp4 deny per base.

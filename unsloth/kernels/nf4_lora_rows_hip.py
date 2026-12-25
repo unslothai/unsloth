@@ -23,16 +23,14 @@ MAX_ROWS = 16
 MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_HIP", "1")
-_MEASURED = ("gfx1151", "gfx1201")  # the default is on only where it was timed
+_MEASURED = ("gfx1151", "gfx1200", "gfx1201")  # the default is on only where it was timed
 _FAMILIES = ("gfx110", "gfx115", "gfx120")
 _FAILED = {}  # device index -> error: off on that card, another one keeps it
 _KERNELS = {}
 _LOCAL = threading.local()
 
-_BODY = r"""
-struct Loaded { FRAG a[WM][STEPS]; u4v b[WN]; float s[WN]; u32 q[WN]; FRAG l[RT][STEPS]; };
-
-__device__ __forceinline__ f8v both_halves(f8v v) {
+# Both used by the packed GGUF kernel too.
+_BOTH_HALVES = r"""__device__ __forceinline__ f8v both_halves(f8v v) {
 #if GFX == 11
   // Each half wave holds the sum over its own half of K.
 #pragma unroll
@@ -45,7 +43,63 @@ __device__ __forceinline__ f8v both_halves(f8v v) {
   return v;
 }
 
-extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
+"""
+# From the sums per wave (acc: base, low: X @ A) to Y: add the waves, the LoRA, the bias, round once.
+_FINISH = r"""#if GFX == 11
+  const bool stores = half == 0;
+  const int row0 = 0;
+#else
+  const bool stores = true;
+  const int row0 = 8 * half;
+#endif
+#pragma unroll
+  for (int m = 0; m < WM; m++) {
+#pragma unroll
+    for (int n = 0; n < WN; n++) {
+      const f8v v = both_halves(acc[m][n]);
+      if (stores)
+#pragma unroll
+        for (int j = 0; j < 8; j++) part[wave][m * ROWS + row0 + j][16 * n + col] = v[j];
+    }
+#pragma unroll
+    for (int r = 0; r < RT; r++) {
+      const f8v v = both_halves(low[m][r]);
+      if (stores)
+#pragma unroll
+        for (int j = 0; j < 8; j++) rank[wave][m * ROWS + row0 + j][16 * r + col] = v[j];
+    }
+  }
+  __syncthreads();
+  // X @ A over all of K, into the first wave's copy.
+  for (int o = threadIdx.x; o < WM * ROWS * RT * 16; o += SPLIT * 32) {
+    const int r = o / (RT * 16), n = o % (RT * 16);
+    float sum = 0.0f;
+#pragma unroll
+    for (int g = 0; g < SPLIT; g++) sum += rank[g][r][n];
+    rank[0][r][n] = sum;
+  }
+  __syncthreads();
+  for (int o = threadIdx.x; o < WM * ROWS * WN * 16; o += SPLIT * 32) {
+    const int r = o / (WN * 16), n = o % (WN * 16), c = bn + n;
+    if (bm + r >= M || c >= N) continue;
+    float sum = 0.0f, lora = 0.0f;
+#pragma unroll
+    for (int g = 0; g < SPLIT; g++) sum += part[g][r][n];
+    const unsigned short* b = B + (size_t)c * R;
+    for (int q = 0; q < R; q++) lora += rank[0][r][q] * widen(b[q]);
+    sum += alpha * lora;
+    if (bias) sum += widen(bias[c]);
+    Y[(size_t)(bm + r) * stride + c] = round16(sum);
+  }
+}
+"""
+_BODY = (
+    r"""
+struct Loaded { FRAG a[WM][STEPS]; u4v b[WN]; float s[WN]; u32 q[WN]; FRAG l[RT][STEPS]; };
+
+"""
+    + _BOTH_HALVES
+    + r"""extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const unsigned short* __restrict__ X, const unsigned char* __restrict__ W, const void* __restrict__ absmax,
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offset,
     const float* __restrict__ levels, const unsigned short* __restrict__ bias, unsigned short* __restrict__ Y,
@@ -138,54 +192,9 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     now = next;
   }
 
-#if GFX == 11
-  const bool stores = half == 0;
-  const int row0 = 0;
-#else
-  const bool stores = true;
-  const int row0 = 8 * half;
-#endif
-#pragma unroll
-  for (int m = 0; m < WM; m++) {
-#pragma unroll
-    for (int n = 0; n < WN; n++) {
-      const f8v v = both_halves(acc[m][n]);
-      if (stores)
-#pragma unroll
-        for (int j = 0; j < 8; j++) part[wave][m * ROWS + row0 + j][16 * n + col] = v[j];
-    }
-#pragma unroll
-    for (int r = 0; r < RT; r++) {
-      const f8v v = both_halves(low[m][r]);
-      if (stores)
-#pragma unroll
-        for (int j = 0; j < 8; j++) rank[wave][m * ROWS + row0 + j][16 * r + col] = v[j];
-    }
-  }
-  __syncthreads();
-  // X @ A over all of K, into the first wave's copy.
-  for (int o = threadIdx.x; o < WM * ROWS * RT * 16; o += SPLIT * 32) {
-    const int r = o / (RT * 16), n = o % (RT * 16);
-    float sum = 0.0f;
-#pragma unroll
-    for (int g = 0; g < SPLIT; g++) sum += rank[g][r][n];
-    rank[0][r][n] = sum;
-  }
-  __syncthreads();
-  for (int o = threadIdx.x; o < WM * ROWS * WN * 16; o += SPLIT * 32) {
-    const int r = o / (WN * 16), n = o % (WN * 16), c = bn + n;
-    if (bm + r >= M || c >= N) continue;
-    float sum = 0.0f, lora = 0.0f;
-#pragma unroll
-    for (int g = 0; g < SPLIT; g++) sum += part[g][r][n];
-    const unsigned short* b = B + (size_t)c * R;
-    for (int q = 0; q < R; q++) lora += rank[0][r][q] * widen(b[q]);
-    sum += alpha * lora;
-    if (bias) sum += widen(bias[c]);
-    Y[(size_t)(bm + r) * stride + c] = round16(sum);
-  }
-}
 """
+    + _FINISH
+)
 
 
 def _takes(index):

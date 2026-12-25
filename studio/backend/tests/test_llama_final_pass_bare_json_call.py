@@ -107,6 +107,26 @@ def test_final_pass_answers_are_unchanged(monkeypatch, text):
     assert len(payloads) == 2, "a real answer must not be re-asked"
 
 
+CODE_CALL = '{"name": "python", "parameters": {"code": "print(1)"}}'
+
+
+@pytest.mark.parametrize("text", [CODE_CALL, CODE_CALL[:-1], f"{CODE_CALL}; {CODE_CALL}"])
+@pytest.mark.parametrize("step", [1, 3])
+def test_a_bare_call_of_a_code_tool_as_the_final_answer_is_asked_again(monkeypatch, text, step):
+    payloads: list[dict] = []
+    tools = [_web_search_tool(), _python_tool()]
+    shown = _final_pass(monkeypatch, text, tools, step, payloads)
+    assert len(payloads) == 3 and "tools" not in payloads[2]
+    assert "{" not in "".join(shown) and shown[-1] == RETRY_ANSWER, shown
+
+
+def test_a_bare_call_of_a_code_tool_beside_an_answer_stays_visible(monkeypatch):
+    text = f"{CODE_CALL} prints 1."
+    payloads: list[dict] = []
+    shown = _final_pass(monkeypatch, text, [_web_search_tool(), _python_tool()], 3, payloads)
+    assert shown[-1] == text and len(payloads) == 2
+
+
 def test_bare_json_name_offsets(monkeypatch):
     from core.inference import tool_call_parser as parser
 
@@ -132,12 +152,6 @@ def test_bare_json_name_offsets(monkeypatch):
         assert parser._top_level_bare_json_name(probe) == "web_search"
         assert len(seen) == 15
         assert all(same == enabled and (idx > 0) == enabled for same, idx in seen)
-
-
-def test_final_pass_keeps_blocked_execution_call_visible(monkeypatch):
-    text = '{"name": "python", "parameters": {"code": "print(1)"}}'
-    shown = _final_pass(monkeypatch, text, tools = [_web_search_tool(), _python_tool()])
-    assert shown[-1] == text
 
 
 def test_final_pass_releases_unclosed_ordinary_json_at_end(monkeypatch):

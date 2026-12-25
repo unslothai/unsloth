@@ -1389,6 +1389,8 @@ export interface OffloadFitTier {
   requiresQuantisedStreaming?: boolean;
   /** Measured with a runtime dense quant (int8 / fp8) DiT: only offered where the host runs one. */
   requiresDenseQuant?: boolean;
+  /** Measured on a GPU that uses the PC's memory: ``gpuGb`` is what the driver gives it. Only offered there. */
+  sharedMemory?: boolean;
 }
 
 // Cards report slightly under their nominal size: 23.99 GiB on an RTX 4090, 47.99 on an RTX 6000 Ada.
@@ -1397,6 +1399,7 @@ const CARD_SIZE_SLACK_GB = 0.1;
 function offloadTierMet(tier: OffloadFitTier, budget: DeviceBudget): boolean {
   if (tier.requiresQuantisedStreaming && budget.quantisedStreaming !== true) return false;
   if (tier.requiresDenseQuant && !budget.denseQuantSchemes?.length) return false;
+  if (tier.sharedMemory && !budget.hostPooledMemory) return false;
   return budget.gpuGb + CARD_SIZE_SLACK_GB >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
 }
 
@@ -1404,6 +1407,8 @@ export interface DeviceBudget {
   /** Total GPU memory in GB (0/undefined = unknown or none). */
   gpuGb: number;
   systemRamGb: number;
+  /** The GPU's memory is a window into the PC's. */
+  hostPooledMemory?: boolean;
   /** The user's saved VRAM Budget. Absent falls back to the loader's default. */
   budgetFraction?: number;
   /** GPUs gpuGb sums, for the loader's per-card VRAM reserve. Absent means one. */
@@ -1425,6 +1430,13 @@ function artifactOffloadTiers(
   if (!own.length) return own;
   const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()];
   return extra?.length ? [...own, ...extra] : own;
+}
+
+/** Whether the artifact was measured on a shared-memory GPU like this one. */
+export function metSharedMemoryTier(artifact: ModelArtifact, budget: DeviceBudget): boolean {
+  return artifactOffloadTiers(artifact, budget).some(
+    (tier) => tier.sharedMemory === true && offloadTierMet(tier, budget),
+  );
 }
 
 /** Least free RAM among the measured tiers this device meets; undefined when it meets none. */

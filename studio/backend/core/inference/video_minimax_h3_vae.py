@@ -50,6 +50,11 @@ _HIP_SKIPPED_LEVERS = frozenset(
 # ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
 LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
 H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
+# ROCm: a Conv3d over several frames of a reference video runs as Conv2d (_stacked_conv3d).
+LEVER_ROCM_STACKED_ENCODER = "rocm_stacked_encoder"
+H3_ROCM_STACKED_ENV = "UNSLOTH_H3_ROCM_STACKED_ENCODER"
+# Stacked input of one Conv2d call.
+_ROCM_STACK_BYTES = 512 * 2**20
 # Apple Silicon: the same lowering on MPS, where a T = 1 Conv3d pays for its two zero-pad taps.
 LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
@@ -1239,7 +1244,9 @@ def _tile_batch_size(z: Any) -> int:
         return int(env)
     try:
         from .diffusion_memory import user_budget_reserve_bytes
-        free, total = torch.cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
     except Exception:  # noqa: BLE001
         return 1
@@ -1957,6 +1964,89 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
     return _install_single_frame_encoder(vae)[1]
 
 
+def _stacked_conv3d(conv: Any, x: Any, stack_bytes: int) -> Any:
+    """The causal ``conv`` over ``x`` as Conv2d, the ``kt`` input frames of each output frame laid side by side as
+    channels: MIOpen's float32 Conv3d unfolds the whole input first. Not float16: its latents are 1000 times less exact."""
+    import torch
+    import torch.nn.functional as F
+
+    B, C, T, H, W = x.shape
+    kt, kh, kw = conv.kernel_size
+    st = conv.stride[0]
+    front, pad = int(conv.temporal_padding), int(conv.spatial_padding)
+    frames = (T + front - kt) // st + 1
+    weight = conv.weight.transpose(1, 2).reshape(-1, kt * C, kh, kw)
+    chunk = B * kt * C * (H + 2 * pad) * (W + 2 * pad) * x.element_size()
+    chunk = max(1, stack_bytes // chunk)
+    out = None
+    for t0 in range(0, frames, chunk):
+        n = min(chunk, frames - t0)
+        stack = x.new_zeros((B, n, kt, C, H, W))
+        for k in range(kt):
+            # output frame j reads input frame j * st + k - front; those before the clip stay zero
+            j = max(t0, -((k - front) // st))
+            if j < t0 + n:
+                first = j * st + k - front
+                last = (t0 + n - 1) * st + k - front
+                stack[:, j - t0 :, k] = x[:, :, first : last + 1 : st].transpose(1, 2)
+        stack = stack.view(B * n, kt * C, H, W)
+        if pad:
+            stack = F.pad(stack, (pad,) * 4, mode = conv.spatial_padding_mode)
+        y = F.conv2d(stack, weight, conv.bias, stride = conv.stride[1:])
+        del stack
+        if out is None:
+            out = y.new_empty((B, y.shape[1], frames, *y.shape[2:]))
+        out[:, :, t0 : t0 + n] = y.view(B, n, *y.shape[1:]).transpose(1, 2)
+        del y
+    return out
+
+
+def _stacked_conv_forward(conv: Any, calls: dict) -> Any:
+    """``conv.forward`` with T > 1 calls run by :func:`_stacked_conv3d`; one frame keeps the path it had."""
+    import torch
+
+    before = conv.forward
+
+    def forward(hidden_states: Any) -> Any:
+        if (
+            hidden_states.dim() != 5
+            or hidden_states.shape[2] <= 1
+            or hidden_states.dtype != conv.weight.dtype
+            or tuple(conv.padding) != (0, 0, 0)
+            or tuple(conv.dilation) != (1, 1, 1)
+            or conv.groups != 1
+            or hidden_states.shape[2] + conv.temporal_padding < conv.kernel_size[0]
+            or _thread_compiling()
+            or (
+                torch.is_grad_enabled()
+                and (hidden_states.requires_grad or conv.weight.requires_grad)
+            )
+        ):
+            return before(hidden_states)
+        out = _stacked_conv3d(conv, hidden_states, _ROCM_STACK_BYTES)
+        calls[LEVER_ROCM_STACKED_ENCODER] = calls.get(LEVER_ROCM_STACKED_ENCODER, 0) + 1
+        return out
+
+    return forward
+
+
+def _install_rocm_stacked_encoder(vae: Any) -> int:
+    encoder = getattr(vae, "encoder", None)
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3" or _env(H3_ROCM_STACKED_ENV) in _FALSE:
+        return 0
+    if not hasattr(encoder, "down_blocks"):
+        return 0
+    calls = getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None)
+    if not isinstance(calls, dict):
+        calls = {}
+    calls.setdefault(LEVER_ROCM_STACKED_ENCODER, 0)
+    setattr(vae, H3_VAE_LEVER_CALLS_ATTR, calls)
+    convs = [m for m in encoder.modules() if type(m).__name__ == "MiniMaxH3VideoCausalConv3d"]
+    for conv in convs:
+        conv.forward = _stacked_conv_forward(conv, calls)
+    return len(convs)
+
+
 def _rocm_pitch_decoder(vae: Any) -> Any:
     """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
     Windows is opt-in: HIP stages ~4 GiB of host pages."""
@@ -2101,6 +2191,7 @@ def apply_h3_vae_speedups(
     engaged: list[str] = []
     on_rocm = _on_rocm()
     if planned and on_rocm:
+        encodes_references = LEVER_FUSED_ENCODER in planned
         planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
             lever, wrapped = _install_single_frame_encoder(vae)
@@ -2111,6 +2202,14 @@ def apply_h3_vae_speedups(
                 logger.warning(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
+                )
+        try:
+            if encodes_references and _install_rocm_stacked_encoder(vae):
+                engaged.append(LEVER_ROCM_STACKED_ENCODER)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: stacked encoder failed, keeping the stock path: %s", exc
                 )
         try:
             if _install_rocm_decoder_pitch(vae, logger):

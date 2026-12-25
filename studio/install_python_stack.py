@@ -152,7 +152,7 @@ def _is_win_arm64_interpreter() -> bool:
     deliberately fetched an x64 interpreter there. Such a venv wants the x64 wheels
     and gets them. Before Python 3.12 ``platform_machine`` in a requirement marker is the
     INTERPRETER's arch as well; since then it is the processor's, so an x64 Python takes the
-    ARM64 rows there (``_x64_pyarrow_pin``).
+    ARM64 rows there (``_x64_pins``).
 
     ``sysconfig.get_platform()`` is what pip and uv tag wheels with, so it is the
     same authority; ``platform.machine()`` is the fallback and reports AMD64 under
@@ -7362,7 +7362,6 @@ WINDOWS_ARM64_BLOCKER_FLOORS: "dict[str, tuple[str, str, str]]" = {
 
 # Excluded on win_arm64 by marker; floors given because --no-deps takes whatever is hosted.
 WINDOWS_ARM64_WHEELHOUSE_OPTIONALS = {
-    "hf-transfer": "",
     "xformers": ">=0.0.22.post7",
     "sqlite-vec": "",
 }
@@ -7978,7 +7977,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
 
 # Skipped without torch (Intel Mac GGUF-only), plus librosa, whose numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
-    "torch-stoi",
+    "torchaudio",
     "timm",
     "torchcodec",
     "openai-whisper",
@@ -8597,30 +8596,31 @@ def _write_filtered(req: Path, lines: "list[str]") -> Path:
     return Path(tmp.name)
 
 
-_X64_PYARROW_ROW = re.compile(r"^(pyarrow[^;\n]*);.*platform_machine != \"ARM64\".*$", re.M)
+_X64_ROW = re.compile(r"^((?:pandas|pyarrow)[^;\n]*);.*platform_machine != \"ARM64\".*$", re.M)
 
 
-def _x64_pyarrow_pin(req: Path) -> "Path | None":
-    """A temp copy of *req* with the x64 pyarrow pin for x64 Python on an ARM64 PC, or None elsewhere. Python 3.12+
-    asks the processor there, so platform_machine says ARM64 and the open ARM64 row takes the newest pyarrow. One that
-    is days old is unknown to Smart App Control: it refuses parquet.dll, and nothing can train."""
+def _x64_pins(req: Path) -> "Path | None":
+    """A temp copy of *req* with the x64 pandas and pyarrow pins for x64 Python on an ARM64 PC, or None elsewhere.
+    Python 3.12+ asks the processor there, so platform_machine says ARM64 and the open ARM64 rows take the newest
+    releases. Smart App Control may not know those yet and refuse their files, and then nothing can train."""
     if _is_win_arm64_interpreter() or not _is_windows_arm64():
         return None
     text = req.read_text(encoding = "utf-8")
-    pin = _X64_PYARROW_ROW.search(text)
-    if pin is None:
+    pins = [row.rstrip() for row in _X64_ROW.findall(text)]
+    if not pins:
         return None
-    lines = [line for line in text.splitlines(keepends = True) if not line.startswith("pyarrow")]
-    return _write_filtered(req, [*lines, f"{pin.group(1).rstrip()}\n"])
+    names = tuple(re.split(r"[<>=!~ ]", pin, maxsplit = 1)[0] for pin in pins)
+    lines = [line for line in text.splitlines(keepends = True) if not line.startswith(names)]
+    return _write_filtered(req, [*lines, *(f"{pin}\n" for pin in pins)])
 
 
 def _effective_constraints() -> "tuple[Path, list[Path]]":
     """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
-    later constrained step cannot drag it back to 4.3.0, and the x64 pyarrow for x64 Python on an
-    ARM64 PC. Second item: temp files to delete."""
+    later constrained step cannot drag it back to 4.3.0, and the x64 pandas and pyarrow for x64
+    Python on an ARM64 PC. Second item: temp files to delete."""
     path, temps = CONSTRAINTS, []
     if CONSTRAINTS.is_file():
-        for rewrite in (_x64_pyarrow_pin, _datasets_pin_for_torchvision):
+        for rewrite in (_x64_pins, _datasets_pin_for_torchvision):
             rewritten = rewrite(path)
             if rewritten is not None:
                 path = rewritten
