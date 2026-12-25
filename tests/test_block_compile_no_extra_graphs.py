@@ -3,10 +3,25 @@
 
 """Batches and passes that need no graph of their own reuse the one a decoder layer has already compiled."""
 
-import pytest
-import torch
+import importlib.util
+import os
 
-from unsloth.models import _block_compile as M
+import pytest
+
+torch = pytest.importorskip("torch")
+
+# By file path: importing the unsloth package needs an accelerator.
+_PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_block_compile.py")
+_SPEC = importlib.util.spec_from_file_location("_u_block_compile_no_extra_graphs", _PATH)
+M = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(M)
+
+
+@pytest.fixture(autouse = True)
+def _block_env(monkeypatch):
+    # Other test modules set these for the whole process.
+    for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
+        monkeypatch.delenv(key, raising = False)
 
 
 class _PaddingDecoderLayer(torch.nn.Module):
