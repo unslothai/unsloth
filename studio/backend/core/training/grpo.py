@@ -1087,16 +1087,18 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
+        if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
             body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
+            prompt = f"{prefix}\n\n{body}".strip()
+        # The reading material can mention every option without listing their labels.
+        # Check for existing choices in the question before adding the context.
         if choice and isinstance(prompt, str) and prompt.strip():
             prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
+        if pair == _CONTEXT_QA and isinstance(prompt, str) and prompt.strip():
+            prefix = _content_text(example[pair[0]]).strip()
+            prompt = f"{prefix}\n\n{prompt.strip()}".strip()
+        if pair in _READING_PAIRS and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
             if prefix and prefix not in example[prompt_col]:
                 prompt = f"{prefix}\n\n{prompt.strip()}"
