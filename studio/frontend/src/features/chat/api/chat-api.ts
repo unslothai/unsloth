@@ -700,6 +700,7 @@ export interface CachedGgufRepo {
    *  transport is per quant, so the repo cannot answer for all of them. */
   partial_resumable?: boolean;
   capabilities?: CachedRepoCapabilities | null;
+  format_variant?: string | null;
 }
 
 export interface CachedRepoCapabilities {
@@ -799,6 +800,7 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 export interface LocalModelInfo {
   is_strata_ple?: boolean;
   id: string;
+  load_id?: string | null;
   display_name: string;
   path: string;
   source: "models_dir" | "hf_cache" | "lmstudio" | "omlx" | "ollama" | "hermes" | "custom";
@@ -842,6 +844,7 @@ export interface CachedModelRepo {
   size_bytes: number;
   /** Weights format; "adapter" is a LoRA with no base weights of its own. Optional for older-backend compatibility. */
   model_format?: string | null;
+  format_variant?: string | null;
   opaque?: boolean;
   last_modified?: number;
   /** HF pipeline task; "text-to-image" lets the chat picker hide it. Absent = chat. */

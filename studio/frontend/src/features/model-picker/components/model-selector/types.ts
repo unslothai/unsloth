@@ -27,6 +27,12 @@ export interface LoraModelOption extends ModelOption {
   isDirectGguf?: boolean;
   /** The scan's source for a local row ("omlx", "lmstudio", ...); an oMLX folder is MLX by it. */
   localSource?: string;
+  /** HF repo ID (e.g. "org/name") for inactive HF cache snapshots, used for format-aware dedupe. */
+  modelId?: string;
+  /** Backend-detected weight format ("gguf", "safetensors", "mlx", ...). */
+  modelFormat?: string;
+  /** Backend-reported format/quant variant when distinct variants coexist for one repo. */
+  formatVariant?: string;
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;
