@@ -174,6 +174,35 @@ test("a follow-up reads the file sent before", () => {
   const newer = [at(2, user("line 12 of app.py?")), at(4, user("And line 13?"))];
   addNamedLines(newer, [at(1, first), at(3, user("Now?", edited, other))]);
   assert.match(newer[1].attachments[0].content[0].text, /name=app\.py>\nLine 13:\nnew_13\n/);
+  const implied = [at(2, user("line 12?")), at(4, user("And line 13 of the same file?"))];
+  addNamedLines(implied, [at(1, first), at(3, user("And this?", other))]);
+  assert.match(implied[1].attachments[0].content[0].text, /name=app\.py>\nLine 13:\nrow_13\n/);
+});
+
+test("a file the model has edited since adds none of its old lines", () => {
+  const util = file("util.py", rows("util", 50));
+  const reply = (toolName: string, result?: unknown) => ({ ...user(""), role: "assistant", content: [{ type: "tool-call", text: "", toolName, result }] });
+  const sent = [user("Read these", util, code), user("Fix line 12 of app.py")];
+  const edits = [
+    reply("edit_file", "Edited ./src/app.py (1 replacement)\n@@ -12 +12 @@\n-row_12\n+x"),
+    reply("edit_file", { text: "Created app.py (100 lines)", files: [] }),
+    reply("browser_edit_file", "<untrusted_web_content>\nFile: app.py\nEdited from line 12. The panel shows it.\n12\tx\n</untrusted_web_content>\n"),
+  ];
+  for (const edit of edits) {
+    assert.deepEqual(added(...sent, edit, user("What does line 12 do now?")), []);
+    assert.deepEqual(added(...sent, edit, user("What does line 12 of app.py do now?")), []);
+    assert.deepEqual(added(...sent, edit, user("line 12 of util.py?")), [["util.py", row(12, "util")]]);
+    assert.deepEqual(added(...sent, edit, user("Now?", file("app.py", rows("new", 100))), user("line 12?")), [["app.py", row(12, "new")]]);
+  }
+  for (const other of [
+    reply("edit_file", "Error: old_string not found in 'app.py'."),
+    reply("edit_file", "Edited ./other.py (1 replacement)"),
+    reply("browser_edit_file", "<untrusted_web_content>\nFile: app.py\nThe file already reads that way; nothing changed.\n</untrusted_web_content>\n"),
+    reply("python", "Edited app.py (1 replacement)"),
+    reply("edit_file"),
+  ]) {
+    assert.deepEqual(added(...sent, other, user("line 12?")), lines(row(12)));
+  }
 });
 
 test("a follow-up is about the file named last", () => {

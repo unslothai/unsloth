@@ -395,6 +395,18 @@ const longestCodeBlock = (text: string) =>
 const textsOf = (parts: readonly unknown[] | undefined) =>
   (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
 
+// What edit_file and browser_edit_file answer once a file has changed.
+const EDITED = /^(?:(?:Edited|Created) ([^\n]+) \(\d+ (?:replacement|line)s?\)|<untrusted_web_content>\nFile: ([^\n]+)\nEdited from line )/;
+
+function editedNames(parts: readonly unknown[]): string[] {
+  return (parts as { toolName?: string; result?: unknown }[]).flatMap(({ toolName, result }) => {
+    if (toolName !== "edit_file" && toolName !== "browser_edit_file") return [];
+    const text = typeof result === "string" ? result : (result as { text?: unknown } | null | undefined)?.text;
+    const found = typeof text === "string" ? EDITED.exec(text) : null;
+    return found ? [(found[1] ?? found[2]).split(/[\\/]/).at(-1)!] : [];
+  });
+}
+
 // Models miscount lines, so a question that names some gets their text again under their number.
 export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier: readonly MessageWithFiles[] = []) {
   let files: TextFile[] = [];
@@ -423,6 +435,10 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const text = textsOf(message.content).join("\n");
     if (message.role !== "user") {
       elsewhere = Math.max(elsewhere, longestCodeBlock(text));
+      // The attached text of an edited file is the old one.
+      const edited = editedNames(message.content);
+      if (current.some(({ name }) => edited.includes(name))) current = [];
+      files = files.filter(({ name }) => !edited.includes(name));
       return;
     }
     const count = text.trim().split("\n").length;
@@ -443,11 +459,11 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
       const [target, snippet] = [current, elsewhere];
       read(earlier[next++]);
       // The file this chat is about stays, in its newest version.
-      if (ownTarget) [current, elsewhere] = [target.map((file) => files.find(({ name }) => name === file.name) ?? file), snippet];
+      if (ownTarget) [current, elsewhere] = [files.filter(({ name }) => target.some((file) => file.name === name)), snippet];
     }
     const before = current;
     const wanted = read(message);
-    ownTarget ||= current !== before;
+    ownTarget ||= current !== before || (wanted?.size ?? 0) > 0;
     const text = wanted && excerpts(wanted);
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
