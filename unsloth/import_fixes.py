@@ -10648,8 +10648,8 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
-# PyTorch publishes no torchcodec for cu135; the cu134 build has the same CUDA major.
-_TORCHCODEC_INDEX_TAGS = {"cu135": "cu134"}
+# The cpu build works beside any torch and needs no NVIDIA library; Studio installs it too.
+_TORCHCODEC_INDEX_TAGS = {f"cu{n}": "cpu" for n in range(110, 200)}
 
 
 def _torch_index_url_for_remedy(local_tag: str) -> str:
@@ -10707,10 +10707,9 @@ def _torchcodec_version_mismatch_hint() -> str | None:
     def _index_flag(recommended: "tuple[int, ...]") -> str:
         """`--index-url ...` when torch carries an accelerator tag, else "".
 
-        torchcodec ships one wheel per accelerator, so a remedy that installs the right
-        version from the default index still lands a codec that cannot dlopen on a cu126 or
-        cu128 venv. Mirrors install_python_stack._torchcodec_index_url, including the lines
-        it will not pin: torchcodec 0.1 and 0.2 exist on PyPI only.
+        The default index carries a CUDA 13 build, which cannot dlopen on a cu126 or cu128 venv,
+        so the remedy names the cpu index. Mirrors install_python_stack._torchcodec_index_url,
+        including the lines it will not pin: torchcodec 0.1 and 0.2 exist on PyPI only.
         """
         if recommended < (0, 3):
             return ""

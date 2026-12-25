@@ -1807,15 +1807,6 @@ def test_the_mlx_and_codec_skips_ask_for_the_evidence_too() -> None:
     assert "_may_skip_on_evidence()\n            and not _codec_rebuild\n" in source
 
 
-def test_the_npp_repair_is_not_conditional_on_reinstalling_the_codec() -> None:
-    """NPP is a separate distribution; a skipped codec step must not hide a missing NPP."""
-    source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "        elif _codec_index:\n" in source
-    assert source.count('_STEP_RESULTS.get("torchcodec") == "ran"') == 1
-    assert '_npp_name = re.split(r"[<>=!~]", _npp_spec, maxsplit = 1)[0].strip()' in source
-    assert "if _npp_have and _spec_is_satisfied(_npp_spec, _npp_have):" in source
-
-
 def test_a_damaged_plugin_payload_is_reinstalled(monkeypatch, tmp_path) -> None:
     """A path install never moves its version, so a deleted module needs a payload check."""
     monkeypatch.setattr(

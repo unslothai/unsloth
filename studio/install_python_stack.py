@@ -881,11 +881,12 @@ _TORCHCODEC_TORCH_SPECS: dict[int, str] = {
 _TORCHCODEC_MIN_KNOWN_MINOR = min(_TORCHCODEC_TORCH_SPECS)
 _TORCHCODEC_MAX_KNOWN_MINOR = max(_TORCHCODEC_TORCH_SPECS)
 
-# First release per platform (PyPI): win_amd64 0.7.0, manylinux aarch64 0.11.0, x86_64 and macOS
-# arm64 from the start. A window with no wheel here aborts the install instead of skipping audio.
+# First release per platform: win_amd64 0.7.0, x86_64 and macOS arm64 from the start. A window with no wheel here
+# aborts the install instead of skipping audio. aarch64 has CUDA builds from 0.10, but they need nvidia-npp, and cpu
+# builds from 0.13 only. Below that (torch 2.11, which old installs keep) an installed codec is left alone.
 _TORCHCODEC_MIN_WHEEL_VERSION = (0, 1, 0)
 _TORCHCODEC_MIN_WHEEL_WINDOWS = (0, 7, 0)
-_TORCHCODEC_MIN_WHEEL_LINUX_AARCH64 = (0, 11, 0)
+_TORCHCODEC_MIN_WHEEL_LINUX_AARCH64 = (0, 13, 0)
 # 0.12.0 raised its macOS floor; a Mac below this cannot use the ABI-stable line at all.
 _TORCHCODEC_MACOS_14_ONLY_FROM = (0, 12, 0)
 
@@ -966,53 +967,9 @@ def _torchcodec_python_is_supported(
 # download.pytorch.org carries torchcodec only from 0.3, so torch 2.5/2.6 rows stay unpinned.
 _TORCHCODEC_MIN_ON_TORCH_INDEX = (0, 3, 0)
 
-# torchcodec has no xpu build (cpu wheels from 0.13); xpu takes cpu, unpinned gets PyPI's CUDA.
-# Nor a cu135 one: cu134 has the same CUDA major.
-_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu", "cu135": "cu134"}
-
-
-def _cuda_major_for_npp(torch_version: "str | None", index_url: str) -> str:
-    """`"12"`, `"13"`, or `""` when this codec install needs no NPP runtime.
-
-    The resident torch's LOCAL TAG first, the index URL only as a fallback. Matching
-    `/cuNNN$` on the URL failed for a supported UNSLOTH_TORCH_INDEX_URL ending in
-    `/simple?token=...`, so a `+cu128` host skipped NPP and the codec then failed to import
-    without a system CUDA toolkit. The tag is also the better source: _torchcodec_index_url
-    only returns an index once it has seen a `cpu` or `cuNNN` tag, so the tag is always there.
-    """
-    local = str(torch_version or "").partition("+")[2].strip().lower()
-    match = re.fullmatch(r"cu(\d+)", local)
-    if match:
-        return match.group(1)[:2]
-    # A PyPI torch carries no local tag; fall back to the index leaf.
-    match = re.search(r"/cu(\d+)/?$", index_url or "")
-    return match.group(1)[:2] if match else ""
-
-
-# nvidia-npp-cu13 is a wheel-less stub and plain nvidia-npp is the 13.x runtime. Do not generalise:
-# nvidia-cudnn / nvidia-nccl kept their suffix and the unsuffixed names are fake packages.
-_NPP_SUFFIXED_THROUGH_CUDA_MAJOR = 12
-
-
-def _npp_requirement(cuda_major: str) -> str:
-    """The NPP runtime for this CUDA major, spelled the way its publisher spells it.
-
-    Bounded because `nvidia-npp` carries the same 0.0.0a0 junk the stub is made of, and a cu14
-    host must not take a 13 runtime. `[0-9]+` not `isdigit()`, as in _hsa_override_gfx_arch:
-    isdigit() also takes the superscripts, where `int()` below raises, and the non-ASCII digits,
-    which reach a str `\\d` and emit an unparseable `>=١٣`.
-    """
-    if not re.fullmatch(r"[0-9]+", cuda_major):
-        return f"nvidia-npp-cu{cuda_major}"
-    if int(cuda_major) <= _NPP_SUFFIXED_THROUGH_CUDA_MAJOR:
-        return f"nvidia-npp-cu{cuda_major}"
-    return f"nvidia-npp>={cuda_major},<{int(cuda_major) + 1}"
-
-
-# nvcudart_hybrid64.dll (Windows cu130) carries no major; absent from cpu builds, so "" is safe.
-_CUDA_RUNTIME_MARKER_RE = re.compile(
-    rb"nvcuda\.dll|torch_cuda|nvcudart|libcudart|cudart64|libcuda\.so"
-)
+# Always the cpu build: nothing here decodes video on the GPU, audio is only decoded on the CPU, and the CUDA builds
+# below 0.13 need nvidia-npp (742 MB) to load. There is no xpu build either.
+_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu", **{f"cu{n}": "cpu" for n in range(110, 200)}}
 
 
 def _pytorch_whl_leaf_url(leaf: str) -> "str | None":
@@ -1027,50 +984,6 @@ def _pytorch_whl_leaf_url(leaf: str) -> "str | None":
         _warn_query_index_unusable(_PYTORCH_WHL_BASE)
         return None
     return f"{_PYTORCH_WHL_BASE}/{leaf}"
-
-
-def _torchcodec_distribution_for_probe():
-    """The installed torchcodec distribution, or None when it cannot be read."""
-    try:
-        from importlib.metadata import PackageNotFoundError, distribution
-        return distribution("torchcodec")
-    except (PackageNotFoundError, ValueError, OSError):
-        return None
-
-
-def _installed_torchcodec_cuda_major() -> "str | None":
-    """The CUDA major the INSTALLED torchcodec links, "" when it links none, None when unknown.
-
-    Only the unpinned fallback needs this: the default index carries whichever major PyTorch
-    currently ships, not the resident torch's (PyPI's 0.16.0 links libcudart.so.13 while a
-    +cu129 tag says 12), so it is read off the wheel rather than inferred.
-
-    The three answers must stay distinct because "" SKIPS the NPP install. win_amd64 cu130
-    names no major anywhere -- only nvcudart_hybrid64.dll -- so it is None, not "".
-    """
-    dist = _torchcodec_distribution_for_probe()
-    if dist is None:
-        return None
-    files = list(getattr(dist, "files", None) or [])
-    majors, saw_cuda, inspected = set(), False, False
-    for entry in files:
-        name = str(entry).lower()
-        if not (name.endswith((".so", ".dll", ".pyd")) or ".so." in name):
-            continue
-        try:
-            blob = Path(entry.locate()).read_bytes()
-        except OSError:
-            continue
-        inspected = True
-        majors |= {m.decode()[-2:] for m in re.findall(rb"libcudart\.so\.\d+", blob)}
-        majors |= {m.decode()[9:11] for m in re.findall(rb"cudart64_\d+\.dll", blob)}
-        saw_cuda = saw_cuda or bool(_CUDA_RUNTIME_MARKER_RE.search(blob))
-    if not inspected:
-        return None  # nothing readable: say so rather than claim there is no CUDA
-    if majors:
-        return sorted(majors)[-1]
-    # CUDA is clearly there but unversioned in the names, so the tag-derived answer stands.
-    return None if saw_cuda else ""
 
 
 # Local tags companion wheels are served under; xpu and rocmX.Y carry builds, package decides.
@@ -1111,8 +1024,8 @@ def _torch_accelerator_index_url(
 
 def _torchcodec_index_url(torch_version: "str | None", spec: str = "") -> "str | None":
     """Returns the torchcodec index for the resident torch's build, or None to stay unpinned: PyPI's
-    default codec may target another CUDA and fail to dlopen, rocm leaves answer 404/403, xpu
-    maps to cpu, and an unserved pin falls back to the caller's unpinned retry."""
+    default codec may target another CUDA and fail to dlopen, rocm leaves answer 404/403, CUDA and xpu
+    map to cpu, and an unserved pin falls back to the caller's unpinned retry."""
     local = str(torch_version or "").partition("+")[2].strip().lower()
     if local.startswith("rocm"):
         return None
@@ -1160,6 +1073,14 @@ def _torch_index_tag(
 
 def _torchcodec_index_tag(torch_version: "str | None") -> "str | None":
     return _torch_index_tag(torch_version, _TORCHCODEC_INDEX_TAGS)
+
+
+def _codec_build_is(want: "str | None", have: str) -> bool:
+    """Whether the installed torchcodec is the build the index serves; cpu builds carry a tag from 0.11 on."""
+    tag = have.partition("+")[2].strip().lower()
+    return tag == want or (
+        want == "cpu" and not tag and have.startswith("0.") and int(have.split(".")[1]) < 11
+    )
 
 
 def _torchcodec_spec_bounds(spec: str) -> "tuple[tuple[int, ...], tuple[int, ...] | None]":
@@ -12986,11 +12907,9 @@ def install_python_stack() -> int:
         if _codec_index:
             _codec_args += ("--index-url", _codec_index)
             # An in-window codec satisfies pip, so check its local tag (+cuNNN / +cpu; PyPI has none) against
-            # the tag the PIN fetches (xpu is served cpu).
+            # the tag the PIN fetches (cpu).
             _codec_want = _torchcodec_index_tag(_codec_torch_ver)
-            if _codec_have and (
-                _codec_want is None or _codec_have.partition("+")[2].strip().lower() != _codec_want
-            ):
+            if _codec_have and not _codec_build_is(_codec_want, _codec_have):
                 _codec_args += ("--force-reinstall",)
                 _codec_rebuild = True
         _codec_skip = (
@@ -13013,13 +12932,11 @@ def install_python_stack() -> int:
         if _codec_skip:
             _record_step("torchcodec", "skipped")
             _codec_ok = True
-            _codec_fellback = False
         else:
             _record_step("torchcodec", "ran")
             _codec_ok = pip_install_try("Installing torchcodec", *_codec_args, _codec_spec)
-            _codec_fellback = False
         if not _codec_ok and _codec_index and _STEP_RESULTS.get("torchcodec") == "ran":
-            # The leaf may not carry this window (cu129 lacks 0.8 / 0.9), so retry unpinned.
+            # The index (a mirror) may not carry this window, so retry unpinned.
             _note(
                 f"{_strip_index_url_credentials(_codec_index)} did not serve {_codec_spec} "
                 "-- retrying from the default index"
@@ -13030,42 +12947,12 @@ def install_python_stack() -> int:
                 for i, a in enumerate(_codec_args)
                 if a != "--index-url" and _codec_args[i - 1] != "--index-url"
             ]
-            # PyPI's wheel is still CUDA on Linux, so the NPP step below still applies.
             _codec_ok = pip_install_try("Installing torchcodec", *_codec_retry_args, _codec_spec)
-            _codec_fellback = _codec_ok
         if not _codec_ok:
             _note(
                 f"could not install {_codec_spec} -- audio decoding stays disabled, "
                 "the rest of the install is unaffected"
             )
-        elif _codec_index:
-            # Not gated on the codec step. torchcodec <0.12 CUDA builds dlopen NPP, which is not a torch dep, so
-            # --no-deps installs succeed and then fail to import.
-            _npp_major = _cuda_major_for_npp(_codec_torch_ver, _codec_index)
-            if _codec_fellback:
-                # Pin dropped: probe every fallback, since an xpu host can still land PyPI's CUDA build.
-                _npp_probed = _installed_torchcodec_cuda_major()
-                if _npp_probed is not None and _npp_probed != _npp_major:
-                    _note(
-                        f"the unpinned torchcodec links CUDA {_npp_probed or 'nothing'} "
-                        f"rather than {'CUDA ' + _npp_major if _npp_major else 'nothing'}, "
-                        "which its torch tag implies -- matching NPP to the wheel"
-                    )
-                    _npp_major = _npp_probed
-            _npp_spec = _npp_requirement(_npp_major) if _npp_major else ""
-            _npp_name = re.split(r"[<>=!~]", _npp_spec, maxsplit = 1)[0].strip() if _npp_spec else ""
-            _npp_have = _installed_distribution_version(_npp_name) if _npp_name else None
-            if _npp_have and _spec_is_satisfied(_npp_spec, _npp_have):
-                pass
-            elif _npp_spec and not pip_install_try(
-                "Installing torchcodec CUDA runtime (NPP)",
-                "--no-cache-dir",
-                _npp_spec,
-            ):
-                _note(
-                    f"could not install {_npp_spec} -- torchcodec may fail to "
-                    "import on a host without the CUDA toolkit, leaving audio disabled"
-                )
 
     # 14. Final check (silent; third-party conflicts are expected). Only when this pass installed
     # something or the last run had no clean answer.
