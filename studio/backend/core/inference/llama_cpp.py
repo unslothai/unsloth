@@ -10164,6 +10164,12 @@ def _dflash_default_draft_n_max(
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
+def _dflash_adaptive_ok(caps: Optional[Mapping[str, Any]], slots: int) -> bool:
+    """The adaptive depth differs per chat, but DFlash2 needs one depth for all chats of a batch: with several chats
+    writing at once llama-server aborts. A fixed depth is safe."""
+    return bool((caps or {}).get("supports_spec_draft_adaptive")) and slots == 1
+
+
 def _dflash_wants_adaptive(
     *, backend: str, spilled: bool, split: bool, qwen4: bool, adaptive: bool
 ) -> bool:
@@ -14020,6 +14026,27 @@ def _tensor_split_share_buffers_env(cmd: Sequence[str], env: Mapping[str, str]) 
     return {**env, _SHARE_COMPUTE_BUFFERS_ENV: "0"}
 
 
+_LOGITS_PRESERVE_ENV = "LLAMA_SHARED_LOGITS_PRESERVE"
+
+
+def _kv_lend_logits_env(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[dict]:
+    """``env`` for a build that frees the last reply's logits before saving them when the KV is resized, else None.
+    Only shared compute buffers need the save: without sharing it is left out, with sharing KEEP is."""
+    try:
+        keeps = all(int(env.get(name) or 0) > 0 for name in ("LLAMA_KV_LEND", _KV_LEND_KEEP_ENV))
+    except ValueError:
+        return None
+    if not cmd or not keeps or _LOGITS_PRESERVE_ENV in env:
+        return None
+    if _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0])):
+        return None
+    if env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0":
+        return {**env, _LOGITS_PRESERVE_ENV: "0"}
+    if _KV_LEND_KEEP_ENV in os.environ:
+        return None
+    return {k: v for k, v in env.items() if k != _KV_LEND_KEEP_ENV}
+
+
 def _moe_layer_major_batch_env(
     env: Mapping[str, str],
     cmd: Sequence[str],
@@ -16378,6 +16405,19 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured on Linux only: Gemma-3-12B or Gemma-4-26B, whole on the card, flash attention, F16 K/V."""
+    return (
+        sys.platform.startswith("linux")
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and any(
+            _argv_gguf_ints_match(cmd, env, {key: width})
+            for key, width in (("gemma3.embedding_length", 3840), ("gemma4.embedding_length", 2816))
+        )
+    )
+
+
 def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
@@ -16498,6 +16538,8 @@ _QWEN4_ARCHS = frozenset({"qwen4exp"})
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
+# First public in b13656-mix-4a00bd3, the first build that saves the logits before it frees them (unslothai/llama.cpp#929).
+_KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
 _KV_LEND_KEEP_CELLS = 8192
 _KV_LEND_KEEP_SETS = (
     (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
@@ -16506,6 +16548,10 @@ _KV_LEND_KEEP_SETS = (
     ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),  # shrink at the first short request
     ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
 )
+
+
+def _kv_lend_saves_logits_first(lib_dir: Optional[Path]) -> bool:
+    return _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_SAMPLED_MARKER)
 
 
 # Prompt kernels of the ROCm library with fp16 matrix instructions. One R9700 (gfx1201), Qwen4-35B-A3B UD-Q4_K_XL whole on
@@ -16587,6 +16633,16 @@ def _argv_gguf_ints_match(
     from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
 
     return read_gguf_ints(str(model), want) == want
+
+
+# Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
+# checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
+_CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
+
+
+def _hip_ckpt_min_span_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured on Linux only, with the whole model on the GPU."""
+    return sys.platform.startswith("linux") and _argv_fully_gpu_resident(cmd, env)
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -16810,6 +16866,16 @@ def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         return int(str(env.get("LLAMA_KV_LEND") or "0").strip()) > 0
     except ValueError:
         return False
+
+
+def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A lending launch of the measured quant with the model's own MTP head, on Linux."""
+    return (
+        sys.platform.startswith("linux")
+        and _extra_args_requests_mtp(cmd, env)
+        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and _kv_lend_carry_launch(cmd, env)
+    )
 
 
 def _linux_amd_x86() -> bool:
@@ -17196,6 +17262,17 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
     ),
+    # llama.cpp#904: the MTP context holds no compute buffers until it computes. Measured on an RX 9060 XT under Linux only.
+    _PinOptIn(
+        "LLAMA_KV_LEND_DRAFT",
+        "UNSLOTH_KV_LEND_DRAFT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_draft_launch,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        hip_archs = frozenset({"gfx1200"}),
+    ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
     _PinOptIn(
         "LLAMA_KV_LEND_CARRY",
@@ -17395,6 +17472,17 @@ _PIN_OPT_INS = (
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _hip_ckpt_min_span_ok,
+        value = "64",
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -17407,6 +17495,18 @@ _PIN_OPT_INS = (
         gpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
+    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level.
+    _PinOptIn(
+        "LLAMA_SWA_KV_MAX",
+        "UNSLOTH_SWA_KV_MAX",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS | frozenset({"gemma3"}),
+        backends = frozenset({"rocm"}),
+        when = _swa_kv_max_measured,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
@@ -17516,6 +17616,18 @@ _PIN_OPT_INS = (
         when = _spec_verifies_three_rows,
         host = _x86_64_linux,
         cpu_only = True,
+    ),
+    # Uploads a looped layer's down experts during the product before them: 8K prompts +3.9% on an RTX 5060 Ti 16 GB. Takes up to
+    # 64 MiB of VRAM, so not on the tight 8 to 12 GB plans.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_STAGE_LOOP",
+        "UNSLOTH_INKLING_STAGE_LOOP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (13 * 1024, 1 << 20),
     ),
 )
 
@@ -19644,6 +19756,8 @@ def _count_memo_key(backend, *parts) -> Optional[bytes]:
 _RENDER_COUNT_MEMO = ("_count_memo_state", _COUNT_MEMO_SIZE)
 # Separate from the render memo so native re-costs never evict renders.
 _NATIVE_COUNT_MEMO = ("_native_count_memo_state", 2)
+# Counts of what stands between two control tokens: prompts of one chat share most of it.
+_PART_COUNT_MEMO = ("_part_count_memo_state", 4096)
 
 
 def _count_memo(backend, slot = _RENDER_COUNT_MEMO):
@@ -19683,6 +19797,66 @@ def _count_memo_put(
         memo.move_to_end(key)
         while len(memo) > slot[1]:
             memo.popitem(last = False)
+
+
+def _control_tokens(backend, tokens) -> tuple[dict, int]:
+    """The control tokens the chat template writes, with their ids, and how many tokens the tokenizer
+    adds to any prompt; read once per server process."""
+    process = getattr(backend, "_process", None)
+    known_for, known, added = getattr(backend, "_known_control_tokens", (None, {}, 0))
+    if process is not known_for:
+        template = (
+            getattr(backend, "_chat_template_override", None)
+            or getattr(backend, "_chat_template", None)
+            or ""
+        )
+        written = [t for t in getattr(backend, "_markup_tokens", ()) if t in template]
+
+        def pieces(parse_special: bool) -> list:
+            text = "".join(f"a \n{token}" for token in written)
+            options = {"parse_special": parse_special, "add_special": False, "with_pieces": True}
+            found = tokens(text, **options) if written else []
+            return [(str(t["piece"]), t["id"]) for t in found if isinstance(t, dict)]
+
+        # Without parse_special control tokens, and nothing else, are read as plain text.
+        plain, known, before = {piece for piece, _ in pieces(False)}, {}, ""
+        for piece, token in pieces(True) if plain else ():
+            # One that takes the space before it makes the part before it depend on the next.
+            if piece in written and piece not in plain and before.endswith(" \n"):
+                known[piece] = token
+            before += piece
+        added = len(tokens("", add_special = True)) if known else 0
+        backend._known_control_tokens = process, known, added
+    return known, added
+
+
+def _count_by_parts(backend, prompt: str, tokens) -> Optional[int]:
+    """Exact: the tokenizer cuts at control tokens before all else, so a prompt counts what its parts
+    count, and only parts no earlier prompt had are sent. None when it cannot be cut."""
+    known, added = _control_tokens(backend, tokens)
+    if not known:
+        return None
+    marks = "|".join(map(re.escape, sorted(known, key = len, reverse = True)))
+    lead, *cut = re.split(f"({marks})", prompt)
+    if not cut:
+        return None
+    parts = [mark + text for mark, text in zip(cut[::2], cut[1::2])]
+    parts[0] = lead + parts[0]
+    keys = [_count_memo_key(backend, "part", part) for part in parts]
+    counts = {key: _count_memo_get(backend, key, _PART_COUNT_MEMO) for key in keys}
+    new = {key: n for n, key in enumerate(keys) if counts[key] is None}
+    if new:
+        ids = tokens("".join(parts[n] for n in new.values()), add_special = False)
+        starts = [at for at, token in enumerate(ids) if token in known.values()]
+        if None in new or [ids[at] for at in starts] != [known[cut[2 * n]] for n in new.values()]:
+            # Read otherwise than cut here: this server's prompts are counted whole from now on.
+            backend._known_control_tokens = backend._process, {}, 0
+            return None
+        ends = [*starts[1:], len(ids)]
+        for key, start, end in zip(new, [0, *ends], ends):
+            counts[key] = end - start
+            _count_memo_put(backend, key, end - start, _PART_COUNT_MEMO)
+    return added + sum(counts[key] for key in keys)
 
 
 def _count_timeout(messages, system_text, tools) -> float:
@@ -42834,6 +43008,7 @@ class LlamaCppBackend:
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
+        env = _kv_lend_logits_env(cmd, env) or env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
@@ -56236,6 +56411,7 @@ class LlamaCppBackend:
                 )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
+                    n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     spilled = _spec_target_spilled
                     or _extra_args_draft_offloaded_to_cpu(
@@ -60110,6 +60286,9 @@ class LlamaCppBackend:
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
+                        _attempt_env = (
+                            _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
+                        )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -62945,6 +63124,7 @@ class LlamaCppBackend:
         spilled: bool = False,
         target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
+        n_parallel: int = 1,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -63130,7 +63310,7 @@ class LlamaCppBackend:
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
                     muse = getattr(self, "_architecture", None) == "muse-glimmer",
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             if (
                 split_across_gpus
@@ -63267,7 +63447,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             ):
                 flags.append("--spec-draft-adaptive")
@@ -74716,21 +74896,29 @@ class LlamaCppBackend:
                 verify = _local_ssl_context(),
             ) as client:
 
-                def _tokenize(text: str) -> int:
+                def _tokens(text: str, **options) -> list:
                     r = client.post(
                         f"{self.base_url}/tokenize",
-                        json = {"content": text, "add_special": True},
+                        json = {"content": text, "add_special": True, **options},
                     )
                     if r.status_code != 200:
-                        if strict:
-                            raise RuntimeError("llama-server tokenizer failed")
-                        return 0
+                        raise RuntimeError("llama-server tokenizer failed")
                     tokens = r.json().get("tokens", [])
                     if not isinstance(tokens, list):
+                        raise RuntimeError("llama-server tokenizer returned invalid tokens")
+                    return tokens
+
+                def _tokenize(text: str) -> int:
+                    try:
+                        count = _count_by_parts(self, text, _tokens)
+                    except RuntimeError:
+                        count = None  # nothing is kept, so parts are tried again next time
+                    try:
+                        return len(_tokens(text)) if count is None else count
+                    except RuntimeError:
                         if strict:
-                            raise RuntimeError("llama-server tokenizer returned invalid tokens")
+                            raise
                         return 0
-                    return len(tokens)
 
                 # 1. Try /apply-template to render the real chat prompt.
                 def _render_count(render_messages) -> tuple[Optional[int], bool]:
@@ -75208,6 +75396,7 @@ _binary_scan.register(
 _binary_scan.register(
     _LLAMA_LIB_GLOBS,
     _HOST_FORCED_TABLE_MARKER,
+    re.compile(re.escape(_KV_LEND_SAMPLED_MARKER)),
     *(
         _env_marker(name)
         for name in (

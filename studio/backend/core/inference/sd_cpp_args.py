@@ -802,6 +802,13 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and CPU_MMAP_REPACK_HELP in text
 
 
+def metal_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
+    """Whether a Mac runs ``binary`` with --mmap itself; with no binary, ``to_install`` means the pinned install."""
+    if binary or not to_install:
+        return bool(mac_mmap_flags(binary))
+    return os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def gpu_offload_maps_weights(
     binary: Optional[str],
     offload: Sequence[str] = (),
