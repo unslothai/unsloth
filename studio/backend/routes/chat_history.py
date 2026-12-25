@@ -86,6 +86,7 @@ from storage.studio_db import (
     get_chat_pins,
     get_chat_message,
     next_message_created_at,
+    list_changed_chat_messages_for_threads,
     list_chat_attachments_page,
     list_chat_projects,
     list_chat_sidebar_rows,
@@ -924,6 +925,8 @@ class ChatPinsMigrationRequest(BaseModel):
 class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
+    # Revisions from earlier answers: threads still at theirs are left out of this one.
+    knownRevisions: Optional[dict[str, str]] = None
 
 
 class ChatMessagesBatchResponse(BaseModel):
@@ -2303,6 +2306,7 @@ async def delete_project(
 
 _MESSAGE_JSON = TypeAdapter(ChatMessage)
 _KEY_JSON = TypeAdapter(str)
+_REVISIONS_JSON = TypeAdapter(dict[str, str])
 
 
 def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> None:
@@ -2488,10 +2492,21 @@ def _search_view_message(message: dict) -> dict:
 def batch_thread_messages(
     payload: ChatMessagesBatchRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists."""
-    by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in payload.threadIds}
+    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists.
+
+    With knownRevisions the answer also has "revisions" (of the threads that exist), and threads still
+    at their known revision have no list."""
     search_view = payload.view == "search"
-    for m in list_chat_messages_for_threads(payload.threadIds, include_metadata = not search_view):
+    thread_ids = payload.threadIds
+    revisions = None
+    if payload.knownRevisions is None:
+        messages = list_chat_messages_for_threads(thread_ids, include_metadata = not search_view)
+    else:
+        revisions, thread_ids, messages = list_changed_chat_messages_for_threads(
+            thread_ids, payload.knownRevisions, include_metadata = not search_view
+        )
+    by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in thread_ids}
+    for m in messages:
         tid = m["threadId"]
         if tid in by_thread:
             by_thread[tid].append(ChatMessage(**(_search_view_message(m) if search_view else m)))
@@ -2502,7 +2517,11 @@ def batch_thread_messages(
         parts.append(_KEY_JSON.dump_json(tid))
         parts.append(b":")
         _append_messages_json(parts, messages)
-    parts.append(b"}}")
+    parts.append(b"}")
+    if revisions is not None:
+        parts.append(b',"revisions":')
+        parts.append(_REVISIONS_JSON.dump_json(revisions))
+    parts.append(b"}")
     return _json_response(parts)
 
 

@@ -11,7 +11,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   CHAT_HISTORY_REVISION_KEY,
   CHAT_HISTORY_UPDATED_EVENT,
-  batchListChatMessages,
+  type ChatSearchMessages,
+  batchListChatSearchMessages,
 } from "../api/chat-api";
 import { foldSearchText } from "../../../lib/search-match.ts";
 import { splitMcpImages } from "../api/mcp-images";
@@ -138,6 +139,125 @@ function extractText(message: MessageRecord): string {
   return collapseWhitespace(parts.join(" ")).trim();
 }
 
+/** An item's folded text and what it was built from. */
+interface ItemText {
+  title: string;
+  threadIds: string[];
+  revisions: string[];
+  empty: boolean;
+  searchText: string;
+  userSearchText: string;
+}
+
+// What the texts may hold behind a closed dialog, in chars: enough for one search after another,
+// then no more than the index itself may. V8 needs 1 byte per char, 2 with any non-Latin one.
+const MAX_RECENT_ITEM_TEXT_CHARS = 16_000_000;
+const RECENT_ITEM_TEXTS_MS = 10 * 60_000;
+
+let itemTexts = new Map<string, ItemText>();
+let itemTextsEpoch = -1;
+
+function forgetItemTexts(): void {
+  itemTexts = new Map();
+}
+
+// Scoped to the auth session like the index. A new map per session, so a build that began in an
+// older one cannot store into it.
+function readItemTexts(): Map<string, ItemText> {
+  if (itemTextsEpoch !== getAuthSessionEpoch()) {
+    itemTextsEpoch = getAuthSessionEpoch();
+    forgetItemTexts();
+  }
+  return itemTexts;
+}
+
+/** Keeps the newest chats whose texts fit in `maxChars`. */
+export function trimItemTexts(maxChars = MAX_RECENT_ITEM_TEXT_CHARS): void {
+  let total = 0;
+  for (const [key, text] of itemTexts) {
+    const chars =
+      text.searchText.length +
+      (text.userSearchText === text.searchText
+        ? 0
+        : text.userSearchText.length);
+    if (total + chars > maxChars) itemTexts.delete(key);
+    else total += chars;
+  }
+}
+
+let itemTextsTimer: ReturnType<typeof setTimeout> | undefined;
+
+// An open dialog holds every text anyway, so nothing is dropped until it closes.
+function onItemTextsUsed(): void {
+  clearTimeout(itemTextsTimer);
+}
+
+function onItemTextsUnused(): void {
+  trimItemTexts();
+  clearTimeout(itemTextsTimer);
+  itemTextsTimer = setTimeout(
+    () => trimItemTexts(MAX_CACHED_SEARCH_TEXT_CHARS),
+    RECENT_ITEM_TEXTS_MS,
+  );
+}
+
+function sameIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+async function listSearchMessages(
+  threadIds: string[],
+  known: ReadonlyMap<string, string>,
+): Promise<ChatSearchMessages> {
+  // One response for every thread can pass V8's string cap and then fails whole.
+  const chunks: string[][] = [];
+  for (let i = 0; i < threadIds.length; i += THREADS_PER_BATCH) {
+    chunks.push(threadIds.slice(i, i + THREADS_PER_BATCH));
+  }
+  const messages: ChatSearchMessages["messages"] = new Map();
+  const revisions: ChatSearchMessages["revisions"] = new Map();
+  for (const batch of await Promise.all(
+    chunks.map((ids) => batchListChatSearchMessages(ids, known).catch(() => null)),
+  )) {
+    for (const [id, list] of batch?.messages ?? []) messages.set(id, list);
+    for (const [id, revision] of batch?.revisions ?? []) {
+      revisions.set(id, revision);
+    }
+  }
+  return { messages, revisions };
+}
+
+function buildItemText(
+  title: string,
+  threadIds: string[],
+  messagesByThread: ReadonlyMap<string, MessageRecord[]>,
+): Pick<ItemText, "empty" | "searchText" | "userSearchText"> {
+  const merged: MessageRecord[] = [];
+  for (const tid of threadIds) {
+    const arr = messagesByThread.get(tid);
+    if (arr) merged.push(...arr);
+  }
+  merged.sort((a, b) => b.createdAt - a.createdAt);
+
+  const folded = foldSearchText(title);
+  const userParts: string[] = [folded];
+  const allParts: string[] = [folded];
+  for (const m of merged) {
+    const raw = extractText(m);
+    if (!raw) continue;
+    const text = foldSearchText(raw);
+    allParts.push(text);
+    if (m.role === "user") userParts.push(text);
+  }
+  const searchText = allParts.join(" ");
+  return {
+    empty: merged.length === 0,
+    searchText,
+    userSearchText:
+      userParts.length === allParts.length ? searchText : userParts.join(" "),
+  };
+}
+
 interface ChatSearchIndexBuild {
   items: ChatSearchItem[];
   complete: boolean;
@@ -201,28 +321,56 @@ export async function buildChatSearchIndex(
   }
 
   const loadedThreadIds = active.slice(0, THREAD_LIMIT).map((t) => t.id);
-  // One response for every thread can pass V8's string cap and then fails whole.
-  const chunks: string[][] = [];
-  for (let i = 0; i < loadedThreadIds.length; i += THREADS_PER_BATCH) {
-    chunks.push(loadedThreadIds.slice(i, i + THREADS_PER_BATCH));
-  }
   if (obsolete()) return { items: [], complete: false };
-  const messagesByThread = new Map<string, MessageRecord[]>();
-  for (const batch of await Promise.all(
-    chunks.map((ids) =>
-      batchListChatMessages(ids, { view: "search" }).catch(
-        () => new Map<string, MessageRecord[]>(),
-      ),
-    ),
-  )) {
-    for (const [threadId, messages] of batch) {
-      messagesByThread.set(threadId, messages);
+
+  // Texts built earlier are offered by revision; the server answers with the changed threads only.
+  const keptTexts = readItemTexts();
+  const known = new Map<string, string>();
+  const reusable = new Map<string, ItemText>();
+  const loadedIds = new Set(loadedThreadIds);
+  for (const [key, { item, threadIds }] of itemThreadIds) {
+    const text = keptTexts.get(key);
+    if (
+      text === undefined ||
+      text.title !== item.title ||
+      !sameIds(
+        text.threadIds,
+        threadIds.filter((id) => loadedIds.has(id)),
+      )
+    ) {
+      continue;
     }
+    reusable.set(key, text);
+    text.threadIds.forEach((id, i) => known.set(id, text.revisions[i]));
   }
+  const { messages: messagesByThread, revisions } = await listSearchMessages(
+    loadedThreadIds,
+    known,
+  );
+  const unchanged = (id: string) =>
+    !messagesByThread.has(id) &&
+    revisions.has(id) &&
+    revisions.get(id) === known.get(id);
+  // One side of a compare chat changed: its text needs the other side's messages too.
+  const otherSides: string[] = [];
+  for (const [key, text] of reusable) {
+    if (text.threadIds.every(unchanged)) continue;
+    reusable.delete(key);
+    otherSides.push(...text.threadIds.filter(unchanged));
+  }
+  if (otherSides.length > 0 && !obsolete()) {
+    const sides = await listSearchMessages(otherSides, new Map());
+    for (const id of otherSides) revisions.delete(id);
+    for (const [id, list] of sides.messages) messagesByThread.set(id, list);
+    for (const [id, revision] of sides.revisions) revisions.set(id, revision);
+  }
+  const reusedIds = new Set(
+    [...reusable.values()].flatMap((text) => text.threadIds),
+  );
   let complete = true;
 
   const missingThreadIds = loadedThreadIds.filter(
-    (threadId) => !messagesByThread.has(threadId),
+    (threadId) => !messagesByThread.has(threadId) && !reusedIds.has(threadId),
   );
   for (let i = 0; i < missingThreadIds.length; i += THREADS_PER_BATCH) {
     if (obsolete()) return { items: [], complete: false };
@@ -238,42 +386,36 @@ export async function buildChatSearchIndex(
   }
 
   const results: ChatSearchItem[] = [];
+  const nextTexts = new Map<string, ItemText>();
   let sliceStart = performance.now();
-  for (const { item, threadIds } of itemThreadIds.values()) {
+  for (const [key, { item, threadIds }] of itemThreadIds) {
     if (performance.now() - sliceStart > 8) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       sliceStart = performance.now();
     }
     if (obsolete()) return { items: [], complete: false };
-    const merged: MessageRecord[] = [];
-    for (const tid of threadIds) {
-      const arr = messagesByThread.get(tid);
-      if (arr) merged.push(...arr);
+    const loaded = threadIds.filter((id) => loadedIds.has(id));
+    const kept = reusable.get(key);
+    const text = kept ?? buildItemText(item.title, loaded, messagesByThread);
+    for (const id of loaded) messagesByThread.delete(id);
+    if (kept) {
+      nextTexts.set(key, kept);
+    } else if (loaded.length > 0 && loaded.every((id) => revisions.has(id))) {
+      nextTexts.set(key, {
+        ...text,
+        title: item.title,
+        threadIds: loaded,
+        revisions: loaded.map((id) => revisions.get(id) ?? ""),
+      });
     }
-    if (
-      merged.length === 0 &&
-      threadIds.every((tid) => messagesByThread.has(tid))
-    ) {
-      continue;
-    }
-    for (const tid of threadIds) messagesByThread.delete(tid);
-    merged.sort((a, b) => b.createdAt - a.createdAt);
-
-    const title = foldSearchText(item.title);
-    const userParts: string[] = [title];
-    const allParts: string[] = [title];
-    for (const m of merged) {
-      const raw = extractText(m);
-      if (!raw) continue;
-      const text = foldSearchText(raw);
-      allParts.push(text);
-      if (m.role === "user") userParts.push(text);
-    }
-    const searchText = allParts.join(" ");
-    const userSearchText =
-      userParts.length === allParts.length ? searchText : userParts.join(" ");
-    results.push({ ...item, userSearchText, searchText });
+    if (text.empty && loaded.length === threadIds.length) continue;
+    results.push({
+      ...item,
+      userSearchText: text.userSearchText,
+      searchText: text.searchText,
+    });
   }
+  if (!obsolete() && readItemTexts() === keptTexts) itemTexts = nextTexts;
 
   results.sort((a, b) => b.createdAt - a.createdAt);
   return { items: results, complete };
@@ -347,6 +489,7 @@ if (typeof window !== "undefined") {
       (event.key === AUTH_TOKEN_KEY && event.newValue === null)
     ) {
       writeCachedIndex(null);
+      forgetItemTexts();
       forgetChatSearchHasRows();
       window.dispatchEvent(new Event(CHAT_HISTORY_UPDATED_EVENT));
       window.dispatchEvent(new Event(SEARCH_SESSION_CHANGED_EVENT));
@@ -358,6 +501,7 @@ if (typeof window !== "undefined") {
   });
   // The hint outlives the page, so logout clears it for the next account.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    forgetItemTexts();
     forgetChatSearchHasRows();
   });
 }
@@ -485,6 +629,7 @@ export function useChatSearchIndex(enabled: boolean): {
       run();
     };
 
+    onItemTextsUsed();
     run();
     window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, scheduleRebuild);
     window.addEventListener(SEARCH_SESSION_CHANGED_EVENT, onSessionChanged);
@@ -493,6 +638,7 @@ export function useChatSearchIndex(enabled: boolean): {
       if (debounceTimer !== null) clearTimeout(debounceTimer);
       // Closing cancels a queued rebuild, so drop the stale snapshot; rows stay for the exit.
       if (rebuildPending) writeCachedIndex(null);
+      onItemTextsUnused();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, scheduleRebuild);
       window.removeEventListener(
         SEARCH_SESSION_CHANGED_EVENT,

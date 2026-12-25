@@ -1754,38 +1754,81 @@ export async function listChatMessages(
   return data.messages;
 }
 
-/**
- * Batch fetch; falls back to per-thread listChatMessages on 404/405 from older servers.
- * view "search" trims messages to what the search index reads; older backends ignore it.
- */
-export async function batchListChatMessages(
+type MessagesBatch = {
+  messagesByThreadId: Record<string, MessageRecord[]>;
+  revisions?: Record<string, string> | null;
+};
+
+/** Batch fetch; falls back to per-thread listChatMessages on 404/405 from older servers. */
+async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search" } = {},
-): Promise<Map<string, MessageRecord[]>> {
-  const out = new Map<string, MessageRecord[]>();
-  if (threadIds.length === 0) return out;
+  options: { view?: "search"; knownRevisions?: Record<string, string> },
+): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(
-      options.view ? { threadIds, view: options.view } : { threadIds },
-    ),
+    body: JSON.stringify({ threadIds, ...options }),
   });
   if (response.status === 404 || response.status === 405) {
     const per = await Promise.all(
       threadIds.map(async (id) => [id, await listChatMessages(id)] as const),
     );
-    for (const [id, msgs] of per) out.set(id, msgs);
-    return out;
+    return { messagesByThreadId: Object.fromEntries(per) };
   }
-  const data = await parseJsonOrThrow<{
-    messagesByThreadId: Record<string, MessageRecord[]>;
-  }>(response);
+  return parseJsonOrThrow<MessagesBatch>(response);
+}
+
+export async function batchListChatMessages(
+  threadIds: string[],
+): Promise<Map<string, MessageRecord[]>> {
+  const out = new Map<string, MessageRecord[]>();
+  if (threadIds.length === 0) return out;
+  const data = await fetchMessagesBatch(threadIds, {});
   for (const id of threadIds) {
     out.set(id, data.messagesByThreadId[id] ?? []);
     confirmChatMessages(id, out.get(id) ?? []);
   }
   return out;
+}
+
+export interface ChatSearchMessages {
+  /** Without the threads still at their known revision. */
+  messages: Map<string, MessageRecord[]>;
+  /** Of every thread the server has; empty from a server that sends none. */
+  revisions: Map<string, string>;
+}
+
+/**
+ * Messages trimmed to what the search index reads. A revision never names two contents, not even for
+ * a chat deleted and imported again; older backends ignore both options and send full messages.
+ */
+export async function batchListChatSearchMessages(
+  threadIds: string[],
+  known: ReadonlyMap<string, string>,
+): Promise<ChatSearchMessages> {
+  const messages = new Map<string, MessageRecord[]>();
+  const revisions = new Map<string, string>();
+  if (threadIds.length === 0) return { messages, revisions };
+  const knownRevisions: [string, string][] = [];
+  for (const id of threadIds) {
+    const revision = known.get(id);
+    if (revision !== undefined) knownRevisions.push([id, revision]);
+  }
+  const data = await fetchMessagesBatch(threadIds, {
+    view: "search",
+    knownRevisions: Object.fromEntries(knownRevisions),
+  });
+  for (const id of threadIds) {
+    const revision = data.revisions?.[id];
+    if (typeof revision === "string") revisions.set(id, revision);
+    const list = data.messagesByThreadId[id];
+    if (!list && typeof revision === "string" && revision === known.get(id)) {
+      continue;
+    }
+    messages.set(id, list ?? []);
+    confirmChatMessages(id, list ?? []);
+  }
+  return { messages, revisions };
 }
 
 export async function batchCountChatMessages(
