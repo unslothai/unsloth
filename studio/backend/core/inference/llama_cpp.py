@@ -2856,13 +2856,10 @@ def _note_before_compaction(
     turn_record: Optional[TurnRecord] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> None:
-    """A saved chat whose next prompt may be compacted: the idle gap embeds its turns, so that request does not
-    embed them in front of its answer. llama.cpp only, like ``background`` in `_archive_and_recall`."""
     if not thread_id:
         return
     window, reply = local_fit_limits(context_length, max_tokens, compaction_percent)
     line = prompt_budget(window, reply)
-    # The last quarter before the line: room for a few turns, so a gap comes in time, and most chats never get here.
     if prompt_tokens <= line - line // 4:
         return
     try:

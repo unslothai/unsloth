@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat close to its first compaction has its turns embedded in the idle gap before it, not in front of the answer."""
-
 from __future__ import annotations
 
 import sys
@@ -48,7 +46,6 @@ def conn(rag_home, rag_conn, stub_embeddings, monkeypatch):
 
 @pytest.fixture
 def encoded(monkeypatch):
-    """Every text sent to the embedder, with the thread that sent it."""
     seen: list[tuple[str, str]] = []
     real = embeddings.encode_with_identity
 
@@ -68,7 +65,6 @@ def _end_gap():
 
 
 def _chat(words: int) -> list[dict]:
-    """Whole turns of about 200 words."""
     turns = []
     for index in range(words // 200):
         answer = " ".join(f"fact{index}x{n}" for n in range(190))
@@ -84,7 +80,6 @@ def _ask(
     posted = None,
     **kwargs,
 ):
-    """One request through the real llama.cpp path; ``posted`` runs when llama-server gets it."""
     stream = [_sse({"content": "Noted."}), _finish("stop"), _done()]
     backend = _make_backend(monkeypatch, [stream], [])
     backend._effective_context_length = WINDOW
@@ -218,7 +213,6 @@ def test_the_note_follows_the_users_own_compaction_point(conn, monkeypatch):
 
 
 def test_a_quick_tool_call_is_not_an_idle_gap(conn, encoded, monkeypatch):
-    """Between two rounds of a tool loop the early worker has not started to embed yet."""
     monkeypatch.setattr(archive, "_EARLY_SETTLE_S", 5.0)
     turns = _chat(LINE - 600)
     _save_thread("loop", turns)
@@ -229,7 +223,6 @@ def test_a_quick_tool_call_is_not_an_idle_gap(conn, encoded, monkeypatch):
     with archive.inference_running():
         assert time.monotonic() - started < 2.0
         assert encoded == []
-        # Still queued for a real gap.
         assert [key[1] for key in archive._noted_branches] == ["loop"]
         archive._noted_branches.clear()
 
@@ -252,7 +245,6 @@ def test_nobody_waits_for_the_embedder_to_load(conn, encoded, monkeypatch):
         waited = time.monotonic() - started
         loaded.set()
         _end_gap()
-        # The load ended during the reply: nothing is embedded beside it.
         assert encoded == []
         archive._noted_branches.clear()
     assert waited < 5.0
@@ -334,7 +326,6 @@ def test_an_embedder_that_costs_the_user_something_waits_for_the_compaction(
     archive._start_prewarm()
     _end_gap()
     assert encoded == [] and not archive._noted_branches
-    # Turns a compaction already evicted are embedded as before.
     archive.note_branch("costly", turns)
     archive._start_prewarm()
     _end_gap()
@@ -352,7 +343,6 @@ def test_an_early_note_does_not_replace_the_note_of_a_compaction(conn):
 
 @pytest.fixture
 def cold_embedder(tmp_path, monkeypatch):
-    """A local sentence-transformers model on CPU that nothing has loaded; records its loads."""
     from core.rag import config
     from utils import host_memory
 
@@ -417,7 +407,6 @@ def test_a_cold_embedder_is_left_alone_when_it_is_not(cold_embedder, monkeypatch
         def fail(_texts, *, model_name):
             raise RuntimeError("broken weights")
 
-        # `warm` would go on with llama-server.
         monkeypatch.setattr(embeddings, "_st_encode", fail)
     elif case == "on the GPU":
         monkeypatch.setattr(config, "embed_device_preference", lambda: "gpu")
@@ -492,7 +481,6 @@ def test_the_last_count_of_a_fit_that_drops_nothing_is_the_whole_prompt(policy, 
 
 @pytest.mark.parametrize("stop_at", [None, "transformers.modeling_utils"])
 def test_the_early_import_ends_at_the_next_step(monkeypatch, stop_at):
-    """The user came back during the import: only the step in flight is finished."""
     from utils import torch_warmup
 
     monkeypatch.setattr(torch_warmup, "_media_import_claimed", False)
@@ -503,7 +491,6 @@ def test_the_early_import_ends_at_the_next_step(monkeypatch, stop_at):
     imported = []
 
     def import_module(name):
-        # A diffusers load waits on this lock.
         assert torch_warmup._media_import_lock.locked()
         imported.append(name)
 

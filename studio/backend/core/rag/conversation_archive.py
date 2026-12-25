@@ -39,7 +39,7 @@ _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
-# A chat noted before its first compaction waits this long into a gap: a quick tool call is not an idle gap.
+# An early note waits this long into a gap: a quick tool call is not an idle gap.
 _EARLY_SETTLE_S = 2.0
 # How long this module leaves the embedder alone after a timeout, doubling until a batch succeeds.
 _REST_S = 15 * 60.0
@@ -594,8 +594,7 @@ def note_branch(
     cancel_check: Optional[Callable[[], bool]] = None,
     early: bool = False,
 ) -> None:
-    """Remember a thread's latest transcript for the next idle gap; replaces the previous snapshot.
-    ``early``: nothing was evicted yet, so the gap must last a moment and the embedder must be cheap to load."""
+    """Remember a thread's transcript for the next idle gap. ``early``: nothing evicted yet, so the gap must last a moment and the embedder must be cheap to load."""
     if not thread_id or not messages or not enabled():
         return
     from utils.account_context import current_account
@@ -678,7 +677,6 @@ def _pause_prewarm() -> None:
         deadline = time.monotonic() + _PAUSE_JOIN_S
         while worker.is_alive() and time.monotonic() < deadline:
             if _early_loading.is_set():
-                # Loading takes seconds, and the stop ends the worker before its first batch.
                 return
             worker.join(0.05)
         if worker.is_alive():
@@ -808,7 +806,6 @@ def _prewarm_turns(
     from core.inference.context_window import group_turns
 
     def wanted() -> bool:
-        # Read again for every batch: the chat may be deleted meanwhile.
         return not (_gap_closed() or stopped()) and can_archive(thread_id)
 
     if not _embedder_free():

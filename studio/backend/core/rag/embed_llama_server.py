@@ -481,7 +481,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def cached_model_path(model: str) -> str | None:
-        """The GGUF already on disk that the loader would open for ``model``: local, planned, then variant."""
         desired = config.effective_gguf_repo_for_embedding_model(model)
         path = LlamaServerBackend._resolve_local_gguf(model)
         path = path or LlamaServerBackend._planned_family_path(model, desired)

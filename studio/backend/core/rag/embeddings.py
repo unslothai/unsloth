@@ -1642,12 +1642,10 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
-# torch and sentence-transformers alone take about 1.2 GB.
 _CHEAP_LOAD_FREE_MIB = 4096
 
 
 def _cheap_to_load(name: str, in_process: bool) -> bool:
-    """The files are on disk, no VRAM is taken and RAM is plentiful; whatever cannot be read is not cheap."""
     from utils import host_memory
 
     device = config.embed_device_preference()
@@ -1688,8 +1686,7 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
 
 
 def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
-    """sentence-transformers imported in the media window, so an image or video load waits only for the step in
-    flight. A lost import race ends here instead of pinning the llama-server fallback."""
+    """Imports sentence-transformers in the media window, so media loads wait only for the step in flight. A lost import race ends here instead of pinning the llama-server fallback."""
     from utils import torch_warmup
 
     torch_warmup.join_background_warm()
@@ -1718,8 +1715,7 @@ def warm(model_name: str | None = None) -> None:
 def warm_if_cheap(
     model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
 ) -> bool:
-    """Load the embedder for work nobody asked for yet; False when that would cost the user something or when
-    ``cancelled``. Never a remote embedder: it is billed and is sent the text."""
+    """Never a remote embedder: it is billed and is sent the text."""
     name = model_name or config.effective_embedding_model()
     if config.is_connection_model(name):
         return False
