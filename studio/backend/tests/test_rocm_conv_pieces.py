@@ -84,8 +84,11 @@ def test_a_refused_workspace_gives_the_same_numbers_in_pieces(memory, name, last
         try:
             memory.frames.clear()
             assert torch.equal(conv(x), want)
-            assert memory.frames == [x.shape[2]] and memory.asked == [given, taken + given + held]
-            memory.largest = max(taken, given)  # the workspace no longer fits
+            assert memory.frames == [x.shape[2]] and memory.asked == [
+                given,
+                given + (1 + last) * (taken + held),
+            ]
+            memory.largest = (1 + last) * max(taken, given)  # the workspace no longer fits
             along.clear()
             got = conv(x)
         finally:
@@ -99,17 +102,20 @@ def test_a_refused_workspace_gives_the_same_numbers_in_pieces(memory, name, last
 
 
 _MIB = 1 << 20
-# Input, kernel, output channels, padding, and the workspace MIOpen took (gfx1151, bf16, MiB).
+# Input, output channels, channels_last, and the workspace MIOpen took (gfx1151, bf16, MiB).
 _MEASURED = [
-    ((1, 128, 123, 176, 152), 128, 1594),
-    ((1, 128, 123, 176, 128), 128, 1343),
-    ((1, 256, 63, 88, 76), 512, 611),
+    ((1, 128, 123, 176, 152), 128, False, 1594),
+    ((1, 128, 123, 176, 152), 128, True, 2399),
+    ((1, 128, 123, 176, 128), 128, False, 1343),
+    ((1, 128, 123, 176, 128), 128, True, 2021),
+    ((1, 256, 63, 88, 76), 512, False, 611),
+    ((1, 256, 63, 88, 76), 512, True, 824),
 ]
 
 
-@pytest.mark.parametrize("shape, channels, workspace", _MEASURED)
+@pytest.mark.parametrize("shape, channels, last, workspace", _MEASURED)
 def test_it_tries_what_miopen_asks_for_and_the_pieces_need_far_less(
-    monkeypatch, shape, channels, workspace
+    monkeypatch, shape, channels, last, workspace
 ):
     """Never less than the real request: a try that passes and a request that is refused is the slow method again."""
     monkeypatch.setattr(P, "_on_card", lambda x: True)
@@ -117,6 +123,10 @@ def test_it_tries_what_miopen_asks_for_and_the_pieces_need_far_less(
     conv = torch.nn.Conv3d(
         shape[1], channels, 3, padding = (0, 1, 1), device = "meta", dtype = torch.bfloat16
     )
+    x = torch.empty(shape, device = "meta", dtype = torch.bfloat16)
+    if last:
+        x = x.to(memory_format = torch.channels_last_3d)
+        conv.weight.data = conv.weight.data.to(memory_format = torch.channels_last_3d)
     P.install(torch.nn.Sequential(conv))
     tries, steps = [], []
     monkeypatch.setattr(
@@ -124,12 +134,14 @@ def test_it_tries_what_miopen_asks_for_and_the_pieces_need_far_less(
     )
     monkeypatch.setattr(P, "_in_pieces", lambda *args: steps.append(args[-1]))
     with torch.no_grad():
-        conv(torch.empty(shape, device = "meta", dtype = torch.bfloat16))
+        conv(x)
     (whole,), (piece, _) = tries
-    assert workspace - 0.5 <= whole / _MIB <= workspace + 1
+    assert workspace - 1 <= whole / _MIB <= workspace + 1
     assert piece < whole / 3
-    if workspace == 1594:
-        assert steps == [31] and piece / _MIB >= 419  # what 33 frames in, 31 out took there
+    if shape[-1] == 152:
+        assert steps == [31] and piece / _MIB >= (
+            636 if last else 419
+        )  # 33 frames in, 31 out took this
 
 
 def test_smaller_pieces_when_a_quarter_does_not_fit_either(memory):

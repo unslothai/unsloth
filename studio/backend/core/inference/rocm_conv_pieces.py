@@ -4,7 +4,7 @@
 """Discrete Radeon cards: a VAE's 3D convolution whose workspace does not fit runs in pieces.
 
 MIOpen asks for one block as large as input, output and weight together (1,594 MiB in the last stage of LTX-2.5's
-1280x704 tiles). PyTorch's cache can be cut up by then, and a request over its limit or the card is refused. PyTorch
+1280x704 tiles), in channels_last with input and weight counted twice. PyTorch's cache can be cut up by then, and a request over its limit or the card is refused. PyTorch
 then takes MIOpen's default solution without a word: 28.6 s per convolution on an RX 9060 XT, 229 s in one decode. Here
 the same request is tried first; refused, the convolution runs over frames (rows when there are few frames) with the
 neighbours each piece needs, so the numbers are the same up to rounding.
@@ -46,15 +46,17 @@ def _fits(torch: Any, like: Any, *sizes: int) -> bool:
     return True
 
 
+def _channels_last(torch: Any, x: Any) -> bool:
+    return not x.is_contiguous() and x.is_contiguous(memory_format = torch.channels_last_3d)
+
+
 def _in_pieces(
     torch: Any, module: Any, x: Any, weight: Any, bias: Any, axis: int, length: int, step: int
 ) -> Any:
     pad = module.padding[axis - 2]
     span = module.dilation[axis - 2] * (weight.shape[axis] - 1)
     padding = [0 if dim == axis - 2 else p for dim, p in enumerate(module.padding)]
-    last = torch.channels_last_3d
-    if x.is_contiguous() or not x.is_contiguous(memory_format = last):
-        last = torch.contiguous_format
+    last = torch.channels_last_3d if _channels_last(torch, x) else torch.contiguous_format
     out = None
     for start in range(0, length, step):
         stop = min(length, start + step)
@@ -99,6 +101,8 @@ def _make(module: Any, original: Any, logger: Any) -> Any:
         if taken + given < MIN_WORK_BYTES:
             return original(input, weight, bias)
         held = weight.numel() * weight.element_size()
+        if _channels_last(torch, input) or _channels_last(torch, weight):
+            taken, held = 2 * taken, 2 * held
         if _fits(torch, input, given, taken + given + held):
             COUNTS["whole"] += 1
             return original(input, weight, bias)
