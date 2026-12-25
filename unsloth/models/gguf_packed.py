@@ -801,13 +801,18 @@ class UnslothGGUFLinear(nn.Linear):
     def _inverse_permutation(self):
         return self.input_inverse
 
-    def dequantize_weight(self, dtype = None):
+    def dequantize_weight(
+        self,
+        dtype = None,
+        ops = None,
+    ):
         return _effective_weight(
             _resident_packed(self),
             self.ggml_type,
             self.shape,
             dtype or self.compute_dtype,
             self._inverse_permutation(),
+            ops,
         )
 
     @property
@@ -1040,6 +1045,12 @@ class GgufPackedState:
     def shape(self):
         return self.module.shape
 
+    def _decode(self, dtype):
+        # A training step's dX runs eagerly, also under block compile. gguf_ops() may be the torch reference there (torch
+        # < 2.14), a dozen operations per layer: made for compiled code, which fuses them.
+        eager = not (_compiling() or torch.is_inference_mode_enabled())
+        return self.module.dequantize_weight(dtype, gguf_eager_ops() if eager else None)
+
     def dequantize(
         self,
         W = None,
@@ -1055,10 +1066,10 @@ class GgufPackedState:
                 return kept.t()
             if shared is not None:
                 return _shared_dequantize(shared, dtype).t()
-            return self.module.dequantize_weight(dtype).t()
+            return self._decode(dtype).t()
         if shared is not None:
             return _shared_dequantize(shared, dtype)
-        return self.module.dequantize_weight(dtype)
+        return self._decode(dtype)
 
     def matmul(
         self,
