@@ -6247,7 +6247,7 @@ export const hi = {
       presencePenalty: "प्रेज़ेंस पेनल्टी",
       modelDefaultHint: "बंद होने पर चैट की अपनी सेटिंग इस्तेमाल होती है।",
       webFetch: "वेब पेज पढ़ें",
-      webFetchHint: "नई चैट को लिंक खोलने और पढ़ने दें।",
+      webFetchHint: "नई चैट को लिंक खोलने और पढ़ने दें। अगर मॉडल को ज़रूरत हो, तो “सर्च” चालू हो जाता है।",
       deepResearch: "डीप रिसर्च",
       deepResearchHint: "नई चैट में डीप रिसर्च चालू करें।",
       settings: "सेटिंग्स",

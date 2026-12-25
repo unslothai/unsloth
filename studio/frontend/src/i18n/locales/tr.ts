@@ -6571,7 +6571,7 @@ export const tr = {
       presencePenalty: "Varlık cezası",
       modelDefaultHint: "Kapalıyken sohbetin kendi ayarı kullanılır.",
       webFetch: "Web sayfalarını oku",
-      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir.",
+      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir. Model gerektiriyorsa Ara'yı açar.",
       deepResearch: "Derin araştırma",
       deepResearchHint: "Yeni sohbetlerde Derin araştırma'yı açar.",
       settings: "Ayarlar",

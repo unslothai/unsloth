@@ -6624,7 +6624,7 @@ export const pl = {
       presencePenalty: "Kara za obecność",
       modelDefaultHint: "Po wyłączeniu obowiązuje ustawienie samego czatu.",
       webFetch: "Czytanie stron internetowych",
-      webFetchHint: "Pozwala nowym czatom otwierać i czytać linki.",
+      webFetchHint: "Pozwala nowym czatom otwierać i czytać linki. Włącza „Szukaj”, jeśli model tego potrzebuje.",
       deepResearch: "Dogłębne badanie",
       deepResearchHint: "Włącza Dogłębne badanie w nowych czatach.",
       settings: "Ustawienia",

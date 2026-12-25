@@ -6448,7 +6448,7 @@ export const sv = {
       presencePenalty: "Närvarostraff",
       modelDefaultHint: "Av använder chattens egen inställning.",
       webFetch: "Läs webbsidor",
-      webFetchHint: "Låt nya chattar öppna och läsa länkar.",
+      webFetchHint: "Låt nya chattar öppna och läsa länkar. Slår på Sök om modellen behöver det.",
       deepResearch: "Djupsökning",
       deepResearchHint: "Slå på Djupsökning i nya chattar.",
       settings: "Inställningar",

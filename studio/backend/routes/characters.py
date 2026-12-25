@@ -190,6 +190,8 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
+    # The answering model has no page reader of its own.
+    searchOpensLinks: bool = False
     # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
     # the client (its clock and locale).
     greetings: Optional[
@@ -593,6 +595,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            search_opens_links = payload.searchOpensLinks,
             temporary = payload.temporary,
         )
     except db.PersonaNotFound:

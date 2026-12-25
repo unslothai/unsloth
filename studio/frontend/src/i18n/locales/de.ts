@@ -6317,7 +6317,7 @@ export const de = {
       presencePenalty: "Präsenzstrafe",
       modelDefaultHint: "Aus: Es gilt die Einstellung des Chats.",
       webFetch: "Webseiten lesen",
-      webFetchHint: "Lässt neue Chats Links öffnen und lesen.",
+      webFetchHint: "Lässt neue Chats Links öffnen und lesen. Schaltet „Suche“ ein, wenn das Modell sie braucht.",
       deepResearch: "Tiefenrecherche",
       deepResearchHint: "Schaltet Tiefenrecherche in neuen Chats ein.",
       settings: "Einstellungen",

@@ -6268,7 +6268,7 @@ export const ptBR = {
       presencePenalty: "Penalidade de presença",
       modelDefaultHint: "Desativado usa a configuração do próprio chat.",
       webFetch: "Ler páginas da web",
-      webFetchHint: "Permite que novos chats abram e leiam links.",
+      webFetchHint: "Permite que novos chats abram e leiam links. Ativa Pesquisar se o modelo precisar.",
       deepResearch: "Pesquisa aprofundada",
       deepResearchHint: "Ativa a Pesquisa aprofundada em novos chats.",
       settings: "Configurações",

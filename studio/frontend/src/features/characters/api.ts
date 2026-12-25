@@ -256,6 +256,7 @@ interface CharacterChatInput {
   projectId?: string | null;
   settings?: SceneSettings;
   reasoningLevels?: string[];
+  searchOpensLinks?: boolean;
   /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
   greetings?: Record<string, string[]>;
 }

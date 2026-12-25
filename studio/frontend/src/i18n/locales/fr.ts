@@ -6329,7 +6329,7 @@ export const fr = {
       presencePenalty: "Pénalité de présence",
       modelDefaultHint: "Désactivé, le réglage de la discussion s'applique.",
       webFetch: "Lire les pages web",
-      webFetchHint: "Permet aux nouvelles discussions d'ouvrir et de lire des liens.",
+      webFetchHint: "Permet aux nouvelles discussions d'ouvrir et de lire des liens. Active Recherche si le modèle en a besoin.",
       deepResearch: "Recherche approfondie",
       deepResearchHint: "Active la recherche approfondie dans les nouvelles discussions.",
       settings: "Paramètres",

@@ -6308,7 +6308,7 @@ export const it = {
       presencePenalty: "Penalità di presenza",
       modelDefaultHint: "Se disattivato, vale l'impostazione della chat.",
       webFetch: "Leggi pagine web",
-      webFetchHint: "Consente alle nuove chat di aprire e leggere link.",
+      webFetchHint: "Consente alle nuove chat di aprire e leggere link. Attiva Ricerca se serve al modello.",
       deepResearch: "Ricerca approfondita",
       deepResearchHint: "Attiva la ricerca approfondita nelle nuove chat.",
       settings: "Impostazioni",
