@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tells when a research request was not written in English, though its handed-off question may be."""
-
 from __future__ import annotations
 
 import re
 import unicodedata
 
-# Enough to show a language; the start and the end, as the request may follow a quote.
 _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+")
@@ -29,7 +26,6 @@ _ENGLISH_WORDS = frozenset(
     "these they this those through to until using versus we were what when where which while who why "
     "with within without would you your".split()
 )
-# Small words of other languages. Names and acronyms use them too, so it takes two.
 _FOREIGN_WORDS = frozenset(
     "aan aber aby ada adalah akan al albo ale alla alle als anche anda ao aos apa apakah aqui asi "
     "atau att au auf aus autre aux av avec bagaimana bagi bandingkan banyak bara bei beim berapa "
@@ -57,13 +53,11 @@ _FOREIGN_WORDS = frozenset(
     "voce vom voor vos votre vous waarom wann wanneer warum welche welchen welcher welches welke "
     "wenn werden wie wir wird worden wordt wurde ya yang yok za ze zijn zu zum zur zwischen".split()
 )
-# Also English words or parts of names: "Rio de la Plata" counts once, three of them twice.
 _SHARED_WORDS = frozenset(
     "am chi com come comment como con costa da dame dan das de del dem den der des di die dos du el "
     "en es est et ha hat hay hoe il im la las le les lo los met mit na non nos op os par para pa per "
     "plus por pour pro que se si sin son su sur te um un vale van von w war wat".split()
 )
-# "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
     r"engl(?:ish|isch)|engels|angl(?:ais|ick|ičtin)|angielsk|ingl[eéê]s|ingilizce|inggris|tiếng anh"
     r"|английск|англійськ|אנגלית|ال(?:إ|ا)نجليزية|انگلیسی|अंग्रे(?:ज|ज़)|อังกฤษ|英[語语文]|영어",
@@ -84,7 +78,6 @@ def _english_share(words: list[str], known: set[str]) -> float:
 
 
 def _known_words(question: str) -> set[str]:
-    """The topic, when the question is in English."""
     asked = _words(question)
     english_question = (
         not {"the", "and"}.isdisjoint(asked)
@@ -99,7 +92,6 @@ def _plain(word: str) -> str:
 
 
 def _is_foreign(words: list[str], known: set[str]) -> bool:
-    # A question may spell "São Paulo" without its accent.
     known = (known | {_plain(word) for word in known}) - {""}
     new = {word for word in words if word not in known and _plain(word) not in known}
     plain = {_plain(word) for word in new}
@@ -110,9 +102,7 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
 
 
 def _is_english(message: str, question: str) -> bool:
-    """English shares its small words, and its topic with an English ``question``; names alone do not."""
     known = _known_words(question)
-    # Makes "CO₂" plain "CO2".
     message = unicodedata.normalize("NFKC", _URL.sub(" ", message))
     asked = _QUOTE.sub("\n", message)
     message = asked if _WORD.search(asked) else message
@@ -130,7 +120,6 @@ def _is_english(message: str, question: str) -> bool:
     latin = _LATIN_WORD.findall(message)
     opens_in_latin = bool(latin) and message.lstrip().startswith(latin[0])
     lower_latin = sum(word[0].islower() for word in latin[opens_in_latin:]) + opens_in_latin
-    # "Investigate 東京 office rents" is English, "Сравни iPhone и Samsung Galaxy" is not.
     if len(other_script) >= max(1, lower_latin):
         return False
     share = _english_share(words, known)
@@ -148,7 +137,6 @@ def _is_english(message: str, question: str) -> bool:
 
 
 def _is_own_english_request(message: str, question: str) -> bool:
-    """Tells "Research battery recycling" from "Und Hamburg?", which needs the chat for its language."""
     words, known = _words(message), _known_words(question)
     topic = known.difference(_ENGLISH_WORDS).intersection(_WORD.findall(message))
     return not _ONLY_ENGLISH_WORDS.isdisjoint(words) or (
@@ -164,7 +152,6 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str
     for turn in reversed(earlier):
         if len(_words(said)) >= 4 or not said.isascii():
             break
-        # "Yes please" does not show a language.
         if turn["role"] == "user":
             said = f"{turn['content']}\n{said}"
     if names_english(said) or _is_english(said, question):

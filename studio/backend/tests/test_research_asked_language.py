@@ -462,5 +462,4 @@ def test_unmatched_quotes_do_not_stall_the_server(piece):
 
     start = perf_counter()
     own_words("Compare the costs " + piece * 300_000, HANDED_OVER, [])
-    # Rescanning from every mark takes over a minute.
     assert perf_counter() - start < 10

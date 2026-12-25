@@ -395,11 +395,8 @@ def _research_question_context(
 
 
 def _language_prompt(run: dict, question: str, output: str) -> str:
-    """Asks for ``output`` in the language the user typed in; "" for English."""
-    # A small model ignores "answer in English" when it plans a request in another language.
     if names_english(str(run["config"].get("instructions") or "")):
         return ""
-    # Only typed text shows the user's language: a picture or a paste does not.
     _, earlier, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
