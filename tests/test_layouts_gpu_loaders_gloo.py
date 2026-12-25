@@ -5,8 +5,14 @@ A CPU load has wrappers of its own, so the other gloo tests never run these."""
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
-from _ep_layout_runs import (
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _ep_layout_runs import (  # noqa: E402
     _PROBE,
     _fused_experts,
     _launch,

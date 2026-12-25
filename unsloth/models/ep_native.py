@@ -1203,7 +1203,7 @@ def _ep_setup_plan(model, mesh, world):
     if ep * (rep_mesh.size() if rep_mesh is not None else 1) != world:
         raise NotImplementedError(
             f"Unsloth: expert parallel needs ep x replicas = the world size ({world}), got ep {ep}; "
-            "ep with tensor / pipeline / context parallel is not supported."
+            "with tensor parallel the ep mesh spans whole rows of tp ranks; ep with pipeline parallel is not supported."
         )
     if any(m.__dict__.get("_unsloth_fsdp2_native") for m in _levels(model)):
         raise NotImplementedError("Unsloth: expert parallel must be applied before FSDP2.")
@@ -2082,6 +2082,7 @@ def ep_full_adapter_state_dict(
 
     if adapter is None:
         adapter = _is_peft(model)
+    tpn = _tpn()
     group = _mesh(model).get_group()
     receives = dst is None or dist.get_rank() == dst
     if not receives and dst not in dist.get_process_group_ranks(group):
@@ -2095,6 +2096,10 @@ def ep_full_adapter_state_dict(
     shared.update(_tp_full_values(model, adapter, dst))
     if receives:
         state.update(shared)
+        if (
+            adapter
+        ):  # base shards: not in an adapter, and PEFT may gather a DTensor on this rank alone
+            state = {k: v for k, v in state.items() if not tpn._is_dtensor(v)}
     lists = bool(_lists().list_blocks(model))  # every rank, also one holding none of the experts
     for n, p in model.named_parameters():
         layout = getattr(p, _EP, None)
@@ -2172,10 +2177,14 @@ def _tp_full_values(
     tpn = _tpn()
     if not tpn.is_tensor_parallel(model):
         return {}
+    include = lambda name, p: True
+    if adapter:
+        from ..save import _fsdp2_peft_saved_frozen
+        include = _fsdp2_peft_saved_frozen(model, {})
     wanted = [
         (name, p)
         for name, p in model.named_parameters()
-        if tpn._is_dtensor(p) and (not adapter or p.requires_grad or "lora_" in name)
+        if tpn._is_dtensor(p) and (p.requires_grad or include(name, p))
     ]
     layouts = tpn._param_layouts(model)
     with torch.no_grad():

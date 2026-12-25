@@ -1041,7 +1041,7 @@ def _parse_spec(raw: str, world: int) -> dict:
     translate = getattr(env, "translate", None)
     if translate is not None and sizes["ep"] > 1:
         # Core's launch-time ep divisibility check, so the run is refused before any spawn. Its other refusals
-        # (ep x tp / pp / fsdp) are left to _core_check, which names them parallel_unsupported with a hint.
+        # (ep x pp, ep with two more axes) are left to _core_check, which names them parallel_unsupported with a hint.
         try:
             translate(spec, environ = {"WORLD_SIZE": str(world)})
         except ValueError as exc:

@@ -7,8 +7,14 @@ the checkpoint resumes on the same layout, on other layouts and on one process."
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
-from _ep_layout_runs import (
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _ep_layout_runs import (  # noqa: E402
     _fused_experts,
     _PROBE,
     _close_adapter,
@@ -114,6 +120,18 @@ def test_matches_one_process(work, mode, layout, world, dp):
         _close_adapter(work, "whole-qlora", f"{layout}-{mode}")
     else:
         _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
+
+
+def test_a_head_split_by_vocabulary_is_saved_whole(work):
+    """save_embedding_layers = True writes the frozen lm_head, which each tensor parallel rank holds a part of."""
+    from safetensors.torch import load_file
+
+    _run(work, "vocab", 4, "ep=2,tp=2", mode = "plain-vocab", family = _FAMILY)
+    saved = load_file(work / "vocab_embeddings" / "adapter_model.safetensors")
+    base = load_file(work / _FAMILY / "model.safetensors")
+    heads = [v for k, v in saved.items() if "lm_head" in k]
+    assert len(heads) == 1 and heads[0].equal(base["lm_head.weight"])
+    assert any("embed_tokens" in k for k in saved)
 
 
 @pytest.mark.parametrize("mode", ["loaded-logits", "loaded-logits-qlora"], ids = ["16bit", "4bit"])

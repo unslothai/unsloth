@@ -89,6 +89,8 @@ if "noclip" in mode and hasattr(trainer, "_get_grad_norm"):
     trainer._get_grad_norm = lambda *args, **kwargs: 0.0
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
+if "vocab" in mode:
+    model.save_pretrained(str(out / f"{name}_embeddings"), save_embedding_layers = True)
 logits = []
 if "logits" in mode:  # the trained model's, and in one process also those of the adapters named in TEST_ADAPTERS
     ids = torch.tensor([[1] + [(5 * i + (2 + i % 7) * j) % 120 + 4 for j in range(15)] for i in range(4)])
@@ -270,6 +272,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
+    if "vocab" in args[3]:
+        env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     if world > 1:

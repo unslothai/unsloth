@@ -5652,7 +5652,8 @@ def apply_tensor_parallel(
     if any(level.__dict__.get("_unsloth_ep") is not None for level in _tp_chain(model)):
         raise NotImplementedError(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
-            "experts are already split by index over the ranks. ep with tensor parallel is not supported."
+            "experts are already split by index over the ranks. Apply tensor parallel first, with "
+            "TPConfig(expert_parallel = <ep x tp>)."
         )
     from .layout_offload import refuse_swapped
 
