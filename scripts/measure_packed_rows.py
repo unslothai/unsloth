@@ -115,15 +115,18 @@ _LEAVE_OUT = (
 def causal_lm_classes():
     """{class name: model type} of the installed Transformers."""
     import transformers
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
     from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
 
     out = {}
     for model_type, names in sorted(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.items()):
         name = names if isinstance(names, str) else names[0]
-        if hasattr(transformers, name):
-            # The type the class is named after, where several share it (another type may change its config).
-            if name not in out or model_type.replace("_", "") in name.lower().replace("_", ""):
-                out[name] = model_type
+        cls = getattr(transformers, name, None)
+        if cls is None:
+            continue
+        # Several types can share a class: the one with the class's own config (not a composite's, not a relative's).
+        if name not in out or CONFIG_MAPPING[model_type] is getattr(cls, "config_class", None):
+            out[name] = model_type
     return out
 
 
