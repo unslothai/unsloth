@@ -89,6 +89,9 @@ def _train(case, rank, world, out_dir):
 
     f8t.enable_fp8_lora = enable
     f8t._int8_lora_auto_no_room = lambda *a, **k: mine.get("no_room")
+    if mine.get("exact"):  # what the probe of the first token finds on this card
+        found = {id(m): n for n, m in model.named_modules() if n.endswith(mine["exact"])}
+        f8t._fp8_lora_owner(model).__dict__[f8t._INT8_EXACT] = found
     if world == 1 and case.get("pending", True):
         enable(model, f8t.INT8_LORA_RECIPE)
 

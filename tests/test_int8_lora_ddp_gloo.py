@@ -38,6 +38,7 @@ CASES = [
         dict(lengths = [SHORT] * 8 + [LONG] * 24, dir = "saved_16", resume = "checkpoint-2", steps = 4),
     ),
     ("again", dict(lengths = [LONG], again = True)),
+    ("exact", dict(lengths = [LONG], rank = {1: dict(exact = "1.mlp.down_proj.base_layer")})),
 ]
 
 
@@ -105,6 +106,13 @@ def _far(a, b):
     flat = lambda tree: torch.cat([torch.tensor(tree[k]).flatten() for k in sorted(tree)])
     x, y = flat(a), flat(b)
     return float((x - y).norm() / y.norm())
+
+
+def test_a_layer_one_rank_keeps_out_of_int8_stays_out_on_all(ranks):
+    for rank in (0, 1):
+        out = ranks[rank]["exact"]
+        assert (out["mode"], out["int8_layers"]) == ("int8", 5)
+        assert out["weights"] == ranks[0]["exact"]["weights"]
 
 
 def test_int8_under_ddp_matches_int8_in_one_process(ranks, one):
@@ -179,6 +187,17 @@ def test_4bit_layers_follow_the_rank_with_the_least_room(packed):
     assert packed.part == {id(base) for base in first}
     assert packed.trainer.state.stateful_callbacks == {"UnslothInt8LoRABase": {"int8_layers": 8}}
     assert packed.model._unsloth_int8_lora_nf4_reserve == 2 << 30
+
+
+def test_4bit_layers_kept_out_of_int8_do_not_count(packed, monkeypatch):
+    from unsloth.models import float8_training as f8t
+
+    kept = packed.model.layers[0][1].base_layer
+    monkeypatch.setattr(f8t, "int8_exact_linears", lambda model: frozenset({id(kept)}))
+    packed.other = [2 * LAYERS - 1]
+    assert packed.settle() == "int8"
+    assert packed.part is None, "19 of 19 layers are all of them"
+    assert packed.trainer.state.stateful_callbacks == {"UnslothInt8LoRABase": {"int8_layers": 19}}
 
 
 def test_4bit_resume_keeps_the_recorded_layers(packed):

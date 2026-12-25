@@ -160,7 +160,7 @@ def _facts(trainer, model, inputs):
     nf4 = f8t._model_attr(model, "_unsloth_int8_lora_nf4", str) == f8t.INT8_LORA_NF4_PENDING
     if nf4:
         f8t.note_longest_int8_batch(trainer)
-    bases = f8t._nf4_int8_candidates(model) if nf4 else _lora_bases(model)
+    bases = f8t._nf4_int8_candidates(model, exact = ()) if nf4 else _lora_bases(model)
     if not bases:
         return [1, 0, 0, -1, 0]
     tokens = f8t._micro_batch_tokens(inputs)
@@ -169,6 +169,22 @@ def _facts(trainer, model, inputs):
         f8t._model_hidden_size(model), f8t._multiprocessor_count(device), None if nf4 else device
     )
     return [0, int(nf4), len(bases), -1 if tokens is None else tokens, floor]
+
+
+def _agree_on_exact_linears(model, ddp):
+    """Each rank measures on its own card which layers rounding would hurt: what one keeps out of int8, all do."""
+    from . import float8_training as f8t
+
+    bases = _lora_bases(model)
+    try:
+        exact = () if f8t._block_swapped_modules(model) else f8t.int8_exact_linears(model)
+    except Exception:
+        exact = ()
+    votes = _highest(ddp, [int(id(base) in exact) for base in bases])
+    kept = {id(base) for base, vote in zip(bases, votes) if vote}
+    if kept:
+        names = {id(module): name for name, module in model.named_modules()}
+        f8t._fp8_lora_owner(model).__dict__[f8t._INT8_EXACT] = {i: names[i] for i in kept}
 
 
 def _shape_of(inputs, tokens):
@@ -252,6 +268,11 @@ def settle(trainer, ddp, inputs):
                 f"{tokens} tokens in the longest micro-batch, below the int8 floor {floor}",
                 everywhere = True,
             )
+    _agree_on_exact_linears(model, ddp)
+    if nf4:
+        count = len(f8t._nf4_int8_candidates(model))
+        if not count:
+            return _stay(None)
     try:
         bases, layers, reserve, why = _plan(model, ddp, inputs, nf4, max(tokens, 1))
     except Exception as error:
