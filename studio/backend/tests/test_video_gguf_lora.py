@@ -6,6 +6,7 @@ LTX-2.5 pipeline through the real VideoBackend; the load test runs the real ``lo
 
 from __future__ import annotations
 
+import copy
 import sys
 import types
 
@@ -498,17 +499,60 @@ def test_wan_layouts_and_nonblock_projections_land_on_packed_layers(tmp_path):
             if isinstance(layer, gguf_utils.GGUFLinear):
                 dense.get_submodule(name).weight.copy_(_dense(layer))
 
+    plain_dit = copy.deepcopy(dense)
     files = [(lora_path, 0.75)]
     assert _attach(dit, files, family = "wan2.2-ti2v-5b") == len(mapping)
     assert video_lora.bake_into_module_(dense, files, family = "wan2.2-ti2v-5b") == len(mapping)
 
-    hidden = torch.randn(1, 4, 1, 8, 8)
+    hidden = torch.randn(1, 4, 1, 8, 8, generator = g)
     timestep = torch.tensor([500])
-    enc = torch.randn(1, 6, 32)
+    enc = torch.randn(1, 6, 32, generator = g)
     with torch.no_grad():
+        plain = plain_dit(hidden, timestep, enc).sample
         got = dit(hidden, timestep, enc).sample
         want = dense(hidden, timestep, enc).sample
-    torch.testing.assert_close(got, want, rtol = 1e-4, atol = 1e-4)
+    # diffusers itself unpacks Q8_0 in float16, which alone moves this output by 6e-4.
+    assert (want - plain).abs().max() > 0.05
+    torch.testing.assert_close(got, want, rtol = 1e-3, atol = 2e-3)
+
+
+def test_the_row_padding_wrapper_and_a_packed_wan_layer(tmp_path):
+    """Studio pads small torchao INT8 layers to a row floor. It never pads a packed layer; one padded all the same
+    gives the same clip with its LoRA, and a LoRA for it is refused as a whole, never dropped."""
+    from core.inference.diffusion_quant_pad import PadToMinM, wrap_small_m_linears
+
+    g = torch.Generator().manual_seed(7)
+    dit = _pack(_tiny_wan_dit())
+    assert wrap_small_m_linears(dit, [n for n, _ in dit.named_modules()]) == ()
+    target, other = "blocks.0.attn1.to_q", "blocks.0.attn2.to_k"
+    st = {}
+    for name in (target, other):
+        lin = dit.get_submodule(name)
+        st[f"{name}.lora_A.weight"] = torch.randn(4, lin.in_features, generator = g) * 0.1
+        st[f"{name}.lora_B.weight"] = torch.randn(lin.out_features, 4, generator = g) * 0.1
+    lora_path = str(tmp_path / "two.safetensors")
+    save_file(st, lora_path)
+    inputs = (torch.randn(1, 4, 1, 8, 8, generator = g), torch.tensor([500]))
+    enc = torch.randn(1, 6, 32, generator = g)
+
+    def run():
+        with torch.no_grad():
+            return dit(*inputs, enc).sample
+
+    plain = run()
+    attn = dit.blocks[0].attn1
+    attn.to_q = PadToMinM(attn.to_q)
+    with pytest.raises(ValueError, match = "PadToMinM"):
+        _attach(dit, [(lora_path, 1.0)], family = "wan2.2-ti2v-5b")
+    assert not any(hasattr(m, "lora_A") for m in dit.modules())
+    attn.to_q = attn.to_q.inner
+    torch.testing.assert_close(run(), plain, rtol = 0, atol = 0)
+
+    assert _attach(dit, [(lora_path, 1.0)], family = "wan2.2-ti2v-5b") == 2
+    adapted = run()
+    assert (adapted - plain).abs().max() > 1e-3
+    attn.to_q = PadToMinM(attn.to_q, pad_to = 64)
+    torch.testing.assert_close(run(), adapted, rtol = 1e-5, atol = 1e-6)
 
 
 @pytest.mark.parametrize(
