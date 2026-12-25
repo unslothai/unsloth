@@ -1174,6 +1174,23 @@ class _Stops:
         return self._ledger is not None and self._ledger.snapshot(self._written)[1] is not None
 
 
+class _RequestStop:
+    """The shared cancel event as one request sees it: once stopped, stopped for good. The next request
+    clears the shared event while this one's generate() thread may still be in its prefill."""
+
+    def __init__(self, cancel_event):
+        self._cancel_event = cancel_event
+        self._stopped = False
+
+    def is_set(self) -> bool:
+        if not self._stopped and self._cancel_event.is_set():
+            self._stopped = True
+        return self._stopped
+
+    def set(self) -> None:
+        self._stopped = True
+
+
 class _StopWhileItRuns:
     def __init__(self, cancel_event, stops, request_id: str):
         self._cancel_event = cancel_event
@@ -2897,7 +2914,7 @@ def run_inference_process(
                 # Re-check drain after the clear: the parent sets drain_event then cancel_event, so a skip here avoids running the outgoing model and stalling the switch.
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
-                _dispatch_generate(backend, cmd, resp_queue, cancel_event)
+                _dispatch_generate(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "count_tokens":
                 _handle_count_tokens(backend, cmd, resp_queue)
@@ -2922,11 +2939,11 @@ def run_inference_process(
             elif cmd_type == "generate_audio":
                 if not _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
                     continue
-                _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "generate_audio_input":
                 cancel_event.clear()
-                _handle_generate_audio_input(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio_input(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "unload":
                 _handle_unload(backend, cmd, resp_queue)
