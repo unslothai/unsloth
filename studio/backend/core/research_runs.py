@@ -2360,7 +2360,7 @@ class ResearchSupervisor:
                                 error = chunk.get("error")
                                 if (
                                     json_mode
-                                    and phase in ("decision", "synthesis_audit")
+                                    and phase in ("planning", "decision", "synthesis_audit")
                                     and isinstance(error, dict)
                                     and (
                                         error.get("code") == "structured_output_failed"

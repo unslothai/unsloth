@@ -672,8 +672,14 @@ def test_an_unusable_plan_is_retried_with_the_schema(
     assert prompts[1:] == [prompts[1]] * len(retries)
 
 
-def test_a_blank_plan_is_retried(planning_call):
-    planning_call.plan(_completion("   "), _completion(_PLAN))
+def _rejected_json():
+    error = {"code": "structured_output_failed", "message": "model did not return valid JSON"}
+    return httpx.Response(200, text = f"data: {json.dumps({'error': error})}\n\ndata: [DONE]\n\n")
+
+
+@pytest.mark.parametrize("first", [lambda: _completion("   "), _rejected_json])
+def test_a_blank_or_rejected_plan_is_retried(planning_call, first):
+    planning_call.plan(first(), _completion(_PLAN))
     assert planning_call.saved == [json.loads(_PLAN)]
 
 
