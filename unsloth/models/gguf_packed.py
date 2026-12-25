@@ -1024,6 +1024,7 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
+    _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
     def __init__(self, module):
         self.module = module
@@ -1792,6 +1793,20 @@ def prepare_gguf_int8(model):
                 )
             _drop_gguf_int8(bases)
             return 0
+    from .float8_training import int8_exact_linears, report_int8_exact_linears
+
+    exact = int8_exact_linears(model)
+    kept = [base for base in bases if id(base) in exact]
+    for base in kept:
+        base.__dict__["_unsloth_gguf_int8_ok"] = False
+        for name in ("_unsloth_gguf_int8_codes", "_unsloth_packed_state"):
+            base.__dict__.pop(name, None)
+        out_features, in_features = base.shape
+        codes = 2 if getattr(_int8_kernels(), "_CACHE_T", False) else 1
+        need[base._parameters["weight_packed"].device] -= out_features * (codes * in_features + 4)
+    bases = [base for base in bases if id(base) not in exact]
+    if not bases:
+        return 0
     try:
         for base in bases:
             base.mxfp4_quant_state()._codes()
@@ -1829,6 +1844,7 @@ def prepare_gguf_int8(model):
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB)."
         )
     _report_gguf_int8(model, lines)
+    report_int8_exact_linears(model, [id(base) for base in kept])
     _mark_int8_layer_dims(model)
     return len(bases)
 
@@ -1978,6 +1994,7 @@ class GgufInt8PackedState(GgufPackedState):
     dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
 
     _unsloth_fp8_dgrad = True
+    _unsloth_gguf_blocks = False
 
     def __init__(self, module):
         super().__init__(module)
@@ -6819,8 +6836,13 @@ def convert_gguf_packed_model(model, dtype = None):
         except Exception:
             pass
     if census.get("native_nvfp4"):
-        from .onthefly_quant import _routed_linear_parts
+        from transformers.modeling_utils import PreTrainedModel
+        from .onthefly_quant import _install_save_hook, _routed_linear_parts
+
         _routed_linear_parts()[1]()
+        # A plain save_pretrained decodes these layers too: nothing reads their packed tensors back.
+        _install_save_hook(PreTrainedModel)
+        model._unsloth_onthefly_fp4 = census["native_nvfp4"]
     _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):

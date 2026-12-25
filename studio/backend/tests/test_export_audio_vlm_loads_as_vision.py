@@ -44,6 +44,8 @@ def _load(
     multimodal = not is_vision if multimodal is None else multimodal
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_audio_vlm_vision", "core/export/export.py", monkeypatch)
+    # load_checkpoint imports it, and the stub core.export is no package to find it in.
+    _load_module("core.export.fp32_decay", "core/export/fp32_decay.py", monkeypatch)
     text, vision, fast = _Loader(), _Loader(), _Loader()
     sys.modules["unsloth"].FastModel = fast
     monkeypatch.setattr(mod, "FastLanguageModel", text)

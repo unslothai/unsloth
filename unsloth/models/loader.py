@@ -74,6 +74,7 @@ from .lora_init import (
 )
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .bnb_auto_offload import offload_4bit_that_does_not_fit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
@@ -965,7 +966,9 @@ def _sync_registered_auto_classes(auto_model):
     for config_class, model_class in list(extra.items()):
         if not isinstance(model_class, type):
             continue
-        module = sys.modules.get(getattr(model_class, "__module__", None) or "")
+        # A class of Unsloth's own names the modeling module it was added to; its source lives elsewhere.
+        home = getattr(model_class, "_unsloth_modeling_module", None) or model_class.__module__
+        module = sys.modules.get(home or "")
         current = getattr(module, model_class.__name__, None) if module is not None else None
         if (
             isinstance(current, type)
@@ -1994,6 +1997,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -3202,6 +3206,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope

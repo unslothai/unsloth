@@ -1961,6 +1961,7 @@ function Install-UnslothStudio {
             "--local"    { $StudioLocalInstall = $true }
             "--tauri"    { $TauriMode = $true }
             "--no-torch" { $SkipTorch = $true }
+            "--skip-autostart" { $SkipAutostart = $true }
             "--isolated-uv-cache" { $IsolateUvCache = $true }
             "--no-rollback" { $script:StudioNoRollback = $true }
             "--verbose"  { $script:UnslothVerbose = $true }
@@ -8206,6 +8207,8 @@ exit 0
             foreach ($wheel in @(Get-ChildItem -LiteralPath $script:WoaWheelhouse -Filter "*.whl" -ErrorAction SilentlyContinue)) {
                 if ($wheel.Name -like "pyarrow-*") { continue }
                 if ($wheel.Name -notlike "*win_arm64*" -and $wheel.Name -notlike "*-any.whl") { continue }
+                # Built for another Python: pandas has one wheel for each.
+                if ($wheel.Name -match '-(cp3\d+t?)-win_arm64\.whl$' -and $Matches[1] -ne $_woaExtraAbi) { continue }
                 if (Test-WoaWheelhouseWheelIsRedundant -Name $wheel.Name -PyTag $_woaExtraTag -AbiTag $_woaExtraAbi) {
                     $_woaRedundantKey = (($wheel.Name -split '-')[0] -replace '[-_.]+', '-').ToLowerInvariant()
                     if (-not $script:WoaPyPIProvided.ContainsKey($_woaRedundantKey)) { $script:WoaPyPIProvided[$_woaRedundantKey] = @() }
@@ -8236,6 +8239,7 @@ exit 0
                     $name = $match.Value
                     if ($name -like "pyarrow-*") { continue }
                     if ($name -notlike "*win_arm64*" -and $name -notlike "*-any.whl") { continue }
+                    if ($name -match '-(cp3\d+t?)-win_arm64\.whl$' -and $Matches[1] -ne $_woaExtraAbi) { continue }
                     if (Test-WoaWheelhouseWheelIsRedundant -Name $name -PyTag $_woaExtraTag -AbiTag $_woaExtraAbi) {
                         $_woaRedundantKey = (($name -split '-')[0] -replace '[-_.]+', '-').ToLowerInvariant()
                         if (-not $script:WoaPyPIProvided.ContainsKey($_woaRedundantKey)) { $script:WoaPyPIProvided[$_woaRedundantKey] = @() }
@@ -8315,6 +8319,7 @@ exit 0
             if (-not $WoaWheelNames.ContainsKey($_woaWheelKey)) { $WoaWheelNames[$_woaWheelKey] = @() }
             $WoaWheelNames[$_woaWheelKey] += $parts[1]
         }
+        $_woaSignedPandas = $WoaWheelNames['pandas'] | Where-Object { $_ -match '\.post\d+$' } | Select-Object -Last 1
         # Still available for win_arm64, or the drop list below excludes it on ARM64 entirely.
         foreach ($_woaProvided in $script:WoaPyPIProvided.Keys) {
             if (-not $WoaWheelNames.ContainsKey($_woaProvided)) { $WoaWheelNames[$_woaProvided] = @() }
@@ -8357,6 +8362,8 @@ exit 0
             }
             $WoaOverrideLines += "$candidate ; platform_machine == `"AMD64`""
         }
+        # Our signed copy: Smart App Control refuses PyPI's, a newer one and one already installed too.
+        if ($_woaSignedPandas) { $WoaOverrideLines += "pandas==$_woaSignedPandas" }
         # Released unsloth metadata caps torch below the win_arm64 CUDA builds (2.14.0+cu134 on the GA index, 2.16 dev on the nightly one).
         $WoaOverrideLines += 'torch>=2.4'
         $WoaOverrideLines += 'torchvision>=0.19'

@@ -26,6 +26,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(TESTS)
 FIXTURES = os.path.join(TESTS, "fixtures", "launch_plan")
 GOLDEN = os.path.join(FIXTURES, "golden.txt")
+RELEASE = os.path.join(FIXTURES, "release.json")
 MIB = 1 << 20
 GIB = 1 << 30
 
@@ -81,6 +82,18 @@ AMD_CARDS = {
     48: "AMD Radeon PRO W7900",
 }
 
+AMD_GFX = {
+    "RX 6700": "gfx1031",
+    "RX 7600": "gfx1102",
+    "RX 7700 XT": "gfx1101",
+    "RX 7900": "gfx1100",
+    "W7900": "gfx1100",
+    "8060S": "gfx1151",
+    "RX 9060 XT": "gfx1200",
+    "RX 9070 XT": "gfx1201",
+    "R9700": "gfx1201",
+}
+
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
 
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
@@ -89,7 +102,10 @@ PROFILES = {
     "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
     "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
-    "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
+    # Without lending, which has its own reserve.
+    "rocm_win_reserve_off": {
+        "env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0", "UNSLOTH_KV_LEND": "off"}
+    },
     # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
     "ink_once": {"avail_mib": 21400},
     "ink_once_off": {"avail_mib": 21400, "env": {"UNSLOTH_INKLING_MAPPED_ONCE": "0"}},
@@ -577,6 +593,12 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+# A server that can leave out the prompt passes of small checkpoints.
+PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
+PROFILES["gfx1151_torch_span_off"] = {
+    **PROFILES["gfx1151_torch_span"],
+    "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -811,6 +833,7 @@ def cells(full = None):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -1066,6 +1089,16 @@ def cells(full = None):
         add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
         add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for model in (
+        "inkling2_mini_q4kxl",
+        "qwen35_9b_q4kxl",
+        "qwen38_27b_q4kxl",
+        "qwen4_35b_a3b_q4kxl",
+        "gemma4_26b_a4b_q4kxl",
+    ):
+        add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
+    add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
+    add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -1289,6 +1322,99 @@ _LIBS = {
 _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
+def load_release():
+    """LAUNCH_PLAN_RELEASE names the file of another release; 1 is the stored one."""
+    path = os.environ.get("LAUNCH_PLAN_RELEASE")
+    path = RELEASE if path in (None, "", "0", "1") else path
+    if path not in _RELEASES:
+        with open(path, encoding = "utf-8") as f:
+            _RELEASES[path] = json.load(f)
+    return _RELEASES[path]
+
+
+_RELEASES = {}
+# Keys that fake a build keep the stub libraries. "lib_names" does not: it adds names to the published release.
+_BUILD_PROFILE = re.compile(
+    r"\w+_lib|pin_oi_\w+|prebuilt|release_tag|help_extra|qsa_rows|no_lazy_mode"
+)
+
+
+def plans_release(cell):
+    return (
+        os.environ.get("LAUNCH_PLAN_RELEASE", "0") not in ("", "0")
+        and cell["group"] in load_release()["systems"]
+        and not any(map(_BUILD_PROFILE.fullmatch, PROFILES[cell["profile"]]))
+    )
+
+
+def _write_server(path, fake, needed):
+    with open(path + ".py", "w") as f:
+        f.write(fake)
+    with open(path, "wb") as f:
+        f.write(
+            b"#!/bin/sh\n"
+            + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
+            + b"# NEEDED \0"
+            + b"\0".join(n.encode() for n in needed)
+            + b"\0\n"
+        )
+    os.chmod(path, 0o755)
+
+
+def make_release_tools(bindir, system):
+    release = load_release()
+    files = release["systems"][system]["files"]
+    names = {f: [] for f in files}
+    for group in release["strings"]:
+        for where in group["in"]:
+            if where.startswith(system + "/"):
+                names[where[len(system) + 1 :]] += group["has"]
+    shutil.rmtree(bindir, ignore_errors = True)
+    os.makedirs(bindir)
+    for name, link in files.items():
+        if link:
+            os.symlink(link, os.path.join(bindir, name))
+        elif not name.startswith("llama-server"):
+            with open(os.path.join(bindir, name), "wb") as f:
+                f.write(b"x\0" + b"".join(n.encode() + b"\0" for n in names[name]))
+    with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
+        f.write("\n".join(release["help"]) + "\n")
+    fake = _FAKE_SERVER.format(
+        python = sys.executable, build = release["build"], kind = _LIST_KIND[system.split("-")[0]]
+    )
+    server = next(f for f in files if f.startswith("llama-server"))
+    _write_server(os.path.join(bindir, "llama-server"), fake, sorted(names[server]))
+
+
+def _amd_gfx(name):
+    return next((gfx for card, gfx in AMD_GFX.items() if card in name), None)
+
+
+def release_marker(cell):
+    release = load_release()
+    vendor, spec, *_ = fake_gpu(cell)
+    name, _, _, cc = spec.split("|")[:4]
+    mark = {
+        "tag": release["tag"].split("-mix-")[0],
+        "release_tag": release["tag"],
+        "binary_repo": "unslothai/llama.cpp",
+        "binary_release_tag": release["tag"],
+        "published_repo": "unslothai/llama.cpp",
+        "source_commit": release["commit"],
+        "backend": vendor,
+    }
+    for package in release["systems"][cell["group"]]["packages"]:
+        if vendor == "cuda":
+            fits = package.get("coverage_class") == ("newer" if float(cc) >= 9 else "older")
+        else:
+            fits = _amd_gfx(name) in package.get("mapped_targets", ())
+        if fits:
+            mark.update(package)
+            if vendor == "rocm":
+                mark["rocm_gfx"] = _amd_gfx(name)
+    return mark
+
+
 def make_tools(
     dest,
     vendor,
@@ -1319,9 +1445,6 @@ def make_tools(
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
-        # A release's own libllama / common / server-impl / ggml files; the fake server then names its
-        # libraries the way the release's llama-server ELF does (its DT_NEEDED strings, NUL-ended),
-        # so Studio scans exactly the library set that server would load.
         for name in sorted(os.listdir(real)):
             if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
                 dst = os.path.join(bindir, name)
@@ -1339,16 +1462,7 @@ def make_tools(
             for line in needed.splitlines()
             if "(NEEDED)" in line
         ]
-        with open(server + ".py", "w") as f:
-            f.write(fake)
-        with open(server, "wb") as f:
-            f.write(
-                b"#!/bin/sh\n"
-                + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
-                + b"# NEEDED \0"
-                + b"\0".join(n.encode() for n in names)
-                + b"\0\n"
-            )
+        _write_server(server, fake, names)
     else:
         with open(server, "w") as f:
             f.write(fake)
@@ -1427,6 +1541,11 @@ def _set_tools(group, workdir):
     global _TOOL_ROOT
     _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
+    if (
+        os.environ.get("LAUNCH_PLAN_RELEASE", "0") not in ("", "0")
+        and group in load_release()["systems"]
+    ):
+        make_release_tools(os.path.join(_TOOL_ROOT, "release"), group)
     os.environ.update(
         {
             "LLAMA_SERVER_PATH": server,
@@ -1950,6 +2069,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    if plans_release(cell):
+        os.environ["LLAMA_SERVER_PATH"] = os.path.join(_TOOL_ROOT, "release", "llama-server")
     held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
     if held:
         free -= held
@@ -2211,6 +2332,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }
+    if plans_release(cell):
+        import utils.llama_cpp_freshness as _fresh
+
+        # The release has switches for certain CPUs: one fixed PC, not the machine that runs the tests.
+        L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
+        L._cpu_has_avx512_vnni = lambda: True
+        L._cpu_has_amx = lambda: False
+        _marker = release_marker(cell)
+        _fresh.read_install_marker = lambda _binary = None: dict(_marker)
+        if _marker.get("rocm_gfx"):
+            B._rocm_arch_by_physical_id = staticmethod(lambda: {0: _marker["rocm_gfx"]})
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     if prof.get("qsa_rows"):
@@ -2300,6 +2432,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
             or _hs_reads(d, g, name, *a, **k)
         )
+    if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory
+        B._gpu_oom_headroom_mib = lambda *x, **k: prof["oom_headroom_mib"]
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -2386,6 +2520,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "GGML_HIP_HC_PROMPT_FUSE",
             "GGML_CUDA_MOE_REDUCE_COL_GRID",
         ) or _hc_reads(d, g, name, *a, **k)
+    if prof.get("ckpt_span_lib"):
+        _span_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_SERVER_CKPT_MIN_SPAN" or _span_reads(d, g, name, *a, **k)
+        )
     if prof.get("prompt_kernel_lib") and hasattr(L, "_HIP_QWEN4_PROMPT_KERNELS"):
         _pk_reads = L._lib_reads_env
         _pk_names = frozenset(
@@ -2642,6 +2781,7 @@ _HARNESS_ENV = (
     "LAUNCH_PLAN_PREEMPT_FLIP",
     "LAUNCH_PLAN_FIT_LADDER",
     "LAUNCH_PLAN_LOG_LEVEL",
+    "LAUNCH_PLAN_RELEASE",
 )
 
 
@@ -2787,6 +2927,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out")
     ap.add_argument("--regen", action = "store_true")
+    ap.add_argument(
+        "--release",
+        action = "store_true",
+        help = "plan with release.json, as golden.txt is (--regen always does); without it the libraries are stubs",
+    )
     ap.add_argument("-j", type = int, default = None)
     ap.add_argument("--only")
     ap.add_argument("--group")
@@ -2812,6 +2957,10 @@ def main():
         with open(os.path.join(a.workdir, "results.json"), "w") as f:
             json.dump(res, f)
         return 0
+    if (a.release or a.regen) and not os.environ.get("LAUNCH_PLAN_REAL_LIBS"):
+        # golden.txt always comes from the stored release; --release keeps a file chosen in the environment.
+        if a.regen or os.environ.get("LAUNCH_PLAN_RELEASE", "0") in ("", "0"):
+            os.environ["LAUNCH_PLAN_RELEASE"] = "1"
     t0 = time.time()
     if a.root:
         os.makedirs(a.root, exist_ok = True)

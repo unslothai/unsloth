@@ -3098,6 +3098,9 @@ def _expert_locals(shard):
                     cached = (current, nn.Parameter(current.to_local(), requires_grad = False))
                     shard.frozen[id(current)] = cached
                 local = cached[1]
+                held = current._local_tensor
+                if local.data_ptr() != held.data_ptr() or local.shape != held.shape:
+                    local.data = held  # offload_layers fetched the weight into another slot since
             owner._parameters[name] = local
             saved.append((owner, name, current))
             # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
@@ -5620,36 +5623,6 @@ def _unsloth_imported():
     return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
 
 
-_TP_BLOCK_SWAP_REFUSAL = (
-    "Unsloth: tensor parallel cannot be combined with offload_layers (block swap): a layer moved to host RAM leaves "
-    "only an empty placeholder on the GPU, and there is nothing to shard. Load with offload_layers = 0 (and "
-    "get_peft_model(offload_layers = 0)), which already keeps only a part of every layer on each GPU, or unset "
-    "UNSLOTH_TP_SIZE (tp in UNSLOTH_PARALLEL) to train with DDP and offload_layers."
-)
-
-
-def tp_refuse_offload_layers(values):
-    """from_pretrained / get_peft_model, before anything loads: a layer count asks for block swap ("auto" may swap
-    nothing, so apply_tensor_parallel decides). Without a GPU the loader ignores offload_layers."""
-    if not torch.cuda.is_available():
-        return
-    for key in ("offload_layers", "block_swap_layers"):
-        value = values.get(key)
-        if isinstance(value, int) and value > 0:
-            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" (got {key} = {value!r})")
-
-
-def tp_refuse_swapped_layers(model):
-    """Before anything reads the shapes: block swap already moved layers of `model` to host RAM."""
-    if not isinstance(model, nn.Module):
-        return
-    for module in model.modules():
-        swapper = module.__dict__.get("_unsloth_block_swap")
-        count = len(getattr(swapper, "indices", None) or ())
-        if count:
-            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" ({count} layers are swapped)")
-
-
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5663,7 +5636,9 @@ def apply_tensor_parallel(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with tensor parallel is not supported."
         )
-    tp_refuse_swapped_layers(model)
+    from .layout_offload import refuse_swapped
+
+    refuse_swapped(model, "tensor parallel")
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
@@ -7127,12 +7102,14 @@ def _fill_from_checkpoint(
     fallback = "full load, then apply_tensor_parallel",
     host = (),
     stacked_experts = False,
+    take_in = None,
 ):
     """Fill a meta model from its safetensors checkpoint. `read_local(old, reader, key)` returns this rank's
     Parameter for a sharded tensor (reading only its bytes) or None, and then the tensor is read whole.
     A bitsandbytes Linear4bit weight (pre-quantized checkpoint) is `reader.quant.module(old)`; read whole it is
     the Params4bit transformers builds. Whole 16-bit tensors are read in row slices (no whole-table host copy);
-    those whose id is in `host` go to host memory instead of `device`. Meta buffers come from the checkpoint
+    those whose id is in `host` go to host memory instead of `device` (4-bit ones through `take_in`, which moves a
+    weight just built on `device`). Meta buffers come from the checkpoint
     or a meta-parameter skeleton of the same class (RoPE tables). Returns (reader, sharded numel, whole numel)."""
     from .bnb_sharded_load import QuantReads, quantized_weights
 
@@ -7214,6 +7191,8 @@ def _fill_from_checkpoint(
         if new is None and quantized_module is not None:
             new = reader.quant.whole(key, quantized_module, device)
             full_numel += old.numel()
+            if take_in is not None and id(old) in host:
+                take_in(new)
         elif new is None:
             target = torch.device("cpu") if id(old) in host else device
             value = reader.full_to(key, old.dtype, target)
@@ -9856,6 +9835,35 @@ def _tp_load_best_model(self):
         self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
+def _load_regrouped_optimizer_state(trainer, optimizer, saved):
+    """_load_optimizer_local_state, after matching the saved parameter groups to a changed embedding split."""
+    from .fsdp2_native import _inner_optimizer, split_param_groups
+
+    inner = _inner_optimizer(optimizer)
+    if "packed_shapes" in saved:
+        saved = _tp_unpack_adam_shards(inner, saved)
+    groups = saved.get("param_groups", ())
+    # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
+    from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
+
+    torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
+    dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
+    if dense_reader and (
+        any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
+    ):
+        from .portable_resume import _adamw_4bit, _remap_embedding_bits
+        numels = _adamw_4bit().embedding_numels(trainer.model)
+        saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups, numels = numels)
+    if getattr(inner, "_embedding_numels", ()):
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        from .portable_resume import _remap_embedding_bits
+        if isinstance(inner, AdamW4bitFromTrainer):
+            saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups)
+    from .portable_resume import _prepare_packed_adam
+
+    _load_optimizer_local_state(optimizer, _prepare_packed_adam(trainer, inner, saved))
+
+
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     import os
 
@@ -9866,32 +9874,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     if payload is _PORTABLE:
         _load_portable_optimizer(self.model, self.optimizer, checkpoint, trainer = self)
     elif payload.get("optimizer") is not None:
-        from .fsdp2_native import _inner_optimizer, split_param_groups
-
-        saved = payload["optimizer"]
-        inner = _inner_optimizer(self.optimizer)
-        if "packed_shapes" in saved:
-            saved = _tp_unpack_adam_shards(inner, saved)
-        groups = saved.get("param_groups", ())
-        # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
-
-        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
-        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
-        if dense_reader and (
-            any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
-        ):
-            from .portable_resume import _adamw_4bit, _remap_embedding_bits
-            numels = _adamw_4bit().embedding_numels(self.model)
-            saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
-        if getattr(inner, "_embedding_numels", ()):
-            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-            from .portable_resume import _remap_embedding_bits
-            if isinstance(inner, AdamW4bitFromTrainer):
-                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
-        from .portable_resume import _prepare_packed_adam
-
-        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
+        _load_regrouped_optimizer_state(self, self.optimizer, payload["optimizer"])
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
