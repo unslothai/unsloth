@@ -48,7 +48,7 @@ _FOREIGN_WORDS = frozenset(
     "onderzoek ont ook oraz ou pada pela pelo pentru perche pero pesquise peut peux piu po pode "
     "porownaj porque posso pourquoi pri prima przed przez przy puede pueden puedo puo quais qual "
     "quale quali quand quando quanto quel quelle quelles quels questa questo qui quien quoi "
-    "recherchiere saat sans sao sebagai sehr sera seu sich sie sind ska skal sobre soll som sono "
+    "recherchiere saat sans sebagai sehr sera seu sich sie sind ska skal sobre soll som sono "
     "sont srovnej stoji sua sudah sul sulla sunt suo tego tej tem tento tidak tiene tienen til till "
     "todo todos toe toho tous tout toute tres tutti tutto tylko tym uber uit uma und une unos unter "
     "untersuche untuk vad vagy vara varfor ve vergelijk vergleiche veya viene vilka vilken vilket "

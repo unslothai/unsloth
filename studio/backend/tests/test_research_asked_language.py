@@ -409,6 +409,7 @@ def test_requests_in_other_languages_are_recognized(message, question):
         ("Rio de la Plata pollution", "How dirty is the estuary of the two capitals?"),
         ("El Niño effects California rainfall", "How does Pacific warming change the weather?"),
         ("Málaga Cádiz Córdoba travel itinerary", "Plan a trip through southern Spain."),
+        ("São Paulo Curitiba transit comparison", "Compare buses and trains in two cities."),
         ("Compare Pelé, Mbappé, Müller goal records", "Rank three footballers by goals."),
         ("Costa del Sol property taxes", "What do owners pay in southern Spain?"),
         ("Investigate 東京 office vacancy rates", "Research offices in Japan's capital."),
