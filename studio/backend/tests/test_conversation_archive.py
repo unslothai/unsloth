@@ -1779,7 +1779,6 @@ def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
         assert len(rows) == 10
         return sum(row[0] == conversation_archive.LEXICAL_ONLY_IDENTITY for row in rows)
 
-    # Nothing waits for its vectors to be found: the last turn is there in this very request.
     assert conversation_archive.archive_turns(thread_id, evicted) == 10
     assert len(calls) == 1 and 0 < calls[0] <= 4
     waiting = found_only_by_words()
@@ -2625,7 +2624,7 @@ def test_an_oversized_turn_after_a_cached_one_waits_for_the_next_compaction(conn
     _run_gap()
 
     calls = _counting_encoder(monkeypatch)
-    # The huge turn waits for its vectors, not to be found.
+    # Archived by words now; its vectors wait for a later compaction.
     assert conversation_archive.archive_turns(thread_id, cached + huge) == 2
     assert calls == []
 
