@@ -100,6 +100,8 @@ def test_both_loaders_prepare_the_checkpoint(
         return model, types.SimpleNamespace()
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # PEFT moves the adapter to a card it sees, also one another test left spoofed.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(loader.FastQwen3Model, "from_pretrained", staticmethod(load))
     monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", staticmethod(load))
     model, _ = getattr(loader, entry).from_pretrained(
