@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""An open Images or Video page on a Radeon runs the start checks the next load would pay for."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from core.inference import page_checks_ahead as ahead
+from core.inference import page_read_ahead
+
+
+@pytest.fixture
+def radeon(monkeypatch):
+    calls: list = []
+    monkeypatch.delenv(ahead.ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "win32" if sys.platform == "win32" else "linux")
+    monkeypatch.setattr(ahead, "_started", set())
+    monkeypatch.setattr(ahead, "_is_radeon", lambda: True)
+    monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
+    monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
+    monkeypatch.setattr(ahead, "_int8_plan", lambda: (types.SimpleNamespace(name = "x"), target))
+    from core.inference import (
+        diffusion_attention,
+        diffusion_int8_gemm,
+        diffusion_native_w8a8_rdna,
+        diffusion_rocm_compile,
+    )
+
+    monkeypatch.setattr(diffusion_native_w8a8_rdna, "first_start", lambda device = None: True)
+    monkeypatch.setattr(
+        diffusion_int8_gemm,
+        "start_early_probe_prewarm",
+        lambda index, **kw: calls.append("int8"),
+    )
+    monkeypatch.setattr(
+        diffusion_attention,
+        "rocm_sdpa_answer_ahead",
+        lambda device, dtype: calls.append((device, dtype)),
+    )
+    monkeypatch.setattr(
+        diffusion_rocm_compile,
+        "rocm_block_compile_probe",
+        lambda index: calls.append(("compile", index)),
+    )
+    return calls
+
+
+def _settle():
+    for thread in threading.enumerate():
+        if thread.name == "unsloth-page-attention-check":
+            thread.join(10)
+
+
+def test_all_three_checks_run_once(radeon):
+    finish = ahead.start_checks()
+    _settle()
+    assert sorted(map(str, radeon)) == sorted(map(str, ["int8", ("cuda:0", torch.bfloat16)]))
+    finish()
+    assert radeon[-1] == ("compile", 0)
+    assert ahead.start_checks() is None
+
+
+def test_a_load_that_began_keeps_its_own_checks(radeon):
+    begun = []
+    finish = ahead.start_checks(stop = lambda: bool(begun))
+    begun.append(1)
+    finish()
+    assert ("compile", 0) not in radeon
+
+
+@pytest.mark.parametrize("why", ["switch", "no radeon", "busy", "speed off", "no int8 model"])
+def test_skipped(radeon, monkeypatch, why):
+    if why == "switch":
+        monkeypatch.setenv(ahead.ENV, "0")
+    elif why == "no radeon":
+        monkeypatch.setattr(ahead, "_is_radeon", lambda: False)
+    elif why == "busy":
+        monkeypatch.setattr(page_read_ahead, "_busy", lambda: "chat needs the PC")
+    elif why == "speed off":
+        monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: True)
+    else:
+        monkeypatch.setattr(ahead, "_int8_plan", lambda: None)
+    assert ahead.start_checks() is None
+    _settle()
+    assert radeon == []
+
+
+def test_a_failing_check_never_reaches_the_page(radeon, monkeypatch):
+    def boom():
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ahead, "_int8_plan", boom)
+    assert ahead.start_checks() is None
+
+
+def test_a_load_waits_for_running_attention_children(monkeypatch):
+    from core.inference import diffusion_attention as attn
+
+    runs = []
+    monkeypatch.setattr(attn, "_SDPA_CHILD_TURNS", {})
+    stored: dict = {}
+
+    def answer(device, dtype):
+        if stored:
+            return stored["a"]
+        runs.append(device)
+        time.sleep(0.2)
+        stored["a"] = ("math", "flash")
+        return stored["a"]
+
+    monkeypatch.setattr(attn, "_rocm_sdpa_children_answer", answer)
+    page = threading.Thread(target = attn.rocm_sdpa_answer_ahead, args = ("cuda:0", torch.bfloat16))
+    page.start()
+    time.sleep(0.05)
+    assert attn._rocm_sdpa_children_stored("cuda:0", torch.bfloat16) == ("math", "flash")
+    page.join()
+    assert runs == ["cuda:0"]
+
+
+def test_the_page_starts_the_checks_before_its_imports_and_ends_them_after(monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db
+    from utils import host_memory, torch_warmup
+
+    order: list = []
+    monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: True)
+    monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: True)
+    monkeypatch.setattr(torch_warmup, "join_background_warm", lambda timeout = None: True)
+    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", lambda reason, log = None: True)
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 32768)
+    monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
+    monkeypatch.setattr(diffusion_rocm_miopen_db, "warm_ahead", lambda **kw: order.append("conv"))
+    monkeypatch.setattr(
+        torch_warmup,
+        "prewarm_diffusers_if_image_models_exist",
+        lambda **kw: order.append("imports"),
+    )
+
+    def start(log, stop):
+        order.append("start")
+        return lambda: order.append("finish")
+
+    monkeypatch.setattr(ahead, "start_checks", start)
+    torch_warmup._warm_media_page()
+    assert order == ["start", "imports", "conv", "finish"]

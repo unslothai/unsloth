@@ -952,6 +952,10 @@ def _warm_media_page() -> None:
         install_lean_media_imports()
         if _media_load_started or not gate_torch_stack_import("media page", logger):
             return
+        finish_checks = None
+        if not _media_load_started:
+            from core.inference import page_checks_ahead  # noqa: PLC0415
+            finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
         if not _media_load_started:
             prewarm_diffusers_if_image_models_exist(warm_quantization = False)
         if not _media_load_started:
@@ -961,6 +965,8 @@ def _warm_media_page() -> None:
             # Speed off by hand keeps MIOpen's own solver tables; the first conv fixes them for the process.
             if not page_read_ahead.last_speed_off():
                 warm_ahead(logger = logger)  # Windows Radeon only; on its own thread
+            if finish_checks is not None:
+                finish_checks()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

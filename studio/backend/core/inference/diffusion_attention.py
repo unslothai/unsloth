@@ -283,7 +283,26 @@ def _sdpa_child_store() -> Any:
     return _SDPA_CHILD_STORE[0]
 
 
+# One set of children per card and dtype: a load that comes while the open page runs them waits for their answer.
+_SDPA_CHILD_TURNS: dict = {}
+
+
+def rocm_sdpa_answer_ahead(device: str, dtype: Any) -> bool:
+    """Have the children's answer stored before a load asks; no flag of this process changes. Never raises."""
+    try:
+        return bool(_rocm_sdpa_children_stored(device, dtype))
+    except Exception:  # noqa: BLE001 - the load asks for itself
+        return False
+
+
 def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
+    with _SDPA_CHILD_STORE_LOCK:
+        turn = _SDPA_CHILD_TURNS.setdefault((str(device), str(dtype)), threading.Lock())
+    with turn:
+        return _rocm_sdpa_children_answer(device, dtype)
+
+
+def _rocm_sdpa_children_answer(device: str, dtype: Any) -> tuple[str, ...]:
     """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
     source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
     arch = _rocm_device_arch(device)
