@@ -399,6 +399,50 @@ def test_the_activation_keeps_its_dtype_under_autocast():
             assert clamped_relu2(x.cuda().bfloat16(), 16.0).dtype == torch.bfloat16
 
 
+def _expert_step(
+    experts,
+    dtype = torch.float32,
+    tokens = 48,
+):
+    """Output, input gradient and routing weight gradient of one experts module on fixed rows."""
+    generator = torch.Generator().manual_seed(0)
+    x = (
+        (3 * torch.randn(tokens, experts.hidden_dim, generator = generator))
+        .to(dtype)
+        .requires_grad_()
+    )
+    index = torch.rand(tokens, experts.num_experts, generator = generator).topk(3, dim = -1)[1]
+    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_()
+    out = experts(x, index, weights)
+    out.backward(torch.randn(out.shape, generator = generator).to(dtype))
+    return out.detach(), x.grad, weights.grad
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_frozen_experts_run_as_one_step_with_the_same_gradients(checkpoint, monkeypatch, kept):
+    """`kept`: the replay of a checkpoint takes the output from RAM, backward then computes gate_up by itself."""
+    kept_outputs = pytest.importorskip("unsloth_zoo.kept_outputs")
+    from unsloth.models.nemochonk import modeling
+
+    experts = next(
+        m for m in load(checkpoint[1]).modules() if isinstance(m, modeling.NemoChonkExperts)
+    )
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_FROZEN_EXPERTS", "0")
+    whole = modeling.NEMOCHONK_STATS["experts_whole"]
+    want = _expert_step(experts)
+    assert modeling.NEMOCHONK_STATS["experts_whole"] == whole
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_FROZEN_EXPERTS", "1")
+    if kept:
+        saved = type("Saved", (), {"read": lambda self: want[0].clone()})()
+        monkeypatch.setattr(
+            kept_outputs, "take", lambda kind, shapes, dtype: [saved] if kind == "experts" else None
+        )
+    got = _expert_step(experts)
+    assert modeling.NEMOCHONK_STATS["experts_whole"] == whole + 1
+    for a, b in zip(got, want):
+        assert (a - b).norm() <= 1e-6 * b.norm()
+
+
 def test_generate_stops_at_the_end_token(checkpoint):
     model = load(checkpoint[1])
     generation = model.generation_config
