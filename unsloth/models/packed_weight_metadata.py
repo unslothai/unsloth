@@ -18,7 +18,7 @@ import threading
 
 import torch
 
-__all__ = ["patch_peft_weight_metadata_reads", "weight_metadata"]
+__all__ = ["patch_peft_weight_metadata_reads", "unread_weights", "weight_metadata"]
 
 _READING = threading.local()
 
@@ -35,9 +35,18 @@ def weight_metadata(
     # where it is unset. The recompute then compiled and ran another graph than its forward (CheckpointError).
     if torch.compiler.is_compiling():
         return None
-    if not getattr(_READING, "depth", 0) or hasattr(packed, "device_mesh"):
+    unread = getattr(_READING, "unread", ())
+    if not (getattr(_READING, "depth", 0) or any(packed is other for other in unread)):
+        return None
+    if hasattr(packed, "device_mesh"):
         return None
     return torch.zeros((), dtype = dtype, device = device or packed.device).expand(tuple(shape))
+
+
+def unread_weights(packed = ()):
+    """Until the next call, `.weight` of the layers that own these `weight_packed` tensors is a stand-in: for a caller
+    that hands the matrix to something that will not look at it."""
+    _READING.unread = tuple(packed)
 
 
 def _metadata_only(original):
