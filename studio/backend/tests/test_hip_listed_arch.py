@@ -89,7 +89,7 @@ def test_load_reuses_the_inventory_listing(chat_only):
 
 @pytest.mark.parametrize("chip", ["8060S", "8065S"])
 def test_listed_strix_halo_has_a_drafter_budget(chat_only, monkeypatch, chip):
-    """Without a budget Auto drops the drafter model (Muse); the 8065S is the same gfx1151 chip as the 8060S."""
+    """Without a budget Auto drops the drafter model (Muse)."""
     chat_only["listed"] = [("ROCm0", *_row(f"AMD Radeon(TM) {chip} Graphics", 100575, 100418))]
     backend = lc.LlamaCppBackend()
     monkeypatch.setattr(backend, "_igpu_dedicated_memory_bytes", lambda **kw: 0)
