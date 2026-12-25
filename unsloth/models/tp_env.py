@@ -137,6 +137,12 @@ _REFUSED_PIPELINE_LOAD_FLAGS = (
 )
 
 
+def _int8_training(values):
+    from .float8_training import INT8_TRAINING_NAMES
+    asked = values.get("float8_training")
+    return isinstance(asked, str) and asked.strip().lower() in INT8_TRAINING_NAMES
+
+
 def _bound(fn, args, kwargs):
     try:
         signature = inspect.signature(fn)
@@ -256,6 +262,10 @@ def tensor_parallel_env_load(fn):
                 vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
                 for what_ in refused
             ]
+        if layout.tp > 1 and values.get("full_finetuning") and _int8_training(values):
+            refused.append(
+                "INT8 full finetuning (float8_training = 'int8'; use float8_training = True, or INT8 with LoRA)"
+            )
         if (
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters

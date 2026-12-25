@@ -2325,6 +2325,11 @@ def _refuse_base(
             f"Unsloth: tensor parallelism v1 does not support bitsandbytes 8-bit weights ({path}); use "
             'load_in_8bit = "int8" (Unsloth\'s own int8 base), 4-bit or 16-bit.'
         )
+    if any(c.__name__ == "Int8TrainingLinear" for c in type(base).__mro__):
+        raise ValueError(
+            f"Unsloth: tensor parallelism v1 does not run INT8 full finetuning ({path}: its int8 kernels need the "
+            "whole weight). Use float8_training = True, or INT8 with LoRA."
+        )
     packed4 = _packed4_kind(base)
     if packed4 is not None:
         _packed4_scheme(path, base, packed4)
