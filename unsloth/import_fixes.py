@@ -16809,7 +16809,12 @@ def fix_compressed_tensors_model_setup():
     def _process_model_after_weight_loading(self, model, *args, **kwargs):
         for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
             module.__dict__.pop("weight", None)
-        return after(self, model, *args, **kwargs)
+        result = after(self, model, *args, **kwargs)
+        # For every format: a compiled layer (the Qwen3 MoE router) cannot trace what the first forward leaves behind.
+        from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
+
+        _unwrap_offload_after_lazy_decompress(model)
+        return result
 
     CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
         _process_model_after_weight_loading
