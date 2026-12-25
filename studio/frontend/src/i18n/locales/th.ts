@@ -4236,6 +4236,14 @@ export const th = {
         "การแจ้งเตือนถูกบล็อก อนุญาตการแจ้งเตือนสำหรับ Unsloth ในการตั้งค่าเบราว์เซอร์หรือระบบ แล้วลองอีกครั้ง",
       replyNotificationKeywords:
         "แจ้งเตือน การแจ้งเตือน เตือน เสร็จ เสร็จสิ้น พร้อม การตอบกลับ ตอบกลับ เบื้องหลัง ย่อ เดสก์ท็อป เสียง notify notification alert done reply background desktop sound",
+      approvalNotification: "แจ้งเตือนเมื่อต้องการการอนุมัติ",
+      approvalNotificationDescription:
+        "แสดงการแจ้งเตือนของระบบเมื่อเครื่องมือหรือการใช้เบราว์เซอร์รอการอนุมัติจากคุณขณะที่ Unsloth ถูกย่อหรือทำงานอยู่เบื้องหลัง",
+      approvalChime: "เล่นเสียงเมื่อต้องการการอนุมัติ",
+      approvalChimeDescription:
+        "เล่นเสียงสั้นๆ เมื่อเครื่องมือหรือการใช้เบราว์เซอร์รอการอนุมัติจากคุณ",
+      approvalKeywords:
+        "แจ้งเตือน เสียง การอนุมัติ สิทธิ์ อนุญาต ปฏิเสธ เครื่องมือ เอเจนต์ เบราว์เซอร์ เบื้องหลัง notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "ตัวอย่างลิงก์",
       showLinkPreviewsDescription: "แสดงตัวอย่างเมื่อวางตัวชี้เมาส์เหนือลิงก์แหล่งข้อมูล",
       showResponseModel: "โมเดลที่ตอบ",
@@ -8500,6 +8508,8 @@ export const th = {
   notifications: {
     replyFinished: "ตอบกลับเสร็จแล้ว",
     replyFinishedBody: "คำตอบของคุณใน Unsloth พร้อมแล้ว",
+    approvalNeeded: "ต้องการการอนุมัติ",
+    approvalNeededBody: "การดำเนินการใน Unsloth กำลังรอการอนุมัติจากคุณ",
     trainingFinished: "การเทรนเสร็จสิ้น",
     trainingFinishedBody: "{model} เสร็จสมบูรณ์แล้ว",
     trainingFailed: "การเทรนล้มเหลว",

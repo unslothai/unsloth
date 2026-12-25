@@ -4097,6 +4097,13 @@ export const ja = {
         "通知がブロックされています。ブラウザーまたはシステムの設定で Unsloth の通知を許可してから、もう一度お試しください。",
       replyNotificationKeywords:
         "通知 アラート 完了 終了 準備完了 応答 バックグラウンド 最小化 notify notification alert done finished reply background",
+      approvalNotification: "承認が必要なときに通知",
+      approvalNotificationDescription:
+        "Unsloth が最小化またはバックグラウンドにあるときに、ツールまたはブラウザ操作が承認を待っていると、システム通知を表示します。",
+      approvalChime: "承認が必要なときにサウンドを再生",
+      approvalChimeDescription: "ツールまたはブラウザ操作が承認を待っているときに、短いチャイムを鳴らします。",
+      approvalKeywords:
+        "通知 アラート サウンド 音 チャイム 承認 許可 拒否 ツール エージェント ブラウザ バックグラウンド notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "リンクのプレビュー",
       showLinkPreviewsDescription: "ソースのリンクにカーソルを合わせるとプレビューを表示します。",
       showResponseModel: "応答モデルを表示",
@@ -8292,6 +8299,8 @@ export const ja = {
   notifications: {
     replyFinished: "応答が完了しました",
     replyFinishedBody: "Unsloth の応答の準備ができました。",
+    approvalNeeded: "承認が必要です",
+    approvalNeededBody: "Unsloth の操作があなたの承認を待っています。",
     trainingFinished: "トレーニングが完了しました",
     trainingFinishedBody: "{model} が完了しました。",
     trainingFailed: "トレーニングに失敗しました",

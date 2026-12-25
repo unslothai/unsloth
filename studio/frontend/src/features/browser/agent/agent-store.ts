@@ -4,6 +4,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "@/lib/sync-across-windows";
+// eslint-disable-next-line no-restricted-imports -- leaf module; the chat barrel would load the whole chat graph with this store.
+import { syncApprovalWaiting } from "@/features/chat/utils/approval-waiting";
 import type { Question } from "./gate";
 import {
   type AgentPermissions,
@@ -17,8 +19,9 @@ import {
   ruleFor,
 } from "./permissions";
 
-/** `always`: the bar offers Always allow: kept for this chat, or for a script as its site's Scripts rule. */
-export type AgentPrompt = Question & { id: number; always: boolean };
+/** `always`: the bar offers Always allow: kept for this chat, or for a script as its site's Scripts rule.
+ *  `thread`: the saved chat whose run asked; for a compare chat, the pane, which its sidebar row matches. */
+export type AgentPrompt = Question & { id: number; always: boolean; thread?: string };
 /** `always`: allowed, and not asked again for this kind of action on this site in this chat. */
 export type Answer = false | "once" | "always";
 
@@ -135,6 +138,31 @@ export const useBrowserAgentStore = create<BrowserAgentState>()(
 );
 syncAcrossWindows(useBrowserAgentStore);
 
+/** Questions waiting in agent bars, by question id, with the thread the sidebar marks for them. */
+export function waitingAgentQuestions(
+  chats: Readonly<Record<string, AgentChat>>,
+): Record<string, { threadId: string }> {
+  const waiting: Record<string, { threadId: string }> = {};
+  for (const [chat, { question }] of Object.entries(chats)) {
+    if (!question) continue;
+    // The asking pane's thread, which a compare row matches by (getSidebarItemThreadIds). Without
+    // one (a first turn), a `single:<thread>` key's suffix; an unsaved chat's nonce matches no row,
+    // so it alerts without a mark, as a tool call's first turn does.
+    waiting[String(question.id)] = { threadId: question.thread ?? chat.slice(chat.indexOf(":") + 1) };
+  }
+  return waiting;
+}
+
+// A question waits on Allow / Deny as a tool card does: its chat gets the sidebar mark, and the
+// window attention and opt-in alerts fire (approval-waiting.ts). Question ids outlive adoption, so
+// a chat saved while asking keeps its park time. `chats` is not persisted, so other windows,
+// which never see this question, never alert for it.
+useBrowserAgentStore.subscribe((state, previous) => {
+  if (state.chats !== previous.chats) {
+    syncApprovalWaiting(waitingAgentQuestions(state.chats), Date.now(), "browser");
+  }
+});
+
 // A new chat's key -> its saved one, so a run that captured the old key still reaches its chat.
 const adopted = new Map<string, string>();
 
@@ -174,7 +202,13 @@ const answers = new Map<number, (answer: Answer) => void>();
 let nextQuestion = 1;
 
 /** Ask the user in `chat`'s agent bar; false when they decline or the run ends first. */
-export function askUser(chat: string, question: Question, signal?: AbortSignal, always = false): Promise<Answer> {
+export function askUser(
+  chat: string,
+  question: Question,
+  signal?: AbortSignal,
+  always = false,
+  thread?: string,
+): Promise<Answer> {
   return new Promise((resolve) => {
     const id = nextQuestion++;
     const finish = (answer: Answer) => {
@@ -193,7 +227,7 @@ export function askUser(chat: string, question: Question, signal?: AbortSignal, 
     const current = agentChat(chat).question;
     if (current) answers.get(current.id)?.(false);
     answers.set(id, finish);
-    patchAgentChat(chat, { question: { ...question, id, always } });
+    patchAgentChat(chat, { question: { ...question, id, always, ...(thread ? { thread } : {}) } });
   });
 }
 

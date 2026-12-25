@@ -4068,6 +4068,12 @@ export const zhCN = {
         "通知已被阻止。请在浏览器或系统设置中允许 Unsloth 发送通知，然后重试。",
       replyNotificationKeywords:
         "通知 提醒 完成 结束 就绪 回复 后台 最小化 notify notification alert done finished reply background",
+      approvalNotification: "需要批准时通知",
+      approvalNotificationDescription: "当 Unsloth 最小化或在后台时，如果工具或浏览器操作正在等待你的批准，显示系统通知。",
+      approvalChime: "需要批准时播放提示音",
+      approvalChimeDescription: "当工具或浏览器操作正在等待你的批准时，播放一声简短的提示音。",
+      approvalKeywords:
+        "通知 提醒 声音 提示音 批准 权限 允许 拒绝 工具 代理 浏览器 后台 notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "链接预览",
       showLinkPreviewsDescription: "将鼠标悬停在来源链接上时显示预览。",
       showResponseModel: "显示回复模型",
@@ -8227,6 +8233,8 @@ export const zhCN = {
   notifications: {
     replyFinished: "回复已完成",
     replyFinishedBody: "你在 Unsloth 中的回复已就绪。",
+    approvalNeeded: "需要批准",
+    approvalNeededBody: "Unsloth 中有一项操作正在等待你的批准。",
     trainingFinished: "训练已完成",
     trainingFinishedBody: "{model} 已完成。",
     trainingFailed: "训练失败",

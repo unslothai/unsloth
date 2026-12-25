@@ -4294,6 +4294,14 @@ export const sv = {
         "Aviseringar är blockerade. Tillåt dem för Unsloth i webbläsarens eller systemets inställningar och försök igen.",
       replyNotificationKeywords:
         "avisering notis meddelande klar färdig svar bakgrund minimerad notify notification alert done finished reply background",
+      approvalNotification: "Avisera när godkännande behövs",
+      approvalNotificationDescription:
+        "Visa en systemavisering när ett verktyg eller webbläsarstyrningen väntar på ditt godkännande medan Unsloth är minimerat eller i bakgrunden.",
+      approvalChime: "Spela upp ett ljud när godkännande behövs",
+      approvalChimeDescription:
+        "Spela upp en kort ljudsignal när ett verktyg eller webbläsarstyrningen väntar på ditt godkännande.",
+      approvalKeywords:
+        "avisering notis varning ljud signal godkännande godkänn behörighet tillåt neka verktyg agent webbläsare bakgrund notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Länkförhandsvisningar",
       showLinkPreviewsDescription: "Visa förhandsvisningar när du håller muspekaren över källänkar.",
       showResponseModel: "Svarsmodell",
@@ -8645,6 +8653,8 @@ export const sv = {
   notifications: {
     replyFinished: "Svaret är klart",
     replyFinishedBody: "Ditt svar i Unsloth är klart.",
+    approvalNeeded: "Godkännande behövs",
+    approvalNeededBody: "En åtgärd i Unsloth väntar på ditt godkännande.",
     trainingFinished: "Träningen är klar",
     trainingFinishedBody: "{model} är klar.",
     trainingFailed: "Träningen misslyckades",

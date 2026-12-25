@@ -4203,6 +4203,12 @@ export const zhTW = {
         "通知已遭封鎖。請在瀏覽器或系統設定中允許 Unsloth 傳送通知，然後再試一次。",
       replyNotificationKeywords:
         "通知 提醒 完成 就緒 回應 回覆 背景 最小化 桌面 音效 notify notification alert done finished complete ready response reply background minimized desktop sound",
+      approvalNotification: "需要核准時通知",
+      approvalNotificationDescription: "當 Unsloth 縮到最小或在背景執行時，如果工具或瀏覽器操作正在等待您的核准，顯示系統通知。",
+      approvalChime: "需要核准時播放提示音",
+      approvalChimeDescription: "當工具或瀏覽器操作正在等待您的核准時，播放一聲簡短的提示音。",
+      approvalKeywords:
+        "通知 提醒 聲音 提示音 核准 權限 允許 拒絕 工具 代理程式 瀏覽器 背景 notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "連結預覽",
       showLinkPreviewsDescription: "將滑鼠游標停留在來源連結上時顯示預覽。",
       showResponseModel: "回應模型",
@@ -8401,6 +8407,8 @@ export const zhTW = {
   notifications: {
     replyFinished: "回覆已完成",
     replyFinishedBody: "您在 Unsloth 中的回覆已準備好。",
+    approvalNeeded: "需要核准",
+    approvalNeededBody: "Unsloth 中有一項操作正在等待您的核准。",
     trainingFinished: "訓練已完成",
     trainingFinishedBody: "{model} 已完成。",
     trainingFailed: "訓練失敗",

@@ -4362,6 +4362,14 @@ export const fa = {
         "اعلان‌ها مسدود هستند. آن‌ها را برای Unsloth در تنظیمات مرورگر یا سیستم مجاز کنید و دوباره تلاش کنید.",
       replyNotificationKeywords:
         "اعلان هشدار تمام پایان کامل آماده پاسخ پس‌زمینه کوچک‌شده دسکتاپ صدا notification",
+      approvalNotification: "اعلان هنگام نیاز به تأیید",
+      approvalNotificationDescription:
+        "وقتی Unsloth کوچک شده یا در پس‌زمینه است و یک ابزار یا استفاده از مرورگر منتظر تأیید شماست، یک اعلان سیستمی نمایش داده شود.",
+      approvalChime: "پخش صدا هنگام نیاز به تأیید",
+      approvalChimeDescription:
+        "وقتی یک ابزار یا استفاده از مرورگر منتظر تأیید شماست، یک صدای کوتاه پخش شود.",
+      approvalKeywords:
+        "اعلان هشدار صدا زنگ تأیید مجوز اجازه رد ابزار عامل مرورگر پس‌زمینه notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "پیش‌نمایش پیوندها",
       showLinkPreviewsDescription: "نمایش پیش‌نمایش هنگام قرار گرفتن نشانگر روی پیوندهای منابع.",
       showResponseModel: "مدل پاسخ",
@@ -8766,6 +8774,8 @@ export const fa = {
   notifications: {
     replyFinished: "پاسخ تمام شد",
     replyFinishedBody: "پاسخ شما در Unsloth آماده است.",
+    approvalNeeded: "نیاز به تأیید",
+    approvalNeededBody: "یک اقدام در Unsloth منتظر تأیید شماست.",
     trainingFinished: "آموزش تمام شد",
     trainingFinishedBody: "{model} کامل شد.",
     trainingFailed: "آموزش ناموفق بود",

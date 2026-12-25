@@ -4379,6 +4379,14 @@ export const id = {
         "Notifikasi diblokir. Izinkan notifikasi untuk Unsloth di pengaturan browser atau sistem Anda, lalu coba lagi.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound notifikasi pemberitahuan selesai balasan latar belakang suara",
+      approvalNotification: "Beri tahu saat persetujuan diperlukan",
+      approvalNotificationDescription:
+        "Tampilkan notifikasi sistem saat alat atau penggunaan browser menunggu persetujuan Anda ketika Unsloth diperkecil atau berada di latar belakang.",
+      approvalChime: "Putar suara saat persetujuan diperlukan",
+      approvalChimeDescription:
+        "Putar bunyi singkat saat alat atau penggunaan browser menunggu persetujuan Anda.",
+      approvalKeywords:
+        "notifikasi pemberitahuan peringatan suara bunyi persetujuan setujui izin izinkan tolak alat agen browser latar belakang notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Pratinjau tautan",
       showLinkPreviewsDescription: "Tampilkan pratinjau saat mengarahkan kursor ke tautan sumber.",
       showResponseModel: "Model respons",
@@ -8805,6 +8813,8 @@ export const id = {
   notifications: {
     replyFinished: "Balasan selesai",
     replyFinishedBody: "Balasan Anda di Unsloth sudah siap.",
+    approvalNeeded: "Persetujuan diperlukan",
+    approvalNeededBody: "Sebuah tindakan di Unsloth menunggu persetujuan Anda.",
     trainingFinished: "Pelatihan selesai",
     trainingFinishedBody: "{model} telah selesai.",
     trainingFailed: "Pelatihan gagal",

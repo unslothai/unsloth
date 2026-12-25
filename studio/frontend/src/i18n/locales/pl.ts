@@ -4416,6 +4416,14 @@ export const pl = {
         "Powiadomienia są zablokowane. Zezwól na nie dla Unsloth w ustawieniach przeglądarki lub systemu i spróbuj ponownie.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound powiadomienie alert gotowe zakończone odpowiedź tło zminimalizowany dźwięk",
+      approvalNotification: "Powiadamiaj, gdy potrzebna jest zgoda",
+      approvalNotificationDescription:
+        "Pokazuj powiadomienie systemowe, gdy narzędzie lub korzystanie z przeglądarki czeka na Twoją zgodę, a Unsloth jest zminimalizowany lub w tle.",
+      approvalChime: "Odtwarzaj dźwięk, gdy potrzebna jest zgoda",
+      approvalChimeDescription:
+        "Odtwarzaj krótki sygnał dźwiękowy, gdy narzędzie lub korzystanie z przeglądarki czeka na Twoją zgodę.",
+      approvalKeywords:
+        "powiadomienie alert dźwięk sygnał zgoda zatwierdzenie uprawnienie zezwól odmów narzędzie agent przeglądarka tło notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Podglądy linków",
       showLinkPreviewsDescription: "Pokazuj podglądy po najechaniu kursorem na linki do źródeł.",
       showResponseModel: "Model odpowiedzi",
@@ -8857,6 +8865,8 @@ export const pl = {
   notifications: {
     replyFinished: "Odpowiedź gotowa",
     replyFinishedBody: "Twoja odpowiedź w Unsloth jest gotowa.",
+    approvalNeeded: "Potrzebna zgoda",
+    approvalNeededBody: "Akcja w Unsloth czeka na Twoją zgodę.",
     trainingFinished: "Trenowanie zakończone",
     trainingFinishedBody: "{model}: zakończono.",
     trainingFailed: "Trenowanie nie powiodło się",

@@ -24,6 +24,10 @@ export function getCurrentWindow() {
       control.fullscreen = fullscreen;
       control.fullscreenChanges?.push(fullscreen);
     },
+    onFocusChanged: async (handler) => {
+      control.focusChanged = (payload) => handler({ payload });
+      return () => undefined;
+    },
     onScaleChanged: async () => () => undefined,
     scaleFactor: async () => 1,
     requestUserAttention: async (type) => {

@@ -10,13 +10,18 @@ import test, { mock } from "node:test";
 
 import { atDefaultUiScale, readSrc } from "./helpers/kit.ts";
 
-const control: { attention?: (number | null | undefined)[] } = {};
+const control: { attention?: (number | null | undefined)[]; focusChanged?: (focused: boolean) => void } = {};
 const page = { visibilityState: "visible", focused: true };
 
 Object.assign(globalThis, {
   __TAURI_WINDOW_STUB__: control,
-  // lib/api-base reads this to decide it is running inside the desktop app.
-  window: { __TAURI_INTERNALS__: {}, location: { protocol: "tauri:" } },
+  // lib/api-base reads this to decide it is running inside the desktop app; the chat preferences
+  // store (the opt-in alerts' switches) listens for other windows' changes.
+  window: {
+    __TAURI_INTERNALS__: {},
+    location: { protocol: "tauri:" },
+    addEventListener() {},
+  },
   document: {
     get visibilityState() {
       return page.visibilityState;
@@ -136,6 +141,24 @@ test("a focused window is not asked for attention, and has nothing to withdraw",
   assert.deepEqual(waiting(), ["chat-a"], "the sidebar is still marked");
   syncApprovalWaiting({});
   assert.deepEqual(await attention(0), []);
+});
+
+test("a focused browser page keeps the window in the foreground; another app does not", async () => {
+  reset();
+  // The page is its own webview: this document loses the focus, the window does not.
+  page.focused = false;
+  syncApprovalWaiting(parked({ a: "chat-1" }));
+  mock.timers.tick(APPROVAL_SETTLE_MS);
+  assert.deepEqual(await attention(0), []);
+
+  control.focusChanged?.(false);
+  syncApprovalWaiting(parked({ b: "chat-1" }));
+  mock.timers.tick(APPROVAL_SETTLE_MS);
+  assert.deepEqual(await attention(1), [INFORMATIONAL]);
+  syncApprovalWaiting({});
+  assert.deepEqual(await attention(2), [INFORMATIONAL, null]);
+  page.focused = true;
+  control.focusChanged?.(true);
 });
 
 test("a run with no saved chat yet asks for attention without marking a row", async () => {
