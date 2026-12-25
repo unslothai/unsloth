@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fsspec before 2026.6.0 (CVE-2026-104851) renders the templates of a "reference" file as plain Jinja2, so such a
-file runs code, and a dataset card can name one. This renders them in Jinja2's sandbox, as the fixed fsspec does.
-Stdlib only and loads nothing: Studio and the export runner load this file by path."""
+"""Sandboxes reference-file templates as fsspec 2026.6.0 does (CVE-2026-104851). Stdlib only: loaded by path."""
 
 import functools
 import itertools
@@ -41,7 +39,6 @@ def _process_references1(
 ):
     self.references = {}
     self._process_templates(references.get("templates", {}))
-    # Thousands of entries share a few URLs, and Jinja2 compiles each one it is given.
     render = functools.lru_cache(1000)(functools.partial(_url, self))
     for key, value in references.get("refs", {}).items():
         if isinstance(value, dict):
@@ -103,7 +100,6 @@ def _patch(module):
     if _is_fixed(getattr(sys.modules.get("fsspec"), "__version__", "")):
         return
     replacements = (_process_references1, _process_templates, _process_gen)
-    # A layout without these methods is one this file does not know: leave it alone.
     if all(callable(getattr(file_system, f.__name__, None)) for f in replacements):
         for function in replacements:
             setattr(file_system, function.__name__, function)
