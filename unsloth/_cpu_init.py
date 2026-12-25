@@ -651,6 +651,19 @@ def _cpu_load_gguf(
     unsloth_tiled_mlp = False,
     **kwargs,
 ):
+    model_name = kwargs.get("model_name", args[0] if args else None)
+    if not kwargs.get("gguf_packed") and isinstance(model_name, (str, os.PathLike)):
+        from ._gguf_load import adapter_base
+
+        where = {
+            k: kwargs.get(k)
+            for k in ("token", "revision", "cache_dir", "local_files_only", "subfolder")
+        }
+        hub = [where[k] for k in ("token", "revision", "cache_dir")]
+        base = adapter_base(os.fspath(model_name), *hub, bool(where["local_files_only"]))
+        kwargs = _gguf_packed_module().packed_kwargs_if_misread(
+            os.fspath(model_name), kwargs, where, base
+        )
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:

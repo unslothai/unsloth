@@ -3175,6 +3175,42 @@ def gguf_packed_retry_kwargs(
     return {**kwargs, GGUF_PACKED_KWARG: True}
 
 
+# transformers has a reader for these GGUFs, but reads them wrong when it unpacks them. Gemma 4: no shared key / value
+# layers, score cap or layer scales, so E4B loaded as another model without an error and the other sizes stopped with a
+# config error. gpt-oss: RoPE scaling as raw file fields, which stops too. Our packed reader reads both right.
+_MISREAD_UNPACKED_ARCHS = frozenset(("gemma4", "gpt-oss"))
+
+
+def packed_kwargs_if_misread(
+    model_name,
+    kwargs,
+    where,
+    base = None,
+):
+    """`kwargs` with gguf_packed = True for a GGUF that transformers would unpack wrongly, else `kwargs` as they are.
+    Raises the same error as for a packed-only GGUF when the request needs an unpacked model. `base`: the model of a
+    saved adapter, which holds the GGUF; the adapter's revision and subfolder do not lead there."""
+    if kwargs.get(GGUF_PACKED_KWARG) or gguf_packed_supported() is not None:
+        return kwargs
+    if base:
+        model_name, where = base, {**where, "revision": None, "subfolder": None}
+    gguf_file = kwargs.get("gguf_file")
+    if where.get("subfolder") and isinstance(gguf_file, str):
+        gguf_file = f"{where['subfolder'].strip('/')}/{gguf_file}"
+    arch = _gguf_header_arch(
+        model_name,
+        gguf_file,
+        where.get("token"),
+        where.get("revision"),
+        where.get("cache_dir"),
+        bool(where.get("local_files_only")),
+    )
+    if arch not in _MISREAD_UNPACKED_ARCHS:
+        return kwargs
+    error = ValueError(f"GGUF model with architecture {arch} is not supported yet.")
+    return gguf_packed_retry_kwargs(error, kwargs) or kwargs
+
+
 def _forget_load_probes():
     try:
         from .loader_utils import _LOAD_PROBE_MEMO
@@ -3365,6 +3401,7 @@ def gguf_packed_config_scope(fn):
         )
         if base:
             names.add(base)
+        kwargs = packed_kwargs_if_misread(name, kwargs, where, base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
         scan = _scanning_gguf_splits()
         scan.__enter__()
