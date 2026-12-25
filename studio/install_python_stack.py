@@ -1257,17 +1257,144 @@ def _ffmpeg_on_loader_path() -> bool:
     return True
 
 
-def _smart_app_control_on() -> bool:
+def _smart_app_control_state() -> int:
+    """0 off, 1 on, 2 evaluation: Windows may turn it on by itself."""
     if not IS_WINDOWS:
-        return False
+        return 0
     try:
         import winreg
         with winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         ) as key:
-            return winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0] == 1
+            return int(winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0])
     except (ImportError, OSError):
-        return False
+        return 0
+
+
+def _smart_app_control_on() -> bool:
+    return _smart_app_control_state() == 1
+
+
+_TERMINAL_COMMANDS = {
+    "pip": ("pip", "pip3", f"pip3.{sys.version_info.minor}"),
+    "huggingface_hub": ("hf",),
+}
+_KNOWN_LAUNCHERS = ("cli-arm64.exe", "cli-64.exe", "cli-32.exe")
+_LAUNCHER_SCRIPT = r"""#!{python}
+import sys
+from {entry.module} import {entry.attr}
+if __name__ == "__main__":
+    sys.argv[0] = sys.argv[0].removeprefix("\\\\?\\").removesuffix("-script.py")
+    sys.exit({entry.attr}())
+"""
+
+
+def _launcher_python(scripts: Path) -> str:
+    """What a script names after #!. The launcher reads it in the ANSI code page, Python in UTF-8."""
+    python = str(scripts / "python.exe")
+    # The launcher looks for a relative one from the folder above the script.
+    return f'"{python}"' if python.isascii() else r"Scripts\python.exe"
+
+
+def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
+    for launcher in filter(None, launchers):
+        code = None
+        try:
+            with tempfile.TemporaryDirectory(prefix = "launcher-", dir = prefix) as folder:
+                probe = Path(folder, "probe.exe")
+                probe.write_bytes(launcher)
+                Path(folder, "probe-script.py").write_text(
+                    f"#!{_launcher_python(prefix / 'Scripts')}\nraise SystemExit(7)\n",
+                    encoding = "utf-8",
+                )
+                # No pipes: after a timeout, Windows would wait for the Python that holds them.
+                code = subprocess.run(
+                    [str(probe)],
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.DEVNULL,
+                    timeout = 120,
+                    **_windows_hidden_subprocess_kwargs(),
+                ).returncode
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # refused, or it ran and Windows still holds the file
+        if code == 7:
+            return launcher
+    return b""
+
+
+def _use_known_launchers(prefix: Path) -> int:
+    """Give pip and hf setuptools' launchers; Smart App Control refuses uv's per-environment ones."""
+    import base64
+    import csv
+    import hashlib
+    import io
+    from importlib.metadata import distributions
+
+    site, scripts = prefix / "Lib" / "site-packages", prefix / "Scripts"
+
+    def read(path: Path) -> bytes:
+        return path.read_bytes() if path.is_file() else b""
+
+    def replace(target: Path, data: bytes) -> None:
+        part = target.with_name(target.name + ".part")
+        try:
+            part.write_bytes(data)
+            os.replace(part, target)
+        finally:
+            part.unlink(missing_ok = True)
+
+    def row(name: str, data: bytes) -> "list[str]":
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        return [f"../../Scripts/{name}", f"sha256={digest}", str(len(data))]
+
+    def known() -> "list[bytes]":
+        return [read(site / "setuptools" / name) for name in _KNOWN_LAUNCHERS]
+
+    for held in prefix.glob("launcher-*"):  # a trial whose folder Windows would not delete
+        shutil.rmtree(held, ignore_errors = True)
+    launchers = {
+        name: read(scripts / f"{name}.exe") for v in _TERMINAL_COMMANDS.values() for name in v
+    }
+    if not any(data and data not in known() for data in launchers.values()):
+        return 0
+    if not any(known()):  # chat-only has no PyTorch, which brings it
+        pip_install_try("Installing setuptools", "setuptools", constrain = False)
+    ours = known() if platform.machine().lower() == "arm64" else known()[1:]
+    launcher = next((data for data in launchers.values() if data and data in ours), b"")
+    launcher = launcher or _starting_launcher(prefix, ours)
+    done = 0
+    for package, (command, *others) in _TERMINAL_COMMANDS.items():
+        names = [name for name in (command, *others) if launchers[name] not in (b"", launcher)]
+        dist = next(iter(distributions(name = package, path = [str(site)])), None)
+        if not (launcher and names and dist):
+            continue
+        scripted = {f"{name}-script.py": b"" for name in names}
+        for entry in dist.entry_points:
+            if entry.group == "console_scripts" and entry.name == command:
+                script = _LAUNCHER_SCRIPT.format(python = _launcher_python(scripts), entry = entry)
+                scripted = dict.fromkeys(scripted, script.encode())
+        record = Path(dist.locate_file(f"{package}-{dist.version}.dist-info/RECORD"))
+        if not all(scripted.values()) or not record.is_file():
+            continue
+        files = {**scripted, **{f"{name}.exe": launcher for name in names}}
+        rows = list(csv.reader(io.StringIO(record.read_text(encoding = "utf-8"))))
+        rows = [r for r in rows if r and r[0].replace("\\", "/").rpartition("/")[2] not in files]
+        text = io.StringIO()
+        csv.writer(text, lineterminator = "\n").writerows(
+            rows + [row(name, data) for name, data in files.items()]
+        )
+        # RECORD before the launchers: a file larger than its row never counts as damaged.
+        for name, data in scripted.items():
+            replace(scripts / name, data)
+        replace(record, text.getvalue().encode())
+        for name in names:
+            try:
+                replace(scripts / f"{name}.exe", launcher)
+                done += 1
+            except OSError:
+                pass  # it runs right now, so the next update does it
+    return done
 
 
 def _installed_torchcodec_loads() -> bool:
@@ -13158,6 +13285,13 @@ def install_python_stack() -> int:
             "configured mirror; refusing to mark this update complete."
         )
         return 1
+
+    # 14d. Last of the installs: Smart App Control refuses the pip.exe and hf.exe that uv makes.
+    if _smart_app_control_state():
+        try:
+            _use_known_launchers(Path(sys.prefix))
+        except (Exception, SystemExit):  # noqa: BLE001 - pip and hf work through python -m
+            pass
 
     # 15. Record success, written last so an earlier kill leaves none.
     if (
