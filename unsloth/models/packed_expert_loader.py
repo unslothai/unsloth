@@ -792,6 +792,7 @@ def install_packed_expert_loading() -> bool:
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
         self._unsloth_expert_keys = _expert_keys(kwargs.get("checkpoint_files"))
+        self._unsloth_loading_model = model
         try:
             _before_loading(self, model, kwargs.get("checkpoint_files"), kwargs.get("device_map"))
         except _ExpertsWouldBeRandom:
@@ -807,7 +808,8 @@ def install_packed_expert_loading() -> bool:
 
     def update_weight_conversions(self, weight_conversions, *args, **kwargs):
         planned = getattr(self, "_unsloth_packed_expert_model", None)
-        model = kwargs.get("model", args[0] if args else None)
+        # transformers before 5.21 does not pass the model.
+        model = getattr(self, "_unsloth_loading_model", None)
         rules = []
         if model is not None and not (planned is not None and planned.__dict__.get(_PLAN_ATTR)):
             rules = expert_join_rules(
@@ -820,6 +822,7 @@ def install_packed_expert_loading() -> bool:
     def _process_model_after_weight_loading(self, model, **kwargs):
         finalize_packed_experts(model)
         drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
+        self._unsloth_loading_model = None
         return after(self, model, **kwargs)
 
     _process_model_before_weight_loading._unsloth_packed_experts = True
