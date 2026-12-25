@@ -94,10 +94,6 @@ export async function loadedImageInfo(): Promise<{
   }
 }
 
-export async function loadedImageModel(): Promise<string | null> {
-  return (await loadedImageInfo())?.repoId ?? null;
-}
-
 export async function ejectCreateImage(): Promise<void> {
   useCreateImageConfirmStore.setState({ latest: null, pending: null });
   useCreateImageStore.getState().setEnabled(false);

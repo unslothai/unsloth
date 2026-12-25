@@ -32,13 +32,6 @@ let inFlight: Promise<void> | null = null;
 /** At most one reading waiting behind the current one. */
 let queued: Promise<void> | null = null;
 
-export function __resetLowDiskCheckForTests(): void {
-  lastCheckedAt = 0;
-  inFlight = null;
-  queued = null;
-  notifier = null;
-}
-
 const READ_TIMEOUT_MS = 10_000;
 
 async function readDisk(): Promise<DiskReadingResponse | null> {
