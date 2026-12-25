@@ -101,7 +101,6 @@ def test_deepseek_ocr_routes_to_the_457_sidecar(tmp_path, monkeypatch, architect
 def test_an_old_hf_transfer_flag_does_not_stop_the_457_sidecar(
     tmp_path, monkeypatch, installed, flag
 ):
-    """huggingface_hub 0.36 refuses every download when the flag is set and hf_transfer is missing."""
     monkeypatch.setattr(tv.sys, "platform", "linux")
     sidecar = tmp_path / "sidecar"
     sidecar.mkdir()
