@@ -13989,6 +13989,16 @@ def _training_reserve_bytes(
     reserve = estimate(
         model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
     )
+    from .gguf_packed_head import shared_output_head_bytes
+
+    head = shared_output_head_bytes(model)
+    if head:
+        # GRPO on a packed GGUF head: its decoded matrix is on the card beside the loss's logits, and only then.
+        vocab = getattr(model.config.get_text_config(), "vocab_size", None) or 0
+        loss = extra + head + min(int(seq_len) * int(batch_size or 1), 2048) * vocab * 4
+        if not step_only:
+            loss += loss // 16 + (256 << 20)
+        reserve = max(reserve, loss)
     return reserve, seq_len
 
 
@@ -17896,6 +17906,11 @@ def replan_auto_offload_for_trainer(trainer):
         (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
         for m in _wrapper_chain(model)
     ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
+    if not head_decoded:
+        from .gguf_packed_head import shared_output_head_bytes
+
+        # GRPO decodes a packed head for its loss, which the load's plan did not price either.
+        head_decoded = shared_output_head_bytes(model) > 0
     if ddp and not grows:
         return swapper
     # GRPO's loss, without a split count, sizes each forward from the memory that is free: the load's plan stays.

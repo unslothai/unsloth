@@ -15,6 +15,7 @@
 """Untied GGUF output head kept as its blocks, decoded one vocabulary chunk at a time; tied heads stay dense."""
 
 import os
+import weakref
 
 import torch
 from torch import nn
@@ -26,6 +27,7 @@ __all__ = [
     "packed_output_head_enabled",
     "densify_packed_output_head",
     "densify_packed_output_heads",
+    "share_packed_output_head",
     "patch_peft_for_packed_output_head",
 ]
 
@@ -110,6 +112,20 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
     _unsloth_packed_lm_head = True
 
+    @property
+    def weight(self):
+        """Decoded per read. After `share_packed_output_head`, reads share one decoded matrix while a reader holds it."""
+        shared = self.__dict__.get(_SHARED_DECODE)
+        if shared is None:
+            return super().weight
+        held = shared[0]() if shared[0] is not None else None
+        if held is None:
+            held = super().weight
+            if held.numel() == held.untyped_storage().nbytes() // held.element_size():
+                # Not the one-element stand-in PEFT's metadata reads get.
+                shared[0] = weakref.ref(held)
+        return held
+
     def unsloth_decode_rows(
         self,
         start,
@@ -150,6 +166,34 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
             return _chunked_logits(self, x)
 
 
+_SHARED_DECODE = "_unsloth_shared_decode"
+
+
+def share_packed_output_head(model):
+    """GRPO: the head stays packed and its scorers, which read `lm_head.weight`, share one decode that is freed with the
+    last of them, so the 16-bit matrix is on the card for the loss only. False: decode it for the whole run."""
+    flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
+    if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
+        return False
+    dist = torch.distributed
+    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+        return False
+    heads = [m for m in model.modules() if isinstance(m, UnslothGGUFOutputHead)]
+    if len(heads) != 1:
+        return False
+    heads[0].__dict__.setdefault(_SHARED_DECODE, [None])
+    return True
+
+
+def shared_output_head_bytes(model):
+    """Bytes of the matrix `share_packed_output_head` decodes for the loss, 0 without one."""
+    return sum(
+        m.in_features * m.out_features * torch.empty((), dtype = m.compute_dtype).element_size()
+        for m in model.modules()
+        if isinstance(m, UnslothGGUFOutputHead) and _SHARED_DECODE in m.__dict__
+    )
+
+
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
     if module is not output_embeddings and not name.endswith("lm_head"):
         return False
@@ -174,6 +218,7 @@ def densify_packed_output_head(module, reason = "lm_head is trained"):
     module._buffers.pop("input_permutation", None)
     module._buffers.pop("input_inverse", None)
     module.__dict__.pop("_unsloth_packed_state", None)
+    module.__dict__.pop(_SHARED_DECODE, None)
     _gp._swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
     print(

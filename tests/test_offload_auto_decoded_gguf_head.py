@@ -105,9 +105,25 @@ def test_a_resized_head_counts_as_decoded(gguf_model):
 
 def test_a_decoded_head_that_fits_moves_nothing(gguf_model):
     ns, state, model, loaded, reserve, dense = _loaded(gguf_model, 1, 0.05)
-    _decode_for(model, "grpo_trainer")
+    _decode_for(model, "dpo_trainer")
     state.free -= dense
     assert _start(ns, model) is loaded and not state.removed
+
+
+@pytest.mark.parametrize("fits", (True, False))
+def test_grpo_keeps_the_head_packed_and_makes_room_for_its_loss(gguf_model, fits):
+    # The head stays packed, so nothing leaves the card for good: only the loss's peak must fit beside the layers.
+    head = gguf_model.lm_head
+    dense = head.in_features * head.out_features * 4
+    room = 8 + (300 << 20) / dense if fits else 0.1
+    ns, state, model, loaded, reserve, dense = _loaded(gguf_model, room, 0.05)
+    _decode_for(model, "grpo_trainer")
+    assert gguf_model.lm_head is head and type(head) is not nn.Linear
+    swapper = _start(ns, model)
+    if fits:
+        assert swapper is loaded and not state.removed
+    else:
+        assert len(swapper.indices) > LOAD_SWAPPED
 
 
 def test_the_head_and_the_real_batch_are_priced_together(gguf_model):
@@ -125,7 +141,7 @@ def test_the_head_and_the_real_batch_are_priced_together(gguf_model):
         return int(extra_bytes) + max(0, seq_len * batch_size - 2 * 64) * dense // 640
 
     ns["estimate_training_reserve_bytes"] = estimate
-    _decode_for(model, "grpo_trainer")
+    _decode_for(model, "dpo_trainer")
     state.free -= dense
     # A smaller batch than the load priced is priced as it is.
     assert _start(ns, model, batch_size = 1) is loaded and priced[0] == 64

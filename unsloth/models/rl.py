@@ -3083,6 +3083,8 @@ PATCHED_TRAINER_BUILD_ERRORS = {}
 # Only SFT scores a packed GGUF lm_head by vocab chunks; other losses read lm_head.weight (a full decode per read) or
 # fall back to full logits, so they decode it once before TRL wraps the model.
 _PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
+# These read lm_head.weight only while they score hidden states: they share one decode that is freed after the loss.
+_SHARED_PACKED_HEAD_TRAINERS = frozenset(("grpo_trainer",))
 
 
 def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
@@ -3091,11 +3093,20 @@ def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
     names = [name for name in ("model", "ref_model", "teacher_model") if name in trainer_parameters]
     if "model" not in names:
         return ""
+    shared = ""
+    if trainer_file in _SHARED_PACKED_HEAD_TRAINERS:
+        shared = (
+            "if _unsloth_densify_packed_heads is not None:\n"
+            "    from unsloth.models.gguf_packed_head import share_packed_output_head as _unsloth_share_packed_head\n"
+            "    if _unsloth_share_packed_head(model):\n"
+            "        _unsloth_densify_packed_heads = None\n"
+        )
     return (
         "try:\n"
         "    from unsloth.models.gguf_packed_head import densify_packed_output_heads as _unsloth_densify_packed_heads\n"
         "except ImportError:\n"
         "    _unsloth_densify_packed_heads = None\n"
+        f"{shared}"
         "if _unsloth_densify_packed_heads is not None:\n"
         f"    _unsloth_densify_packed_heads({', '.join(names)}, reason = 'the {trainer_name} loss scores a dense lm_head')\n"
     )
