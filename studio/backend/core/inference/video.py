@@ -20943,7 +20943,8 @@ class VideoBackend:
                         height = height,
                         frames = frames,
                         steps = steps,
-                        guidance = guidance,
+                        # CFG off has its own verdict key: older verdicts there timed the sound's negative row too.
+                        guidance = guidance if _request_uses_cfg(fam, guidance, guidance_2) else None,
                         conditioned = first_pil is not None
                         or last_pil is not None
                         or bool(references),
