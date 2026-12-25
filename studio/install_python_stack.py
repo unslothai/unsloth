@@ -239,6 +239,23 @@ _AMD_ARCH_INDEX_FLOOR_GFX: frozenset[str] = frozenset(
 )
 
 
+# RX 9000 on Linux: some bf16 matmuls of ROCm 7.13 returned wrong numbers on gfx1201, none of ROCm 7.14.1 did. The
+# family index stops at 7.13, so new installs take torch 2.11 from AMD's multi-arch index, with the kernels of both chips,
+# as the family has them. An installed 7.13 build stays. Mirrors _RX9000_INDEX_URL in install.sh.
+_RX9000_GFX: frozenset[str] = frozenset({"gfx1200", "gfx1201"})
+_RX9000_INDEX_URL = "https://repo.amd.com/rocm/whl-multi-arch/"
+
+
+def _with_device_extras(pkgs: "tuple[str, ...]", index_url: "str | None") -> "tuple[str, ...]":
+    """The torch / torchvision specs with both RX 9000 kernel packs, for the index that publishes them."""
+    if index_url != _RX9000_INDEX_URL:
+        return pkgs
+    extras = ",".join(f"device-{gfx}" for gfx in sorted(_RX9000_GFX))
+    # torchaudio 2.11.0.2 is there for ROCm 7.14.0 only and does not load beside this torch.
+    pkgs = ("torchaudio>=2.11.0,<2.11.0.1" if pkg.startswith("torchaudio") else pkg for pkg in pkgs)
+    return tuple(re.sub(r"^(torch|torchvision)(?![\w\[])", rf"\1[{extras}]", pkg) for pkg in pkgs)
+
+
 # gfx906 (MI50 / Radeon VII): rocm6.4+ wheels dropped its Tensile kernels and fail at the first
 # BLAS call; rocm6.3 is the last index that runs. Uses the _default (<2.11) specs. Mirrors install.sh.
 _GFX906_LEGACY_TAG = "rocm6.3"
@@ -2592,8 +2609,10 @@ def _amd_arch_index_url(gfx_arch: str | None) -> str | None:
     arch_family = _GFX_TO_AMD_INDEX_ARCH.get(gfx_arch or "")
     if arch_family is None:
         return None
-    base = os.environ.get("UNSLOTH_AMD_ROCM_MIRROR") or "https://repo.amd.com/rocm/whl"
-    return _index_url_join(base, arch_family)
+    mirror = os.environ.get("UNSLOTH_AMD_ROCM_MIRROR")
+    if not mirror and gfx_arch in _RX9000_GFX:
+        return _RX9000_INDEX_URL
+    return _index_url_join(mirror or "https://repo.amd.com/rocm/whl", arch_family)
 
 
 def _physical_amd_gfx_archs() -> "list[str]":
@@ -2728,6 +2747,15 @@ def _installed_rocm_wheel_family() -> str | None:
                 return _fam
     except Exception:
         pass
+    # The multi-arch build that RX 9000 cards get on Linux names no family; its two kernel packs do.
+    if not IS_WINDOWS:
+        try:
+            from importlib import metadata
+            for _gfx in _RX9000_GFX:
+                metadata.version(f"amd-torch-device-{_gfx}")
+            return "gfx120x-all"
+        except Exception:
+            pass
     # No `rocm` meta-package: use the runtimes on disk only when exactly one is present.
     try:
         from importlib import metadata
@@ -6286,8 +6314,9 @@ def _ensure_rocm_torch() -> "bool | None":
             # Use the bare arch: the suffixed form misses the specs table and _hsa_spoof_contradicts.
             _bare_gfx = (_inferred_linux_gfx or "").strip().lower().split(":")[0]
             # Same bounded companion tuple as the reroute path, so the two cannot drift.
-            _torch_pkg, _vision_pkg, _audio_pkg = _WINDOWS_ROCM_TORCH_PKG_SPECS.get(
-                _bare_gfx, _ROCM_ARCH_INDEX_TORCH_PKG_SPEC
+            _torch_pkg, _vision_pkg, _audio_pkg = _with_device_extras(
+                _WINDOWS_ROCM_TORCH_PKG_SPECS.get(_bare_gfx, _ROCM_ARCH_INDEX_TORCH_PKG_SPEC),
+                index_url,
             )
             _safe_print(
                 f"   {_inferred_linux_gfx} inferred (ROCm runtime not visible) -- "
@@ -6374,8 +6403,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     f"{ver[0]}.{ver[1]}.\n"
                     f"   Routing torch install to AMD's arch-specific index\n"
                     f"   ({_strip_index_url_credentials(_arch_index_url)}) which serves torch\n"
-                    f"   2.11.0+rocm7.13.0 with AMD's fixes for this GPU (the generic pytorch.org\n"
-                    f"   wheels below 7.13 lack them).\n"
+                    f"   2.11 for ROCm 7.13 or newer with AMD's fixes for this GPU (the generic\n"
+                    f"   pytorch.org wheels below 7.13 lack them).\n"
                 )
                 # Clear spoof only for _selected_gfx wheels; generic paths keep it for kernels.
                 if _physical_gfx is not None:
@@ -6562,7 +6591,7 @@ def _ensure_rocm_torch() -> "bool | None":
     # Fire even with HIP torch: torch.version.hip == "7.1" is the broken combo they repair.
     if _arch_index_url is not None and _arch_index_pkgs is not None:
         index_url = _arch_index_url
-        _torch_pkg, _vision_pkg, _audio_pkg = _arch_index_pkgs
+        _torch_pkg, _vision_pkg, _audio_pkg = _with_device_extras(_arch_index_pkgs, index_url)
         _safe_print(
             f"   AMD per-gfx index override -- installing torch from "
             f"{_strip_index_url_credentials(index_url)}"
@@ -9470,10 +9499,10 @@ _AMD_ARCH_INDEX_SDIST_ONLY_PACKAGES = ("rocm",)
 
 
 def _pins_amd_arch_index(cmd: "list[str]") -> bool:
-    """True when the index ``cmd`` pins has a gfx leaf, the shape of every AMD per-arch index."""
+    """True when the index ``cmd`` pins has a gfx leaf, the shape of every AMD per-arch index, or serves RX 9000."""
     for flag, value in zip(cmd, cmd[1:]):
         if flag in ("--index-url", "--default-index"):
-            return bool(re.match(r"gfx\d", _torch_index_leaf(value)))
+            return value == _RX9000_INDEX_URL or bool(re.match(r"gfx\d", _torch_index_leaf(value)))
     return False
 
 
