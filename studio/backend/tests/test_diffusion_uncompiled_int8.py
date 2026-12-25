@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """INT8 pictures on a PC that cannot compile (no Triton): a fixed INT8 loads, Auto takes it only where the 16-bit model
-would be copied from RAM the PC cannot page-lock. The real planner runs; the card, the RAM and the Hub are faked."""
+is larger than the free RAM. The real planner runs; the card, the RAM and the Hub are faked."""
 
 from __future__ import annotations
 
@@ -24,7 +24,9 @@ from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_families import detect_family_for_pick
 
 QWEN = "Qwen/Qwen-Image-2.1-Turbo"
+KLEIN = "unsloth/flux-3-image-klein-FP8"
 KREA = "krea/Krea-2-Turbo"
+EDIT = "Qwen/Qwen-Image-Edit-2511"
 SWITCH = "UNSLOTH_DIFFUSION_UNCOMPILED_INT8"
 
 
@@ -100,7 +102,7 @@ def pc(monkeypatch):
 
 
 def _seed(
-    repo = QWEN,
+    repo = KLEIN,
     pick = None,
     **kwargs,
 ):
@@ -120,16 +122,23 @@ def _seed(
 @pytest.mark.parametrize(
     "repo, ram, card, want",
     [
-        (QWEN, 16, 8_188, "int8"),
-        (QWEN, 16, 12_282, "int8"),
-        (QWEN, 32, 12_282, None),  # 16 bits is locked: its copies hide behind the compute
-        (QWEN, 16, 24_564, None),  # 16 bits stays on the card
-        (KREA, 32, 12_282, "int8"),
-        (KREA, 64, 12_282, None),
-        (KREA, 16, 12_282, "int8"),  # neither is locked: int8 has half as much to copy
+        (KLEIN, 16, 12_282, "int8"),
+        (KLEIN, 32, 12_282, None),
+        (KLEIN, 16, 24_564, None),  # 16 bits stays on the card
+        (KREA, 32, 8_188, "int8"),  # 24 GiB beside a 4 GiB encoder, 27 GiB free
+        (
+            KREA,
+            32,
+            12_282,
+            None,
+        ),  # the encoder stays on the card: 16 bits fits, though it cannot be page-locked
+        (KREA, 64, 8_188, None),
+        (KREA, 16, 8_188, None),  # the int8 build does not fit either
+        (EDIT, 32, 24_564, "int8"),
+        (EDIT, 64, 12_282, None),
     ],
 )
-def test_auto_takes_int8_where_16_bits_cannot_be_locked(pc, repo, ram, card, want):
+def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram, card, want):
     pc.update(ram = ram, card = card)
     assert _seed(repo) == want
 
@@ -192,8 +201,8 @@ def test_torchaos_own_multiply_keeps_the_refusal(pc, monkeypatch):
 
 def test_an_unsized_plan_is_no_reason(pc):
     plan = types.SimpleNamespace(offload_policy = "group", estimates = {}, device_memory = None)
-    assert dm.dense_denoiser_streams_unlocked(plan) is False
-    assert dm.dense_denoiser_streams_unlocked(None) is False
+    assert dm.dense_denoiser_exceeds_host_ram(plan, 1) is False
+    assert dm.dense_denoiser_exceeds_host_ram(None, 1) is False
 
 
 @needs_torchao
