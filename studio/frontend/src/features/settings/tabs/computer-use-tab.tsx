@@ -208,7 +208,7 @@ export function ComputerUseTab() {
                 void run(() => updateComputerUseSettings({ mode: value as ComputerUseMode }))
               }
             >
-              <SelectTrigger className="w-56" aria-label={t("computerUse.settings.mode")}>
+              <SelectTrigger className="w-64" aria-label={t("computerUse.settings.mode")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
