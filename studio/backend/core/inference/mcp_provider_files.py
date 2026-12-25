@@ -14,6 +14,7 @@ import zipfile
 from collections import OrderedDict
 
 _MAX_CHARS = 1_000_000
+_MAX_UNPACKED_BYTES = 32 * 1024 * 1024
 _PDF_BATCH = 50
 # Per PDF: text so far, next page, whether pages remain. Only as much as an offset needs is parsed.
 _PDFS: OrderedDict[bytes, tuple[str, int, bool]] = OrderedDict()
@@ -22,14 +23,16 @@ _PDFS_MAX = 8
 
 
 def _office_text(archive):
+    from core.rag.office_formats import read_member, spend_markup
     from lxml import etree
 
-    if sum(f.file_size for f in archive.infolist()) > 32 * 1024 * 1024:
+    if sum(f.file_size for f in archive.infolist()) > _MAX_UNPACKED_BYTES:
         raise ValueError("This document is too large to expand.")
 
     def xml(path):
         return etree.fromstring(
-            archive.read(path), parser = etree.XMLParser(resolve_entities = False, no_network = True)
+            spend_markup(read_member(archive, path, _MAX_UNPACKED_BYTES), path),
+            parser = etree.XMLParser(resolve_entities = False, no_network = True),
         )
 
     if "word/document.xml" in archive.namelist():
