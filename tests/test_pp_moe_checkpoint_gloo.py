@@ -211,6 +211,7 @@ def _train(
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
         UNSLOTH_CPU_LOAD_IN_4BIT = "1",
         UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_CPU_BF16 = "0",  # else a CPU with native bf16 computes 4-bit experts in it: rounding past the limits
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
