@@ -3313,9 +3313,11 @@ def _build_generation_stats(
     finish_reason = None,
     drafts = None,
     stop_sequence = None,
+    decode_steps = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
-    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
+    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts.
+    ``gen_tps`` is mlx's, all tokens over the time after the first; ``decode_steps`` are those really in it."""
     prompt_n = int(prompt_n or 0)
     gen_n = int(gen_n or 0)
     cached_n = int(cached_n or 0)
@@ -3323,6 +3325,8 @@ def _build_generation_stats(
     gen_tps = float(gen_tps or 0.0)
     prompt_ms = (prompt_n / prompt_tps * 1000.0) if prompt_tps > 0 else 0.0
     predicted_ms = (gen_n / gen_tps * 1000.0) if gen_tps > 0 else 0.0
+    if decode_steps is None:
+        decode_steps = max(gen_n - 1, 0)
     total_prompt_n = prompt_n + cached_n
     return {
         "usage": {
@@ -3339,8 +3343,10 @@ def _build_generation_stats(
             "prompt_per_second": prompt_tps,
             "predicted_n": gen_n,
             "predicted_ms": predicted_ms,
-            "predicted_per_token_ms": (predicted_ms / gen_n) if gen_n > 0 else 0.0,
-            "predicted_per_second": gen_tps,
+            "predicted_per_token_ms": (predicted_ms / decode_steps) if decode_steps > 0 else 0.0,
+            "predicted_per_second": (decode_steps / predicted_ms * 1000.0)
+            if predicted_ms > 0
+            else 0.0,
             "cache_n": cached_n,
             **({} if drafts is None else {"draft_n": drafts[0], "draft_n_accepted": drafts[1]}),
         },
@@ -10752,6 +10758,10 @@ class MLXInferenceBackend:
                             drafts = None
                             if draft is None
                             else (draft.draft_n, draft.draft_n_accepted),
+                            # Diffusion writes its first token inside the timed part too.
+                            decode_steps = getattr(final_response, "generation_tokens", 0)
+                            if _vlm_generation_is_diffusion(self._model)
+                            else None,
                         )
                         if token_logprobs is not None:
                             self.last_generation_stats["token_logprobs"] = token_logprobs
@@ -11538,6 +11548,7 @@ class MLXInferenceBackend:
             sum(r.generation_tokens for r in results),
             _overall_rate((r.generation_tokens, r.generation_tps) for r in results),
             finish_reason = "length" if cut else result.finish_reason,
+            decode_steps = sum(max(r.generation_tokens - 1, 0) for r in results),
         )
         return (None, None) if cancelled else (result, wav)
 

@@ -1689,7 +1689,7 @@ def _attested_within_cap(dataset, cap):
 
 
 def _arrow_within_cap(dataset, cap):
-    """True when Arrow list lengths prove every ``input_ids`` fits ``cap``, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
+    """Whether every ``input_ids`` fits ``cap``, from the Arrow list lengths, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
     try:
         import datasets
         import pyarrow
@@ -1714,7 +1714,10 @@ def _arrow_within_cap(dataset, cap):
         if lengths.null_count:
             return None
         longest = pc.max(lengths).as_py()
-        return True if longest is None or longest <= cap else None
+        if longest is None or longest <= cap:
+            return True
+        # Hidden columns: the rows carry no input_ids to be too long.
+        return False if dataset._format_columns is None else None
     except Exception:
         return None
 
@@ -1726,8 +1729,9 @@ def pretokenized_within_cap(dataset, cap):
     attested = _attested_within_cap(dataset, cap)
     if attested is not None:
         return attested
-    if _arrow_within_cap(dataset, cap):
-        return True
+    fits = _arrow_within_cap(dataset, cap)
+    if fits is not None:
+        return fits
     try:
         try:
             n = len(dataset)
@@ -2240,7 +2244,12 @@ def _wrap_sft_evaluate_cap(trainer_cls):
             overlength = not media
             if not media and not _is_stream(dataset):
                 try:
-                    overlength = max(len(r) for r in dataset["input_ids"]) > cap
+                    from ..utils.token_budget import _stored_lengths
+
+                    lengths = _stored_lengths(dataset)
+                    if lengths is None:
+                        lengths = [len(r) for r in dataset["input_ids"]]
+                    overlength = max(lengths) > cap
                 except Exception:
                     # The scan only exists to skip a pointless map; a split with no column access cannot answer it, and that is no reason to hand it back uncapped.
                     pass
@@ -3783,6 +3792,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                    if not _unsloth_lens.null_count:\n"
                     "                        _unsloth_longest = _unsloth_pc.max(_unsloth_lens).as_py()\n"
                     "                        if _unsloth_longest is None or _unsloth_longest <= _unsloth_cap: return True\n"
+                    "                        if _ds._format_columns is None: return False\n"
                     "        except Exception:\n"
                     "            pass\n"
                     "        return None\n"
