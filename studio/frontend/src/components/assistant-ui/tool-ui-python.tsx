@@ -25,7 +25,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
-import { memo, useMemo } from "react";
+import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { MAX_PICTURES_BELOW_CARD, picturesBelowCard } from "./tool-pictures";
@@ -68,16 +68,28 @@ function isStructuredResult(val: unknown): val is StructuredResult {
 function PythonToolImage({
   sessionId,
   filename,
+  loaded,
   onOpen,
 }: {
   sessionId: string;
   filename: string;
+  loaded: RefObject<Map<string, Blob>>;
   onOpen: () => void;
 }) {
   const t = useT();
   // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
+  const blob = state.status === "loaded" ? state.blob : null;
+
+  useEffect(() => {
+    if (!blob) return;
+    const blobs = loaded.current;
+    blobs.set(filename, blob);
+    return () => {
+      blobs.delete(filename);
+    };
+  }, [loaded, filename, blob]);
 
   // Deleted since: nothing to show.
   if (state.status === "failed") return null;
@@ -110,15 +122,20 @@ export function ToolPictures({
   images: readonly string[];
   className?: string;
 }) {
+  const loaded = useRef(new Map<string, Blob>());
   if (!sessionId || images.length === 0) return null;
   const open = (index: number) =>
     openImageViewer(
-      images.map((name) => ({
-        key: name,
-        title: name,
-        fileName: name.slice(name.lastIndexOf("/") + 1),
-        load: () => loadSandboxFile(sessionId, name),
-      })),
+      images.map((name) => {
+        // A later run can overwrite the file: open the picture on the page, not the file as it is now.
+        const blob = loaded.current.get(name);
+        return {
+          key: name,
+          title: name,
+          fileName: name.slice(name.lastIndexOf("/") + 1),
+          load: () => (blob ? Promise.resolve(blob) : loadSandboxFile(sessionId, name)),
+        };
+      }),
       index,
     );
   return (
@@ -128,6 +145,7 @@ export function ToolPictures({
           key={filename}
           sessionId={sessionId}
           filename={filename}
+          loaded={loaded}
           onOpen={() => open(index)}
         />
       ))}

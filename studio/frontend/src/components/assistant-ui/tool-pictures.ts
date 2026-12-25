@@ -55,5 +55,20 @@ export function picturesBelowCard(
       return rewritten.length > MAX_PICTURES_BELOW_CARD ? [] : rewritten;
     }),
   );
-  return images.filter((name) => !shown.has(name) && !later.some((part) => isViewOf(part, name)));
+  return images.filter((name) => !shown.has(name));
+}
+
+/** Whether a view_image call opened a picture that an earlier run already shows below its card. */
+export function viewsPictureBelowCard(parts: readonly Part[], toolCallId: string): boolean {
+  const index = parts.findIndex((part) => part.toolCallId === toolCallId);
+  const view = parts[index];
+  if (view?.toolName !== "view_image") return false;
+  return parts.slice(0, index).some((part) => {
+    if (!SANDBOX_RUN_TOOLS.has(part.toolName ?? "") || !isSandboxToolResult(part.result)) return false;
+    const { images, sessionId } = part.result as unknown as { images: string[]; sessionId: string };
+    return (
+      sessionId !== "" &&
+      picturesBelowCard(parts, part.toolCallId ?? "", images).some((name) => isViewOf(view, name))
+    );
+  });
 }

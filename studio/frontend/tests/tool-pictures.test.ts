@@ -5,6 +5,11 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import test from "node:test";
 import { promisify } from "node:util";
+import { runInNewContext } from "node:vm";
+
+import { jsxRuntime, open, react } from "./helpers/component-view.ts";
+import { readSrc } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -85,6 +90,9 @@ const REPLIES = {
   viewed: [chart, view("./chart.png"), text("The chart shows a rise.")],
   viewedByFullPath: [chart, view("/home/me/sandbox/s1/chart.png")],
   viewedOther: [chart, view("old/chart.png")],
+  viewedThenShown: [chart, view("chart.png"), text("![Chart](chart.png)")],
+  viewedThenRedrawn: [chart, view("chart.png"), run("python", ["chart.png"])],
+  viewedFrame: [run("python", frames), view("frame-0.png")],
   redrawn: [chart, run("terminal", ["chart.png"])],
   frames: [run("python", frames), run("terminal", frames)],
   onlyMany: [chart, run("python", ["chart.png", ...frames])],
@@ -128,10 +136,16 @@ test("a chart the reply shows itself appears once", async () => {
   }
 });
 
-test("a chart the model opened afterwards appears once", async () => {
-  assert.deepEqual(await pictures("viewed"), { card: 0, reply: 0, view: 1 });
-  assert.deepEqual(await pictures("viewedByFullPath"), { card: 0, reply: 0, view: 1 });
+test("a chart the model opened afterwards appears once, as the original", async () => {
+  assert.deepEqual(await pictures("viewed"), { card: 1, reply: 0, view: 0 });
+  assert.deepEqual(await pictures("viewedByFullPath"), { card: 1, reply: 0, view: 0 });
   assert.deepEqual(await pictures("viewedOther"), { card: 1, reply: 0, view: 1 });
+});
+
+test("the model's copy stays when no run shows that chart below its card", async () => {
+  assert.deepEqual(await pictures("viewedThenShown"), { card: 0, reply: 1, view: 1 });
+  assert.deepEqual(await pictures("viewedThenRedrawn"), { card: 1, reply: 0, view: 1 });
+  assert.deepEqual(await pictures("viewedFrame"), { card: 0, reply: 0, view: 1 });
 });
 
 test("a chart drawn again under the same name shows with the later run", async () => {
@@ -141,4 +155,44 @@ test("a chart drawn again under the same name shows with the later run", async (
 test("a run of many pictures stays in its closed card", async () => {
   assert.deepEqual(await pictures("frames"), { card: 0, reply: 0, view: 0 });
   assert.deepEqual(await pictures("onlyMany"), { card: 1, reply: 0, view: 0 });
+});
+
+test("a clicked chart opens as shown on the page after a later run overwrote the file", async () => {
+  const source = readSrc("components/assistant-ui/tool-ui-python.tsx");
+  const code = source.slice(source.indexOf("function PythonToolImage("), source.indexOf("const sameNames"));
+  const onPage: Record<string, Blob> = { "a.png": new Blob(["a1"]), "b.png": new Blob(["b1"]) };
+  let viewer: { key: string; load: () => Promise<Blob> }[] = [];
+  const context = {
+    exports: {} as { ToolPictures: Parameters<typeof open>[0] },
+    require: () => jsxRuntime,
+    ...react,
+    useT: () => (key: string) => key,
+    cn: () => "",
+    pythonToolImagePath: (_session: string, name: string) => name,
+    useSandboxImage: (name: string) => ({
+      ref: null,
+      state: onPage[name] ? { status: "loaded", url: name, blob: onPage[name] } : { status: "idle" },
+    }),
+    loadSandboxFile: async () => new Blob(["now"]),
+    openImageViewer: (images: typeof viewer) => {
+      viewer = images;
+    },
+  };
+  runInNewContext(
+    ts.transpileModule(code, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    }).outputText,
+    context,
+  );
+  const images = ["a.png", "b.png", "not-loaded.png"];
+  const view = open(context.exports.ToolPictures, () => ({ sessionId: "s1", images }));
+  await view.settle();
+  view.find("button")[0].props.onClick();
+  view.close();
+  const opened = await Promise.all(viewer.map(async (image) => (await image.load()).text()));
+  assert.deepEqual(opened, ["a1", "b1", "now"]);
 });
