@@ -305,6 +305,7 @@ def test_windows_thermal_zones_are_not_cpu_temperature():
     assert _summary({"empty": 0}, {}, {}) is None
     assert _summary({"A": 3200}, {}, {})["throttled"] is None
     assert _summary({"A": 3200}, {"A": 60}, {})["throttled"] is True
+    assert _summary({"A": 3200}, {"A": 0}, {})["throttled"] is True
     assert _summary({"A": 3200}, {}, {"A": 1})["throttled"] is True
 
 

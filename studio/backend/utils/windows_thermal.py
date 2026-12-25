@@ -31,7 +31,7 @@ def _summary(temperatures, limits, reasons):
         "peak_c": max(zones.values()),
         "zone_count": len(zones),
         "throttled": any(
-            0 < limits.get(name, 100) < 100 or reasons.get(name, 0) > 0 for name in active
+            0 <= limits.get(name, 100) < 100 or reasons.get(name, 0) > 0 for name in active
         )
         if active
         else None,
