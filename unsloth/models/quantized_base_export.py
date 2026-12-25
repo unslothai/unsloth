@@ -58,7 +58,7 @@ def _bnb_weights(model):
     row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
     if _method(_quantization_config(model)) != "bitsandbytes":
         return
-    # Every alias: the state dict being saved names each of them.
+    # Every alias: the state dict names each of them.
     for prefix, module in model.named_modules(remove_duplicate = False):
         for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
             if param.is_floating_point():
@@ -75,7 +75,6 @@ def has_bnb_weights(model):
 
 
 def _dense_bnb_state_dict(model, dtype):
-    """The model's state dict on the CPU with each bitsandbytes weight decoded, one at a time, and its scales left out."""
     import bitsandbytes.functional as bnb_F
 
     print(

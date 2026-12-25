@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT's merge_and_unload() on a 4-bit or 8-bit model leaves the merged weights in bitsandbytes codes. merged_16bit
-and the GGUF export must decode them: codes are not a 16-bit model, and the GGUF converter refuses them."""
+"""merge_and_unload() on a 4-bit or 8-bit model leaves bitsandbytes codes, which 16-bit and GGUF exports must decode."""
 
 import glob
 import json
@@ -100,7 +99,6 @@ def test_merged_16bit_writes_16bit_weights(loaded, merged, tmp_path):
     save.unsloth_generic_save(model, None, str(tmp_path / "out"), save_method = "merged_16bit")
     # Quantized while loading and not trained: the 16-bit checkpoint itself.
     _check(str(tmp_path / "out"), want, limit = 0.2 if merged else 0)
-    # The loaded model is as before.
     assert model.config.quantization_config is not None
     assert not model.model.layers[0].self_attn.q_proj.weight.is_floating_point()
 
