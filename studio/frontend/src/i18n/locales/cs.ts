@@ -6427,6 +6427,7 @@ export const cs = {
     dropFile: "Přetáhněte soubor a přeložte jeho text",
     fileNotText: "Tento soubor neobsahuje žádný text k překladu.",
     truncated: "Zachováno bylo pouze prvních {max} znaků.",
+    textReplaced: "Váš text byl nahrazen.",
     copy: "Kopírovat překlad",
     copied: "Zkopírováno",
     useAsSource: "Přeložit tento text",

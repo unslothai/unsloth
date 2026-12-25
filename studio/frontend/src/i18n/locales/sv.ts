@@ -6283,6 +6283,7 @@ export const sv = {
     dropFile: "Släpp en fil för att översätta dess text",
     fileNotText: "Den här filen har ingen text att översätta.",
     truncated: "Endast de första {max} tecknen behölls.",
+    textReplaced: "Din text har ersatts.",
     copy: "Kopiera översättning",
     copied: "Kopierat",
     useAsSource: "Översätt den här texten",

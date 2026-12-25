@@ -6403,6 +6403,7 @@ export const vi = {
     dropFile: "Thả tệp để dịch văn bản trong đó",
     fileNotText: "Tệp này không có văn bản để dịch.",
     truncated: "Chỉ giữ lại {max} ký tự đầu tiên.",
+    textReplaced: "Văn bản của bạn đã được thay thế.",
     copy: "Sao chép bản dịch",
     copied: "Đã sao chép",
     useAsSource: "Dịch văn bản này",

@@ -5944,6 +5944,7 @@ export const zhCN = {
     dropFile: "拖入文件以翻译其中的文本",
     fileNotText: "此文件中没有可翻译的文本。",
     truncated: "仅保留了前 {max} 个字符。",
+    textReplaced: "你的文本已被替换。",
     copy: "复制译文",
     copied: "已复制",
     useAsSource: "翻译此文本",

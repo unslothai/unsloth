@@ -5997,6 +5997,7 @@ export const ja = {
     dropFile: "ファイルをドロップしてテキストを翻訳",
     fileNotText: "このファイルには翻訳するテキストがありません。",
     truncated: "最初の {max} 文字のみが保持されました。",
+    textReplaced: "入力したテキストが置き換えられました。",
     copy: "翻訳をコピー",
     copied: "コピーしました",
     useAsSource: "このテキストを翻訳",

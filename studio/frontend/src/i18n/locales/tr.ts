@@ -6406,6 +6406,7 @@ export const tr = {
     dropFile: "Metnini çevirmek için bir dosya bırakın",
     fileNotText: "Bu dosyada çevrilecek metin yok.",
     truncated: "Yalnızca ilk {max} karakter tutuldu.",
+    textReplaced: "Metniniz değiştirildi.",
     copy: "Çeviriyi kopyala",
     copied: "Kopyalandı",
     useAsSource: "Bu metni çevir",
