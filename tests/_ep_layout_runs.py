@@ -89,10 +89,29 @@ if "noclip" in mode and hasattr(trainer, "_get_grad_norm"):
     trainer._get_grad_norm = lambda *args, **kwargs: 0.0
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
+logits = []
+if "logits" in mode:  # the trained model's, and in one process also those of the adapters named in TEST_ADAPTERS
+    ids = torch.tensor([[1] + [(5 * i + (2 + i % 7) * j) % 120 + 4 for j in range(15)] for i in range(4)])
+
+    def answer(m):
+        with torch.no_grad():
+            return m.eval()(input_ids = ids).logits.float().cpu()
+
+    torch.save(answer(model), out / f"{name}.{rank}.logits.pt")
+    for other in filter(None, os.environ.get("TEST_ADAPTERS", "").split(";")):
+        saved, _ = FastModel.from_pretrained(
+            str(out / f"{other}_adapter"), max_seq_length = 64, dtype = torch.float32, load_in_4bit = "qlora" in mode,
+            use_gradient_checkpointing = False, local_files_only = True,
+        )
+        mine = answer(saved)
+        with saved.disable_adapter():
+            base = answer(saved)
+        for f in sorted(out.glob(f"{other}.*.logits.pt")):
+            logits.append([other, float((torch.load(f) - mine).abs().max()), float((mine - base).abs().max())])
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
-    cut = cut, wrapped = wrapped, tokens = sorted(tokens),
+    cut = cut, wrapped = wrapped, tokens = sorted(tokens), logits = logits,
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],

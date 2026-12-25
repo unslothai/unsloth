@@ -116,6 +116,26 @@ def test_matches_one_process(work, mode, layout, world, dp):
         _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
 
 
+@pytest.mark.parametrize("mode", ["loaded-logits", "loaded-logits-qlora"], ids = ["16bit", "4bit"])
+def test_the_saved_adapter_answers_as_the_trained_model(work, monkeypatch, mode):
+    """Losses that look right say nothing about the file: load it in one process and compare logits."""
+    if "qlora" in mode:
+        pytest.importorskip("bitsandbytes")
+        if _fused_experts():
+            pytest.skip("one CPU process keeps the fused experts of a 4-bit load in 16-bit")
+    kwargs = dict(mode = mode, family = _FAMILY)
+    names = {f"ep=2-{mode}": ("ep=2", 2), f"ep=2,tp=2-{mode}": ("ep=2,tp=2", 4)}
+    for name, (layout, world) in names.items():
+        _run(work, name, world, layout, **kwargs)
+    monkeypatch.setenv("TEST_ADAPTERS", ";".join(names))
+    one = _run(work, f"one-{mode}", 1, accumulate = 2, **kwargs)[0]
+    assert [name for name, _, _ in one["logits"]] == [
+        n for n, (_, w) in names.items() for _ in range(w)
+    ]
+    for name, off, effect in one["logits"]:
+        assert off < 1e-5 and effect > 1e-2, (name, off, effect)
+
+
 @pytest.mark.parametrize(
     "mode", ["gc", "qlora-gc", "attention-gc"], ids = ["experts", "4bit", "attention"]
 )
@@ -206,6 +226,6 @@ def test_experts_that_are_the_layers_own_child_are_left_to_expert_parallel(monke
     layer.experts, block.experts = experts(), experts()
     model = torch.nn.ModuleList([layer, block, dense])
     monkeypatch.setattr(tpn, "_expert_parallel_takes", lambda b, ranks: "experts" in b._modules)
-    taken, owned = tpn._left_to_expert_parallel(model, [layer.experts, block, dense], 4)
+    taken, owned, _ = tpn._left_to_expert_parallel(model, [layer.experts, block, dense], 4)
     assert taken == [layer.experts, block]
     assert owned == {id(p) for m in (layer, block) for p in m.parameters()}

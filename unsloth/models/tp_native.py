@@ -4348,10 +4348,18 @@ def _sync_rng(group, dist_rank0):
         backend.set_rng_state(states[1].cpu())
 
 
-def _sync_trainable(model, group, src):
+def _sync_trainable(
+    model,
+    group,
+    src,
+    skip = (),
+):
+    """Every tp rank starts from rank `src`'s trainable weights. skip: ids of the ones only some ranks hold."""
     import torch.distributed as dist
     with torch.no_grad():
         for param in model.parameters():
+            if id(param) in skip:
+                continue
             # sharded_loading slices differ per rank (read from the same checkpoint)
             if (
                 param.requires_grad
@@ -5720,10 +5728,10 @@ def apply_tensor_parallel(
     # Experts are decided, 4-bit preloads checked first; refusal leaves the model as loaded.
     shard_experts = moe_shard_enabled() and tp > 1
     mesh_ranks = tuple(tp_mesh.mesh.tolist())
-    moe_decisions, covered_experts, covered_by_ep = [], set(), set()
+    moe_decisions, covered_experts, covered_by_ep, listed = [], set(), set(), set()
     tp_plan.expert_parallel = config.expert_parallel
     if config.expert_parallel > 1:
-        tp_plan.moe_expert_parallel, covered_by_ep = _left_to_expert_parallel(
+        tp_plan.moe_expert_parallel, covered_by_ep, listed = _left_to_expert_parallel(
             model, tp_plan.moe_blocks, config.expert_parallel
         )
     taken = {id(block) for block in tp_plan.moe_expert_parallel}
@@ -5782,7 +5790,7 @@ def apply_tensor_parallel(
         _serve_embedding_from_host(model, host_embed, rank)
     if config.sync_trainable and tp > 1:
         import torch.distributed as dist
-        _sync_trainable(model, group, dist.get_global_rank(group, 0))
+        _sync_trainable(model, group, dist.get_global_rank(group, 0), skip = listed)
     hooked_norms = (
         set()
     )  # a norm weight shared by several regions gets one tp sum, not one per region
@@ -5926,19 +5934,23 @@ def _expert_parallel_takes(block, ranks):
 
 
 def _left_to_expert_parallel(model, blocks, ranks):
-    """(the plan's blocks whose experts apply_expert_parallel will split, ids of their parameters). Gemma 4's experts
-    are the decoder layer's child, so its plan block is the experts module itself (or its LoRA wrapper)."""
-    owned = set()
+    """(the plan's blocks whose experts apply_expert_parallel will split, ids of their parameters, ids of the ones in
+    per-expert modules: a rank may hold only its own experts of those). Gemma 4's experts are the decoder layer's
+    child, so its plan block is the experts module itself (or its LoRA wrapper)."""
+    owned, listed = set(), set()
     for owner in moe_blocks_with_experts(model):
         if _expert_parallel_takes(owner, ranks):
-            owned.update(id(p) for p in owner._modules["experts"].parameters())
+            ids = {id(p) for p in owner._modules["experts"].parameters()}
+            owned |= ids
+            if expert_shard_problem(owner, ranks) is not None:
+                listed |= ids
     taken = []
     for block in blocks:
         ids = {id(p) for p in block.parameters()}
         if _expert_parallel_takes(block, ranks) or (ids and ids <= owned):
             taken.append(block)
             owned |= ids
-    return taken, owned
+    return taken, owned, listed
 
 
 def _moe_note(tp_plan):
