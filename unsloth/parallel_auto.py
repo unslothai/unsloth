@@ -572,6 +572,8 @@ def _gguf_moe_estimate(call, probe):
     expert parallel for it; None keeps _gguf_route (dense files, dequantized loads, an unknown architecture)."""
     if not call.get("gguf_packed") or not _ep_auto_enabled() or call.get("fast_inference"):
         return None
+    if not _fsdp2_keeps_packed():
+        return None  # FSDP2 is no fallback on this torch: _gguf_route takes DDP
     try:
         if _ep_load_refusal({k: v for k, v in call.items() if k != "config"}, None) is not None:
             return None

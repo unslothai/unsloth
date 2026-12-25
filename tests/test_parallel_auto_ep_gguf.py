@@ -116,6 +116,13 @@ def test_everything_else_keeps_todays_route(clean, monkeypatch, case):  # noqa: 
         assert "it is not measured with packed GGUF experts" in reason, reason
 
 
+def test_ddp_stays_on_a_torch_whose_fsdp2_refuses_packed_blocks(clean, monkeypatch):  # noqa: F811
+    auto = _auto(clean, monkeypatch, budget_gib = 8)
+    monkeypatch.setattr(auto, "_fsdp2_keeps_packed", lambda: False)
+    got, reason = _load(auto)
+    assert got == "ddp" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+
+
 @pytest.mark.parametrize("fused", [False, True])
 def test_sizes_follow_the_packed_load(clean, fused):  # noqa: F811
     _, _, auto = clean
