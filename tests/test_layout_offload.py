@@ -112,6 +112,54 @@ def test_a_pipeline_stage_swaps_the_layers_it_owns(launch, monkeypatch):
     assert sorted(seen) == sorted(every)  # together: the layers one process swaps
 
 
+def test_a_second_request_keeps_the_swap_of_the_stage_load(launch, monkeypatch):
+    from unsloth.models import _utils
+
+    calls = _installs(monkeypatch)
+    monkeypatch.setattr(_utils, "install_block_swap", lambda *a, **k: calls.append(a))
+    for count in (4, "auto"):
+        model = Model()
+        swapper = types.SimpleNamespace(indices = [1, 3])
+        model._unsloth_block_swap = model.model.layers._unsloth_block_swap = swapper
+        model.__dict__[layout_offload.INSTALLED] = True
+        layout_offload.note(model, (count, 2))
+        assert layout_offload.install(model) is swapper and not calls
+        assert layout_offload.asked(model) is None
+
+
+@pytest.mark.parametrize("keep, owned", [(4, 8), ("max", 8), ("max", 4)])
+def test_swapped_layers_recompute_whatever_checkpoint_skip_layers_chose(
+    launch, monkeypatch, keep, owned
+):
+    from unsloth.models import _utils
+
+    class Block(Layer):
+        def __init__(self):
+            super().__init__()
+            self.gradient_checkpointing = True
+
+    def attach(model, indices, depth):
+        swapper = types.SimpleNamespace(indices = indices, host_bytes = lambda: 0)
+        model._unsloth_block_swap = swapper
+        return swapper
+
+    _installs(monkeypatch)
+    monkeypatch.setattr(_utils, "_attach_block_swap", attach)
+    model = Model()
+    layers = model.model.layers = torch.nn.ModuleList(Block() for _ in range(8))
+    _utils.skip_checkpointing(model, keep)
+    before = [i for i in range(owned) if not layers[i].gradient_checkpointing]
+    for i in range(owned, 8):
+        layers[i]._unsloth_pipeline_stand_in = True
+    layout_offload.note(model, (4, 2))
+    layout_offload.install(model)
+    swapped = set(model._unsloth_block_swap.indices)
+    assert swapped & set(before)
+    kept = [i for i in range(owned) if not layers[i].gradient_checkpointing]
+    assert kept == [i for i in range(owned) if i not in swapped]
+    assert not any(layers[i].gradient_checkpointing for i in range(owned, 8))  # stand-ins untouched
+
+
 def test_install_needs_checkpointing(launch, monkeypatch):
     calls = _installs(monkeypatch)
     model = Model()
@@ -150,6 +198,36 @@ def test_vllm_keeps_the_refusal(launch, monkeypatch):
         model = from_pretrained("m", fast_inference = vllm, offload_layers = 2)
         assert (layout_offload.asked(model) is None) == vllm
     assert seen == [2, None]  # the loader sees it and refuses, as on one GPU
+
+
+def test_full_finetuning_is_refused_except_under_fsdp2_alone(launch, monkeypatch):
+    from unsloth.models import tp_env
+
+    seen = []
+
+    @tp_env.tensor_parallel_env_load
+    def from_pretrained(model_name, **kwargs):
+        seen.append(kwargs.get("offload_layers"))
+        return Model()
+
+    def load(count):
+        model = from_pretrained("m", full_finetuning = True, offload_layers = count)
+        return layout_offload.asked(model)
+
+    launch("fsdp2")
+    assert load(2) == (2, 2)
+    for cut in ("pp", "tp", "ep"):
+        launch(cut)
+        seen.clear()
+        with pytest.raises(ValueError, match = "full_finetuning"):
+            load(2)
+        assert seen == []  # before anything loads
+        assert load("auto") is None and seen == [None]
+    launch("fsdp2")
+    for sizes in (dict(tp = 2, pp = 1), dict(tp = 1, pp = 2)):
+        monkeypatch.setattr(tp_env, "env_layout", lambda: types.SimpleNamespace(**sizes))
+        with pytest.raises(ValueError, match = "full_finetuning"):
+            layout_offload.refuse_trained_layers((2, 2))
 
 
 def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkeypatch):
@@ -285,6 +363,36 @@ def test_a_replica_that_does_not_fit_offloads_the_layers_again(monkeypatch, gath
         tp_replica.gather_replica(model)
     assert len(back) == 1 and all(a is b for a, b in zip(back[0], shards))  # onto the shards
     assert tp_replica._REPLICA not in model.__dict__
+
+
+def test_memory_the_allocator_holds_unused_counts_as_free(monkeypatch):
+    import torch.distributed as dist
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(dist, "all_reduce", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    tensor = torch.tensor
+    monkeypatch.setattr(torch, "tensor", lambda data, device = None: tensor(data))
+    monkeypatch.setattr(_utils, "_memory_fraction", lambda device: 1.0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (10, 1000))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 500)
+    for allocated, fits in ((100, True), (450, False)):
+        monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None, a = allocated: a)
+        model, removed = Model(), []
+        model.__dict__[layout_offload.INSTALLED] = True
+        model.__dict__["_unsloth_block_swap"] = types.SimpleNamespace(
+            indices = [1],
+            depth = 2,
+            host_bytes = lambda: 300,
+            pool_bytes = lambda: 100,
+            remove = lambda: removed.append(1),
+        )
+        if fits:
+            layout_offload.bring_back(model, None, "generate")
+        else:
+            with pytest.raises(RuntimeError, match = "too large for the free memory"):
+                layout_offload.bring_back(model, None, "generate")
+        assert bool(removed) is fits
 
 
 def test_auto_moves_out_what_the_step_needs(monkeypatch):

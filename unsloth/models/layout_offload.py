@@ -85,6 +85,23 @@ def take(kwargs):
     return count, depth
 
 
+def refuse_trained_layers(request):
+    """full_finetuning = True: only FSDP2's own CPU offload moves trained weights, the swap would freeze them. Raises
+    for a count; "auto" keeps every layer on the GPU, as on one GPU."""
+    if request is None:
+        return None
+    from ._utils import refuse_block_swap_load
+    from .tp_env import env_layout
+
+    layout = env_layout()
+    if layout_cuts() == "fsdp2" and (layout is None or layout.tp * layout.pp == 1):
+        return request
+    refuse_block_swap_load(
+        request[0], "streams frozen layers only, and full_finetuning = True trains them all."
+    )
+    return None
+
+
 def _check_zoo_keeps_shards():
     """unsloth_zoo 2026.12.13 and older lose a tensor parallel shard when Trainer.train() moves the model."""
     from .tp_env import env_layout
@@ -207,6 +224,9 @@ def install(model):
             "Unsloth: offload_layers needs use_gradient_checkpointing. Without it every swapped block stays on the "
             "card until backward, so there is nothing to save."
         )
+    existing = _swapper(model)
+    if existing is not None and existing.indices:
+        return existing  # a stage read into host RAM; get_peft_model asking again keeps it, as on one GPU
     if count == "auto":
         # The Trainer grows an automatic plan for its real batch on each rank alone, as under DDP.
         _utils.mark_auto_offload_for_ddp(model, True)
@@ -217,10 +237,27 @@ def install(model):
         _utils._check_block_swap(model)
         swapper = _utils._attach_block_swap(model, count, depth)
         model.__dict__[INSTALLED] = True
+        _keep_unswapped_layers(model)
         return _report(model, swapper)
     swapper = _utils.install_block_swap(model, "auto", prefetch_depth = depth)
     model.__dict__[INSTALLED] = True
+    _keep_unswapped_layers(model)
     return _report(model, swapper)
+
+
+def _keep_unswapped_layers(model):
+    """checkpoint_skip_layers = K chose its layers before the swap. A swapped layer must recompute in backward, else
+    its weights stay on the card: choose as many again among the layers that stay."""
+    from . import _utils
+
+    kept = getattr(model, "_unsloth_kept_layers", None)
+    if not kept:
+        return
+    layers = _utils.find_decoder_layers(model)
+    mine = [i for i in kept if not _utils._pipeline_stand_in(layers[i])]
+    for i in mine:
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    model._unsloth_kept_layers = list(_utils._mark_checkpoint_skips(model, len(mine)))
 
 
 def _report(model, swapper):
@@ -266,13 +303,13 @@ def bring_back(model, group, what):
         return  # the same answer on every rank
     import torch.distributed as dist
 
-    from ._utils import capped_cuda_free_bytes
+    from ._utils import usable_cuda_bytes
 
     swapper = _swapper(model)
     held = swapper is not None and bool(swapper.indices)
     device = torch.device("cuda", torch.cuda.current_device())
     need = swapper.host_bytes() - swapper.pool_bytes() if held else 0
-    short = torch.tensor([max(0, need - capped_cuda_free_bytes(device))], device = device)
+    short = torch.tensor([max(0, need - usable_cuda_bytes(device))], device = device)
     dist.all_reduce(short, op = dist.ReduceOp.MAX, group = group)
     if short.item() > 0:
         raise RuntimeError(
