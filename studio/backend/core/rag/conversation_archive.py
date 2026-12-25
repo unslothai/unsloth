@@ -1927,9 +1927,9 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
 
 # `withSandboxAttachmentPaths` (sandbox-attachments.ts) path notes, as `checkpoint._ATTACHMENT` matches them.
 _SANDBOX_NOTE = re.compile(
-    r"^\[[^\n]*(?: is saved at \.unsloth_attachments/[0-9a-f]{12}/[^\n]* in the python tool's working directory"
+    r"^\[[^\n]*(?: is saved at [^\n]+ in the python tool's working directory"
     r"|: its text is below, so answer from it\. For calculations, the python tool has the file at "
-    r"path = \"\.unsloth_attachments/[0-9a-f]{12}/)[^\n]*\]$",
+    r"path = \")[^\n]*\]$",
     re.MULTILINE,
 )
 

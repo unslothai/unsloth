@@ -10430,6 +10430,10 @@ def _build_safe_env(
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
+        # unsloth/_onednn_amx_env.py sets it where AMX is broken: torch in the child would die on a bfloat16 product.
+        for name in ("ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"):
+            if name in os.environ:
+                env[name] = os.environ[name]
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -12375,6 +12379,10 @@ def _get_project_workdir(session_id: str) -> str | None:
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    return _project_folder(project)
+
+
+def _project_folder(project: dict) -> str | None:
     from storage.studio_db import require_project_directory, require_project_working_folder
 
     working_folder = require_project_working_folder(project)
@@ -12393,11 +12401,90 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    if project.get("workingFolder"):
-        # The linked folder may have disappeared after ensure skipped the managed workspace.
-        require_project_directory(root_real)
-        require_project_directory(sandbox_real)
+    # The linked folder may have disappeared after ensure skipped the managed workspace.
+    require_project_directory(root_real)
+    require_project_directory(sandbox_real)
     return sandbox_real
+
+
+_FOLDER_SESSION = re.compile(r"(project-.+)@(managed|[0-9]{1,6})", re.DOTALL)
+
+
+def split_folder_session(session_id: str) -> "tuple[str, str | None]":
+    """``project-<id>@<n>`` is the project's n-th folder, ``@managed`` Studio's own: (session id, that folder)."""
+    from storage.studio_db import get_chat_project
+
+    named = _FOLDER_SESSION.fullmatch(session_id)
+    if not named or _thread_exists(session_id):
+        return session_id, None
+    ids = [id[len(_PROJECT_SESSION_PREFIX) :] for id in (session_id, named[1])]
+    if get_chat_project(ids[0]) and not get_chat_project(ids[1]):
+        return session_id, None
+    return named.groups()
+
+
+def _project_of_session(session_id: str) -> "dict | None":
+    from storage.studio_db import get_chat_project
+    if (
+        not session_id.startswith(_PROJECT_SESSION_PREFIX)
+        or not is_owner_context()
+        or _thread_exists(session_id)
+    ):
+        return None
+    return get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
+
+
+def managed_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    project = _project_of_session(session_id)
+    if not project or not project["workingFolder"]:
+        return resolve_sandbox_workdir(session_id)
+    folder = _project_folder({**project, "workingFolder": None})
+    if not folder:
+        path = project.get("rootPath") or ""
+        raise ProjectWorkspaceUnavailableError(path, FileNotFoundError(path))
+    return folder
+
+
+def reply_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named == "managed":
+        return managed_workdir(session)
+    project = _project_of_session(session) if named else None
+    for folder in project["folders"][int(named) :][:1] if project else ():
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            found = None if folder.get("unsure") else _project_folder({**project, **folder})
+            if found:
+                return found
+    return resolve_sandbox_workdir(session)
+
+
+def reply_session(session_id: str, name: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named not in (None, "managed"):
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+                return session
+    return session_id
+
+
+def _folder_sentinel(session_id: "str | None", workdir: str) -> str:
+    project = _project_of_session(session_id or "")
+    folders = list(enumerate(project["folders"])) if project else []
+    ran_in = os.path.normcase(os.path.realpath(workdir))
+    # The one in use first: an earlier one may have been at its path.
+    for at, folder in sorted(folders, key = lambda known: known[0] != project["folder"]):
+        path = folder["workingFolder"] or project["sandboxPath"]
+        if folder.get("unsure"):
+            continue
+        if len(folders) > 1 and path and os.path.normcase(os.path.realpath(path)) == ran_in:
+            return f"\n__FOLDER__:{at}"
+    return ""
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -17112,7 +17199,7 @@ def execute_tool(
         from storage.studio_db import ProjectWorkspaceUnavailableError
         try:
             with _session_in_flight(session_id):
-                _get_workdir(session_id)
+                folder = _folder_sentinel(session_id, _get_workdir(session_id))
         except ProjectWorkspaceUnavailableError as exc:
             return f"Error: {exc}"
     if name == "view_image":
@@ -17124,15 +17211,13 @@ def execute_tool(
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                _edit_file(
-                    arguments,
-                    session_id = session_id,
-                    disable_sandbox = disable_sandbox,
-                    edit_version = edit_version,
-                ),
-                name,
+            result = _edit_file(
+                arguments,
+                session_id = session_id,
+                disable_sandbox = disable_sandbox,
+                edit_version = edit_version,
             )
+            return _fit_result_to_room(_with_folder(result, folder), name)
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
@@ -17140,14 +17225,16 @@ def execute_tool(
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
         with _session_in_flight(session_id):
+            workdir = _get_workdir(session_id)
+            folder = _folder_sentinel(session_id, workdir)
             result = run_media_tool(
                 arguments,
-                workdir = _get_workdir(session_id),
+                workdir = workdir,
                 cancel_event = cancel_event,
                 timeout = effective_timeout,
             )
             note_generated(session_id, result)
-            return _fit_result_to_room(result, name)
+            return _fit_result_to_room(_with_folder(result, folder), name)
     return f"Unknown tool: {name}"
 
 
@@ -25277,10 +25364,16 @@ def _model_text_fits(text: str) -> bool:
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
     """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
-    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    markers = ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
+    starts = [i for i in map(result.find, markers) if i != -1]
     if not starts:
         return result, ""
     return result[: min(starts)], result[min(starts) :]
+
+
+def _with_folder(result: str, folder: str) -> str:
+    body, envelope = _split_ui_envelope(result)
+    return body + folder + envelope
 
 
 def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
@@ -25974,8 +26067,9 @@ def drop_attachment_copies(
         for project in [*projects, deleted_project] if deleted_project else projects:
             session = project_session_id(project["id"])
             if is_owner_context():
-                # The one in use and Studio's own, which an earlier chat may have used.
-                paths = (available_project_working_folder(project), project.get("sandboxPath"))
+                # Also Studio's own and the earlier ones, which an earlier chat may have used.
+                used = (project, *({**project, **folder} for folder in project["folders"]))
+                paths = (*map(available_project_working_folder, used), project.get("sandboxPath"))
             else:
                 paths = (resolve_sandbox_workdir(session),)
             for path in paths:
@@ -26864,8 +26958,8 @@ _HANDOFF_OPENINGS = (
 
 
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
-    for marker in ("\n__FILES__:", "\n__IMAGES__:"):
+    """Adds a space before printed sentinel and handoff lines, so the program cannot fake them."""
+    for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:
         for opening in _HANDOFF_OPENINGS:
@@ -27087,6 +27181,7 @@ def _snapshot_and_history_begin(
     workdir: "str | None", call_token: dict, session_id: "str | None"
 ) -> dict:
     """The pre-run files snapshot, then `_history_begin`, from one walk when history is on."""
+    call_token["folder"] = _folder_sentinel(session_id, workdir)
     if file_history.current_turn() is None or call_token.get("workdir") != workdir:
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
@@ -27190,9 +27285,10 @@ def _created_file_sentinels(
 ) -> str:
     """Sentinels for files this call created or overwrote: __IMAGES__ renders inline, __FILES__
     gives each file's size for download; both are stripped before the model sees the result."""
+    folder = (token or {}).get("folder", "")
     if token is not None and token.get("shared") and token.get("history") is None:
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
-        return ""
+        return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
         after, walked = _snapshot_workdir_views(workdir, (False, True))
         _history_end(token, walked)
@@ -27201,7 +27297,7 @@ def _created_file_sentinels(
         _history_end(token)
     if token is not None and token.get("shared"):
         # Calls started mid-walk write into `after`, indistinguishable from ours; only known sharing skips.
-        return ""
+        return folder
     # ``exclude`` matches this call's scratch script by exact name, not a reserved pattern.
     with _scratch_lock:
         scratch = set(_active_scratch)
@@ -27214,7 +27310,7 @@ def _created_file_sentinels(
         and (name not in before or _snapshot_differs(before[name], key))
     )
     if not changed:
-        return ""
+        return folder
 
     import json as _json
 
@@ -27230,7 +27326,7 @@ def _created_file_sentinels(
         entries.append({"name": name, "size": size})
 
     # __IMAGES__ stays last: older clients slice from it to the end.
-    out = f"\n__FILES__:{_json.dumps(entries)}"
+    out = f"{folder}\n__FILES__:{_json.dumps(entries)}"
     if images:
         out += f"\n__IMAGES__:{_json.dumps(images)}"
     return out

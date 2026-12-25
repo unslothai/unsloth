@@ -17,6 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+# Before data-designer imports mcp.
+from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
+
+let_mcp_run_without_pywin32()
+
 from ..jsonable import to_jsonable, to_preview_jsonable_row
 from ..local_callable_validators import oxc_validator_session
 from .constants import EVENT_JOB_COMPLETED, EVENT_JOB_ERROR, EVENT_JOB_STARTED

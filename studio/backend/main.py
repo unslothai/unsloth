@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+# Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back; before HIP initialises.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+    )
+    _apply_windows_rocm_small_ram_default()
+except Exception:
+    pass
+
 # Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
 try:
     from utils.rocm_pal_env import (
@@ -106,6 +115,10 @@ if sys.platform == "win32":
 
     turn_windows_loader_error_boxes_off()
     survive_refused_windows_libraries()
+
+    from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
+
+    let_mcp_run_without_pywin32()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
@@ -928,6 +941,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
+        from core.inference import temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -935,6 +949,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
             if _post_warm_retired(generation):
                 return
             run_as(account, chat_originals.sweep, True)
+            run_as(account, temporary_media.sweep)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1177,6 +1192,10 @@ async def lifespan(app: FastAPI):
         rearm_unattended_research_runs(app)
     except Exception as exc:
         _lifespan_log.warning("re-arming unattended research runs failed: %s", exc)
+
+    from core.inference import pc_restart_guard
+
+    pc_restart_guard.start()
 
     from core.scheduled_tasks.scheduler import ScheduledTaskScheduler
 

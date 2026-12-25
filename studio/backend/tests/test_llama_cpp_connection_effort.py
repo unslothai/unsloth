@@ -28,7 +28,8 @@ QWEN4_TEMPLATE = (
     "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}"
     "{{- raise_exception('Unexpected reasoning effort') -}}{%- endif -%}"
     "{%- set enable_thinking = enable_thinking | default(none) -%}"
-    "{%- for message in messages %}{{ message.content }}{% endfor -%}"
+    "{%- for message in messages %}{{ message.content }}"
+    "{%- if preserve_thinking | default(true) %}{{ message.reasoning_content }}{% endif %}{% endfor -%}"
 )
 # Qwen3.8's: low | medium | xhigh, and high raises.
 QWEN38_TEMPLATE = (
@@ -191,6 +192,7 @@ def test_a_renamed_model_reports_the_thinking_controls_of_its_template(
     assert entry["id"] == "my-finetune-iq4_xs"
     assert entry["reasoning"]["supported_efforts"] == efforts
     assert entry["reasoning"]["mandatory"] is mandatory
+    assert entry["reasoning"]["preserve_thinking_default"] is (template is QWEN4_TEMPLATE)
 
 
 @pytest.mark.parametrize(
