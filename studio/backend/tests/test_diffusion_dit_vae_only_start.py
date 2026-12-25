@@ -257,5 +257,5 @@ def test_the_vae_alone_is_bit_for_bit_the_conditioners_vae(
         assert got[name].dtype == want[name].dtype and torch.equal(got[name], want[name]), name
 
 
-def test_every_family_can_load_its_vae_alone():
-    assert [name for name, spec in dit._SPECS.items() if spec.load_vae is None] == []
+def test_every_family_but_moss_can_load_its_vae_alone():
+    assert [name for name, spec in dit._SPECS.items() if spec.load_vae is None] == ["moss-image"]

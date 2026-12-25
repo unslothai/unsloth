@@ -220,6 +220,7 @@ class _FamilySpec:
     # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
     after_adapter: Optional[Callable[..., Any]] = None
     # cfg -> the VAE ``load_conditioners`` returns, on its own. None: the text encoders load even when every text is cached.
+    # MOSS stays None: loading its encoder draws random numbers, so skipping it would change the run.
     load_vae: Optional[Callable[..., Any]] = None
 
 
@@ -3509,7 +3510,6 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 10.2,
         load_conditioners = _moss_load_conditioners,
-        load_vae = partial(_load_vae, dtype = "float32", live_cache = True),
         load_transformer = _moss_load_transformer,
         encode_prompts = _moss_encode_prompts,
         encode_latents = _moss_encode_latents,
