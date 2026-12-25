@@ -501,7 +501,7 @@ HOLES = {
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     if not sys.platform.startswith("linux"):
-        pytest.skip("Linux launch harness")
+        pytest.skip(reason = "the ROCm plans of this file are checked on Linux only")
     root = tmp_path_factory.mktemp("ink_hip")
     profiles, cells = {}, []
     for way, kw in WAYS.items():

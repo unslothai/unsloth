@@ -16574,11 +16574,9 @@ def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
 
-# Inkling 2 prompts (heads of 128 with a relative bias), UD-Q4_K_XL whole on one card, F16 K/V, -ub 512, 8K / 32K: Strix Halo
-# 662 / 525 -> 1,032 / 928 tok/s, R9700 1,842 / 1,613 -> 2,905 / 2,767; at -ub 1024 2.0x / 2.5x and 1.7x / 1.9x. Time per
-# writing step level, KLD no higher. The attention kernel builds no index, and with LLAMA_INKLING_BANDED_CAUSAL_SEQS no mask
-# either, at the same speed: ROCm / host buffers at 347,904 cells go from 1,198 / 1,036 MiB to 515 / 353, and to 176 / 14.
-# The matrix multiply makes R9700 prompts 1.3 to 1.6% slower, so it is for Strix Halo only.
+# Inkling 2 prompts, measured with UD-Q4_K_XL whole on one card and F16 K/V (unslothai/llama.cpp#937, #938): 1.6x to 2.9x.
+# The attention kernel builds no index, and with LLAMA_INKLING_BANDED_CAUSAL_SEQS no mask either. The matrix multiply slows
+# R9700 prompts by 1.3 to 1.6%, so it is for Strix Halo only.
 _HIP_FA_128_BANDED_ENV = "GGML_HIP_FA_128_BANDED"
 _HIP_MOE_FFN_SITU_ENV = "GGML_HIP_MOE_FFN_SITU"
 _HIP_MM_F32_ENV = "GGML_HIP_MM_F32_WMMA"
@@ -17513,8 +17511,7 @@ _PIN_OPT_INS = (
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
         hip_archs = frozenset({"gfx1151"}),
     ),
-    # The plan asks the first and the last of these too (_plan_inkling2_hip_prompts). Matrix multiply: after the rows above, and
-    # on gfx1151 it needs the RDNA3 switch.
+    # _plan_inkling2_hip_prompts asks the first and the last of these too.
     *(
         _PinOptIn(
             name,
@@ -43050,8 +43047,8 @@ class LlamaCppBackend:
         n_parallel: int,
         kv_unified: bool,
     ) -> None:
-        """Whether a plan that holds the whole model on the GPU gets the ROCm prompt kernel (_HIP_FA_128_BANDED_ENV), and its
-        launch no KQ mask. The rows of the spawn answer, so the smaller buffers are priced only where it sets the switches."""
+        """Whether a resident plan gets the ROCm prompt kernel, and its launch no KQ mask. The rows of the spawn answer, so the
+        smaller buffers are priced only where it sets the switches."""
         self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
         support = self._inkling2_banded()
         # Several slots with a K/V stream each keep the dense graph.
