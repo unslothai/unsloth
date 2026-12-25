@@ -73,7 +73,6 @@ export interface SystemInfoResponse {
   dense_quant_schemes?: string[];
   /** Repo id -> slow on this card, where the lists' own rule is wrong. Absent on older backends. */
   slow_media_rows?: Record<string, boolean>;
-  /** The three keys above per card index, only where the cards differ. Absent on older backends. */
   media_cards?: Record<
     string,
     {

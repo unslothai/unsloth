@@ -1748,7 +1748,6 @@ interface DeviceRowExpanderProps {
   hostPooledMemory: boolean;
   gpuCount: number | undefined;
   gpuGb: number | undefined;
-  /** Images and Video: the card this repo's load takes; undefined elsewhere. */
   mediaGpuGb: (id: string) => number | undefined;
   systemRamGb: number | undefined;
   budgetKnown: boolean;
@@ -3974,7 +3973,6 @@ export function HubModelPicker({
   /** Also surface community models for `task`; opt-in for runtimes that load any publisher. */
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
-  /** Images and Video: the card each row's load takes. */
   mediaCards?: MediaListCards;
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
@@ -4002,7 +4000,6 @@ export function HubModelPicker({
     () => (diffusionLoad ? withMediaLoadRam(gpuOnCard(gpuInfo, mediaCard)) : gpuInfo),
     [diffusionLoad, gpuInfo, mediaCard],
   );
-  // Images and Video: the card this row's load takes, which with two different cards depends on the model.
   const gpuFor = useCallback(
     (id: string) => loadScopedGpu(gpuOnCard(gpu, cardForRow(loadCards, id)), Boolean(task)),
     [gpu, loadCards, task],

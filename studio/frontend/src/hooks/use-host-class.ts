@@ -11,7 +11,6 @@ import { gpuOnCard } from "@/lib/media-load-cards";
 import { useMemo } from "react";
 import { useGpuInfo } from "./use-gpu-info";
 
-/** `card`: the one an image or video load takes (`useMediaLoadCards`); without it, what every card can do. */
 export function useHostClass(card?: number | null): HostClass {
   const gpu = gpuOnCard(useGpuInfo(), card);
   const deviceType = usePlatformStore((s) => s.deviceType);

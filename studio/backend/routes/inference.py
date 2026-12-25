@@ -59115,8 +59115,6 @@ class MediaLoadCardsRequest(BaseModel):
 async def media_load_cards(
     request: MediaLoadCardsRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """Which card an Automatic load of each Images / Video list row takes, for the lists' size labels."""
-
     def _cards() -> dict:
         from core.inference.gpu_arbiter import DIFFUSION, VIDEO
         from core.inference.media_locality import load_cards

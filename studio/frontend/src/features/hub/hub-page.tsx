@@ -441,7 +441,6 @@ export function ModelsPage() {
   // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
   const [audioDevice] = usePersistedChoice(AUDIO_DEVICE_KEY, "auto");
   const hubAudioCardGb = audioCppCardGb(gpu, audioDevice === "cpu");
-  // The card an image or video load takes, as those pages would load it.
   const judgesFit = useChatRuntimeStore((s) => s.fitOnDeviceOnly);
   const [imageGpu] = usePersistedChoice("unsloth_image_gpu_choice", "auto");
   const [videoGpu] = usePersistedChoice("unsloth_video_gpu_choice", "auto");

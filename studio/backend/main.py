@@ -3268,8 +3268,6 @@ def _probe_slow_media_rows() -> dict[str, bool]:
 
 
 def _probe_media_cards() -> dict[str, dict]:
-    """The dense quant and row speed answers per visible card, by its number in the GPU list, only where the cards
-    differ (an old card beside a new one): the model lists then use the card a load takes."""
     try:
         from core.inference.diffusion_device import (
             physical_gpu_id_for_ordinal,
@@ -3728,7 +3726,6 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         # Rows the model lists label by this card's measured speed. Additive key.
         "slow_media_rows": dict(_slow_media_rows),
-        # The three keys above per card, only where the cards differ. Additive key.
         "media_cards": dict(_media_cards),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),

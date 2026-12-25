@@ -261,8 +261,7 @@ def plan_gpu_ordinal(
 def catalog_gpu_ranker(
     settings: Optional[dict[str, Any]] = None,
 ) -> Callable[[str, Optional[MediaModelPick]], Optional[int]]:
-    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device).
-    ``settings``: the load settings :func:`card_rule` reads, for a pick made on a page."""
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
     pinned, ordinal = planned_gpu_ordinal()
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
@@ -300,16 +299,13 @@ def load_cards(
     models: list[str],
     settings: Optional[dict[str, Any]] = None,
 ) -> dict:
-    """The card an Automatic load of each list row takes, as ``/api/system`` numbers them: ``card`` for a model of
-    unknown size, ``cards`` only for the rows that go elsewhere. A GGUF repo is asked about its 4-bit file. ``card``
-    None = unknown, the lists keep their own rule."""
+    """Automatic-load card, as ``/api/system`` numbers it: ``card`` for unknown size, ``cards`` for rows elsewhere."""
     from core.inference.diffusion_device import physical_gpu_id_for_ordinal
     from utils.hardware import hardware as hw
 
     if hw.IS_ROCM or not hw._cuda_order_matches_smi():
         return {"card": None, "cards": {}}
     rank = catalog_gpu_ranker(settings)
-    # None is the current device, which is ordinal 0.
     card = physical_gpu_id_for_ordinal(rank(owner, None) or 0)
     cards: dict[str, int] = {}
     for repo in models if card is not None else ():

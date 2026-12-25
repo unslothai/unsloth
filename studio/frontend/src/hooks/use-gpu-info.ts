@@ -55,7 +55,6 @@ export interface GpuInfo {
   denseQuantSchemes: readonly string[];
   /** As reported; read it through `useSlowMediaRows`. */
   slowMediaRows?: Readonly<Record<string, boolean>>;
-  /** Every card torch can use, for `gpuOnCard`. */
   mediaCards?: readonly MediaCard[];
   nvfp4Diffusion: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") this host runs natively. Empty until system info arrives. */

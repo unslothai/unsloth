@@ -13,11 +13,9 @@ import { useGpuInfo } from "./use-gpu-info";
 export interface MediaListCards {
   /** Null: not known (one card, equal cards, an older backend), so the lists keep the first card. */
   answer: MediaLoadCards | null;
-  /** Rows the page does not know itself: searched, community and downloaded models. */
   ask: (ids: readonly string[]) => void;
 }
 
-/** Which card a load of each row of the Images or Video list takes: the ticked one, else the backend's choice. */
 export function useMediaLoadCards(
   kind: "image" | "video",
   {
@@ -29,7 +27,6 @@ export function useMediaLoadCards(
     speedMode,
   }: {
     open: boolean;
-    /** The page's own list; `ask` adds the rest. */
     catalog: readonly { artifacts: readonly { repoId: string }[] }[];
     gpu?: string;
     transformerQuant?: string;
@@ -40,7 +37,6 @@ export function useMediaLoadCards(
   const { backend, mediaCards } = useGpuInfo();
   // A stored pick of a card that is gone loads on Automatic.
   const automatic = !mediaCards?.some((card) => String(card.index) === gpu);
-  // An older backend answers 404, which leaves the lists as they were.
   const wanted = automatic && backend === "cuda" && cardsDiffer(mediaCards);
   const [asked, setAsked] = useState<readonly string[]>([]);
   const [answer, setAnswer] = useState<MediaLoadCards | null>(null);
@@ -51,7 +47,7 @@ export function useMediaLoadCards(
       return fresh.length ? [...held, ...new Set(fresh)] : held;
     });
   }, []);
-  // Different formats per card change the labels outside the list too, so that PC asks before it opens.
+  // Per-card formats also relabel rows outside the list, so it asks even while closed.
   const enabled = wanted && (open || mediaCards?.some((card) => card.runs) === true);
   useEffect(() => {
     if (!enabled) return;

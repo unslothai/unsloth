@@ -69,12 +69,10 @@ test("a row is judged by the card its load takes, not by the first one", () => {
   const FLUX = "unsloth/FLUX.1-dev";
   const Z_IMAGE = "unsloth/Z-Image-Turbo";
   const gpu = pc([8, 24]);
-  // As every list read it so far: FLUX.1 does not fit, Z-Image is offloaded to RAM.
   assert.deepEqual([verdict(gpu, FLUX), verdict(gpu, Z_IMAGE)], ["exceeds", "offload"]);
   const answer = normalizeMediaLoadCards({ card: 1, cards: {} });
   const onCard = gpuOnCard(gpu, cardForRow(answer, FLUX));
   assert.deepEqual([verdict(onCard, FLUX), verdict(onCard, Z_IMAGE)], ["offload", null]);
-  // And the other way round: ticking the small card.
   const small = gpuOnCard(pc([24, 8]), 1);
   assert.equal(small.loadDeviceMemoryGb, 8);
   assert.equal(verdict(small, FLUX), "exceeds");
@@ -132,7 +130,6 @@ test("only a PC whose cards differ has something to ask", () => {
   assert.equal(cardsDiffer(undefined), false);
 });
 
-/** Renders the hook until nothing changes; effects run at once. */
 function render(gpu: GpuHooks.GpuInfo, options: Record<string, unknown>, reply: unknown) {
   const requests: Record<string, unknown>[] = [];
   const state: unknown[] = [];
@@ -214,7 +211,6 @@ test("an older backend, equal cards and a ticked card need no answer", async () 
   const ticked = render(pc([8, 24]), { gpu: "0" }, { card: 1, cards: {} });
   assert.deepEqual(ticked.draw().answer, { card: 0, cards: {} });
   assert.equal(ticked.requests.length, 0);
-  // A stored pick of a card that is gone loads on Automatic.
   const stale = render(pc([8, 24]), { gpu: "5" }, { card: 1, cards: {} });
   stale.draw();
   assert.equal(stale.requests.length, 1);

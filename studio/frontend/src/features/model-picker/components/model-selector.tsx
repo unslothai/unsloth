@@ -131,7 +131,6 @@ interface ModelSelectorProps {
   communityModelPolicy?: CommunityModelPolicy;
   /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
-  /** Images and Video: the card each row's load takes. */
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
@@ -355,7 +354,6 @@ function ModelSelectorContent({
   catalog?: CatalogGroup[];
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
-  /** Images and Video: the card each row's load takes. */
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   cpuLoad?: boolean;
