@@ -274,8 +274,9 @@ export async function enhanceTyped(
     text.replace(/([^\S\n]*)(\[pasted text \d+\])/g, (found, space, name, at) => {
       const paste = pastes[placeholders.indexOf(name)];
       if (!paste) return found;
-      if (!`\n${draft}`.includes(`\n${name}`)) return space + paste.text;
-      return (at === 0 || text[at - 1] === "\n" ? "" : "\n") + paste.text;
+      const indent = /(?:^|\n)([^\S\n]*)$/.exec(draft.slice(0, draft.indexOf(name)))?.[1];
+      if (indent === undefined) return space + paste.text;
+      return (at === 0 || text[at - 1] === "\n" ? "" : "\n") + indent + paste.text;
     });
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,

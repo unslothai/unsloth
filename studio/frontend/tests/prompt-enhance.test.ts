@@ -352,8 +352,10 @@ test("a paste never lands under another one's words, nor behind an indent the mo
     assert.equal((await enhance(`explain\n${code}  \nin short`, [reply])).text, expected);
     assert.equal((await enhance(`explain\n${code}\nin short`, [reply])).text, expected);
   }
-  const typedIndent = await enhance(`explain\n  ${code}\nin short`, ["Explain:\n  [pasted text 1]\nBriefly."]);
-  assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
+  for (const lead of ["\n  ", "\n", "\n      ", " "]) {
+    const typedIndent = await enhance(`explain\n  ${code}\nin short`, [`Explain:${lead}[pasted text 1]\nBriefly.`]);
+    assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
+  }
 });
 
 test("a code fence typed around a paste stays with it, and other wrappers keep both ends", async () => {
