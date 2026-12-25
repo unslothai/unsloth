@@ -123,8 +123,19 @@ def _is_english(message: str, question: str) -> bool:
     return not _is_foreign(unnamed, known)
 
 
+def _is_own_english_request(message: str, question: str) -> bool:
+    """Tells "Research battery recycling" from "Und Hamburg?", which needs the chat for its language."""
+    words, known = _words(message), _known_words(question)
+    topic = known.difference(_ENGLISH_WORDS).intersection(_WORD.findall(message))
+    return not _ONLY_ENGLISH_WORDS.isdisjoint(words) or (
+        bool(topic) and len(words) > 1 and _english_share(words, known) > 0.5
+    )
+
+
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
     """What the user wrote, cut to show its language, or "" when it is English or names English."""
+    if _is_own_english_request(message, question) and _is_english(message, question):
+        return ""
     said = message
     for turn in reversed(earlier):
         if len(_words(said)) >= 4 or not said.isascii():
