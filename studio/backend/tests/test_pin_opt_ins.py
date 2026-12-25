@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import struct
 import sys
@@ -52,6 +53,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -94,6 +96,7 @@ ALL = (
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
+    "LLAMA_SERVER_CKPT_MIN_SPAN",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_SWA_KV_MAX",
     "GGML_HIP_FA_WMMA_512",
@@ -107,6 +110,9 @@ ALL = (
     "LLAMA_MOE_CACHE_SEED",
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
+    "GGML_CUDA_BLAS_PREINIT",
+    "LLAMA_SERVER_PROMPT_SHARE",
+    "LLAMA_SERVER_PROMPT_SHARE",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -2007,6 +2013,29 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     assert run() == []
 
 
+BLAS_PREINIT = "GGML_CUDA_BLAS_PREINIT"
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_on_radeon_makes_no_hipblas_handle_before_it_needs_one(tmp_path, monkeypatch, arch):
+    binary = _build(tmp_path, {"libggml-hip.so": (BLAS_PREINIT,)})
+    whole = ["--fit", "off", "-ngl", "-1"]
+    run = lambda args = whole, **kw: _run(binary, args, **{"arch": arch, "backend": "rocm", **kw})
+    assert run() == ([BLAS_PREINIT], {BLAS_PREINIT: "0"})
+    assert run([*whole, "--n-cpu-moe", "1", "--moe-cache-mib", "144"])[0] == [BLAS_PREINIT]
+    # --fit measures the free memory after the handle was made.
+    for args in ([], ["--fit", "on"], CACHE, [*whole, "--device", "none"]):
+        assert run(args)[0] == [], args
+    for kw in ({"backend": "cuda"}, {"backend": "vulkan"}, {"n_gpus": 2}, {"arch": "qwen4exp"}):
+        assert run(**kw)[0] == [], kw
+    assert run(env = {BLAS_PREINIT: "1"})[1] == {BLAS_PREINIT: "1"}
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libggml-hip.so": ("GGML_CUDA_POOL_CROSS_FLUSH",)})
+    assert _run(old, whole, arch = arch, backend = "rocm")[0] == []
+    monkeypatch.setenv("UNSLOTH_INKLING_ROCM_BLAS_PREINIT", "off")
+    assert run()[0] == []
+
+
 STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"
 
 
@@ -2039,3 +2068,40 @@ def test_early_down_upload_leaves_other_models_and_older_builds_alone(tmp_path):
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", {"libllama.so.1.1.1": ("LLAMA_MOE_PROMPT_STAGE_ANY",)})
     assert _run(old, CACHE, arch = "inkling2", gpu_free_mib = [15000]) == ([], {})
+
+
+@pytest.mark.parametrize("backend, cpu", [("cuda", False), ("cuda", True), ("cpu", True)])
+def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypatch, backend, cpu):
+    env, switch = "LLAMA_SERVER_PROMPT_SHARE", "UNSLOTH_SERVER_PROMPT_SHARE"
+    run = functools.partial(_run, weights_on_cpu = cpu)
+    binary = _build(tmp_path, {"libllama-server-impl.so": (env,)})
+    slots = ["--parallel", "2", *MTP]
+    on = ([env], {env: "25"})
+    assert run(binary, slots, arch = "gemma4", backend = backend) == on
+    assert run(binary, slots, arch = "qwen35", backend = backend) == on
+    assert run(binary, slots, arch = "gemma4", backend = backend, n_gpus = 2) == on
+    for argv in (["--parallel", "1", *MTP], MTP, [*slots, "-np", "1"]):
+        assert run(binary, argv, arch = "gemma4", backend = backend) == ([], {})
+    assert run(binary, slots, env = {env: "0"}, arch = "gemma4", backend = backend) == (
+        [],
+        {env: "0"},
+    )
+    with monkeypatch.context() as m:
+        m.setenv(switch, "off")
+        assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan"])
+def test_the_prompt_share_waits_for_a_run_on_other_cards(tmp_path, x86, backend):
+    binary = _build(tmp_path, {"libllama-server-impl.so": ("LLAMA_SERVER_PROMPT_SHARE",)})
+    assert _run(binary, ["--parallel", "2", *MTP], arch = "gemma4", backend = backend) == ([], {})
+
+
+def test_a_server_without_the_prompt_share_gets_no_switch(tmp_path, x86):
+    old = _build(tmp_path, {"libllama-server-impl.so": ("LLAMA_SERVER_PROMPT_CACHE",)})
+    assert _run(old, ["--parallel", "4", *MTP], arch = "gemma4") == ([], {})
