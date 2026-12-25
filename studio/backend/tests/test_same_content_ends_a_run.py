@@ -161,6 +161,37 @@ def test_every_tool_that_reads_is_counted(monkeypatch, name):
     assert run.ended
 
 
+def test_edits_with_the_same_receipt_are_left_alone():
+    run = _Run()
+    assert [run(PAGE, name = "edit_file", path = f"{n}/a.py") for n in range(100)] == [PAGE] * 100
+    assert not run.ended
+
+
+@pytest.mark.parametrize(
+    ("name", "suffix", "ends"),
+    [
+        ("python", '\n__FILES__:[{{"name": "plot{n}.png", "size": 9}}]', False),
+        ("terminal", '\n__FILES__:[{{"name": "plot.png", "size": 9}}]', True),
+        ("mcp__shop__find", "\n__MCP_IMAGES__:{image}", False),
+        (
+            "web_search",
+            '\n__WEB_IMAGES__:[{{"id": "{n:012x}", "title": "", "domain": "", "source": ""}}]',
+            True,
+        ),
+    ],
+)
+def test_only_another_file_or_picture_is_new_work(monkeypatch, name, suffix, ends):
+    monkeypatch.setattr("core.inference.tool_facts._mcp_reads", {"mcp__shop__find"})
+    run = _Run()
+    for n in range(60):
+        image = json.dumps([{"mimeType": "image/png", "data": f"{n:04d}"}])
+        text = PAGE + suffix.format(n = n, image = image)
+        shown = run(text, name = name, step = n)
+        assert ends or shown == text
+        assert shown.startswith(PAGE) and shown.endswith(text[len(PAGE) :])
+    assert run.ended == ends
+
+
 def test_pages_read_again_after_a_compaction_are_left_alone():
     run = _Run()
     pages = [f"Page {n}. {PAGE}" for n in range(40)]

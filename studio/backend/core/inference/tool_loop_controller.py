@@ -18,7 +18,12 @@ from urllib.parse import urlparse
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.llama_tool_schema import unrelaxed
-from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
+from core.inference.mcp_images import (
+    SENTINEL as MCP_IMAGES,
+    is_image_tool,
+    mark_as_taken,
+    split_images as split_mcp_images,
+)
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
@@ -1927,8 +1932,8 @@ class ToolLoopController:
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
-        may_change = decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(
-            decision.tool_name
+        may_change = decision.tool_name == "edit_file" or (
+            decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(decision.tool_name)
         )
         own_work = may_change or repeatable(decision.tool_name) or decision.waited
         if not (own_work or stale_search or failed):
@@ -2041,6 +2046,9 @@ class ToolLoopController:
             if (decision.key, output) not in self._outcomes:
                 self._contents.clear()
             return text
+        # Another file or picture is new work, except a web search's: other words find others beside the same hits.
+        files = suffix if decision.tool_name in _SANDBOX_TOOLS else suffix.partition(MCP_IMAGES)[2]
+        output = hash((output, files))
         before = next((key for key, seen in reversed(self._contents) if seen == output), None)
         in_a_row = bool(self._contents) and self._contents[-1][1] == output
         self._contents.append((decision.key, output))
