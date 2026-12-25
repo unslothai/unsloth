@@ -2629,8 +2629,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 def _unsloth_grpo_packing_leaks(self, unwrapped):
     """True when a packed document's output depends on an earlier document in its row (e.g. OPT's plain causal mask).
 
-    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off), so a check that stops with an
-    error counts as True. None = not checked on purpose."""
+    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off). None = no answer; when an error
+    stopped the check, it is left in `unwrapped._unsloth_packing_check_error`."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2696,12 +2696,8 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        print(
-            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
-            f"each other could not run ({type(e).__name__}: {e}).",
-            flush = True,
-        )
-        return True
+        unwrapped._unsloth_packing_check_error = e
+        return None
     finally:
         # Restore via each module's train(), not its flag, since modules may sync state there
         # (Int4PackedLinear); parent-first recursion is undone by children's own restores.
@@ -2739,6 +2735,17 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
         if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
             return
+    except Exception:
+        return
+    packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    blocker = leaks = error = None
+    mixers = ()
+    try:
         import contextlib
 
         from unsloth.utils.packing import (
@@ -2753,12 +2760,6 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
         mixers = _iter_stateful_mixers(unwrapped) if blocker is None else ()
         wrapped = getattr(unwrapped, "_unsloth_varlen_forward_wrapped", False)
-        packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
-            "0",
-            "false",
-            "no",
-            "off",
-        )
         if mixers and not wrapped and packing_on:
             # The same boundary shim SFT packing installs (kernel checks, exactness probe, fail closed): a stateful
             # mixer carries conv / recurrent state across a packed reset without it.
@@ -2770,10 +2771,10 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
             wrapped and all(getattr(m, "_unsloth_varlen_wrapped", False) for m, _ in mixers)
         ):
             blocker = "missing_mixer_boundaries"
-        unwrapped._unsloth_packing_boundary_checked = True
-    except Exception:
-        return
-    if blocker is None:
+    except Exception as e:
+        error = e
+    unwrapped._unsloth_packing_boundary_checked = True
+    if blocker is None and error is None:
         if packing_on:
             # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
             try:
@@ -2784,11 +2785,31 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         # Compiling these 16 tokens took up to 35 s; a hybrid mixer must show that its compiled code keeps documents apart.
         with contextlib.nullcontext() if mixers else uncompiled():
             leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
-        if (not mixers and leaks is not True) or (
-            leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
-        ):
-            _unsloth_grpo_enable_packed_varlen(self, unwrapped)
-            return
+        error = unwrapped.__dict__.pop("_unsloth_packing_check_error", None)
+    mixes = (
+        blocker is not None
+        or leaks is True
+        or bool(mixers)
+        and not (leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers))
+    )
+    from unsloth._packed_rows import _check_failed, _on_any_rank, _unchecked_packed_rows
+
+    # Every rank gets here, whatever its own check said: a vote that one rank skips would hang the others.
+    failed, mixes = _on_any_rank(error is not None, mixes)
+    reason = None
+    if failed and packing_on:
+        why = (
+            "the check for mixed rows failed on another rank"
+            if error is None
+            else _check_failed(error)
+        )
+        reason = _unchecked_packed_rows(unwrapped, why)
+        if reason is not None:
+            name = type(unwrapped).__name__
+            print(f"Unsloth: GRPO does not pack rows for {name}: {reason}.", flush = True)
+    if not mixes and reason is None:
+        _unsloth_grpo_enable_packed_varlen(self, unwrapped)
+        return
     unwrapped._unsloth_seq_packing_nograd_ok = False
     unwrapped._unsloth_seq_packing_grad_ok = False
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True

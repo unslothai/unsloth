@@ -36,6 +36,26 @@ def _worker(rank, port, outcomes, listed, queue):
         dist.destroy_process_group()
 
 
+def _run_ranks(worker, per_rank, listed):
+    port = free_port()
+    methods = torch.multiprocessing.get_all_start_methods()
+    context = torch.multiprocessing.get_context("fork" if "fork" in methods else "spawn")
+    queue = context.Queue()
+    ranks = [
+        context.Process(target = worker, args = (rank, port, per_rank, listed, queue))
+        for rank in range(len(per_rank))
+    ]
+    for process in ranks:
+        process.start()
+    try:
+        return sorted(queue.get(timeout = 120) for _ in ranks)
+    finally:
+        for process in ranks:
+            process.join(30)
+            if process.is_alive():
+                process.terminate()
+
+
 @pytest.mark.parametrize(
     "outcomes, listed, want",
     [
@@ -46,23 +66,33 @@ def _worker(rank, port, outcomes, listed, queue):
     ],
 )
 def test_all_ranks_decide_the_same(outcomes, listed, want):
-    port = free_port()
-    methods = torch.multiprocessing.get_all_start_methods()
-    context = torch.multiprocessing.get_context("fork" if "fork" in methods else "spawn")
-    queue = context.Queue()
-    ranks = [
-        context.Process(target = _worker, args = (rank, port, outcomes, listed, queue))
-        for rank in range(len(outcomes))
-    ]
-    for process in ranks:
-        process.start()
-    try:
-        got = sorted(queue.get(timeout = 120) for _ in ranks)
-    finally:
-        for process in ranks:
-            process.join(30)
-            if process.is_alive():
-                process.terminate()
+    got = _run_ranks(_worker, outcomes, listed)
     assert [verdict for _, verdict, _, _ in got] == [want] * len(outcomes)
     assert all((reason is None) is (want in ("as_is", None)) for _, _, reason, _ in got)
     assert [apart for *_, apart in got] == [want == "as_is"] * len(outcomes)
+
+
+def _grpo_worker(rank, port, fails, listed, queue):
+    from test_grpo_packing_leak_probe import FLAGS, HELPER, _namespace, _tiny, _trainer
+
+    torch.set_num_threads(1)  # forked: the parent's threads are gone
+    dist.init_process_group(
+        "gloo", init_method = f"tcp://127.0.0.1:{port}", rank = rank, world_size = len(fails)
+    )
+    try:
+        packed_rows._measured_to_keep_rows_apart = lambda model: listed
+        model = _tiny("llama")
+        if fails[rank]:
+            model.forward = lambda **kwargs: 1 / 0
+        _namespace()[HELPER](_trainer(), model)
+        queue.put((rank, model.__dict__.get(FLAGS[1]) is not False))
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize(
+    "fails, listed, packs",
+    [((False, False), False, True), ((False, True), False, False), ((False, True), True, True)],
+)
+def test_grpo_packs_on_all_ranks_or_on_none(fails, listed, packs):
+    assert _run_ranks(_grpo_worker, fails, listed) == [(0, packs), (1, packs)]
