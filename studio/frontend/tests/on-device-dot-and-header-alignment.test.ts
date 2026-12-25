@@ -332,7 +332,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
   assert.equal(hubSourceOf(true, false), "load card+freed");
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(
-    HUB_PAGE.includes("studioPageForTask(result.pipelineTag) !== undefined"),
+    /const page = studioPageForTask\(result\.pipelineTag\);\s*const mediaRow = page !== undefined;/.test(HUB_PAGE),
   );
   // The count narrows with the capacity so both describe the same inventory.
   assert.ok(RECOMMENDED.includes("deviceCount: 1,"), "scoped to one device");
