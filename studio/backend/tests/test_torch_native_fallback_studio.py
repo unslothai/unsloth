@@ -12,13 +12,17 @@ def test_studio_processes_without_unsloth_install_cores_bmm_fallback(monkeypatch
     import importlib.util
     import types
 
+    from core import _linux_cc
     from utils import torch_native_fallback as studio
 
     root = _BACKEND.parents[1] / "unsloth"
     spec = types.SimpleNamespace(submodule_search_locations = [str(root)])
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
     monkeypatch.delitem(sys.modules, "_unsloth_torch_native", raising = False)
-    calls = []
+    calls, compiler = [], []
+    monkeypatch.setattr(
+        _linux_cc, "ensure_linux_c_compiler", lambda log, warn: compiler.append((log, warn))
+    )
     real = importlib.util.module_from_spec
 
     def loaded(module_spec):
@@ -34,6 +38,7 @@ def test_studio_processes_without_unsloth_install_cores_bmm_fallback(monkeypatch
 
     monkeypatch.setattr(importlib.util, "module_from_spec", loaded)
     assert studio.install("log") is True and calls == ["log"]
+    assert compiler == [("log", False)], "Triton gets the installer's ziglang here too"
     assert studio.install("log") is False, "once per process"
     monkeypatch.delitem(sys.modules, "_unsloth_torch_native")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)

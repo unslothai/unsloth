@@ -26,7 +26,13 @@ def install(log = None) -> bool:
                 # Registered: torch.compile looks a traced function's module up by name.
                 sys.modules[module_spec.name] = module
                 module_spec.loader.exec_module(module)
-                return bool(module.fix_torch_native_triton_fallback(log))
+                if not module.fix_torch_native_triton_fallback(log):
+                    return False
+                from core._linux_cc import ensure_linux_c_compiler
+
+                # These processes have not set up the installer's ziglang, which Triton may need here.
+                ensure_linux_c_compiler(log, warn = False)
+                return True
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own
         log.debug("torch native Triton fallback skipped: %r", exc)
     return False
