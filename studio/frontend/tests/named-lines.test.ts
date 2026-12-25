@@ -163,6 +163,18 @@ test("a follow-up reads the file sent before", () => {
   );
 });
 
+test("a follow-up is about the file named last", () => {
+  const other = file("util.py", rows("util", 50));
+  const sent = [user("Read these", code), user("And this", other)];
+  assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And line 91 of the same file?")), lines(row(91)));
+  assert.deepEqual(added(...sent, user("What is app.py for?"), user("Line 12?")), lines(row(12)));
+  assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And here?", other), user("Line 12?")), [["util.py", row(12, "util")]]);
+  assert.deepEqual(added(user("Read this", code), user("Does app.py use this?", other), user("Line 12?")), [
+    ["util.py", row(12, "util")],
+    ...lines(row(12)),
+  ]);
+});
+
 test("a line that may be of a snippet or a code block since the file is left alone", () => {
   const first = user("What is this?", code);
   const snippet = `\`\`\`python\n${rows("mine", 12)}\n\`\`\``;

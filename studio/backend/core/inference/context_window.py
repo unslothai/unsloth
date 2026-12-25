@@ -1380,10 +1380,12 @@ def _attachment_spans(text: str):
 
 def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
     """Attachments longer than ``keep_chars`` keep their first whole lines (``excerpt``) or only their path."""
-    spans = list(_attachment_spans(text))
+    # Split off first: a PDF's text has no closing tag, so they would be cut as part of it.
+    files = _without_named_lines(text)
+    spans = list(_attachment_spans(files))
     if not spans:
         return text
-    out = [text[: spans[0][0].start()]]
+    out = [files[: spans[0][0].start()]]
     for note, opened, inner, close, tail in spans:
         name, path = note.group("name"), note.group("path")
         if len(inner) <= keep_chars:
@@ -1406,7 +1408,7 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
             out.append(
                 f"[{name} ({total} lines) is too long for the context window to show. {where}.]{tail}"
             )
-    return "".join(out)
+    return "".join(out) + text[len(files) :]
 
 
 def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
@@ -1453,7 +1455,10 @@ def _attachment_body_chars(message: dict) -> int:
         ]
     else:
         return 0
-    return max((len(span[2]) for text in texts for span in _attachment_spans(text)), default = 0)
+    return max(
+        (len(span[2]) for text in texts for span in _attachment_spans(_without_named_lines(text))),
+        default = 0,
+    )
 
 
 def fit_oversized_attachments(

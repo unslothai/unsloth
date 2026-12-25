@@ -86,6 +86,21 @@ def test_the_line_the_question_names_survives_the_cut():
     assert text.endswith(named)
 
 
+def test_the_line_the_question_names_survives_a_cut_pdf_after_its_file():
+    pdf = (
+        note("report.pdf", '".unsloth_attachments/def456/report.pdf"')
+        + "[PDF: report.pdf]\n"
+        + LINES
+    )
+    named = "\n<attachment_lines name=notes.txt>\nLine 1000:\nthe quick\n</attachment_lines>"
+    newest, earlier = _messages(f"{FILE}\n{pdf}{named}"), _messages(f"{FILE}\n{pdf}{named}")
+    earlier += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And?"}]
+
+    for text in (_fit(newest)[3]["content"], _fit(earlier)[3]["content"]):
+        assert "report.pdf" in text and "too long for the context window" in text
+        assert text.endswith(named)
+
+
 def _named(chars):
     return f"\n<attachment_lines name=notes.txt>\nLines 1-90:\n{'x' * chars}\n</attachment_lines>"
 

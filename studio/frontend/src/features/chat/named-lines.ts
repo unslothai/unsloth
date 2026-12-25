@@ -396,6 +396,11 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     }
     readFiles(message);
     const typed = readText(message);
+    if (!typed) continue;
+    // "line 91 of the same file" is about the file just named, and about one sent along with that question.
+    const named = placesOf(plainText(typed), files).map(({ file }) => file);
+    const sent = message.attachments?.length && !current.some((file) => named.includes(file)) ? current : [];
+    if (named.length > 0) current = [...new Set([...sent, ...named])];
     if (!/\p{Nd}/u.test(typed)) continue;
     const text = excerpts(namedLines(typed, files, current, elsewhere));
     if (!text) continue;
