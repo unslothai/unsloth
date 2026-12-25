@@ -1059,6 +1059,7 @@ def test_a_reader_that_cannot_be_cut_keeps_the_step_eager(monkeypatch):
 
 
 def test_experts_on_several_cards_keep_the_first_step_eager(monkeypatch):
+    pytest.importorskip("triton")  # the step imports unsloth.kernels
     from unsloth.models import _generic_decode_graphs as GG
 
     backend = _Recorder()
