@@ -20,7 +20,7 @@ _LTX = "lightricks/ltx-2.5-diffusers"
 _TURBO = "qwen/qwen-image-2.1-turbo"
 
 
-def _route(nvidia: bool = True) -> dict:
+def _route(nvidia: bool = True, *names: str) -> dict:
     node = next(
         n
         for n in ast.walk(ast.parse(_MAIN))
@@ -28,7 +28,7 @@ def _route(nvidia: bool = True) -> dict:
     )
     namespace: dict = {"_nvidia_backend": lambda: nvidia}
     exec(ast.get_source_segment(_MAIN, node), namespace)  # noqa: S102 -- the real body
-    return namespace["_diffusers_offload_tiers"]()
+    return namespace["_diffusers_offload_tiers"]({"devices": [{"name": n} for n in names]})
 
 
 @pytest.fixture(autouse = True)
@@ -110,6 +110,38 @@ def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
         for (tier,) in tiers.values():
             assert tier["requires_dense_quant"] is False
             assert tier["requires_quantised_streaming"] is False
+
+
+def _shared(*names: str) -> list:
+    rows = _route(False, *names).get("minimaxai/minimax-h3") or []
+    return [(t["gpu_gb"], t["system_ram_gb"]) for t in rows if t.get("shared_memory")]
+
+
+def test_a_ryzen_ai_max_gets_the_video_row_it_was_run_on(monkeypatch):
+    import utils.hardware.amd as amd
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    chips: list = []
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: chips or None)
+    for found, rows in (
+        (["gfx1151"], [(76.0, 0.0)]),
+        (["gfx1150"], []),
+        (["gfx1151", "gfx1201"], []),  # a card beside it: the load goes there
+        (["gfx1201"], []),
+    ):
+        chips[:] = found
+        assert _shared() == rows
+    chips.clear()
+    monkeypatch.setattr(sys, "platform", "win32")  # no chip file there, only the names
+    assert _shared("AMD Radeon(TM) 8060S Graphics") == [(76.0, 0.0)]
+    assert _shared("AMD Radeon(TM) 8060S Graphics", "AMD Radeon RX 9070 XT") == []
+    assert _shared("AMD Radeon(TM) 890M Graphics") == [] and _shared() == []
+    monkeypatch.setenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", "0")
+    assert _shared("AMD Radeon(TM) 8060S Graphics") == []
+    monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS")
+    monkeypatch.setattr(hardware, "IS_ROCM", False)
+    assert _shared("AMD Radeon(TM) 8060S Graphics") == []
 
 
 def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):
