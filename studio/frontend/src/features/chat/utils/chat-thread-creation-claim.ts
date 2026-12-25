@@ -5,6 +5,7 @@
 export type ThreadCreationClaim = {
   projectId: string | null;
   incognito: boolean;
+  memoryOff?: boolean;
   modelId: string;
   modelGgufVariant: string | null;
   createdAt: number;
@@ -54,12 +55,9 @@ export function readThreadCreationClaim(
   return {
     projectId: claim.projectId,
     incognito: claim.incognito,
+    ...(claim.memoryOff ? { memoryOff: true } : {}),
     modelId: claim.modelId,
     modelGgufVariant: claim.modelGgufVariant,
     createdAt: claim.createdAt,
   };
-}
-
-export function __resetThreadCreationClaimsForTests(): void {
-  claimsByThreadId.clear();
 }

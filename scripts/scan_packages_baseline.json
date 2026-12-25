@@ -4266,6 +4266,141 @@
       "evidence": "Obfusc: L300:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)\nExec: L300:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)",
       "evidence_hash": "ef22a4fe0d8ec7e2b0e4afc6e6a3d997cd94c981bf59790562217d4f9dd70732",
       "file_sha256": "82f955251d77837094c7a1e64e4368b12c3556126b2a1c6dc61f98149080f551"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "Writes to /tmp and executes (staged dropper)",
+      "severity": "CRITICAL",
+      "evidence": "L1768:     r\"/tmp/\\S+.*(?:subprocess|os\\.system|os\\.popen|Popen|chmod.*\\+x)\", | L1768:     r\"/tmp/\\S+.*(?:subprocess|os\\.system|os\\.popen|Popen|chmod.*\\+x)\", sha256:8f6aa9a429370960eeaa339f9cbbc6069dfda34e6a9dc8e7c64689a74a42cf1a",
+      "evidence_hash": "2e35147c040613a5f7e8bdf6b4595b5a5ff1c7530425963f18f9b3f79a78d5f4",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "May-12 Shai-Hulud IOC string present in Python file",
+      "severity": "CRITICAL",
+      "evidence": "L1781:     r\"|With Love TeamPCP|We've been online over 2 hours)\",",
+      "evidence_hash": "1fc2637d45f3b1dc5a94c41c13abc5fde05e224b9fcac3f8ddd861e84f90ec57",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "Enumerates filesystem AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "FS: L1579:     r\"|/etc/shadow|/etc/passwd\" | L1717:     r\"|\\b\\.bash_history\\b\" | L1718:     r\"|\\b\\.zsh_history\\b\" | L1719:     r\"|/etc/shadow\" | L1720:     r\"|/etc/passwd\",\nNetwork: L293:     \"socket\", \"http.client\", \"http.server\", \"urllib.request\",",
+      "evidence_hash": "0fdf64299d5f20fcbf674e369e9a9c66a6d8618fde6ac93c64ec66ffe76a8aff",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "Accesses cloud metadata/IMDS AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "IMDS: L1618:     r\"|/latest/meta-data\" | L1619:     r\"|/metadata/instance\" | L1620:     r\"|/metadata/identity\"\nNetwork: L293:     \"socket\", \"http.client\", \"http.server\", \"urllib.request\",",
+      "evidence_hash": "05d185bd26aef977ac79dd0248a6ebf8c621c3e7f769c23dcee5f6ccfc72f317",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "Targets cryptocurrency wallets AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "Crypto: L1757:     r\"|\\b(?:xprv|xpub|bc1|0x[a-fA-F0-9]{40})\\b\",\nNetwork: L293:     \"socket\", \"http.client\", \"http.server\", \"urllib.request\",",
+      "evidence_hash": "e97eb692e16a2a8a41097e62fec4db501b9d9617f45ecf69d61c95b28f21d061",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/converter_scan.py",
+      "check": "Installs persistence AND makes network calls (backdoor pattern)",
+      "severity": "CRITICAL",
+      "evidence": "Persist: L1626:     r\"/etc/systemd/\" | L1629:     r\"|/etc/cron\" | L1632:     r\"|/Library/LaunchDaemons\" | L1633:     r\"|/Library/LaunchAgents\" | L1635:     r\"|~/.local/share/systemd\" | L1637:     r\"|HKEY_LOCAL_MACHINE.*\\\\\\\\Run\" | L1638:     r\"|HKEY_CURRENT_USER.*\\\\\\\\Run\"\nNetwork: L293:     \"socket\", \"http.client\", \"http.server\", \"urllib.request\",",
+      "evidence_hash": "c68642625a026459571a7c7e5609254c64fd2f5625ff02d0556ef444d223462f",
+      "file_sha256": "39fb2d36630bf9089a5587f02f1daf818ced3f5de6c4dd90245e1c6b5daba8ef"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/llama_cpp.py",
+      "check": "C2 polling/beaconing loop detected",
+      "severity": "CRITICAL",
+      "evidence": "L2946:             while True: sha256:659cc358fcda8e87521b43f81c3f1449304047f4a014ec85ad4e0314ee803f50",
+      "evidence_hash": "c8586efb5e13d4ca0197798de3b31096638f502c68fc02a8265c06e0cc8fa39a",
+      "file_sha256": "65d93d334d26b25dbadd100b2d7a6b50291c777b50053c843282fd3be56781ec"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/llama_cpp.py",
+      "check": "Harvests environment variables/secrets AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "Env: L1149:     token = os.environ.get(\"GH_TOKEN\") or os.environ.get(\"GITHUB_TOKEN\") | L4286:     path = os.environ.get(\"UNSLOTH_GGUF_SOURCE_TOKENIZER\") | L6480:     env = dict(env) if env is not None else dict(os.environ) | L6709:     env = dict(os.environ)\nNetwork: L1157:             response = requests.get(url, timeout = timeout, headers = headers, stream = stream) | L5142:                     response = requests.get(\nL5143:                         LLAMA_CPP_CONVERT_FILE, timeout = (10, 120)\nL5144:                     ) | L8908:         check = requests.get(_llama_cpp_chat_source_url(), timeout = 5)",
+      "evidence_hash": "19c8be93a459d033479adb809dd298a63a18130acccf0d364be5110ba7aa4efb",
+      "file_sha256": "65d93d334d26b25dbadd100b2d7a6b50291c777b50053c843282fd3be56781ec"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/vision_utils.py",
+      "check": "Harvests environment variables/secrets AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "Env: L162:     return os.environ.get(UNSLOTH_ALLOW_PRIVATE_URL_FETCH_VAR, \"0\") == \"1\"\nNetwork: L125:     from urllib.request import url2pathname | L470:     session = requests.Session()",
+      "evidence_hash": "3bbd70075adbff1b2cb50de320002a0dce6324653a8727ec60c42e0943dccdac",
+      "file_sha256": "46cbeaab644b03174ed9a05d7a9580fbb2bec3f22965eb66a5020366c26b5b5d"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/vision_utils.py",
+      "check": "Accesses cloud metadata/IMDS AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "IMDS: L155:     \"metadata.google.internal\", \"metadata.goog\", \"metadata\",\nNetwork: L125:     from urllib.request import url2pathname | L470:     session = requests.Session()",
+      "evidence_hash": "972786b837f20621c6615cf1c38a0b84abe925d302d7317679bc0272643c0793",
+      "file_sha256": "46cbeaab644b03174ed9a05d7a9580fbb2bec3f22965eb66a5020366c26b5b5d"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/compiler.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L2239:         exec(compile(source, file_location, \"exec\"), new_module.__dict__) | L2609:             _mod = __import__(model_location, fromlist=items) | L5507:         compile(looped, \"<peft lora forward>\", \"exec\") | L8075:         f\"   {chr(92)}{chr(92)}   /|    Num examples = {num_examples:,} | Num Epochs = {num_train_epochs:,} | Total steps = {max_steps:,}\\\\n\"\\\\\nL8076:         f\"O^O/ {chr(92)}_/ {chr(92)}    Batch size per device = {self._train_batch_size:,} | Gradient accumulation steps = {args.gradient_accumulation_steps}\\\\n\"\\\\\nL8077:         f\"{chr(92)}        /    Data Parallel GPUs = {args.world_size} | Total batch size ({self._train_batch_size} x {args.gradient_accumulation_steps} x {args.world_size}) = {total_train_batch_size: sha256:b7ea9cdbe360ad323911014caf12a9d4ec87cb36195a511080e4e484c2fb80d2\nL8078:         f' \"-____-\"     Trainable parameters = {get_model_param_count(model, trainable_only=True):,} of {get_model_param_count(model):,} ({get_model_param_count(model, trainable_only=True)/get_model_p sha256:9e832c1e7b2815aa44dc42638d821cb9df22550db88d85bd4bfb29c13f984b53 | L8076:         f\"O^O/ {chr(92)}_/ {chr(92)}    Batch size per device = {self._train_batch_size:,} | Gradient accumulation steps = {args.gradient_accumulation_steps}\\\\n\"\\\\\nL8077:         f\"{chr(92)}        /    Data Parallel GPUs = {args.world_size} | Total batch size ({self._train_batch_size} x {args.gradient_accumulation_steps} x {args.world_size}) = {total_train_batch_size: sha256:b7ea9cdbe360ad323911014caf12a9d4ec87cb36195a511080e4e484c2fb80d2\nL8078:         f' \"-____-\"     Trainable parameters = {get_model_param_count(model, trainable_only=True):,} of {get_model_param_count(model):,} ({get_model_param_count(model, trainable_only=True)/get_model_p sha256:9e832c1e7b2815aa44dc42638d821cb9df22550db88d85bd4bfb29c13f984b53 | L8075:         f\"   {chr(92)}{chr(92)}   /|    Num examples = {num_examples:,} | Num Epochs = {num_train_epochs:,} | Total steps = {max_steps:,}\\\\n\"\\\\\nL8076:         f\"O^O/ {chr(92)}_/ {chr(92)}    Batch size per device = {self._train_batch_size:,} | Gradient accumulation steps = {args.gradient_accumulation_steps}\\\\n\"\\\\\nL8077:         f\"{chr(92)}        /    Data Parallel GPUs = {args.world_size} | Total batch size ({self._train_batch_size} x {args.gradient_accumulation_steps} x {args.world_size}) = {total_train_batch_size: sha256:b7ea9cdbe360ad323911014caf12a9d4ec87cb36195a511080e4e484c2fb80d2\nExec: L2239:         exec(compile(source, file_location, \"exec\"), new_module.__dict__) | L2502:         _modeling_file = eval(model_location) | L3298:     f = eval(f\"{model_location}.{module}\") | L3705:         exec(f\"def raise_{j}(*args, **kwargs): print('{function}')\", globals(), locals()) | L3706:         try: exec(f\"EMPTY_LOGITS.{function} = raise_{j}\", globals(), locals()) | L5566:         exec(f\"import {parent}\", locals(), globals()) | L5656:                 dir(eval(parent)), | L5668:             exec(f\"{parent}.{child}.forward = forward\", globals(), locals()) | L5748:         module = eval(f\"modeling_file.{module}\") | L5775:             inner_class = eval(f\"modeling_file.{inner_class}\") | L6058:                 exec(f\"from timm.layers.norm_act import {norm}\") | L6066:             forward = eval(norm).forward | L6072:             exec(f\"timm.layers.norm_act.{norm}.forward = forward\") | L6089:                 exec(f\"from timm.models._efficientnet_blocks import {block}\") | L6097:             forward = eval(block).forward | L6103:             exec(f\"timm.models._efficientnet_blocks.{block}.forward = forward\") | L6490:     exec(\nL6491:         f\"{model_location}.torch.nn.{module}.forward = forward\",\nL6492:         globals(),\nL6493:         locals(),\nL6494:     ) | L6496:         exec(f\"{model_location}.nn.{module}.forward = forward\", globals(), locals()) | L6500:         exec(\nL6501:             f\"combined_module.torch.nn.{module}.forward = forward\",\nL6502:             globals(),\nL6503:             locals(),\nL6504:         ) | L6506:             exec(f\"combined_module.nn.{module}.forward = forward\", globals(), locals()) | L6638:                 source = eval(f\"{model_location}.torch\") | L6645:             function = eval(f\"source.nn.{module}\") | L6983:     exec(\"import transformers\", globals()) | L7009:     exec(\nL7010:         \"model_logger.addFilter(HideLoggingMessage('`use_cache`'))\", globals(), locals()\nL7011:     ) | L7013:     exec(\nL7014:         \"model_logger.addFilter(HideLoggingMessage('compile_config'))\",\nL7015:         globals(),\nL7016:         locals(),\nL7017:     ) | L7253:         source = eval(f\"modeling_file.{module}\") | L7270:         source = eval(f\"modeling_file.{module}\") | L7404:         source = eval(f\"modeling_file.{module}\") | L7450:             source = eval(f\"{model_location}.{module}\") | L7531:                 source = eval(f\"{model_location}.{module}\") | L7579:             source = eval(f\"{model_location}.{module}\") | L7830:         source = eval(f\"{model_location}.{module}\") | L7901:                 source = eval(f\"{model_location}.{module}\") | L7946:                 module_cls = eval(f\"{model_location}.{module}\") | L7983:                 module_cls = eval(f\"{model_location}.{module}\") | L8060:     exec(\nL8061:         \"from transformers.trainer import (\" + \", \".join(x for x in good_items) + \")\",\nL8062:         globals(),\nL8063:     ) | L8126:     exec(inner_training_loop, globals()) | L8135:             function = _kernels_func_original(eval(f\"{model_location}.{module}\"), modeling_file, module) | L8228:             function = _kernels_func_original(eval(f\"{model_location}.{module}\"), modeling_file, module) | L8422:             exec(\nL8423:                 f\"{model_location}.{module} = combined_module.{module}\",\nL8424:                 globals(),\nL8425:                 locals(),\nL8426:             ) | L8436:     check_dicts = dir(eval(f\"{model_location}\")) | L8438:         item = eval(f\"{model_location}.{check}\") | L8450:                         exec(\nL8451:                             f\"{model_location}.{check}['{key}'] = combined_module.{replaced_class}\",\nL8452:                             globals(),\nL8453:                             locals(),\nL8454:                         )",
+      "evidence_hash": "79a921789482103b39353225c43c3d0490fc5effde2a27a1ae5f16e71332d5b7",
+      "file_sha256": "4f326c0379ca4bb9f3e36267942366f878fe9f59c3a6f4f595b37d23e3765f00"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/vllm_utils.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L2223: _VLLM_SLEEP_DEPTH = __import__(\"threading\").local() | L9763:             lora_types.append(getattr(__import__(module_path, fromlist = [class_name]), class_name))\nExec: L3826:             cross_attn_layer = eval(f'vllm_internals.{name}') | L3874:                 layernorm = eval(vllm_name).state_dict()[\"weight\"] | L4638:                 parent = eval(f\"new_model.{parent_path}\") if parent_path else new_model | L4648:                     exec(f\"new_model.{layer_name_br} = layer\") | L4741:                 exec(f\"new_model.{layer_name_br}.weight = None\") | L4742:                 exec(f\"new_model.{layer_name_br}.weight = weight_param\") | L4744:                     exec(f\"new_model.{layer_name_br}.bias = None\") | L4745:                     exec(f\"new_model.{layer_name_br}.bias = bias\") | L4751:             exec(f\"new_model.{layer_name} = layer\") | L4785:     new_model.eval() | L9536:                 exec(f\"module.to({dtype})\") | L9559:                 exec(f\"module.to({dtype})\") | L12346:     model.eval() | L12386:     new_model.eval()",
+      "evidence_hash": "69ec31de6bbf015e5e97766defcc0e794614b558c80a89f5d26256ab9ce0ace4",
+      "file_sha256": "8faf13ed9e1b82a6deecb291f314a69e863757140fe840462961893d1d8f2dc8"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/mlx/decision.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L384:             data = io.BytesIO(base64.b64decode(url.partition(\",\")[2], validate = True)) sha256:6facb00ba48844873aef4c7edf8e179fe1fa4ab8eacc0e8bd1c5e44fb96b1412\nExec: L251:         mx.eval(out) | L286:     model.eval() | L287:     mx.eval(model.parameters()) | L829:     model.eval() | L830:     mx.eval(model.parameters()) | L866:     mx.eval(decoder.parameters(), list(swapped.values())) | L1059:         self.model.eval() | L1061:         mx.eval(_held_arrays(self.model)) | L1070:             mx.eval(self.model.parameters()) | L1126:         mx.eval(head, [entry.state for entry in cache]) | L1535:     head.eval() | L1536:     mx.eval(head.parameters()) | L1633:         mx.eval(self.head.parameters()) | L1634:         self.head.eval() | L1968:             mx.eval(pipeline.model.parameters()) | L2465:             mx.eval(x) | L2477:         mx.eval(loss, grads, cotangent) | L2485:             mx.eval(stage_grads, cotangent) | L2575:     mx.eval(model.parameters()) | L2614:         mx.eval(self.parameters()) | L2640:             mx.eval(logits) | L2781:             mx.eval(total, grads) | L2808:     network.eval() | L2998:     model.eval()",
+      "evidence_hash": "aa3cffac2ae0162e8351b710dd8a19c072c6b8985acbb104aa0701fd0a8a90a3",
+      "file_sha256": "d61f12364c0fdb17d2b091d0f79b95506b06ec5b159527db72b9e5359a432482"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/mlx/speculative.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L2129:         module = __import__(f\"mlx_vlm.models.{family}.language\", fromlist = [\"LanguageModel\"])\nExec: L3018:                 mx.eval(tree.score, tree.block.depth) | L3051:                         mx.eval(drafted.tokens, drafted.parent) | L3072:             mx.eval(target, path, walked, drafted.rank, tree.tokens, *([] if scores is None else [scores])) | L3180:                     mx.eval(drafts, *[array for array in confidence if array is not None]) | L3256:                 mx.eval([array for pair in drawn for array in pair if array is not None]\nL3257:                         + ([] if device_chain or drafts is None else [drafts])\nL3258:                         + [count for _, count in ahead] + ([] if early is None else [early.count])) | L3353:         mx.eval(committed,\nL3354:                 *[row.draft.prefetched for row in live if getattr(row.draft, \"prefetched\", None) is not None],\nL3355:                 *[row.draft.prefetched_confidence for row in live\nL3356:                   if getattr(row.draft, \"prefetched_confidence\", None) is not None]) | L3752:             mx.eval(parts[-1]) | L3754:         mx.eval(self._scan) | L4481:                 mx.eval(row.prefetched_tree.tokens) | L4714:             mx.eval(value) | L4725:     model.eval() | L4796:                 mx.eval(logits, hidden) | L4825:         mx.eval(tokens, *block) | L4835:                 mx.eval(logits, hidden) | L4970:         mx.eval(drafter._block(scratch, depth)) | L4977:         mx.eval(drafter._block(scratch, depth)) | L4978:         mx.eval(drafter._block(scratch, depth))",
+      "evidence_hash": "9a14cb82207c455d1f839a33c177ce4293c7b43f951ca04e7388ecf622b8b316",
+      "file_sha256": "e3728d52bd36e52cd480469a82821cc8b8f509f54258a307d48e21c62631cef3"
+    },
+    {
+      "package": "unsloth-zoo",
+      "file": "unsloth_zoo/temporary_patches/moe_utils.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L301:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)\nExec: L301:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)",
+      "evidence_hash": "ef22a4fe0d8ec7e2b0e4afc6e6a3d997cd94c981bf59790562217d4f9dd70732",
+      "file_sha256": "1f67bf79d8af4d971082858a97cdfc050469703de4a41492361e3f8ab1117fdf"
     }
   ]
 }

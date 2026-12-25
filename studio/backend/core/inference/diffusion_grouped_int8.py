@@ -110,10 +110,6 @@ def grouped_layer_problem(
     return None
 
 
-def grouped_in_features(fmt: str, packed_cols: int) -> int:
-    return int(packed_cols) * 8 // GROUPED_BITS[fmt]
-
-
 def unpack_codes(qdata: Any, k: int, bits: int) -> Any:
     """Packed rows ``[N, K * bits / 8]`` (int8 or uint8) -> unsigned codes ``[N, K]`` as int32."""
     import torch

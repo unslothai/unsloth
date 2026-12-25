@@ -24,6 +24,7 @@ import {
   applyReasoningRowContainment,
   watchReasoningRowContainmentOverride,
 } from "./components/assistant-ui/reasoning-row-containment";
+import { watchFormulaCopy } from "./components/assistant-ui/thread-fast-copy";
 import { fetchDeviceType } from "./config/env";
 import { ORB_WIDGET_QUERY } from "./features/chat/voice/orb-widget";
 import { refreshSession } from "./features/auth/api";
@@ -158,6 +159,7 @@ watchModalPointerLock(document);
 
 watchSpellCheck(window);
 watchTimeFormat(window);
+watchFormulaCopy(document);
 
 // The macOS app types a control character for a key the page leaves unhandled (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {

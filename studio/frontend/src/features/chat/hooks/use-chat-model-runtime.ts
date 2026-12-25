@@ -2926,7 +2926,7 @@ export function useChatModelRuntime() {
               ...(reloadingSameModel && supportsPreserveThinking
                 ? { preserveThinking: stateBeforeUnload.preserveThinking }
                 : {}),
-              ...(reloadingSameModel && supportsTools
+              ...(reloadingSameModel && supportsTools && !stateBeforeUnload.deepResearchEnabled
                 ? {
                     toolsEnabled: stateBeforeUnload.toolsEnabled,
                     codeToolsEnabled: stateBeforeUnload.codeToolsEnabled,

@@ -15,6 +15,7 @@ import {
 import { repinExportedGgufAfterDelete } from "./repin-exported-gguf";
 import { loadPickerGgufVariants } from "./gguf-discovery";
 import { firstIndexByKey } from "./option-index";
+import { sameRowProps } from "./same-row-props";
 
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
@@ -110,6 +111,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -119,7 +121,7 @@ import {
   useModelMemory,
 } from "@/hooks/use-model-memory";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
-import { fetchSystemInfo } from "@/hooks/use-system";
+import { probeMediaCapabilities } from "@/hooks/use-system";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -228,6 +230,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
 import {
@@ -1116,6 +1119,7 @@ function artifactBudget(gpu: {
   systemRamAvailableGb: number;
   denseQuantSchemes?: readonly string[];
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: DeviceBudget["extraOffloadFitTiers"];
   loadDeviceSharesHostMemory?: boolean;
 }): DeviceBudget & { hostPooledMemory?: boolean } {
@@ -1126,6 +1130,7 @@ function artifactBudget(gpu: {
     // Judges a pre-quantised row by that checkpoint's size, not the bf16 shards it replaces.
     denseQuantSchemes: gpu.denseQuantSchemes,
     quantisedStreaming: gpu.quantisedStreaming,
+    mediaCapabilitiesPending: gpu.mediaCapabilitiesPending,
     extraOffloadFitTiers: gpu.extraOffloadFitTiers,
   };
 }
@@ -1250,35 +1255,7 @@ function ConnectedGroupHeading({
   );
 }
 
-export function ModelRow({
-  label,
-  meta,
-  selected,
-  loaded = false,
-  onClick,
-  companionTable = false,
-  vramStatus,
-  vramEst,
-  vramBudget,
-  offloadRamGb,
-  gpuGb,
-  tooltipText,
-  hubUrl,
-  optionProps,
-  onArrowDownIntoChildren,
-  capabilities,
-  hideOwner,
-  downloaded,
-  partial,
-  partialResumable,
-  showVision,
-  quantChip,
-  tags,
-  alignMeta,
-  showSize,
-  memory,
-  className,
-}: {
+interface ModelRowProps {
   label: string;
   meta?: string | null;
   selected?: boolean;
@@ -1316,7 +1293,37 @@ export function ModelRow({
   showSize?: boolean;
   memory?: ModelMemorySource;
   className?: string;
-}) {
+}
+
+const ModelRowView = memo(function ModelRowView({
+  label,
+  meta,
+  selected,
+  loaded = false,
+  onClick,
+  companionTable = false,
+  vramStatus,
+  vramEst,
+  vramBudget,
+  offloadRamGb,
+  gpuGb,
+  tooltipText,
+  hubUrl,
+  optionProps,
+  onArrowDownIntoChildren,
+  capabilities,
+  hideOwner,
+  downloaded,
+  partial,
+  partialResumable,
+  showVision,
+  quantChip,
+  tags,
+  alignMeta,
+  showSize,
+  memory,
+  className,
+}: ModelRowProps) {
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
@@ -1692,6 +1699,31 @@ export function ModelRow({
     );
   }
   return content;
+}, sameRowProps);
+
+/** A list draws its rows again several times while it opens and on every key of a search. A row whose
+ *  data is unchanged keeps its drawing, and its handlers still reach the latest props. */
+export function ModelRow(props: ModelRowProps) {
+  const [latest] = useState(() => new LatestBox<ModelRowProps>());
+  useLayoutEffect(() => {
+    latest.set(props);
+  });
+  const [handlers] = useState(() => ({
+    onClick: () => latest.get().onClick(),
+    onArrowDownIntoChildren: () => latest.get().onArrowDownIntoChildren?.() ?? false,
+    onFocus: () => latest.get().optionProps?.onFocus(),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) =>
+      latest.get().optionProps?.onKeyDown(event),
+  }));
+  const { onClick, onArrowDownIntoChildren, onFocus, onKeyDown } = handlers;
+  return (
+    <ModelRowView
+      {...props}
+      onClick={onClick}
+      onArrowDownIntoChildren={onArrowDownIntoChildren}
+      optionProps={props.optionProps && { ...props.optionProps, onFocus, onKeyDown }}
+    />
+  );
 }
 
 interface DeviceRowActions {
@@ -4006,7 +4038,10 @@ export function HubModelPicker({
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
-    if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
+    if (!open || !diffusionLoad) return;
+    const closed = new AbortController();
+    void probeMediaCapabilities(closed.signal);
+    return () => closed.abort();
   }, [open, diffusionLoad]);
   // Run settings is the chat load form, which the Images and Video pages never read.
   const onConfigure = diffusionLoad ? undefined : onConfigureProp;
@@ -4523,6 +4558,7 @@ export function HubModelPicker({
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4688,14 +4724,22 @@ export function HubModelPicker({
   const hubRowsShowSize =
     formatFilter === "mlx" || formatFilter === "safetensors";
 
-  const curatedRow = useCallback(
-    (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
-        name: id,
-        tags: [] as string[],
-      },
-    [catalog, hostClass, denseQuantSchemes],
-  );
+  // Asked several times per row and render; the label only changes with these.
+  const curatedRow = useMemo(() => {
+    const labels = new Map<string, { name: string; tags: string[] }>();
+    return (id: string) => {
+      let label = labels.get(id);
+      if (!label) {
+        label = (catalog &&
+          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
+          name: id,
+          tags: [],
+        };
+        labels.set(id, label);
+      }
+      return label;
+    };
+  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */
   const curatedOfferable = useCallback(
@@ -4831,6 +4875,7 @@ export function HubModelPicker({
           }))
       );
     };
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
     const unslothRows = orderRecommendedRows({
       seeds: catalogSeedRows,
       results: recommendedSearch.results,
@@ -4840,11 +4885,9 @@ export function HubModelPicker({
       familyOf: catalog
         ? (id) => groupForRepoId(id, catalog)?.canonicalId.toLowerCase()
         : undefined,
-      pinnedFamilies: catalog
-        ?.filter((g) => g.pinToTop)
-        .map((g) => g.canonicalId.toLowerCase()),
-      pinnedTogether: catalog
-        ?.filter((g) => g.pinToTop && g.pinRowsTogether)
+      pinnedFamilies: pinned?.map((g) => g.canonicalId.toLowerCase()),
+      pinnedTogether: pinned
+        ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
     });

@@ -119,6 +119,7 @@ from core.inference.sd_cpp_engine import (
     owning_managed_root,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils import binary_scan
@@ -3396,6 +3397,8 @@ class _SdState:
     # UNSLOTH_DIFFUSION_SD_CPP_DEVICE placement: its label, and the env every spawn gets to open only that card.
     off_torch_device: Optional[str] = None
     child_env: tuple[tuple[str, str], ...] = ()
+    # The converted LoRAs of an sd-cli load; an sd-server keeps its own.
+    lora_copies: KeptLoraCopies = field(default_factory = KeptLoraCopies, repr = False, compare = False)
     # The user picked the GPU (a gpu_ids pool or UNSLOTH_DIFFUSION_SD_CPP_DEVICE): never moved to CPU behind their back.
     gpu_explicit: bool = False
     multi_gpu: Optional[dict[str, Any]] = None
@@ -3897,7 +3900,7 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 def _batch_one_by_one(state: Any) -> bool:
     """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
-    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    and decodes them all at the end; a server whose weights stay on their device moves none between requests and keeps the
     encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
         "0",
@@ -3911,8 +3914,7 @@ def _batch_one_by_one(state: Any) -> bool:
     # Short of memory, the engine reads what it dropped or could not place again for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    on_device = getattr(state.server, "weights_on_device", None)
-    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -5978,16 +5980,10 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
-                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
-                    and (
-                        hires_plan is not None
-                        or ref_pngs
-                        or lora_resolved
-                        or not _batch_one_by_one(state)
-                    )
+                    and (hires_plan is not None or ref_pngs or not _batch_one_by_one(state))
                 ):
                     finished = None
 
@@ -6215,7 +6211,10 @@ class SdCppDiffusionBackend:
 
         def _stage_loras(server: Any) -> Optional[list[dict]]:
             """The ``lora`` block, with the adapters staged into THIS server's lora-model-dir."""
+            copies = getattr(server, "lora_copies", None)
             if not lora_resolved or not server.lora_dir:
+                if copies is not None:
+                    copies.begin(())
                 return None
             stage = Path(server.lora_dir) / f"gen_{os.urandom(6).hex()}"
             lora_stages.append(stage)
@@ -6224,6 +6223,7 @@ class SdCppDiffusionBackend:
                 stage,
                 real_files = True,
                 family = getattr(state.family, "name", None),
+                kept = copies,
             )
             return [
                 {"path": f"{stage.name}/{Path(m.path).name}", "multiplier": float(m.weight)}
@@ -6271,8 +6271,8 @@ class SdCppDiffusionBackend:
             while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                # The first image may show that the engine drops the model for each decode: the rest is one request.
-                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                # Asked again per image: a decode may drop the model, a restart may offload it. The rest is then one request.
+                single = on_images is not None and _batch_one_by_one(state)
                 count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
@@ -6782,9 +6782,12 @@ class SdCppDiffusionBackend:
                     lora_resolved,
                     Path(tmpdir) / "loras",
                     family = getattr(state.family, "name", None),
+                    kept = state.lora_copies,
                 )
                 eff_prompt = diffusion_lora.inject_prompt_tags(prompt, materialized)
                 lora_dir = str(Path(tmpdir) / "loras")
+            else:
+                state.lora_copies.begin(())
             # Inside the run's temporary directory, so every exit path removes them.
             ref_paths: list[str] = []
             for i, blob in enumerate(ref_pngs or []):
@@ -7067,6 +7070,8 @@ class SdCppDiffusionBackend:
         # Wait for a signalled generation to exit: callers treat return as "device is free".
         with self._generate_lock:
             pass
+        if state is not None:
+            state.lora_copies.close()
         from core.inference import sd_cpp_torch_vae
 
         sd_cpp_torch_vae.release()

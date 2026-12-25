@@ -9,7 +9,7 @@ import {
   folderDisplayName,
   removeScanFolderFromStore,
   scanFolderStatusCopy,
-  useScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import { pickNativeModelFolder } from "@/features/native-intents";
 import { toast } from "@/lib/toast";
@@ -28,7 +28,7 @@ import { type Ref, useCallback, useEffect, useState } from "react";
 import { FolderBrowser } from "./folder-browser";
 
 export function useCustomFolders(onChanged?: () => void) {
-  const { folders: scanFolders } = useScanFolders();
+  const scanFolders = useScanFolderList();
   const [folderInput, setFolderInput] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -112,7 +112,9 @@ export function useCustomFolders(onChanged?: () => void) {
 
   useEffect(() => {
     listRecommendedFolders()
-      .then(setRecommendedFolders)
+      .then((next) =>
+        setRecommendedFolders((prev) => (prev.join("\n") === next.join("\n") ? prev : next)),
+      )
       .catch(() => {});
   }, []);
 

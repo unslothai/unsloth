@@ -72,7 +72,6 @@ def test_a_96_gb_carve_out_with_32_gb_of_ram_is_not_refused_before_the_download(
         (96, "discrete_vram", {}),  # a discrete card's load reads its weights through host RAM
         (48, "unified_memory", {}),  # the set does not fit the pool: it is parked in host RAM
         (96, "unified_memory", {"transformer_quant": "none"}),  # the bf16 denoiser does not fit
-        (96, "unified_memory", {"loras_active": True}),  # LoRAs merge into the bf16 denoiser
         (96, "unified_memory", {"speed_mode": "off"}),  # speed off keeps the CPU-offload rotation
         # Hosted int8 files are the canonical repo's only: a derivative loads its own bf16 weights.
         (96, "unified_memory", {"checkpoint_repo": "someone/MiniMax-H3-tuned"}),
@@ -89,6 +88,19 @@ def test_every_other_32_gb_host_is_still_refused(host, card, monkeypatch, total_
     card(total_gib, kind)
     with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
         _gate(**kwargs)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_lora_loads_where_the_model_does(host, card, monkeypatch, merged):
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
+    host(total_gb = 33.4, available_gb = 24.0)
+    card(96, "unified_memory")
+    if not merged:
+        _gate(loras_active = True)
+        return
+    monkeypatch.setenv(v.video_lora.SIDE_BRANCH_ENV, "0")
+    with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
+        _gate(loras_active = True)
 
 
 @pytest.mark.parametrize(
@@ -191,6 +203,29 @@ def test_a_carve_out_that_leaves_too_little_ram_for_the_load_is_refused(host, ca
     card(112)
     with pytest.raises(RuntimeError, match = "about 17 GB of system RAM.*builds its video decoder"):
         _gate()
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("floor_switch", ["1", "0"])
+def test_the_model_list_offers_h3_exactly_where_this_load_is_admitted(
+    host, card, monkeypatch, system, floor_switch
+):
+    from core.inference.media_fit_rows import shared_memory_fit_tiers
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(v.platform, "system", lambda: system)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv(vmh3.H3_HOST_RESIDENT_FLOOR_ENV, floor_switch)
+    card(96)
+    for total_gb in (12.0, 16.0, 17.0, 33.4, 39.0, 40.0, 68.0):
+        host(total_gb = total_gb, available_gb = 10.0)
+        try:
+            _gate()
+            admitted = True
+        except RuntimeError:
+            admitted = False
+        offered = shared_memory_fit_tiers(["AMD Radeon(TM) 8060S Graphics"])
+        assert ("minimaxai/minimax-h3" in offered) == admitted, total_gb
 
 
 def test_the_kill_switch_restores_the_refusal(host, card, monkeypatch):

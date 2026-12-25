@@ -132,6 +132,7 @@ def _run(
     world = 1,
     **env,
 ):
+    from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
 
     base = {k: v for k, v in os.environ.items() if not _LAUNCH_ENV.match(k)}
@@ -154,14 +155,9 @@ def _run(
                 "CP_TP_SHARED": str(int(world > count)),
             }
         with open(out / f"rank{rank}.log", "w") as log:
-            command = [
-                sys.executable,
-                os.path.abspath(__file__),
-                str(ckpt),
-                str(out),
-                dtype,
-                str(batch),
-            ]
+            command = rank_command(
+                os.path.abspath(__file__), str(ckpt), str(out), dtype, str(batch)
+            )
             procs.append(
                 subprocess.Popen(command, env = {**base, **launch, **env}, stdout = log, stderr = log)
             )

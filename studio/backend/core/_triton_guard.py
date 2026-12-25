@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import importlib.metadata
+import importlib.util
 import logging
 import os
 import shutil
@@ -25,6 +26,10 @@ GUARD_ENV = "UNSLOTH_TRITON_GUARD"
 # Set where Windows refused Triton (here or in unsloth/torch_native_fallback.py); child processes inherit it.
 REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 _BLOCKED = "Windows Smart App Control blocked"  # must match unsloth/_windows_refused_libraries.py
+_STILL_WORKS = (
+    "Pictures and videos still work, only slower, with Precision (Advanced settings) on Auto: a fixed INT8 or FP8 may "
+    "not load now"
+)
 
 _LOCK = threading.Lock()
 _CHECKED = False
@@ -161,10 +166,7 @@ def _compiler_error() -> str | None:
 def _explain(exc: BaseException) -> tuple[str, str]:
     """(what is missing, how to fix it)."""
     if refused_before() or is_refusal(exc):
-        return (
-            "Windows Smart App Control blocked one of its files",
-            "Wait a while (Windows may allow the file later)",
-        )
+        return "Windows Smart App Control blocked one of its files", refusal_fix()
     if sys.platform.startswith("linux"):
         missing = _missing_tool()
         if missing is not None:
@@ -181,6 +183,23 @@ def _explain(exc: BaseException) -> tuple[str, str]:
             "Install Visual Studio Build Tools with the C++ workload",
         )
     return f"{type(exc).__name__}: {str(exc)[:200]}", "Fix that"
+
+
+def refusal_fix() -> str:
+    if importlib.util.find_spec("unsloth_triton_helper") is None:
+        return (
+            "Run `unsloth studio update` in a terminal: it installs Unsloth's signed Triton helper, which Windows "
+            "allows"
+        )
+    return "Wait a while (Windows may allow the file later)"
+
+
+def precision_blocked_reason() -> str | None:
+    reason = triton_off_reason()
+    if reason is None:
+        return None
+    fix = f". {refusal_fix()}, then restart Studio" if refused_before() else ""
+    return f"it needs Triton, which is off here ({reason}){fix}"
 
 
 def _switch_off(reason: str) -> None:
@@ -248,9 +267,9 @@ def _give_up(exc: BaseException, log: logging.Logger) -> None:
     reason, fix = _explain(exc)
     _switch_off(reason)
     log.warning(
-        "Triton cannot build GPU kernels on this machine: %s. Pictures and videos still work, only "
-        "slower. %s, then restart Studio.",
+        "Triton cannot build GPU kernels on this machine: %s. %s. %s, then restart Studio.",
         reason,
+        _STILL_WORKS,
         fix,
     )
     log.debug("Triton could not start", exc_info = exc)
@@ -278,14 +297,14 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             if refused is not None:
                 _switch_off(refused)
                 _CHECKED = True
-                log.warning(
-                    "Triton stays off: %s. Pictures and videos still render, only slower.", refused
-                )
+                log.warning("Triton stays off: %s. %s.", refused, _STILL_WORKS)
                 return False
             off = _off_already()
             if off is not None:
                 _switch_off(off)
-                log.info("Triton stays off: %s. Restart Studio to try again.", off)
+                log.info(
+                    "Triton stays off: %s. %s. Restart Studio to try again.", off, _STILL_WORKS
+                )
                 _CHECKED = True
                 return False
             try:

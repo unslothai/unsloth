@@ -1585,6 +1585,18 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
 
 
+async def _await_core_lora_precision(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Let the checks below see Core's verdict on an explicit pick: nothing may have asked for it before this start."""
+    from core.training import low_precision
+    from utils.hardware import hardware
+
+    picked = request.lora_base_precision == "fp8_lora" or (
+        request.gguf_int8_base == "on" and training_kwargs.get("gguf_file")
+    )
+    if picked and hardware.DEVICE == hardware.DeviceType.CUDA:
+        await asyncio.to_thread(low_precision.wait_for_lora_precision_support)
+
+
 def _validate_regularizers(request: TrainingStartRequest) -> None:
     """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
     active = [
@@ -2491,7 +2503,7 @@ def _grpo_refusal(detail: str) -> HTTPException:
 
 
 def _validate_grpo_request(request: TrainingStartRequest) -> None:
-    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    """GRPO: LoRA of a text or vision model from text prompts, on one GPU process; everything else is a clear 400."""
     if request.rl_method != "grpo":
         return
     from core.training import grpo as _grpo
@@ -2604,7 +2616,7 @@ def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict
 
 
 def _validate_preference_request(request: TrainingStartRequest) -> None:
-    """DPO / ORPO / KTO: text LoRA in one GPU process, no eval yet; everything else is a clear 400."""
+    """DPO / ORPO / KTO: LoRA of a text or vision model from text pairs, in one GPU process, no eval yet; else a 400."""
     from models.training import PREFERENCE_METHODS
 
     if request.rl_method not in PREFERENCE_METHODS:
@@ -2625,8 +2637,7 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
         )
     if request.is_dataset_image or request.is_dataset_audio:
         raise _grpo_refusal(
-            f"{label} in Studio trains on text pairs only; image and audio datasets (and vision models) are "
-            "not supported yet."
+            f"{label} in Studio trains on text pairs only; image and audio datasets are not supported yet."
         )
     if request.dataset_streaming:
         raise _grpo_refusal(
@@ -3175,6 +3186,7 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
+    await _await_core_lora_precision(request, training_kwargs)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
     _validate_lora_init_and_loraplus(request, training_kwargs)
@@ -3205,6 +3217,8 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "optim",
         "gpu_ids",
         "offload_layers",
+        "offload_vram_gb",
+        "offload_vram_gb_per_device",
         "packing",
         "is_dataset_image",
         "is_dataset_audio",
@@ -3290,6 +3304,8 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if "offload_layers" in plan:
+        training_kwargs["offload_layers"] = plan["offload_layers"]
     if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
         from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 
