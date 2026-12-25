@@ -218,16 +218,13 @@ def _single(rank, base, out):
 
 @pytest.fixture(scope = "module")
 def runs(tmp_path_factory):
-    import socket
     import torch.multiprocessing as mp
+    from tests._rendezvous_port import free_port
 
     out = tmp_path_factory.mktemp("expert_scale")
     base = str(out / "gemma4-moe")
     mp.spawn(_single, args = (base, str(out)), nprocs = 1, join = True)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    mp.spawn(_rank, args = (2, base, str(out), port), nprocs = 2, join = True)
+    mp.spawn(_rank, args = (2, base, str(out), free_port()), nprocs = 2, join = True)
     yield out, {t: torch.load(out / f"{t}.pt") for t in ("single", "rank0", "rank1")}
     shutil.rmtree(out, ignore_errors = True)
 
