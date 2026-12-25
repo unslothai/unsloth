@@ -185,6 +185,17 @@ export class StreamInterruptedError extends Error {
   }
 }
 
+/** A provider's own refusal: the stream is a 200, so its status arrives in the error frame. */
+class ProviderStreamError extends Error {
+  readonly providerStatus: number;
+  readonly retryAfter: string | undefined;
+  constructor(error: { message?: string; code?: unknown; retry_after?: string }) {
+    super(error.message || "Stream error");
+    this.providerStatus = Number(error.code);
+    this.retryAfter = error.retry_after;
+  }
+}
+
 const LENGTH_STOP_ADVICE: Record<LengthStopCause, string> = {
   max_tokens:
     "The model reached the Max Tokens limit before producing a final answer. " +
@@ -2593,7 +2604,7 @@ export async function* streamChatCompletions(
           | OpenAIChatChunk
           | { type?: string; content?: string; error?: { message?: string } };
         if ("error" in parsed && parsed.error) {
-          throw new Error(parsed.error.message || "Stream error");
+          throw new ProviderStreamError(parsed.error);
         }
         if ("type" in parsed && parsed.type === "skill_load") {
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;

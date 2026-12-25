@@ -292,3 +292,23 @@ test("an unmount that detaches, or a non-resumable stream, sends no stream id or
   assert.equal(await readOneThenStop({}), undefined);
   assert.deepEqual(deletes, []);
 });
+
+test("a provider's refusal keeps its message and carries the status and Retry-After", async () => {
+  nextResponse = () =>
+    new Response(
+      'data: {"error":{"message":"Slow down","code":"429","retry_after":"7"}}\n\n',
+    );
+  const read = async () => {
+    await streamChatCompletions(
+      { model: "m", messages: [], stream: true } as never,
+      new AbortController().signal,
+    ).next();
+  };
+  await assert.rejects(read(), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(String(error), "Error: Slow down");
+    assert.equal((error as { providerStatus?: unknown }).providerStatus, 429);
+    assert.equal((error as { retryAfter?: unknown }).retryAfter, "7");
+    return true;
+  });
+});
