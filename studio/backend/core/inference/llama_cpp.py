@@ -16546,7 +16546,6 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _gemma4_lends_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The Gemma-4-26B launch with lent KV and its drafter that the kept graphs were timed on."""
     return (
         _x86_64_linux()
         and _kv_lend_draft_launch(cmd, env)
@@ -18482,8 +18481,7 @@ def _moe_pin_sized_cache_on(
     env: Optional[Mapping[str, str]] = None,
     free_mib: Sequence[int] = (),
 ) -> bool:
-    """Inkling 2, and Gemma 4 on one 8, 10 or 12 GB card, on Linux unless asked for more: Qwen4's mapped experts are
-    page-locked already; on Windows no check compares pinned experts with the commit limit."""
+    """Not Qwen4 (mapped experts already page-locked) nor Windows by default (no commit-limit check for pinned experts)."""
     switch = _moe_switch(_MOE_PIN_SIZED_CACHE_ENV, env = env)
     if switch != "auto":
         return switch == "on"
