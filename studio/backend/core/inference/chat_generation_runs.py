@@ -615,7 +615,7 @@ class ChatGenerationSupervisor:
         _cancel_by_cancel_id_or_stash(run_id)
 
     def end_for_shutdown(self) -> None:
-        """Any thread, before the model servers end: the runs settle as interrupted, not as a lost connection."""
+        """Any thread, before the model servers end: runs settle as interrupted, not as a lost connection."""
         self._stopping = True
         runs = list(self._tasks)
         self._shutdown_runs.update(runs)

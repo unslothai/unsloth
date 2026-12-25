@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model server ended while it computes leaves a Windows NVIDIA card at full clock (utils/gpu_stop.py)."""
-
 import http.server
 import json
 import os
@@ -33,8 +31,6 @@ def _windows_nvidia(monkeypatch):
 
 
 class _Server:
-    """A child process with llama-server's /slots beside it."""
-
     def __init__(
         self,
         busy_s = 0.0,

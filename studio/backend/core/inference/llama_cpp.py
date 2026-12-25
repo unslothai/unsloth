@@ -65098,7 +65098,6 @@ class LlamaCppBackend:
         self._kill_process_body(teardown = False)
 
     def _let_the_card_finish(self, *, teardown: bool) -> bool:
-        """False when the server is about to be ended while it may still compute (see utils/gpu_stop.py)."""
         from utils import gpu_stop
 
         proc = self._process
@@ -65106,7 +65105,7 @@ class LlamaCppBackend:
         if not gpu_stop.card_can_stay_busy() or not callable(poll) or poll() is not None:
             return True
         if not getattr(self, "_healthy", False):
-            # Still loading: a retry opens the card again right away, a closing Studio does not.
+            # Still loading: a retry reopens the card at once; a closing Studio does not.
             return not teardown
 
         def _last_reply_ended():
