@@ -311,7 +311,6 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
 
 
 def test_short_chat_turns_on_strix_halo(plan):
-    """LLAMA_SERVER_CKPT_MIN_SPAN: the models measured on each system, and nothing else of the launch changes."""
     res = plan["results"]
     cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
     want = {

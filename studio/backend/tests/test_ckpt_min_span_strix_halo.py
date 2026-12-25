@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_SERVER_CKPT_MIN_SPAN=64: fewer prompt passes per chat turn, set for the models measured on each system, whole on a Strix Halo."""
 
 from __future__ import annotations
 

@@ -16687,7 +16687,6 @@ def _argv_gguf_ints_match(
 # Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
 # checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
-# sys.platform -> the architectures measured there
 _CKPT_MIN_SPAN_ARCHS = {
     "linux": _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
     "win32": _INKLING2_ARCHS | frozenset({"qwen35"}),
