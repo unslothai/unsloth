@@ -342,6 +342,48 @@ test("the first look holds until the pass it found says what is left", async (t)
   }
 });
 
+for (const [stage, afterList] of [["its list", false], ["the pass's first status", true]] as const) {
+  test(`opening a project while a quiet look awaits ${stage} still holds`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const project = `p-behind-${afterList}`;
+    let answerList!: () => void;
+    let answerJob!: () => void;
+    const list = new Promise<void>((done) => { answerList = done; });
+    const read = new Promise<void>((done) => { answerJob = done; });
+    let status = "running";
+    setAuthFetchHandler(async (input: string) => {
+      const isJob = input.includes("linked-folder-jobs");
+      await (isJob ? read : list);
+      const body = isJob
+        ? { id: project, linkedFolderId: "folder", status, discoveredFiles: 3, syncedFiles: 3 }
+        : { linkedFolders: [{ id: "folder", lastSyncedAt: "2026-12-25T00:00:00Z", activeJobId: project }] };
+      return { ok: true, status: 200, json: async () => body } as Response;
+    });
+    try {
+      const quiet = rag.reconcileProjectFolderJobs(project, { quiet: true });
+      if (afterList) {
+        answerList();
+        await quiet;
+      }
+      assert.equal(rag.projectWorkCount(project), 0);
+      const opened = rag.reconcileProjectFolderJobs(project);
+      assert.equal(rag.projectWorkCount(project), 1);
+      answerList();
+      await opened;
+      await settle();
+      assert.equal(rag.projectWorkCount(project), 1, "the pass has not said what is left");
+      answerJob();
+      await settle();
+      assert.equal(rag.projectWorkCount(project), 0);
+      status = "completed";
+      t.mock.timers.tick(3000);
+      await settle();
+    } finally {
+      setAuthFetchHandler(null);
+    }
+  });
+}
+
 test("sources indexed by a rescan are visible to the send it releases", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const job = { id: "job-fresh", linkedFolderId: "folder", status: "running", discoveredFiles: 1, syncedFiles: 0 };

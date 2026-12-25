@@ -568,6 +568,9 @@ export function projectWorkCount(projectId: string): number {
 const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
 interface WatchedFolderJob {
+  projectId: string;
+  /** Its status has been read, so `holding` is an answer and not a guess. */
+  read: boolean;
   /** The user is waiting for this sync, or it is the folder's first: hold sends until it ends. */
   awaited: boolean;
   holding: boolean;
@@ -600,13 +603,16 @@ export function watchProjectFolderJob(
   const known = watchedFolderJobs.get(jobId);
   if (known) {
     // A sync the user asks for joins the pass already running.
-    if (!background) {
-      known.awaited = true;
-      holdSends(projectId, known, true);
-    }
+    if (!background) known.awaited = true;
+    if (known.awaited || (holdUntilRead && !known.read)) holdSends(projectId, known, true);
     return;
   }
-  const watched: WatchedFolderJob = { awaited: !background, holding: false };
+  const watched: WatchedFolderJob = {
+    projectId,
+    read: false,
+    awaited: !background,
+    holding: false,
+  };
   watchedFolderJobs.set(jobId, watched);
   if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
   void (async () => {
@@ -620,6 +626,7 @@ export function watchProjectFolderJob(
           if (terminalJobStatus(job.status)) {
             break;
           }
+          watched.read = true;
           // The timer only starts plain syncs, so a rebuild found after a reload is the user's.
           if (job.mode === "rebuild") watched.awaited = true;
           holdSends(projectId, watched, watched.awaited || folderJobHasWorkLeft(job));
@@ -647,6 +654,26 @@ const folderReconcileNotBefore = new Map<string, number>();
 /** Shorter than the backend scan interval, so a periodic caller is never skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
+interface FolderLookup {
+  holds: boolean;
+  done: Promise<void>;
+}
+
+const folderLookups = new Map<string, FolderLookup>();
+
+/** A first look that arrives behind a quiet one holds for what that one has yet to learn. */
+async function joinFolderLookup(projectId: string): Promise<void> {
+  for (const watched of watchedFolderJobs.values()) {
+    if (watched.projectId === projectId && !watched.read) holdSends(projectId, watched, true);
+  }
+  const lookup = folderLookups.get(projectId);
+  if (!lookup) return;
+  lookup.holds = true;
+  noteProjectWork(projectId, 1);
+  await lookup.done;
+  noteProjectWork(projectId, -1);
+}
+
 /**
  * Pick up folder syncs already running (e.g. after a reload): the backend scans before
  * writing rows, so the composer's list cannot see them. The first look holds sends until it is
@@ -657,8 +684,16 @@ export async function reconcileProjectFolderJobs(
   { quiet = false }: { quiet?: boolean } = {},
 ): Promise<void> {
   const now = Date.now();
-  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) return;
+  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) {
+    return quiet ? undefined : joinFolderLookup(projectId);
+  }
   folderReconcileNotBefore.set(projectId, now + FOLDER_RECONCILE_MIN_GAP_MS);
+  let finish!: () => void;
+  const lookup: FolderLookup = {
+    holds: !quiet,
+    done: new Promise<void>((resolve) => { finish = resolve; }),
+  };
+  folderLookups.set(projectId, lookup);
   if (!quiet) noteProjectWork(projectId, 1);
   try {
     const folders = await listLinkedFolders({ type: "project", id: projectId });
@@ -666,7 +701,7 @@ export async function reconcileProjectFolderJobs(
       if (folder.activeJobId) {
         watchProjectFolderJob(projectId, folder.activeJobId, {
           background: Boolean(folder.lastSyncedAt),
-          holdUntilRead: !quiet,
+          holdUntilRead: lookup.holds,
         });
       }
     }
@@ -674,6 +709,8 @@ export async function reconcileProjectFolderJobs(
     // Do not record a project as reconciled on an answer that never came.
     folderReconcileNotBefore.delete(projectId);
   } finally {
+    if (folderLookups.get(projectId) === lookup) folderLookups.delete(projectId);
+    finish();
     if (!quiet) noteProjectWork(projectId, -1);
   }
 }
