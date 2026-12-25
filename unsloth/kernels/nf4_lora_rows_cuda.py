@@ -11,6 +11,7 @@ the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off, 
 many rows on any card."""
 
 import ctypes
+import functools
 import os
 
 import torch
@@ -232,28 +233,23 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
 #endif
 """
 
-_FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch before), for timing
 
-
-def _row_tiles(M):
-    """(tiles of 8 rows per block, blocks) for M rows."""
-    tiles = -(M // -8)
-    blocks = -(tiles // -4)
-    return -(tiles // -blocks), blocks
-
-
-def _config(N, K, capability):
-    if _FORCED is not None:
-        return _FORCED
+def _config(N, K, capability, processors):
+    """(column tiles of 16, splits of K, read ahead, X @ A in a launch before) up to 32 rows, row tiles aside."""
     # CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B, on a T4 and an RTX 4060 Ti:
     # at most 10% behind the fastest of 8 tiles.
-    if N <= 512:
-        tiles, split, ahead, before = 1, 8, 1, 0
-    elif capability >= 80:
-        if K >= 8192:
+    if capability >= 80:
+        # As many columns per block as still give most processors a block.
+        if K >= 8192 and N >= 32 * processors:
             tiles, split, ahead, before = 2, 16, 0, 1
+        elif K > 1024 and N >= 44 * processors:
+            tiles, split, ahead, before = 4, 8, 0, 0
+        elif N >= 22 * processors:
+            tiles, split, ahead, before = 2, 8, 0, 0
         else:
-            tiles, split, ahead, before = 2 if min(N, K) <= 1024 else 4, 8, 0, 0
+            tiles, split, ahead, before = 1, 8, 1, 0
+    elif N <= 512:
+        tiles, split, ahead, before = 1, 8, 1, 0
     elif N * K >= 1 << 25:
         tiles, split, ahead, before = 2, 16, 0, 1
     elif N <= 1536:
@@ -266,7 +262,22 @@ def _config(N, K, capability):
         tiles, split, ahead, before = 4, 8, 0, 0
     while split > 1 and K // 64 < 2 * split:
         split //= 2
-    return (tiles, split, ahead, before)
+    return tiles, split, ahead, before
+
+
+def _config_many(N, K, capability, processors):
+    """The same above 32 rows."""
+    return _config(N, K, capability, processors)
+
+
+@functools.lru_cache(maxsize = 4096)
+def _layout(M, N, K, rank_tiles, capability, processors):
+    """((column tiles, splits of K, read ahead, X @ A before, tiles of 8 rows), blocks of rows) for one shape."""
+    tiles = -(M // -8)
+    blocks = -(tiles // -4)
+    pick = _config if M <= 32 else _config_many
+    config = (*pick(N, K, capability, processors), -(tiles // -blocks))
+    return _fitted(config, rank_tiles), blocks
 
 
 def _pays(M, N, K, capability):
@@ -277,34 +288,29 @@ def _pays(M, N, K, capability):
     return M == 2 and not (N * K >= 1 << 24 and (K % 4096 == 0 or N * K >= 1 << 25))
 
 
-def _function(name, index, bf16, config, rank_tiles, row_tiles):
+def _function(name, index, bf16, config, rank_tiles):
     return C.function(
         _KERNELS,
-        (name, index, bf16, config, rank_tiles, row_tiles),
+        (name, index, bf16, config, rank_tiles),
         index,
         name,
         C.MATRIX_OPS + _BODY,
-        _defines(bf16, config, rank_tiles, row_tiles),
+        _defines(bf16, config, rank_tiles),
     )
 
 
-def _fitted(config, rank_tiles, row_tiles):
+def _fitted(config, rank_tiles):
     """config with as many splits of K as leave the partial sums within the 48 KB a kernel may declare."""
-    wn, split, ahead, before = config
+    wn, split, ahead, before, row_tiles = config
     before = int(before and rank_tiles > 0)
     tiles = wn if before else wn + rank_tiles
     while split > 1 and split * tiles * row_tiles * 512 > 44 << 10:
         split //= 2
-    return wn, split, ahead, before
+    return wn, split, ahead, before, row_tiles
 
 
-def _defines(
-    bf16,
-    config,
-    rank_tiles,
-    row_tiles = 1,
-):
-    wn, split, ahead, before = _fitted(config, rank_tiles, row_tiles)
+def _defines(bf16, config, rank_tiles):
+    wn, split, ahead, before, row_tiles = _fitted(config, rank_tiles)
     return {
         "BF16": bf16,
         "WN": wn,
@@ -353,7 +359,7 @@ class _Arguments:
 
 
 class _Launch:
-    """The kernel for one weight with its adapters: only X, its rows, out and the row strides change between calls."""
+    """The kernel for one weight with its adapters: only X, out, their rows and row strides change between calls."""
 
     __slots__ = ("main", "low", "scratch")
 
@@ -384,23 +390,23 @@ def _address(t):
 
 
 def _prepare(
-    index, bf16, row_tiles, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias
+    index, bf16, config, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias
 ):
     R = 0 if A is None else A.shape[0]
     tiles = -(R // -16)
-    config = _fitted(_config(N, K, C.arch(index)), tiles, row_tiles)
+    config = _fitted(config, tiles)
     pointer, number = ctypes.c_void_p, ctypes.c_int
     low = scratch = None
     with torch.cuda.device(index):
-        function = _function("nf4_lora_rows", index, bf16, config, tiles, row_tiles)
+        function = _function("nf4_lora_rows", index, bf16, config, tiles)
         if config[3] and R:
             with torch.inference_mode(False):
-                size = R * (MAX_ROWS + 8 * row_tiles)
+                size = R * (MAX_ROWS + 8 * config[4])
                 scratch = torch.empty(size, dtype = torch.float32, device = A.device)
             values = [pointer(None), pointer(A.data_ptr()), pointer(scratch.data_ptr())]
             values += [number(n) for n in (0, K, R, 0)]
             low = _Arguments(
-                _function("nf4_lora_low", index, bf16, config, tiles, row_tiles),
+                _function("nf4_lora_low", index, bf16, config, tiles),
                 tiles,
                 32 * config[1],
                 values,
@@ -426,17 +432,22 @@ def nf4_lora_rows(
     scale = 0.0,
     bias = None,
     out = None,
+    config = None,
 ):
     """X [M, K], A [R, K], B [N, R] (and bias [N]) in one 16-bit dtype. X and out [M, N] may have a row stride, the rest is
     contiguous. X, W and A start at a multiple of 16 bytes, X's row stride is a multiple of 8. W the packed bytes, absmax
-    fp32 or, with code2 / absmax2 / offset, its 8-bit codes; blocks of 64."""
+    fp32 or, with code2 / absmax2 / offset, its 8-bit codes; blocks of 64. config: other tiles than _layout's, for timing."""
     M, K = X.shape
     index = X.device.index
-    row_tiles, blocks = _row_tiles(M)
+    if config is None:
+        rank_tiles = 0 if A is None else -(A.shape[0] // -16)
+        config, blocks = _layout(M, N, K, rank_tiles, C.arch(index), C.processors(index))
+    else:
+        blocks = -(M // -(8 * config[4]))
     launch = _prepare(
         index,
         X.dtype is torch.bfloat16,
-        row_tiles,
+        config,
         N,
         K,
         W,
@@ -526,13 +537,12 @@ def _adapters_fit(A, B, scale, N, K, dtype, device):
     )
 
 
-def _checked(X, row_tiles, W, quant_state, A, B, scale, bias):
-    """The launch for this weight, these adapters and this many tiles of rows, or None where the kernel does not apply."""
+def _checked(X, config, W, quant_state, A, B, scale, bias):
+    """The launch for this weight, these adapters and these tiles, or None where the kernel does not apply."""
     if (
         X.dtype not in (torch.bfloat16, torch.float16)
         or (X.dtype is torch.bfloat16 and C.arch(X.device.index) < 80)
         or quant_state.blocksize != 64
-        or len(quant_state.shape) != 2
         or quant_state.shape[1] % 64
         or (quant_state.nested and quant_state.state2.blocksize != 256)
     ):
@@ -559,7 +569,7 @@ def _checked(X, row_tiles, W, quant_state, A, B, scale, bias):
     return _prepare(
         device.index,
         dtype is torch.bfloat16,
-        row_tiles,
+        config,
         N,
         K,
         W,
@@ -596,28 +606,31 @@ def nf4_lora_linear(
         or not 0 < X.shape[0] <= most_rows(device.index, A is not None)
         or type(quant_state) is list
         or quant_state.quant_type != "nf4"
+        or len(quant_state.shape) != 2
     ):
         return None
     M = X.shape[0]
     tensors = _tensors(quant_state)
-    row_tiles, blocks = _row_tiles(M)
+    N, K = (int(n) for n in quant_state.shape)
+    rank_tiles = 0 if A is None else -(A.shape[0] // -16)
+    config, blocks = _layout(M, N, K, rank_tiles, C.arch(device.index), C.processors(device.index))
     if A is None:
         key = (X.dtype, W.data_ptr(), None, None, _address(bias), 0.0, 0)
     else:
         key = (X.dtype, W.data_ptr(), A.data_ptr(), B.data_ptr(), _address(bias), scale, A.shape[0])
     kept = quant_state.__dict__.setdefault("_unsloth_lora_rows", _Kept())
-    place = (row_tiles, A is not None)
+    place = (config, rank_tiles)
     plan = kept.get(place)
     if plan is None or plan[0] != key or any(a is not b for a, b in zip(plan[1], tensors)):
         try:
-            launch = _checked(X, row_tiles, W, quant_state, A, B, scale, bias)
+            launch = _checked(X, config, W, quant_state, A, B, scale, bias)
         except torch.OutOfMemoryError:
             raise
         except Exception as error:
             _failed(error)
             return None
-        plan = kept[place] = (key, tensors, launch, *(int(n) for n in quant_state.shape))
-    _, _, launch, N, K = plan
+        plan = kept[place] = (key, tensors, launch)
+    launch = plan[2]
     if M <= 2 and launch is not None and not _pays(M, N, K, C.arch(device.index)):
         return None
     if launch is None or not _rows(X, K) or (out is not None and not _writable(out, X, N)):

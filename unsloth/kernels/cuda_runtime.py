@@ -15,7 +15,7 @@ import threading
 
 import torch
 
-__all__ = ["MATRIX_OPS", "arch", "check", "function", "library"]
+__all__ = ["MATRIX_OPS", "arch", "check", "function", "library", "processors"]
 
 MATRIX_OPS = r"""
 typedef unsigned int u32;
@@ -125,6 +125,12 @@ def arch(index):
     """Compute capability as one number: 75 for a T4."""
     major, minor = torch.cuda.get_device_capability(index)
     return 10 * major + minor
+
+
+@functools.lru_cache(maxsize = None)
+def processors(index):
+    """Streaming multiprocessors of the card: 40 for a T4."""
+    return torch.cuda.get_device_properties(index).multi_processor_count
 
 
 def _cache_folder():
