@@ -99,6 +99,13 @@ def test_edits_are_seen_and_size_is_capped(home):
     assert len(text) == len(header) + agents_md.MAX_AGENTS_MD_BYTES + len(agents_md.TRUNCATED_NOTE)
 
 
+@pytest.mark.parametrize("text", ["\n" + "x" * 40_000, "x" * 32_768 + "\n" + "x" * 7_000])
+def test_cut_is_noted_when_whitespace_sits_at_the_cap(home, caplog, text):
+    _write(home / "home/.unsloth/studio/AGENTS.md", text)
+    assert agents_md.agents_md_text(None).endswith(agents_md.TRUNCATED_NOTE)
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
 def test_full_global_file_leaves_the_project_rules_in(home, caplog):
     agents_md.write_memory(("- Finish the task.\n" * 2000)[: agents_md.MAX_AGENTS_MD_BYTES - 1])
     _write(home / "proj/AGENTS.md", "NEVER use approach X.")
