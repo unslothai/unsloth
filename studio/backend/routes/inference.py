@@ -5776,7 +5776,7 @@ def _anthropic_preserve_thinking(payload) -> bool:
 
 
 async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, translate):
-    """``messages`` while the whole reply fits beside them, else the request without its earlier thoughts.
+    """``messages`` while they leave the reply its room, else the request without its earlier thoughts.
 
     All of them at once: every later request of the task is over the line too and starts the same.
     Like on the chat route, an explicit preserve_thinking stays as asked."""
@@ -5789,29 +5789,29 @@ async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, 
         or not _anthropic_history_has_thinking(payload)
     ):
         return messages
-    room = window - (payload.max_tokens or window // 4)
-    if room > 0:
-        # Two characters per token overprices, so a short request is not counted.
-        if (
-            estimate_messages_tokens_conservative([*messages, {"tools": tools}], dense_ascii = True)
-            <= room
-        ):
-            return messages
-        try:
-            args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, messages)
-            count = await asyncio.to_thread(
-                lambda: llama_backend.count_chat_tokens(
-                    messages,
-                    None,
-                    tools or None,
-                    strict = True,
-                    chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
-                )
+    # Agents ask for a max_tokens far above what they write, often the whole window.
+    room = window - min(payload.max_tokens or window, window // 2)
+    # Two characters per token overprices, so a short request is not counted.
+    if (
+        estimate_messages_tokens_conservative([*messages, {"tools": tools}], dense_ascii = True)
+        <= room
+    ):
+        return messages
+    try:
+        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, messages)
+        count = await asyncio.to_thread(
+            lambda: llama_backend.count_chat_tokens(
+                messages,
+                None,
+                tools or None,
+                strict = True,
+                chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
             )
-            if count + _anthropic_image_allowance(llama_backend, messages) <= room:
-                return messages
-        except Exception:
-            logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
+        )
+        if count + _anthropic_image_allowance(llama_backend, messages) <= room:
+            return messages
+    except Exception:
+        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
     return await translate(False)
 
 

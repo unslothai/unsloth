@@ -183,7 +183,7 @@ def agent(monkeypatch):
         yield send
 
 
-def test_earlier_thoughts_stay_only_while_the_whole_reply_fits_beside_them(agent):
+def test_earlier_thoughts_stay_only_while_the_reply_keeps_its_room(agent):
     messages = _run(2)
     kept = agent(messages, 100_000)
     assert "earlier" in kept
@@ -191,6 +191,14 @@ def test_earlier_thoughts_stay_only_while_the_whole_reply_fits_beside_them(agent
     left = agent(messages, _tokens(kept) + 99)
     assert "earlier" not in left and "step0" in left and "step1" in left
     assert left == agent(messages, 100_000, preserve_thinking = False)
+
+
+@pytest.mark.parametrize("max_tokens", [32_000, 1_000_000])
+def test_a_max_tokens_beyond_half_the_window_reserves_half(agent, max_tokens):
+    messages = _run(2)
+    kept = agent(messages, 100_000)
+    assert agent(messages, 2 * _tokens(kept), max_tokens = max_tokens) == kept
+    assert "earlier" not in agent(messages, 2 * _tokens(kept) - 2, max_tokens = max_tokens)
 
 
 def test_requests_past_the_line_start_the_same(agent):
@@ -229,5 +237,5 @@ def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(mo
         return asyncio.run(inf._anthropic_messages_that_fit(backend, payload, kept, None, without))
 
     assert fit() is kept and not counted
-    backend.context_length = 101
+    backend.context_length = 2
     assert fit() == "without" and counted
