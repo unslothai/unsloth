@@ -135,14 +135,6 @@ export async function fetchCheckpointExportProbe(
   };
 }
 
-/** Decision export info for a local checkpoint folder; null for any other model. */
-export async function fetchDecisionExportInfo(
-  checkpointPath: string,
-  signal?: AbortSignal,
-): Promise<DecisionExportInfo | null> {
-  return (await fetchCheckpointExportProbe(checkpointPath, signal)).decision;
-}
-
 /** Opt-in REAP expert pruning applied to an MoE model before it is exported. */
 export interface ReapOptions {
   /** Fraction of the routed experts removed in every MoE layer, e.g. 0.25. */
@@ -236,23 +228,6 @@ export interface ExportMergedParams {
   private?: boolean;
   install_missing_dependencies?: boolean;
   reap?: ReapOptions | null;
-}
-
-export async function exportBase(params: {
-  save_directory: string;
-  push_to_hub?: boolean;
-  repo_id?: string | null;
-  hf_token?: string | null;
-  private?: boolean;
-  base_model_id?: string | null;
-  reap?: ReapOptions | null;
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/export/base", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return parseJson<ExportOperationResponse>(response);
 }
 
 export interface ExportGGUFParams {

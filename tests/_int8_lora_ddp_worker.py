@@ -173,6 +173,41 @@ def _cpu_kernels(torch, int8_lora):
     int8_lora.int8_lora_fwd, int8_lora.int8_lora_dgrad = fwd, dgrad
 
 
+def pend(
+    model,
+    rank,
+    world,
+    no_room_on = None,
+):
+    """For test_parallel_cp_compose_gloo.py's runner: the int8 base waits for the first step, or in one process is on
+    from the start. Returns what to report after training."""
+    import torch
+
+    from unsloth.kernels import fp8_lora, int8_lora
+    from unsloth.models import float8_training as f8t
+    from unsloth.models import int8_lora_ddp
+
+    fp8_lora._OFFLOAD_CPU_WEIGHTS = True
+    _cpu_kernels(torch, int8_lora)
+    calls, fwd, enable = [], int8_lora.int8_lora_fwd, f8t.enable_fp8_lora
+    int8_lora.int8_lora_fwd = lambda *a, **k: (calls.append(1), fwd(*a, **k))[1]
+    f8t.enable_fp8_lora = lambda m, recipe = None: enable(m, recipe, allow_cpu = True)
+    f8t._int8_lora_auto_no_room = lambda *a, **k: (
+        "1 MiB free GPU memory" if rank == no_room_on else None
+    )
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    model._unsloth_int8_lora_auto = True
+    if world > 1:
+        model._unsloth_int8_lora_ddp = int8_lora_ddp.INT8_LORA_DDP_PENDING
+    else:
+        f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE)
+    return lambda trainer: {
+        "layers": sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        "forwards": len(calls),
+        "record": trainer.state.stateful_callbacks.get(int8_lora_ddp.RECORD_KEY),
+    }
+
+
 def run_rank(rank, world, port, queue, cases, out_dir):
     os.environ.update(
         CUDA_VISIBLE_DEVICES = "",

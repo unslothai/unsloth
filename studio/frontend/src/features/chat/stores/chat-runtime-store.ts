@@ -238,7 +238,6 @@ export const PICKER_MONOCHROME_ICONS_KEY =
   "unsloth_composer_picker_monochrome_icons";
 export const MODELS_FIT_ON_DEVICE_ONLY_KEY =
   "unsloth_models_fit_on_device_only";
-export const CHAT_BYPASS_PERMISSIONS_KEY = "unsloth_chat_bypass_permissions";
 export const CHAT_PERMISSION_MODE_KEY = "unsloth_chat_permission_mode";
 /** Browser-only flag: the server mirror holds ask/auto/off, never full. */
 export const CHAT_FULL_ACCESS_SAVED_KEY = "unsloth_chat_full_access_saved";

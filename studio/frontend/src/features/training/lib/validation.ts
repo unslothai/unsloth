@@ -17,6 +17,7 @@ import { grpoValidationError } from "./grpo-config";
 import { preferenceValidationError } from "./preference-config";
 import {
   isGrpoSupported,
+  isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
@@ -255,8 +256,7 @@ export function validateTrainingConfig(
   if (config.trainingMethod === "grpo") {
     if (
       !isGrpoSupported(config.modelType, deviceType, config) ||
-      config.isDatasetImage === true ||
-      config.isDatasetAudio ||
+      !isTextDataset(config) ||
       config.datasetStreaming
     ) {
       return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
@@ -274,8 +274,7 @@ export function validateTrainingConfig(
   if (config.trainingMethod === "preference") {
     if (
       !isGrpoSupported(config.modelType, deviceType, config) ||
-      config.isDatasetImage === true ||
-      config.isDatasetAudio ||
+      !isTextDataset(config) ||
       config.datasetStreaming
     ) {
       return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };

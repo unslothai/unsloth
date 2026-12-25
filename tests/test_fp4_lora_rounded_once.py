@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""LoRA on NVFP4 and MXFP4 bases: base + LoRA is rounded once, so a small LoRA keeps its effect."""
+
+import pytest
+import torch
+import unsloth  # noqa: F401
+from unsloth.kernels import fast_lora as FL
+from unsloth.kernels import utils as U
+
+N, K, M = 256, 384, 2048
+
+
+def _tensors(dense, seed = 1):
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(1, M, K, generator = g).to(torch.bfloat16)
+    dy = (torch.randn(1, M, N, generator = g) * 1e-3).to(torch.bfloat16)
+    A, B = torch.randn(8, K, generator = g), torch.randn(N, 8, generator = g)
+    # LoRA product at 0.02% of the weight's norm: under half a bf16 step of the base output.
+    B *= 0.0002 * dense.float().norm() / (B @ A).norm()
+    return x, dy, *(t.to(torch.bfloat16).requires_grad_(True) for t in (A, B))
+
+
+def _run(W, state, A, B, x, dy):
+    x = x.clone().requires_grad_(True)
+    y = FL._apply(FL.LoRA_W, x, W, state, A, B, 1.0)
+    return (y.detach(), *torch.autograd.grad(y, (x, A, B), dy))
+
+
+def _mxfp4(monkeypatch):
+    from unsloth.models import mxfp4_compressed_linear as MX
+
+    g = torch.Generator().manual_seed(3)
+    packed = torch.randint(0, 256, (N, K // 2), dtype = torch.uint8, generator = g)
+    scale = torch.randint(118, 122, (N, K // 32), dtype = torch.uint8, generator = g)
+    state = MX.Mxfp4PackedState(packed, scale, torch.bfloat16)
+    return packed, state, state.dequantize()
+
+
+def _nvfp4(monkeypatch):
+    from unsloth.kernels import nvfp4 as NV
+
+    g = torch.Generator().manual_seed(5)
+    packed = torch.randint(0, 256, (N, K // 2), dtype = torch.uint8, generator = g)
+    scale = torch.rand(N, K // 16, generator = g) + 0.5
+    state = U.NVFP4QuantState(scale, torch.tensor([64.0]), (N, K))
+    return packed, state, NV.nvfp4_dequantize(packed, state.scale, state.global_scale)
+
+
+@pytest.mark.parametrize("make", [_mxfp4, _nvfp4])
+def test_small_lora_keeps_its_effect(make, monkeypatch):
+    W, state, dense = make(monkeypatch)
+    x, dy, A, B = _tensors(dense)
+    got = _run(W, state, A, B, x, dy)
+    # As on the decoded 16-bit weight, bit for bit.
+    for a, b in zip(got, _run(dense, None, A, B, x, dy)):
+        assert torch.equal(a, b)
+    off = _run(W, state, A, torch.zeros_like(B).requires_grad_(True), x, dy)
+    a, b = A.detach().float(), B.detach().float()
+    for change, exact in (
+        (got[0].float() - off[0].float(), (x.float() @ a.t()) @ b.t()),
+        (got[1].float() - off[1].float(), (dy.float() @ b) @ a),
+    ):
+        kept = (change.double() * exact.double()).sum() / exact.double().square().sum()
+        assert 0.9 < kept < 1.1
+
+
+def test_the_old_order_can_be_asked_for(monkeypatch):
+    W, state, _ = _mxfp4(monkeypatch)
+    assert U._lora_fused_ok(W, state, torch.bfloat16)
+    assert not U._lora_fused_ok(W, state, torch.float16)
+    monkeypatch.setattr(U, "LORA_FUSED_PASSES", False)  # GRPO with vLLM: round like vLLM does
+    assert not U._lora_fused_ok(W, state, torch.bfloat16)
+
+
+def test_mxfp4_without_room_for_the_16bit_weight(monkeypatch):
+    from unsloth.models import mxfp4_compressed_linear as MX
+
+    W, state, dense = _mxfp4(monkeypatch)
+    x, _, A, B = _tensors(dense)
+
+    def no_room(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("full")
+
+    monkeypatch.setattr(MX, "dequantize_mxfp4_packed", no_room)
+    chunked = lambda X, packed, scale, transpose: X @ (dense if transpose else dense.t())
+    monkeypatch.setattr(MX, "mxfp4_packed_matmul", chunked)
+    xa = (x[0] @ A.t()).detach()
+    got = state.lora_first(x[0], W, xa, B.detach().t(), 1.0)
+    want = (x[0] @ dense.t()) + (xa @ B.detach().t())
+    assert torch.equal(got, want)
+
+
+def test_nvfp4_compiled_forward_rounds_once(monkeypatch):
+    packed, state, dense = _nvfp4(monkeypatch)
+    x, _, A, B = _tensors(dense)
+    want = U.matmul_lora(x, dense, None, A, B, 1.0, use_global_buffer = False)
+    # The compiled forward's route, run eagerly.
+    monkeypatch.setattr(U, "_is_compiling", lambda: True)
+    got = U.matmul_lora(x, packed, state, A, B, 1.0, use_global_buffer = False)
+    assert torch.equal(got, want)
