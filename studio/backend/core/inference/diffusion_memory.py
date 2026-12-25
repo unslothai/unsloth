@@ -26,6 +26,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
+from . import card_room_ahead
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
@@ -1900,6 +1901,8 @@ def _cuda_memory_reading(
                 kind = "unified_memory"  # e.g. Jetson / integrated SoC
         except Exception:
             pass
+        # Taken early for the load that asks: it fills it itself.
+        free = min(total, free + card_room_ahead.held_bytes())
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
         # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.
         if kind == "unified_memory" and not _torch_is_rocm(torch):
