@@ -609,6 +609,7 @@ for (const researched of [true, false]) {
     const settings: Record<string, unknown> = {
       params: { checkpoint: "local" }, supportsTools: true, deepResearchEnabled: true,
       codeToolsEnabled: false, pillsUnderResearch: { codeToolsEnabled: true },
+      draftMemoryOff: [],
     };
     const item = { id: "chat", remoteId: "chat" };
     const kept: boolean[] = [];
