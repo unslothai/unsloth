@@ -378,6 +378,9 @@ def served_template_options(options, template, identifier) -> dict:
         options["reasoning_flags"] = detect_reasoning_flags(
             template, identifier, log_source = "managed engine"
         )
+        if not options.get("reasoning_parser"):
+            # Without a parser the engine refuses the field, so it must not be on by default.
+            options["reasoning_flags"]["preserve_thinking_default"] = False
     return options
 
 

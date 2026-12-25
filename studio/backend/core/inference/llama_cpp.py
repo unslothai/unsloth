@@ -3619,7 +3619,7 @@ def _template_replays_past_thought(
 ) -> bool:
     """Whether a past turn's reasoning reaches the render (None: the argument is left out); Gemma 4
     keeps only tool-call turns'."""
-    from core.inference.chat_template_helpers import compile_runtime_chat_template
+    from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
     messages = [
@@ -3635,7 +3635,8 @@ def _template_replays_past_thought(
             {"role": "assistant", "content": "a"},
         ]
     try:
-        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
+        rendered = render_template_probe(
+            template,
             messages = messages,
             add_generation_prompt = True,
             enable_thinking = True,
@@ -8960,6 +8961,25 @@ def _reasoning_preserve_from_args_or_env(
     if value in _LLAMA_ARG_FALSE_VALUES:
         return False
     return None
+
+
+def _user_chat_template(
+    extra_args: Optional[Iterable[str]], env: Mapping[str, str]
+) -> Optional[str]:
+    """The template the user has llama-server render in place of Studio's, "" if unreadable, else None."""
+    file_flag = "--chat-template-file"
+    try:
+        path = _last_flag_value(extra_args, frozenset({file_flag}), preserve_raw = True)
+        chosen = _last_flag_value(
+            extra_args, frozenset({"--chat-template", file_flag}), preserve_raw = True
+        )
+        if chosen is None:
+            chosen = path = env.get("LLAMA_ARG_CHAT_TEMPLATE_FILE") or None
+        if chosen is None:
+            return env.get("LLAMA_ARG_CHAT_TEMPLATE") or None
+        return Path(path).read_text(encoding = "utf-8") if chosen == path else chosen
+    except (OSError, ValueError):
+        return ""
 
 
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:
@@ -57057,7 +57077,6 @@ class LlamaCppBackend:
                 _pv_device_pin: List[str] = ["--device", "none"] if _paravirtual_cpu_forced else []
                 if (
                     _paravirtual_cpu_forced
-                    # preserve_thinking is independent of the thinking gate; Qwen3.8 defaults on, other families off.
                     and _extra_args_mtp_draft_path(
                         [*spec_flags, *(extra_args or [])], env = _child_spec_env(extra_args)
                     )
@@ -57136,6 +57155,14 @@ class LlamaCppBackend:
                 # An explicit --[no-]reasoning-preserve beats the template's default: llama.cpp
                 # applies this kwarg after that flag, so it would otherwise undo it (#15115).
                 if self._supports_preserve_thinking:
+                    # Studio's own --chat-template-file beats the env, the extras beat both.
+                    _user_template = _user_chat_template(
+                        extra_args, {} if _effective_template else env
+                    )
+                    if _user_template is not None:
+                        self._preserve_thinking_default = _template_preserve_thinking_default(
+                            _user_template
+                        )
                     _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
                     if _preserve is not None:
                         self._preserve_thinking_default = _preserve

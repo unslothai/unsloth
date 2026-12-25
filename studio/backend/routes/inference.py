@@ -51582,7 +51582,8 @@ async def _mlx_count_chat_tokens(
         return None
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
-    if not managed:
+    # A managed engine declines to count with the field, so set it only where it changes the prompt.
+    if not managed or any(m.reasoning_content for m in payload.messages):
         _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
     if entry.get("engine") == "sglang":
         raise HTTPException(

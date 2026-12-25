@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -292,6 +294,8 @@ def _no_inherited_reasoning(monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_REASONING", raising = False)
     monkeypatch.delenv("LLAMA_ARG_REASONING_EFFORT", raising = False)
     monkeypatch.delenv("LLAMA_ARG_REASONING_PRESERVE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", raising = False)
 
 
 def _reasoning_slice(cmd: list[str]) -> list[str]:
@@ -614,6 +618,55 @@ class TestThePreserveThinkingLaunchDefault:
             gguf_template = KEEPS_TEMPLATE,
             extra_args = ["--reasoning-preserve"],
         )
+
+    @pytest.mark.parametrize("given", ["file", "inline", "env file", "env"])
+    @pytest.mark.parametrize("model_keeps", [True, False])
+    def test_the_users_own_template_decides(self, tmp_path, monkeypatch, given, model_keeps):
+        model, own = (KEEPS_TEMPLATE, DROPS_TEMPLATE)[:: 1 if model_keeps else -1]
+        path = tmp_path / "own.jinja"
+        path.write_text(own, encoding = "utf-8")
+        extra_args = {
+            "file": ["--chat-template", model, "--chat-template-file", str(path)],
+            "inline": [f"--chat-template={own}"],
+        }.get(given)
+        if given == "env file":
+            monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", str(path))
+        elif given == "env":
+            monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE", own)
+        kept = self._preserve(
+            tmp_path, monkeypatch, template = None, gguf_template = model, extra_args = extra_args
+        )
+        assert kept is not model_keeps
+
+    def test_an_unreadable_template_file_gets_the_off_default(self, tmp_path, monkeypatch):
+        assert not self._preserve(
+            tmp_path,
+            monkeypatch,
+            template = None,
+            gguf_template = KEEPS_TEMPLATE,
+            extra_args = ["--chat-template-file", str(tmp_path / "missing.jinja")],
+        )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{% set r = range(99999) %}{% for a in r %}{% for b in r %}{% endfor %}{% endfor %}",
+        "{{ 9 ** (9 ** 9) }}",
+    ],
+)
+def test_a_template_that_never_finishes_does_not_hold_up_the_load(body):
+    from core.inference.chat_template_helpers import render_template_probe
+
+    with pytest.raises((TimeoutError, ValueError)):
+        render_template_probe(body, timeout = 0.2)
+    for _ in range(100):
+        if not any(t.name == "chat-template-probe" for t in threading.enumerate()):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the render is still running")
+    assert render_template_probe("{{ 2 ** 3 }}{{ x }}", x = "y") == "8y"
 
 
 class TestInheritedExtrasTreatBothSpellingsAlike:
