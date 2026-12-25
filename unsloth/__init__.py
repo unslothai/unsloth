@@ -752,9 +752,13 @@ if _IS_MLX:
 
             def reset_peak_memory_stats(device = None):
                 """Scope later max_* calls to the run, not earlier model-load peaks."""
+                import mlx.core as mx
+
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
+                    # mlx zeroes the peak; an allocation raises it to current usage, as torch's reset does.
+                    mx.array(0)
 
             def synchronize(device = None):
                 """Wait for queued MLX work when torch.cuda.synchronize() is called."""
