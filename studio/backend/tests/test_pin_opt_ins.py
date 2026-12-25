@@ -1367,17 +1367,17 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
 SWA_MAX = "LLAMA_SWA_KV_MAX"
 
 
-def test_swa_kv_max_two_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
+def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     binary = _build(tmp_path, {"libllama.so": (SWA_MAX,), "libggml-hip.so": ()})
     on, off = ([SWA_MAX], {SWA_MAX: "1"}), ([], {})
     fa = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
     (tmp_path / "broken.gguf").write_bytes(b"GGUF")
     unread = [["-m", str(tmp_path / name)] for name in ("broken.gguf", "none.gguf")]
-    # Gemma-4-12B has the width of Gemma-3-12B, and it was not measured.
     for arch, width, others in (
-        ("gemma3", 3840, (2560, 5376)),
-        ("gemma4", 2816, (3840, 1536, 5376)),
+        ("gemma3", 3840, (2560, 2816, 5376)),
+        ("gemma4", 3840, ()),
+        ("gemma4", 2816, (1536, 2560, 5376)),
     ):
         rocm = {"arch": arch, "backend": "rocm", "hip_arch": "gfx1201"}
         model = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, width)]
