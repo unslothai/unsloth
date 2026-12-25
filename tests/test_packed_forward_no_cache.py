@@ -263,7 +263,8 @@ def test_context_parallel_shards_get_the_neftune_noise_of_the_whole_row(monkeypa
     embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
     row = {"input_ids": torch.ones(1, 64, dtype = torch.long), "use_cache": False}
     # Media rows reach the embeddings whole; text rows as this GPU's quarter.
-    manager = SimpleNamespace(size = 4, _media_shard = (0, 4, 64) if media else None)
+    # Another test in the same process may leave the Ulysses attention patch installed: it reads backend.
+    manager = SimpleNamespace(size = 4, backend = "ring", _media_shard = (0, 4, 64) if media else None)
     with monkeypatch.context() as patch:
         patch.setattr(context_parallel, "_ACTIVE_MANAGER", manager)
         model(**row)
