@@ -13,7 +13,7 @@ _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+")
 # Words of another script; a lone Greek letter is a symbol.
-_OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u024f\u0370-\u03ff\u1e00-\u1eff]+|[\u0370-\u03ff]{3,}")
+_OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u02ff\u0370-\u03ff\u1e00-\u1eff]+|[\u0370-\u03ff]{3,}")
 _LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _SENTENCE_END = re.compile(r"[.!?\n\"]+")
 _ONLY_ENGLISH_WORDS = frozenset(
@@ -74,7 +74,7 @@ def names_english(text: str) -> bool:
 
 
 def _words(text: str) -> list[str]:
-    return [word.lower() for word in _WORD.findall(text)]
+    return [word.lower() for word in _WORD.findall(unicodedata.normalize("NFKC", text))]
 
 
 def _english_share(words: list[str], known: set[str]) -> float:
@@ -110,7 +110,8 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
 def _is_english(message: str, question: str) -> bool:
     """English shares its small words, and its topic with an English ``question``; names alone do not."""
     known = _known_words(question)
-    message = _URL.sub(" ", message)
+    # Makes "CO₂" plain "CO2".
+    message = unicodedata.normalize("NFKC", _URL.sub(" ", message))
     # One English sentence is enough: the rest may be a quote.
     sentences = [_WORD.findall(sentence) for sentence in _SENTENCE_END.split(message)]
     for sentence in ([word.lower() for word in sentence] for sentence in sentences):

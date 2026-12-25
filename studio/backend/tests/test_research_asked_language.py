@@ -403,6 +403,8 @@ def test_requests_in_other_languages_are_recognized(message, question):
             "Assess how defense expenditure for each resident changed following the conflict",
         ),
         ("Military spend per capita in war years", "How did defense budgets change?"),
+        ("CO₂ emissions", "What are the current global emissions of carbon dioxide?"),
+        ("Research H₂O vs D₂O", "Compare light and heavy water."),
         ("APA citation style changes", "What changed in the seventh edition of the manual?"),
         ("Rio de la Plata pollution", "How dirty is the estuary of the two capitals?"),
         ("El Niño effects California rainfall", "How does Pacific warming change the weather?"),
