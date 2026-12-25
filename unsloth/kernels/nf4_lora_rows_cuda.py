@@ -12,6 +12,7 @@ many rows on any card."""
 
 import ctypes
 import functools
+import math
 import os
 
 import torch
@@ -234,21 +235,11 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
 """
 
 
-def _config(N, K, capability, processors):
-    """(column tiles of 16, splits of K, read ahead, X @ A in a launch before) up to 32 rows, row tiles aside."""
-    # CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B, on a T4 and an RTX 4060 Ti:
-    # at most 10% behind the fastest of 8 tiles.
-    if capability >= 80:
-        # As many columns per block as still give most processors a block.
-        if K >= 8192 and N >= 32 * processors:
-            tiles, split, ahead, before = 2, 16, 0, 1
-        elif K > 1024 and N >= 44 * processors:
-            tiles, split, ahead, before = 4, 8, 0, 0
-        elif N >= 22 * processors:
-            tiles, split, ahead, before = 2, 8, 0, 0
-        else:
-            tiles, split, ahead, before = 1, 8, 1, 0
-    elif N <= 512:
+def _config(N, K):
+    """T4: (column tiles of 16, splits of K, read ahead, X @ A in a launch before), row tiles aside."""
+    # CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B: at most 10% behind the
+    # fastest of 8 tiles.
+    if N <= 512:
         tiles, split, ahead, before = 1, 8, 1, 0
     elif N * K >= 1 << 25:
         tiles, split, ahead, before = 2, 16, 0, 1
@@ -260,24 +251,54 @@ def _config(N, K, capability, processors):
         tiles, split, ahead, before = 4, 4, 0, 0
     else:
         tiles, split, ahead, before = 4, 8, 0, 0
-    while split > 1 and K // 64 < 2 * split:
-        split //= 2
     return tiles, split, ahead, before
 
 
-def _config_many(N, K, capability, processors):
-    """The same above 32 rows."""
-    return _config(N, K, capability, processors)
+# Tensor cores of 2020 and later. Blocks that fill the processors evenly matter most: with 1.4 blocks per processor half
+# of them wait. The rest is what one tile costs against another, fitted per number of rows on CUDA graph replays of 12
+# shapes on an RTX 4060 Ti (34 processors) and an RTX 4090 (128): 0 to 4% behind the fastest of 25 tiles on average.
+# rows: (1 column tile, 4 of them [2 = 1], a further block of rows, X @ A before, its launch, X @ A inside)
+_COSTS = {
+    8: (1.2, 1.0, 0.0, 0.02, 0.19, 0.48),
+    16: (1.36, 1.06, 0.49, 0.09, 0.16, 0.35),
+    24: (1.34, 1.16, 0.34, 0.08, 0.01, 0.2),
+    32: (1.34, 1.03, 0.0, 0.0, 0.08, 0.29),
+}
+
+
+def _balanced(rows, blocks, N, K, rank_tiles, processors):
+    """The cheapest (column tiles, splits of K, read ahead, X @ A before, tiles of 8 rows) for `rows` tiles of 8 rows."""
+    one, four, again, first, launch, inside = _COSTS[8 * min(4, rows)]
+    size = N * K / processors / (1 << 19)
+    most = -(rows // -blocks)
+    best = None
+    for tiles, extra in ((1, one), (2, 1.0), (4, four)):
+        deep = rows <= 2 and tiles < 4 and K >= (6144 if tiles == 1 else 8192)
+        for before in (0, 1) if rank_tiles else (0,):
+            for tall in {most, -(most // -2)}:
+                deeper = -(rows // -tall)
+                waves = -(N // (-16 * tiles)) * deeper / processors
+                cost = extra * math.ceil(waves) / waves * (1 + again * (deeper - 1))
+                if rank_tiles:
+                    cost *= 1 + first + launch / size if before else 1 + inside * rank_tiles / tiles
+                if best is None or cost < best[0]:
+                    best = cost, (tiles, 16 if deep else 8, int(tiles == 1), before, tall)
+    return best[1]
 
 
 @functools.lru_cache(maxsize = 4096)
 def _layout(M, N, K, rank_tiles, capability, processors):
     """((column tiles, splits of K, read ahead, X @ A before, tiles of 8 rows), blocks of rows) for one shape."""
-    tiles = -(M // -8)
-    blocks = -(tiles // -4)
-    pick = _config if M <= 32 else _config_many
-    config = (*pick(N, K, capability, processors), -(tiles // -blocks))
-    return _fitted(config, rank_tiles), blocks
+    rows = -(M // -8)
+    blocks = -(rows // -4)
+    if capability >= 80:
+        config = _balanced(rows, blocks, N, K, rank_tiles, processors)
+    else:
+        config = *_config(N, K), -(rows // -blocks)
+    tiles, split, ahead, before, tall = config
+    while split > 1 and K // 64 < 2 * split:
+        split //= 2
+    return _fitted((tiles, split, ahead, before, tall), rank_tiles), -(rows // -tall)
 
 
 def _pays(M, N, K, capability):
