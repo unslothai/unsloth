@@ -254,6 +254,7 @@ import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
+  type ExternalProviderConfig,
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
@@ -3103,6 +3104,25 @@ const ContextPanel = lazy(() =>
 );
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
+/** The switch of a connected model: the user's answer, else what the server's template does by itself. */
+function connectionPreserveThinking(
+  provider: ExternalProviderConfig | null | undefined,
+  modelId: string | null | undefined,
+) {
+  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  return {
+    supportsPreserveThinking: supported,
+    preserveThinking: resolvePreserveThinkingOnLoad({
+      supports_preserve_thinking: supported,
+      preserve_thinking_default: resolveModelCatalogEntry(
+        provider?.providerType,
+        modelId,
+        provider ?? undefined,
+      )?.preserveThinking,
+    }),
+  };
+}
+
 export function ChatPage({
   search,
   active,
@@ -3745,10 +3765,7 @@ export function ChatPage({
             : adoptedThinking
           : true
         : adoptedThinking,
-      supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
-      }),
+      ...connectionPreserveThinking(provider, selection.modelId),
       supportsTools: supportsStudioToolsHere,
       deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
         .deepResearchEnabled,
@@ -3876,6 +3893,7 @@ export function ChatPage({
         reasoningEffortSaved(),
       ),
     );
+    useChatRuntimeStore.setState(connectionPreserveThinking(provider, selection.modelId));
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
       checkpoint: inferenceCheckpoint,
@@ -4856,10 +4874,7 @@ export function ChatPage({
                 : adoptedThinking
               : true
             : adoptedThinking,
-          supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          }),
+          ...connectionPreserveThinking(selectedProvider, selectedExternal?.modelId),
           supportsTools: supportsStudioToolsHere,
           supportsBuiltinWebSearch,
           supportsBuiltinCodeExecution,

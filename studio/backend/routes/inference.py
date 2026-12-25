@@ -4950,6 +4950,12 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
+def _fill_preserve_thinking(payload, flags) -> None:
+    """A request without the field renders with the default that load and status report."""
+    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
+        payload.preserve_thinking = True
+
+
 def _detect_safetensors_features(
     backend,
     chat_template: Optional[str],
@@ -42330,6 +42336,8 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
+        _fill_preserve_thinking(payload, _sf_model_info.get("reasoning_flags"))
+
         response = await managed_tool_chat(
             payload,
             request,
@@ -42519,6 +42527,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
+    _fill_preserve_thinking(payload, _sf_features)
     # The safetensors thinking mode is only known from the template classified above.
     if _sf_features.get("supports_reasoning"):
         _fill_recommended_sampling_openai(
@@ -51613,6 +51622,9 @@ async def _mlx_count_chat_tokens(
         return None
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
+    # A managed engine declines to count with the field, so set it only where it changes the prompt.
+    if not managed or any(m.reasoning_content for m in payload.messages):
+        _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
     if entry.get("engine") == "sglang":
         raise HTTPException(
             status_code = 503,
