@@ -6471,6 +6471,28 @@ def _replays(layer):
         return False
 
 
+_ROCM_MATH_CAUSE = "row too long for one math attention call on this Radeon card"
+
+
+def _rocm_math_stays_eager(layer, hidden_states):
+    """Radeon cards whose fused attention is refused: a graph would hold every attention score at once, eager
+    attention has kernels and row chunks for it. By shape, so a checkpoint recompute decides the same."""
+    if not hidden_states.is_cuda or hidden_states.dim() != 3:
+        return False
+    refused = getattr(sys.modules.get(_DISPATCH_MODULE), "rocm_math_needs_chunks", None)
+    if refused is None:
+        return False
+    attention = getattr(layer, "self_attn", None)
+    config = getattr(attention, "config", None)
+    if getattr(config, "_attn_implementation", None) == "flex_attention":
+        return False
+    heads = getattr(config, "num_attention_heads", None) or getattr(attention, "num_heads", None)
+    if not isinstance(heads, int):
+        return False
+    batch, length = hidden_states.shape[:2]
+    return refused(hidden_states.device.index, batch * heads * length * length)
+
+
 def _wrap(
     cls,
     compile_options,
@@ -6958,6 +6980,14 @@ def _wrap(
             and _rare_kind_stays_eager(self)
         ):
             _count_layer(self, "skipped", _RARE_KIND_CAUSE)
+            return original(self, hidden_states, *args, **kwargs)
+        if (
+            self.training
+            and mode != _OFF
+            and not tracing
+            and _rocm_math_stays_eager(self, hidden_states)
+        ):
+            _count_layer(self, "skipped", _ROCM_MATH_CAUSE)
             return original(self, hidden_states, *args, **kwargs)
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
@@ -7795,6 +7825,14 @@ def pin_compile_on_one_rank():
         pass  # older torch: no such option
 
 
+def _in_distributed_session(state, layers):
+    """Whether these layers already train under DDP / FSDP2 / DeepSpeed; a re-patch then keeps the earlier vote."""
+    session = state["auto"]["ddp"]
+    off = state["off"] is not None or state["auto"]["phase"] == "off"
+    owner = session["owner"]() if session and not off else None
+    return owner is not None and any(layer in session["members"] for layer in layers)
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7963,6 +8001,7 @@ def patch_block_compile(model):
     if _CUDAGRAPH_MODE == "auto":
         # New model decides; launch-bound first must not enable graphs; shape churn stays off.
         state = _CUDAGRAPH_STATE
+        same_run = _in_distributed_session(state, compiled_layers)
         if state["off"] == "ddp":
             # DDP veto (voting 0) ends with its run; once its pool frees, a new model decides.
             _release_graph_pool()
@@ -7972,8 +8011,11 @@ def patch_block_compile(model):
                 state["ours"].clear()
                 state["notes"].difference_update({"off", "auto", "released"})
         moe = any(map(_moe_layer, compiled_layers))
-        state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
-        state["plan"] = _new_shape_plan()
+        if same_run:
+            state["auto"].update(moe = moe, blocks = len(compiled_layers))
+        else:
+            state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
+            state["plan"] = _new_shape_plan()
         # Blocks of an already wrapped class may reuse compiled code: the earlier model's seconds stay the estimate.
         earlier = max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
         _GRAPH_COSTS.update(compile = 0.0, earlier = 0.0 if wrapped else earlier)
