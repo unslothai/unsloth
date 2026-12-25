@@ -484,7 +484,8 @@ stock = fused.swiglu
 fused.swiglu = lambda g, u: stock(g, u) * 1.01
 assert not fused.check(cfg, "cpu")
 """
-    env = {**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": str(BACKEND)}
+    path = os.pathsep.join([str(BACKEND), *sys.path])
+    env = {**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": path}
     run = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, text = True)
     assert run.returncode == 0, run.stderr[-2000:]
 

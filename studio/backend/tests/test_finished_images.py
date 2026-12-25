@@ -495,46 +495,66 @@ def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypa
     assert [p["batch_count"] for p in server.payloads] == [4]
 
 
-def test_a_mac_that_keeps_the_weights_in_memory_gets_one_request_per_image(monkeypatch):
+@pytest.mark.parametrize("device", ["mps", "cuda", "vulkan"])
+def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeypatch, device):
     import dataclasses
 
     backend, server = _native_backend(monkeypatch)
-    backend._state = dataclasses.replace(backend._state, device = "mps")
+    backend._state = dataclasses.replace(backend._state, device = device)
     server.weights_on_device = True
     _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
 
 
+def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monkeypatch, tmp_path):
+    import types
+
+    from core.inference import diffusion_lora
+
+    backend, server = _native_backend(monkeypatch)
+    server.lora_dir, stages, saved = str(tmp_path), [], []
+
+    def stage(_resolved, dest, **_kwargs):
+        stages.append(dest)
+        return [types.SimpleNamespace(path = str(dest / "a.safetensors"), weight = 0.8)]
+
+    monkeypatch.setattr(diffusion_lora, "supports_lora", lambda **_k: True)
+    monkeypatch.setattr(diffusion_lora, "resolve_specs", lambda *_a, **_k: ["an adapter"])
+    monkeypatch.setattr(diffusion_lora, "materialize_native_dir", stage)
+    finished = fi.FinishedImages(_saver(saved), None)
+    result = _generate_native(backend, finished, batch_size = 3, loras = [("an adapter", 0.8)])
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
+    assert result["seeds"] == [7, 8, 9] and [seed for _, seed, _ in saved] == [7, 8]
+    # The same path each time: the server keeps the LoRA and the encoded prompt.
+    paths = [p["lora"][0]["path"] for p in server.payloads]
+    assert len(stages) == 1 and set(paths) == {f"{stages[0].name}/a.safetensors"}
+
+
 @pytest.mark.parametrize(
-    "change", ["offload", "budget", "card", "small mac", "adapter", "switch", "one image"]
+    "change",
+    ["offload", "budget", "small card", "small mac", "no plan", "switch", "one image"],
 )
 def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
     monkeypatch, change
 ):
     import dataclasses
 
-    (backend, server), more = _native_backend(monkeypatch), {}
+    backend, server = _native_backend(monkeypatch)
     if change == "offload":
         backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
-    elif change == "card":
-        backend._state = dataclasses.replace(backend._state, device = "cuda")
-    elif change == "small mac":
-        backend._state = dataclasses.replace(backend._state, device = "mps")
-        server.weights_on_device = False
+    elif change in ("small card", "small mac", "no plan"):
+        device = "mps" if change == "small mac" else "cuda"
+        backend._state = dataclasses.replace(backend._state, device = device)
+        server.weights_on_device = None if change == "no plan" else False
     elif change == "budget":
         backend._state = dataclasses.replace(backend._state, vram_budget = "4")
-    elif change == "adapter":
-        from core.inference import diffusion_lora
-
-        monkeypatch.setattr(diffusion_lora, "supports_lora", lambda **_k: True)
-        monkeypatch.setattr(diffusion_lora, "resolve_specs", lambda *_a, **_k: ["an adapter"])
-        more["loras"] = [("an adapter", 1.0)]
     elif change == "switch":
         monkeypatch.setenv("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "0")
     count = 1 if change == "one image" else 4
     saved = []
     finished = fi.FinishedImages(_saver(saved), None)
-    result = _generate_native(backend, finished, batch_size = count, **more)
+    result = _generate_native(backend, finished, batch_size = count)
     finished.wait()
     assert not saved and len(result["images"]) == count
     assert [p["batch_count"] for p in server.payloads] == [count]
@@ -561,6 +581,29 @@ def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
     assert [p["batch_count"] for p in server.payloads] == requests
     assert result["seeds"] == [7, 8, 9, 10] and len(result["images"]) == 4
     assert [seed for _, seed, _ in saved] == early
+
+
+def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = "cuda")
+    server.weights_on_device = True
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("the card has no room for this picture")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert refused == [8]
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
 
 
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):

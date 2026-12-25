@@ -10,14 +10,20 @@ import copy
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.llama_tool_schema import unrelaxed
-from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
+from core.inference.mcp_images import (
+    SENTINEL as MCP_IMAGES,
+    is_image_tool,
+    mark_as_taken,
+    split_images as split_mcp_images,
+)
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
@@ -1150,6 +1156,9 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+
+
 def _strip_images_sentinel(result: str) -> str:
     """Validated envelopes only; every one is stripped, and cut once so long MCP output stays linear."""
     marker = "\n__IMAGES__:"
@@ -1214,6 +1223,15 @@ _SAME_FAILURES = 10
 _SAME_RESULTS = 200
 # The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
 _SAME_ERRORS = 30
+# And for calls that differ, all with a result one of the last few already gave. Long enough to be content, not "OK".
+# Not for an MCP tool that may change something: it can confirm 40 changes in the same words.
+_SAME_CONTENTS = 50
+_CONTENT_CHARS = 200
+_SAME_CONTENT_NOTES = range(3, _SAME_CONTENTS, 5)
+
+
+def _same_content_note(tool_name: str, times: int) -> str:
+    return f"[{tool_name} returned exactly this for the last {times} calls, although they differ.]"
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1254,7 +1272,7 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _strip_files_sentinel(result)
+        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
@@ -1363,6 +1381,9 @@ def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
     return str(name or "")
 
 
+_CUT_RESULT = re.compile(
+    r"\n\n\.\.\. \((?:tool result )?(?:truncated|\d+ chars total)|no context room left"
+)
 # A chat with many MCP tools must not pay for all their names.
 _LISTED_TOOL_NAMES = 30
 # Replies in a row that only ask for tools that do not exist before the answer is asked for.
@@ -1509,6 +1530,8 @@ class ToolLoopController:
         self._rerun_grant: dict[str, str] = {}
         self._reran: dict[str, int] = {}
         self._shown_later: set[str] = set()
+        # Address -> key of the read that showed all of the page: other search words show nothing new.
+        self._whole_pages: dict[Any, str] = {}
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
         # A note stays reworded once its result is back: a prompt only grows at its end.
@@ -1526,6 +1549,7 @@ class ToolLoopController:
         # Replies in a row that only asked for tools that do not exist, and the last one counted.
         self._wrong_name_replies = 0
         self._wrong_name_batch: int | None = -1
+        self._refused_batch = self._ended_by_refusal = False
         self._batch_names_a_tool = False
         self._force_final_answer = False
         # What each call has brought so far, and how many calls in a row only failed as before.
@@ -1535,6 +1559,9 @@ class ToolLoopController:
         self._nothing_new = 0
         self._errors: set[tuple[str, int]] = set()
         self._same_errors = 0
+        # The last long results as (call, output); how many in a row were one of these, how many the same one.
+        self._contents: deque[tuple[str, int]] = deque(maxlen = 4)
+        self._same_contents = self._same_content = 1
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1552,8 +1579,13 @@ class ToolLoopController:
         """The latest batch asked for a missing tool and the model may still call the right one."""
         return self._wrong_name_batch == self._batch_start and not self._force_final_answer
 
+    @property
+    def refused_unasked(self) -> bool:
+        """The latest batch asked for what nobody could allow while it still had tools."""
+        return self._refused_batch
+
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
-        self._awaiting_user = False
+        self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
         self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
@@ -1616,6 +1648,11 @@ class ToolLoopController:
         missing = {key for key in self._results if not self._result_in(key, messages)}
         self._unsent = {key for key in missing if self._reran.get(key, 0) < self._progress()}
         self._rerun_grant.clear()
+        self._whole_pages = {
+            address: key
+            for address, key in self._whole_pages.items()
+            if not self._clipped_in(key, messages)
+        }
         stale = {
             note: removed
             for note, (keys, removed) in self._duplicate_notes.items()
@@ -1645,6 +1682,16 @@ class ToolLoopController:
                 self._reworded[id(source)] = (source, message)
             reworded.append(message)
         return reworded
+
+    def _clipped_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
+        shown = self._results[key]
+        return any(
+            message.get("role") == "tool"
+            and message.get("tool_call_id") == shown.get("tool_call_id")
+            and message.get("content") != shown["content"]
+            and _CLIPPED_MARKER in str(message.get("content"))
+            for message in messages
+        )
 
     def _result_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
         shown = self._results[key]
@@ -1780,6 +1827,8 @@ class ToolLoopController:
                 arguments = {**arguments, "pageToken": ref}
                 page_healed = True
         key = canonical_tool_call_key(tool_name, arguments)
+        if own and "start" not in arguments:
+            key = self._whole_pages.get(arguments.get("url"), key)
         mcp = mcp_display_parts(tool_name)
         provenance = tool_event_provenance(
             healed = coerced.healed or name_healed or page_healed,
@@ -1867,15 +1916,36 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
+        address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
+        # The end of a page read on from "start" is not all of it.
+        if address and not failed and "start" not in decision.arguments:
+            if _CUT_RESULT.search(result_text):
+                # What a cut page shows depends on the words, so it answers only for its own.
+                if self._whole_pages.pop(address, None):
+                    own_key = canonical_tool_call_key(decision.tool_name, decision.arguments)
+                    decision = replace(decision, key = own_key)
+            else:
+                self._whole_pages[address] = decision.key
         output = hash(result_text) if decision.output is None else decision.output
         outcome = (decision.key, output)
         # A reworded search is another call each time, so only the note on its result tells.
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
+        may_change = decision.tool_name == "edit_file" or (
+            decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(decision.tool_name)
+        )
+        own_work = may_change or repeatable(decision.tool_name) or decision.waited
+        if not (own_work or stale_search or failed):
+            result_text = self._note_same_content(decision, result_text)
+        elif not stale_search and outcome not in self._outcomes:
+            self._contents.clear()
         if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = self._nothing_new = 0
+            if self._ended_by_refusal:
+                # New in the same reply as the last refusal.
+                self._force_final_answer = self._ended_by_refusal = False
         else:
             self._nothing_new += 1
             self._failed_again += stale_search or (failed and not decision.waited)
@@ -1966,6 +2036,43 @@ class ToolLoopController:
                 self._asked_user = True
         return completion
 
+    def _note_same_content(self, decision: ToolCallDecision, text: str) -> str:
+        """Count a long result that a call of other words just gave, and say so at its end now and then."""
+        from core.inference.tools import _split_frontend_suffix  # noqa: PLC0415 -- import cycle
+
+        body, suffix = _split_frontend_suffix(text, decision.tool_name)
+        output = hash(body) if decision.output is None else decision.output
+        if len(body) < _CONTENT_CHARS:
+            if (decision.key, output) not in self._outcomes:
+                self._contents.clear()
+            return text
+        # Another file or picture is new work, except a web search's: other words find others beside the same hits.
+        files = suffix if decision.tool_name in _SANDBOX_TOOLS else suffix.partition(MCP_IMAGES)[2]
+        output = hash((output, files))
+        before = next((key for key, seen in reversed(self._contents) if seen == output), None)
+        in_a_row = bool(self._contents) and self._contents[-1][1] == output
+        self._contents.append((decision.key, output))
+        if before == decision.key:
+            return text
+        self._same_contents = self._same_contents + 1 if before else 1
+        self._same_content = self._same_content + 1 if before and in_a_row else 1
+        if self._same_contents >= _SAME_CONTENTS:
+            self._force_final_answer = True
+        elif self._same_content in _SAME_CONTENT_NOTES:
+            return f"{body}\n\n{_same_content_note(decision.tool_name, self._same_content)}{suffix}"
+        return text
+
+    def record_refusal(self, reason: str | None) -> None:
+        """With nobody to approve, each unattended refusal counts as a failure; enough end the run."""
+        from state.tool_approvals import DECISION_UNATTENDED
+
+        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
+            return
+        self._refused_batch = True
+        self._failed_again += 1
+        self._ended_by_refusal = self._failed_again >= _SAME_FAILURES
+        self._force_final_answer = self._ended_by_refusal
+
     def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
         """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
         if shown_tool != "view_image":
@@ -2019,6 +2126,9 @@ class ToolLoopController:
 
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
+        together = self._batch_start is not None and any(
+            call.key == decision.key for call in self._history[self._batch_start :]
+        )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2029,7 +2139,8 @@ class ToolLoopController:
         )
         result = decision.noop_result
         if decision.action == "duplicate":
-            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + 1
+            # Twice in one reply: the model has not seen the first one's result, so it ignored nothing.
+            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + (not together)
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True

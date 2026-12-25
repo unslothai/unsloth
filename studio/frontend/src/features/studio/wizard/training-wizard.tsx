@@ -33,6 +33,7 @@ import {
   useTrainingConfigStore,
   effectiveTrainingObjective,
 } from "@/features/training";
+import { fetchSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,7 @@ import {
   Database02Icon,
   Edit03Icon,
 } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
@@ -401,6 +402,10 @@ export function TrainingWizard({
   const objective = useTrainingConfigStore((s) =>
     effectiveTrainingObjective(s),
   );
+  // Asked on entry, not when Memory opens: Core needs some seconds to say which LoRA precisions run here.
+  useEffect(() => {
+    void fetchSystemInfo({ probeLoraPrecision: true });
+  }, []);
   return (
     <div className="flex flex-col gap-6">
       <SectionBox

@@ -232,18 +232,23 @@ def _kernels() -> Optional[dict]:
     def _grid(rows: int, d: int) -> tuple:
         return (rows, triton.cdiv(d, block))
 
-    def _temb_strides(temb: Any) -> tuple:
-        # [B, L, 6, D] (Wan2.2-TI2V per-token) or [B, 6, D] (one modulation per sample: L stride 0)
-        if temb.dim() == 4:
-            return temb.stride(0), temb.stride(1), temb.stride(2)
-        return temb.stride(0), 0, temb.stride(1)
+    def _temb_strides(temb: Any, L: int) -> tuple:
+        """The kernels' (L, stb, stl, stk)."""
+        # [B, 6, D]: one modulation per sample (L stride 0)
+        if temb.dim() == 3:
+            return L, temb.stride(0), 0, temb.stride(1)
+        # Wan2.2-TI2V: [B, L, 6, D], or [B, frames, 6, D] read as B * frames samples (contiguous, see _eligible)
+        rows, D = temb.shape[1], temb.shape[3]
+        if rows == L:
+            return L, temb.stride(0), temb.stride(1), temb.stride(2)
+        return L // rows, 6 * D, 0, D
 
     def modnorm(x, mean, rstd, temb, table, k_shift: int, k_scale: int):
         import torch
 
         B, L, D = x.shape
         out = torch.empty_like(x)
-        stb, stl, stk = _temb_strides(temb)
+        span, stb, stl, stk = _temb_strides(temb, L)
         _modnorm[_grid(B * L, D)](
             x,
             mean,
@@ -252,7 +257,7 @@ def _kernels() -> Optional[dict]:
             table,
             out,
             D,
-            L,
+            span,
             stb,
             stl,
             stk,
@@ -270,7 +275,7 @@ def _kernels() -> Optional[dict]:
 
         B, L, D = x.shape
         out = torch.empty_like(x)
-        stb, stl, stk = _temb_strides(temb)
+        span, stb, stl, stk = _temb_strides(temb, L)
         _gate_residual[_grid(B * L, D)](
             x,
             a,
@@ -278,7 +283,7 @@ def _kernels() -> Optional[dict]:
             table,
             out,
             D,
-            L,
+            span,
             stb,
             stl,
             stk,
@@ -514,7 +519,10 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     if temb.dtype not in (x.dtype, torch.float32):
         return False
     if temb.dim() == 4:
-        if tuple(temb.shape) != (B, L, 6, D):
+        rows = temb.shape[1]
+        if tuple(temb.shape) != (B, rows, 6, D):
+            return False
+        if rows != L and (not rows or L % rows or not temb.is_contiguous()):
             return False
     elif temb.dim() == 3:
         if tuple(temb.shape) != (B, 6, D):
@@ -764,42 +772,65 @@ def _lean_ok(block: Any, temb: Any) -> bool:
     )
 
 
-def _modulation(table: Any, temb: Any, k: int) -> Any:
-    return table[:, k].unsqueeze(1) + temb[:, :, k].float()
+def _short_table(temb: Any, hidden_states: Any) -> bool:
+    """[B, frames, 6, D] (video_wan_time_rows): each row covers the tokens of one latent frame."""
+    return getattr(temb, "ndim", 0) == 4 and temb.shape[1] != hidden_states.shape[1]
 
 
 def _lean_block(
     block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
 ) -> Any:
-    _LEAN_COUNTS["lean"] += 1
     table = block.scale_shift_table
     x = hidden_states
-    scale, shift = _modulation(table, temb, 1), _modulation(table, temb, 0)
-    n = (block.norm1(x.float()) * (1 + scale) + shift).type_as(x)
+    short = _short_table(temb, x)
+
+    def by_row(value: Any) -> Any:
+        return value.unflatten(1, (temb.shape[1], -1)) if short else value
+
+    def modulation(k: int) -> Any:
+        value = table[:, k].unsqueeze(1) + temb[:, :, k].float()
+        return value.unsqueeze(2) if short else value
+
+    def tokens(value: Any) -> Any:
+        return value.flatten(1, 2) if short else value
+
+    scale, shift = modulation(1), modulation(0)
+    n = tokens((by_row(block.norm1(x.float())) * (1 + scale) + shift).type_as(x))
     del scale, shift
     attn = block.attn1(n, None, None, rotary_emb)
     del n
-    gate = _modulation(table, temb, 2)
-    x = (x.float() + attn * gate).type_as(x)
+    gate = modulation(2)
+    x = tokens((by_row(x.float()) + by_row(attn) * gate).type_as(x))
     del attn, gate
     n = block.norm2(x.float()).type_as(x)
     attn = block.attn2(n, encoder_hidden_states, None, None)
     del n
     x = x + attn
     del attn
-    scale, shift = _modulation(table, temb, 4), _modulation(table, temb, 3)
-    n = (block.norm3(x.float()) * (1 + scale) + shift).type_as(x)
+    scale, shift = modulation(4), modulation(3)
+    n = tokens((by_row(block.norm3(x.float())) * (1 + scale) + shift).type_as(x))
     del scale, shift
     ff = block.ffn(n)
     del n
-    gate = _modulation(table, temb, 5)
-    return (x.float() + ff.float() * gate).type_as(x)
+    gate = modulation(5)
+    return tokens((by_row(x.float()) + by_row(ff.float()) * gate).type_as(x))
+
+
+def _takes_short_tables(stock: Callable) -> Callable:
+    def call(
+        block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
+    ) -> Any:
+        run = _lean_block if _short_table(temb, hidden_states) else stock
+        return run(block, hidden_states, encoder_hidden_states, temb, rotary_emb)
+
+    return call
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
     # ROCm: every fallback is the exact diffusers forward ROCm ran before (the lean variant reads the modulation
     # after attention, which a hook could observe)
     if _lean_ok(block, args[2]) and not _is_rocm():
+        _LEAN_COUNTS["lean"] += 1
         return _lean_block(block, *args)
     return stock(block, *args)
 
@@ -812,6 +843,12 @@ def _verify_slice(args: tuple) -> tuple:
     if L <= _VERIFY_TOKENS:
         return args
     n = _VERIFY_TOKENS
+    short = _short_table(temb, x)
+    if short:
+        # whole rows: at least the start frame's and the next one's
+        span = L // temb.shape[1]
+        kept = min(temb.shape[1], max(2, n // span))
+        n, temb = kept * span, temb[:, :kept].contiguous()
     if isinstance(rotary, (tuple, list)):
         if len(rotary) != 2 or not all(
             torch.is_tensor(f) and f.dim() == 4 and f.shape[0] == 1 and f.shape[1] == L
@@ -821,9 +858,7 @@ def _verify_slice(args: tuple) -> tuple:
         rotary = tuple(f[:, :n].contiguous() for f in rotary)
     elif rotary is not None:
         return args
-    if torch.is_tensor(temb) and temb.dim() == 4:
-        if temb.shape[1] != L:
-            return args
+    if torch.is_tensor(temb) and temb.dim() == 4 and not short:
         temb = temb[:, :n].contiguous()
     return x[:, :n].contiguous(), enc, temb, rotary
 
@@ -845,7 +880,10 @@ def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
         return False
 
 
-def _make_forward(stock: Callable) -> Callable:
+def _make_forward(original: Callable) -> Callable:
+    # The source of ``forward`` is part of the built-in float seeds' key (diffusion_bg_compile): kept as it is.
+    stock = _takes_short_tables(original)
+
     def forward(self, hidden_states, encoder_hidden_states, temb, rotary_emb):
         import torch
 
@@ -925,7 +963,7 @@ def _make_forward(stock: Callable) -> Callable:
         return out
 
     forward._unsloth_wan_fused = True  # type: ignore[attr-defined]
-    forward.__wrapped__ = stock  # type: ignore[attr-defined]
+    forward.__wrapped__ = original  # type: ignore[attr-defined]
     return forward
 
 

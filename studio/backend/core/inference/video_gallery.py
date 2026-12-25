@@ -24,7 +24,12 @@ from core.inference.video_color import (
     sdr_image,
     tagged_rgb_kwargs,
 )
-from core.inference.video_frames import square_pixels
+from core.inference.video_frames import (
+    decoded_frames,
+    frame_threads_first,
+    packet_frames,
+    square_pixels,
+)
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
@@ -284,6 +289,7 @@ def _frame_time(frame) -> float:
     return float(frame.time) if frame.time is not None else 0.0
 
 
+@frame_threads_first
 def frame_png(
     source: Path,
     at: str = "first",
@@ -330,7 +336,7 @@ def frame_png(
                         f"at={seconds:g} is past the end of the clip ({duration:.2f} s)."
                     )
                 src.seek(int((origin + seconds) / stream.time_base), stream = stream, backward = True)
-                for candidate in src.decode(stream):
+                for candidate in decoded_frames(src, stream):
                     if frame is not None and _frame_time(candidate) > origin + seconds + 1e-6:
                         break
                     frame = candidate
@@ -338,7 +344,7 @@ def frame_png(
                 # Seek close to the end and keep the final frame; a failed seek falls back to a full decode.
                 for start in (max(0.0, duration - 2.0), 0.0):
                     src.seek(int((origin + start) / stream.time_base), stream = stream, backward = True)
-                    for candidate in src.decode(stream):
+                    for candidate in decoded_frames(src, stream):
                         frame = candidate
                     if frame is not None or start == 0.0:
                         break
@@ -393,6 +399,7 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+@frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     """Transcode ``path`` to VP9 (+ Opus when the clip has audio) at ``dest``."""
     try:
@@ -443,7 +450,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             # demux both streams together so the muxer sees them interleaved rather than buffering every video packet
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
-                    for frame in packet.decode():
+                    for frame in packet_frames(packet):
                         for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
                             dst.mux(out_packet)
                     continue
@@ -785,32 +792,44 @@ def _mtime(path: Path) -> float:
 _GLOB_FOLDS_CASE = os.name == "nt"
 
 
-def _listed_mp4s(directory: Path, keep: Callable[[str], bool]) -> list[tuple[str, float, bool]]:
-    """(stem, mtime, canonical regular file) per kept ``directory.glob("*.mp4")`` entry, in order."""
-    found: list[tuple[str, float, bool]] = []
-    with os.scandir(directory) as entries:
+def _listed_mp4s(
+    directory: Path, archived: bool
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, float, bool]]]:
+    """The flags, and (stem, mtime, canonical regular file) per ``*.mp4`` on that shelf, in order."""
+    with os.scandir(directory) as scan:
         try:
-            for entry in entries:
-                name = entry.name
-                if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
-                    continue
-                # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
-                stem = Path(name).stem if name.startswith(".") else name[:-4]
-                if not keep(stem):
-                    continue
-                try:
-                    mtime = entry.stat().st_mtime
-                except OSError:
-                    mtime = 0.0
-                try:
-                    plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
-                except OSError:
-                    plain = False
-                found.append((stem, mtime, plain))
+            entries = list(scan)
         except OSError:
             # Path.glob listed a failed read as empty.
-            return []
-    return found
+            entries = []
+    # Read after the scan: a clip saved in between must not show up without its hold.
+    flags = gallery_flags.read(directory)
+    found: list[tuple[str, float, bool]] = []
+    for entry in entries:
+        name = entry.name
+        if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
+            continue
+        # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
+        stem = Path(name).stem if name.startswith(".") else name[:-4]
+        if not gallery_flags.on_shelf(flags, stem, archived):
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        try:
+            plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
+        except OSError:
+            plain = False
+        found.append((stem, mtime, plain))
+    return flags, found
+
+
+def is_held(video_id: str) -> bool:
+    try:
+        return video_id in gallery_flags.held(gallery_dir())
+    except OSError:
+        return False
 
 
 def list_videos(
@@ -823,11 +842,8 @@ def list_videos(
     """Pinned then newest-first; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
     try:
         directory = gallery_dir()
-        flags = gallery_flags.read(directory)
         # Shelf split and pin sort use stems only, before any stat or sidecar read.
-        clips = _listed_mp4s(
-            directory, lambda stem: gallery_flags.is_archived(flags, stem) == archived
-        )
+        flags, clips = _listed_mp4s(directory, archived)
     except OSError:
         return []
     clips.sort(
@@ -948,7 +964,7 @@ def clear(include_archived: bool = False, *, return_ids: bool = False) -> int | 
         for path in paths:
             if _read_meta(_sidecar_path(path.stem, directory)) is None:
                 continue
-            if not include_archived and gallery_flags.is_archived(flags, path.stem):
+            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             try:
                 path.unlink()

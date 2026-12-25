@@ -625,7 +625,11 @@ async function submitFreshTrainingRun(
     usePlatformStore.getState().isCpuTrainingHost(),
   );
   const parallelFields = currentParallelRequestFields();
-  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
+  const offloadLayers = offloadForLayout(
+    built.offload_layers,
+    parallelFields,
+    useTrainingParallelStore.getState().capabilities,
+  );
   const payload = {
     ...built,
     ...parallelFields,

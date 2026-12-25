@@ -197,6 +197,8 @@ def _free_port():
 
 @pytest.mark.parametrize("mode", ["config", "env", "training_arguments"])
 def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     code = f"REPO = {_REPO!r}\nOUT = {str(tmp_path / 'out')!r}\nMODE = {mode!r}\n" + _WORKER
@@ -206,7 +208,7 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
         extra["UNSLOTH_CP_BACKEND"] = "ulysses"
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,
@@ -238,6 +240,8 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
 
 
 def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     worker = _WORKER.replace(", ddp_find_unused_parameters = False,", ",").replace(
@@ -257,7 +261,7 @@ def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
     extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,
@@ -351,13 +355,15 @@ print("RESULT " + json.dumps({
 def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
     # TRL flattens BFD packs and padding-free batches into one row with restarting position_ids;
     # Ulysses needs the document lengths, else it refuses the batch before the first update.
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     code = f"REPO = {_REPO!r}\nOUT = {str(tmp_path / 'out')!r}\nMODE = {mode!r}\n" + _PACKED_WORKER
     extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,

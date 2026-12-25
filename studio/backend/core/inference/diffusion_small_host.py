@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -1181,6 +1182,8 @@ def prepare_streamed_encoder_(
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
+    if keep_mapping:
+        merge_tied_token_tables(module)
     sources = _source_dtypes(stored_dtype)
     keep = _keep_fp32_patterns(module)
     streamable = (torch.nn.Linear, torch.nn.Embedding)
@@ -1467,13 +1470,6 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
             if cancel_check is not None:
                 cancel_check()
     return -(-copied // _MIB)
-
-
-def module_dtype_ok(module: Any, compute_dtype: Any) -> bool:
-    try:
-        return getattr(module, "dtype", compute_dtype) == compute_dtype
-    except Exception:  # noqa: BLE001
-        return True
 
 
 def mark(pipe: Any, info: dict) -> None:

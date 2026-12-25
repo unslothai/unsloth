@@ -300,17 +300,6 @@ def _known_bases(fam: Any) -> dict:
     return known
 
 
-def _all_bases(fam: Any) -> set:
-    bases = set(_known_bases(fam))
-    for row in getattr(fam, "prequant_variant_repos", ()) or ():
-        if isinstance(row, tuple) and row and isinstance(row[0], str):
-            bases.add(row[0].strip().lower())
-    for base in getattr(fam, "prequant_excluded_bases", ()) or ():
-        if isinstance(base, str):
-            bases.add(base.strip().lower())
-    return {b for b in bases if b}
-
-
 def hosted_nvfp4_repo_base(
     model_path: Optional[str],
     media: str,

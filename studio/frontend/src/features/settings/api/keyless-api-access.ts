@@ -67,19 +67,3 @@ export async function updateKeylessApiAccess(
   }
   return fromApi(await res.json());
 }
-
-export function keylessAudience(
-  exposure: KeylessApiAccessExposure | null,
-): string {
-  switch (exposure) {
-    case "public_url":
-      return "Anyone with your public URL";
-    case "network":
-    case "private_lan":
-      return "Anyone on your network";
-    case "colab":
-      return "Anyone who can reach this Colab runtime";
-    default:
-      return "Anything running on this computer";
-  }
-}

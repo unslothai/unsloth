@@ -18,6 +18,7 @@ import type { CompareRun } from "./compare/compare-run";
 // the startup set shares out of their eager chunks (+3 startup chunks, measured with bundle:check).
 import ComparePanel from "./compare/compare-panel";
 import {
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   memo,
@@ -125,10 +126,18 @@ import {
   useHostClass,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
+  useSlowMediaRows,
 } from "@/hooks/use-host-class";
+import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
-import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import {
+  type RestoredRecipe,
+  pickKeepsRestored,
+  recipeModelReloadNote,
+  recipeModelToReload,
+  restoredModelLanded,
+} from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
   activePrecisionDenials,
@@ -273,6 +282,7 @@ import {
   routedGgufLabel,
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -451,6 +461,7 @@ import {
 import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
+import { controlnetFitNote } from "./lib/controlnet-note";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
   JSON_CAPTION_GUIDE_URL,
@@ -604,10 +615,11 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
 function useImageModels(
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows: SlowMediaRows,
 ): ModelOption[] {
   return useMemo(
-    () => catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes),
-    [host, denseQuantSchemes],
+    () => catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+    [host, denseQuantSchemes, slowRows],
   );
 }
 
@@ -819,6 +831,33 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
+}
+
+const wholeStep = (p: DiffusionGenerateProgress | null) => p;
+const stepPreview = (p: DiffusionGenerateProgress | null) => p?.preview ?? null;
+const hasStepPreview = (p: DiffusionGenerateProgress | null) => Boolean(p?.preview);
+
+function LivePreviewImage({
+  progress,
+  ...props
+}: { progress: RunProgress<DiffusionGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
+  return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+function GenerateProgressStatus({
+  progress,
+  title,
+}: { progress: RunProgress<DiffusionGenerateProgress>; title: string | null }) {
+  const step = useRunProgress(progress, wholeStep);
+  return (
+    <ModelLoadDescription
+      className="min-h-0"
+      title={title}
+      message="Starting…"
+      progressPercent={step ? step.fraction * 100 : null}
+      progressLabel={step ? genStepLabel(step) : null}
+    />
+  );
 }
 
 const SETTLE_POLL_MS = 1000;
@@ -1871,7 +1910,8 @@ const GalleryStripTile = memo(function GalleryStripTile({
             className="size-full object-cover"
           />
         ) : (
-          <span className="flex size-full items-center justify-center">
+          // Rests the spinner while the tile is scrolled out of view.
+          <span className="flex size-full items-center justify-center [content-visibility:auto]">
             <Spinner className="size-4 text-muted-foreground" />
           </span>
         )}
@@ -1928,7 +1968,7 @@ export function ImagesPage({
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
-  const imageModels = useImageModels(hostClass, denseQuantSchemes);
+  const imageModels = useImageModels(hostClass, denseQuantSchemes, useSlowMediaRows());
   const connections = useExternalProvidersStore((s) => s.providers);
   const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const externalModels = useMemo<ExternalModelOption[]>(
@@ -2008,9 +2048,11 @@ export function ImagesPage({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   // The recipe the last pick applied, so a load that reveals the family can replace a fallback.
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
+  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
   // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
     pickDefaults.current = null;
     // Equality alone cannot tell "nobody touched this" from "the user chose the same number": a
@@ -2255,7 +2297,9 @@ export function ImagesPage({
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [genStep, setGenStep] = useState<DiffusionGenerateProgress | null>(null);
+  const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
+  const setGenStep = genProgress.set;
+  const hasPreview = useRunProgress(genProgress, hasStepPreview);
   const genPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
@@ -2468,6 +2512,7 @@ export function ImagesPage({
     status?.resolved?.transformer_quant?.source,
   ]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
+    restoredRecipe.current = null;
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
@@ -2499,6 +2544,7 @@ export function ImagesPage({
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -2508,8 +2554,15 @@ export function ImagesPage({
       pickRecipeSuperseded.current = () => imageFormClaimId() !== claimedAt;
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
       const recommended = defaultsFor(recipeKey);
-      pickDefaults.current = recommended;
       setPendingModelDefaults(recommended);
+      if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
+        // Nor may an earlier pick's rollback land on it.
+        pickRecipeSuperseded.current = () => true;
+        pickDefaults.current = null;
+        heldLoraRecipe.current = null;
+        return;
+      }
+      pickDefaults.current = recommended;
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
@@ -2661,6 +2714,7 @@ export function ImagesPage({
   // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);
   const controlnetCapable = !external && controlnetSupported;
+  const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
   const controlnetEngaged =
     controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
@@ -2669,7 +2723,9 @@ export function ImagesPage({
   const guidanceFixed = !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = !external && status?.loaded === true ? maxStepsFor(status.family) : null;
   useEffect(() => {
-    if (maxSteps !== null && steps > maxSteps) setSteps(maxSteps);
+    if (maxSteps === null || steps <= maxSteps) return;
+    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
+    setSteps(maxSteps);
   }, [maxSteps, steps]);
   const effectiveGuidance = guidanceFixed
     ? (status?.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
@@ -2816,9 +2872,8 @@ export function ImagesPage({
   );
   const selectedSrc = selected ? srcById[selected.id] : undefined;
   const selectedThumb = selected ? thumbById[selected.id] : undefined;
-  const livePreviewSrc =
-    busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
-  const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
+  const livePreviewShown = busy === "generating" && livePreview && hasPreview;
+  const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const [viewerId, setViewerId] = useState<string | null>(null);
   const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? null) : null;
   const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
@@ -3249,6 +3304,9 @@ export function ImagesPage({
       });
       return false;
     }
+    restoredRecipe.current = null;
+    // Newer than a pick still loading, whose defaults and rollback must not land on it.
+    if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = image.model_kind === "connection";
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
@@ -3365,6 +3423,7 @@ export function ImagesPage({
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
+      restoredRecipe.current = { recipe: image, step: "waiting" };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
@@ -3834,6 +3893,13 @@ export function ImagesPage({
           loaded.generation_defaults,
         );
         pickDefaults.current = null;
+        const restored = restoredRecipe.current;
+        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
+          restoredRecipe.current = null;
+          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
+          // Its LoRAs are this family's, so the family change must not drop them.
+          prevLoraFamilyRef.current = loaded.family ?? null;
+        } else if (restored?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
@@ -3958,7 +4024,7 @@ export function ImagesPage({
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
-  }, [refreshLoadedGallery, refreshStatus]);
+  }, [setGenStep, refreshLoadedGallery, refreshStatus]);
 
   const imageQueue = useImageQueue(active, (finished) => {
     if (finished.some((job) => job.status === "done")) refreshLoadedGallery();
@@ -4023,7 +4089,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
+  }, [setGenStep, queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
 
   useEffect(() => {
     void (async () => {
@@ -4077,7 +4143,7 @@ export function ImagesPage({
       }
       dismissLoadToast();
     };
-  }, [refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
+  }, [setGenStep, refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
 
   // Seed from a resident model's recipe, else flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
@@ -5548,6 +5614,7 @@ export function ImagesPage({
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
       setQuant(null);
+      restoredRecipe.current = null;
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // Sent with the load: an int8 / fp8 build takes adapters only at load time and refuses one picked after.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
@@ -6373,7 +6440,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [setGenStep, external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -7878,10 +7945,12 @@ export function ImagesPage({
                       {availableControlNets.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.display_name}
+                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                   {controlnetId && (
                     <>
                       <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
@@ -8248,9 +8317,9 @@ export function ImagesPage({
             </MediaViewer>
           )}
           <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]">
-            {stagePreviewSrc ? (
-              <img
-                src={stagePreviewSrc}
+            {stagePreviewShown ? (
+              <LivePreviewImage
+                progress={genProgress}
                 alt="Live preview of the image being generated"
                 data-testid="images-live-preview"
                 style={{ maxWidth: width, maxHeight: height }}
@@ -8397,12 +8466,12 @@ export function ImagesPage({
               <div
                 className={cn(
                   "pointer-events-none absolute flex justify-center px-4",
-                  selectedSrc || livePreviewSrc ? "inset-x-0 bottom-4" : "inset-0 items-center",
+                  selectedSrc || livePreviewShown ? "inset-x-0 bottom-4" : "inset-0 items-center",
                 )}
               >
                 <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <ModelLoadDescription
-                    className="min-h-0"
+                  <GenerateProgressStatus
+                    progress={genProgress}
                     title={
                       compareRun && genDone != null
                         ? compareRun.title(genDone)
@@ -8410,9 +8479,6 @@ export function ImagesPage({
                           ? `Run ${genDone + 1}/${count}`
                           : null
                     }
-                    message="Starting…"
-                    progressPercent={genStep ? genStep.fraction * 100 : null}
-                    progressLabel={genStep ? genStepLabel(genStep) : null}
                   />
                 </div>
               </div>
@@ -8438,8 +8504,8 @@ export function ImagesPage({
                   onClick={() => setPickedDuringRun(false)}
                   className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
                 >
-                  {livePreviewSrc ? (
-                    <img src={livePreviewSrc} alt="" className="size-full object-cover" />
+                  {livePreviewShown ? (
+                    <LivePreviewImage progress={genProgress} alt="" className="size-full object-cover" />
                   ) : (
                     <Spinner className="size-5 text-muted-foreground" />
                   )}
@@ -8450,7 +8516,7 @@ export function ImagesPage({
                   key={image.id}
                   image={image}
                   src={thumbById[image.id] ?? srcById[image.id]}
-                  selected={!stagePreviewSrc && image.id === selected?.id}
+                  selected={!stagePreviewShown && image.id === selected?.id}
                   menuOpen={tileMenuId === image.id}
                   active={active}
                   favorite={isFavorite(`image:${image.id}`)}
