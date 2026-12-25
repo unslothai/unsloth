@@ -923,15 +923,20 @@ def int8_lora_auto_reason(
         return "fast_inference shares the weights with vLLM"
     if getattr(model, "peft_config", None):
         return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
+    from .int8_lora_ddp import local_ranks, plain_ddp_launch
+
     try:
-        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or _parallel_layout_requested():
-            return "multi-GPU run"
+        ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
     except ValueError:
+        return "multi-GPU run"
+    if _parallel_layout_requested() or (ddp and not plain_ddp_launch()):
         return "multi-GPU run"
     # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
     from_fp8 = from_nf4 = False
     if _loaded_base_kind(model) is not None:
         from_fp8 = _fp8_base_convertible(model)
+        if from_fp8 and ddp:
+            return "an FP8 checkpoint keeps its loaded precision under DDP"
         if not from_fp8:
             from_nf4 = _nf4_base_convertible(model)
             if not from_nf4:
@@ -974,18 +979,37 @@ def int8_lora_auto_reason(
         if why is not None:
             return why
     fp8_kernels = _load_fp8_lora_kernels()
-    if fp8_kernels is None or not fp8_kernels.offload_supported():
+    if fp8_kernels is None or not _masters_may_offload(fp8_kernels, ddp):
         return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
+    return _int8_lora_auto_no_room(
+        model, index, from_fp8 = from_fp8, from_nf4 = from_nf4, ranks = local_ranks() if ddp else 1
+    )
+
+
+def _masters_may_offload(fp8_kernels, ddp):
+    # Under DDP each rank owns whole weights: DDP leaves the frozen ones out (_exclude_frozen_from_ddp).
+    return fp8_kernels.offload_supported(ddp = True) if ddp else fp8_kernels.offload_supported()
+
+
+def _int8_lora_auto_no_room(
+    model,
+    index,
+    from_fp8 = False,
+    from_nf4 = False,
+    ranks = 1,
+):
+    """Why the masters of `ranks` processes do not fit in host RAM, or converting a layer in GPU memory, else None."""
     try:
         available = _host_ram_available()
     except Exception:
         return "free host RAM is unknown"
     if from_nf4:
-        need = _nf4_master_bytes(model) + _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+        masters = _nf4_master_bytes(model) + _linear_master_bytes(model)
+        need = ranks * masters + _INT8_LORA_AUTO_HOST_MARGIN
         if available < need:
             return f"{available / 2**30:.1f} GiB free host RAM, the 4-bit masters need {need / 2**30:.1f} GiB"
         return None
-    need = _linear_master_bytes(model, from_fp8) + _INT8_LORA_AUTO_HOST_MARGIN
+    need = ranks * _linear_master_bytes(model, from_fp8) + _INT8_LORA_AUTO_HOST_MARGIN
     if available < need:
         return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
     # Each Linear quantizes before its master leaves the GPU: setup must not OOM where 16-bit LoRA trains.
@@ -1198,6 +1222,11 @@ def settle_int8_lora_auto(model, inputs):
     nothing: when the masters do not fit, or a restore runs out of memory, the int8 base stays as it was."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
         return None
+    from . import int8_lora_ddp
+
+    if int8_lora_ddp.mode(model) == int8_lora_ddp.INT8_LORA_DDP_PENDING:
+        # Launched like DDP, but another backend wraps the model: as loaded.
+        return int8_lora_ddp.stay(model)
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) == INT8_LORA_NF4_PENDING:
         return _settle_int8_lora_nf4(model, inputs)
     owner = _fp8_lora_owner(model)
@@ -1473,9 +1502,12 @@ def _nf4_int8_16bit_peak(model):
 
 def _nf4_int8_16bit_shrink(model):
     from ..kernels import int8_lora
+    from . import int8_lora_ddp
 
     try:
-        if not _load_fp8_lora_kernels().offload_supported():
+        if not _masters_may_offload(
+            _load_fp8_lora_kernels(), int8_lora_ddp.mode(model) is not None
+        ):
             return 0
     except Exception:
         return 0
@@ -1620,6 +1652,23 @@ def note_longest_int8_batch(trainer):
         owner["_unsloth_int8_lora_steps"] = steps if isinstance(steps, int) and steps > 0 else None
 
 
+def _nf4_int8_layers(model, bases):
+    wanted = {id(base) for base in bases}
+    layers = {}
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        if id(base) in wanted:
+            match = _LAYER_INDEX.search(name + ".")
+            layers.setdefault(int(match.group(1)) if match else name, []).append(base)
+    return layers
+
+
+def _nf4_int8_part_too_short(owner, part, count):
+    """Whether the run has too few steps to win back the compiles of a base that is only partly in int8."""
+    steps = owner.__dict__.get("_unsloth_int8_lora_steps")
+    return part < count and steps is not None and steps * part < _INT8_LORA_NF4_PART_STEPS * count
+
+
 def _nf4_int8_part(model, bases, reserve):
     """Bases of as many whole layers as fit in int8 beside `reserve`; a 16-bit shrink may only come after growth."""
     device = bases[0].weight.device
@@ -1630,13 +1679,7 @@ def _nf4_int8_part(model, bases, reserve):
     except Exception:
         return []
     room -= max(_INT8_LORA_NF4_PART_MARGIN, total // 16)
-    wanted = {id(base) for base in bases}
-    layers = {}
-    for name, module in model.named_modules():
-        base = getattr(module, "base_layer", None)
-        if id(base) in wanted:
-            match = _LAYER_INDEX.search(name + ".")
-            layers.setdefault(int(match.group(1)) if match else name, []).append(base)
+    layers = _nf4_int8_layers(model, bases)
     shrink, peak_16bit = _nf4_int8_16bit_shrink(model), _nf4_int8_16bit_peak(model)
     part, grown = [], 0
     for group in layers.values():
@@ -1678,6 +1721,21 @@ def _longest_int8_reserve(model, inputs):
     return _int8_revert_reserve_bytes(model, {"input_ids": ids})
 
 
+def _plan_int8_lora_nf4(model, bases, inputs):
+    """(the bases that go to int8, the memory the step needs, why not all of them); `bases` itself when all fit."""
+    reserve = _int8_revert_reserve_bytes(model, inputs)
+    if reserve is None:
+        return (), None, "this step's memory cannot be estimated"
+    fits, why = _nf4_int8_fits(model, bases, reserve)
+    if fits:
+        return bases, reserve, None
+    if _int8_recompiles_flex_kernels(model):
+        return (), reserve, why
+    reserve = _longest_int8_reserve(model, inputs)
+    part = None if reserve is None else _nf4_int8_part(model, bases, reserve)
+    return part or (), reserve, why
+
+
 def _settle_int8_lora_nf4(model, inputs):
     owner = _fp8_lora_owner(model)
 
@@ -1706,26 +1764,15 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
         )
-    reserve = _int8_revert_reserve_bytes(model, inputs)
-    if reserve is None:
-        return _stay("this step's memory cannot be estimated")
     bases = _nf4_int8_candidates(model)
     if not bases:
         return _stay(None)
-    fits, why = _nf4_int8_fits(model, bases, reserve)
-    if not fits:
-        if _int8_recompiles_flex_kernels(model):
-            return _stay(why)
-        reserve = _longest_int8_reserve(model, inputs)
-        part = None if reserve is None else _nf4_int8_part(model, bases, reserve)
-        if not part:
-            return _stay(why)
-        steps = owner.__dict__.get("_unsloth_int8_lora_steps")
-        if (
-            len(part) < len(bases)
-            and steps is not None
-            and steps * len(part) < _INT8_LORA_NF4_PART_STEPS * len(bases)
-        ):
+    part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
+    if not part:
+        return _stay(why)
+    if part is not bases:
+        if _nf4_int8_part_too_short(owner, len(part), len(bases)):
+            steps = owner.__dict__.get("_unsloth_int8_lora_steps")
             return _stay(
                 f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
                 "the extra compile time"
@@ -2101,7 +2148,18 @@ def int8_lora_from_env(
         except Exception:
             name = "this GPU"
         from_nf4 = _loaded_base_kind(model) is not None and _nf4_base_convertible(model)
-        if from_nf4:
+        from . import int8_lora_ddp
+
+        ddp = int8_lora_ddp.plain_ddp_launch()
+        if ddp:
+            if os.environ.get("RANK", "0") == "0":
+                print(
+                    f"Unsloth: {name}: LoRA's frozen {'4-bit' if from_nf4 else '16-bit'} base can run in int8, measured "
+                    "faster. It switches at the first training step, on every GPU or on none, when it fits and wins on "
+                    f"each of them. {'UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0' if from_nf4 else 'UNSLOTH_LORA_BASE_INT8=0'} "
+                    "keeps the base as loaded."
+                )
+        elif from_nf4:
             print(
                 f"Unsloth: {name}: QLoRA's frozen 4-bit base can run in int8 (rotated, int32 accumulation), "
                 f"measured faster than 4-bit ({_INT8_LORA_NF4_MEASURED}). It switches at the first training step "
@@ -2118,6 +2176,8 @@ def int8_lora_from_env(
             model._unsloth_int8_lora_auto = True
             if from_nf4:
                 model._unsloth_int8_lora_nf4 = INT8_LORA_NF4_PENDING
+            if ddp:
+                model._unsloth_int8_lora_ddp = int8_lora_ddp.INT8_LORA_DDP_PENDING
         except Exception:
             pass
         return INT8_LORA_RECIPE
@@ -3252,6 +3312,7 @@ def _enable_fp8_lora(
 ):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
+    from . import int8_lora_ddp
     from .gguf_packed import prepare_gguf_int8
 
     prepare_gguf_int8(model)
@@ -3260,7 +3321,7 @@ def _enable_fp8_lora(
         return []
     int8 = is_int8_lora_recipe(recipe)
     nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) if int8 else None
-    if nf4 is not None and nf4 != INT8_LORA_NF4_ON:
+    if (nf4 is not None and nf4 != INT8_LORA_NF4_ON) or (int8 and int8_lora_ddp.held(model)):
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
@@ -3308,7 +3369,7 @@ def _enable_fp8_lora(
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
-    offload = fp8_kernels.offload_supported()
+    offload = _masters_may_offload(fp8_kernels, int8 and int8_lora_ddp.mode(model) is not None)
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
     nf4_part = tracked_bases.get("_unsloth_int8_lora_nf4_part") if nf4 is not None else None

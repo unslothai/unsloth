@@ -8251,15 +8251,24 @@ def patch_gradient_accumulation_fix(Trainer):
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
+                    from . import int8_lora_ddp
                     from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
-                    note_longest_int8_batch(self)
-                    settle_int8_lora_auto(getattr(self, "model", None), inputs)
+
+                    ddp = int8_lora_ddp.ddp_module(args[0] if args else kwargs.get("model"))
+                    if ddp is not None:
+                        int8_lora_ddp.settle(self, ddp, inputs)
+                    else:
+                        note_longest_int8_batch(self)
+                        settle_int8_lora_auto(getattr(self, "model", None), inputs)
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
                 except Exception as error:
                     if type(error).__name__ == "Int8LoRAConversionError":
                         raise
+            if "_unsloth_int8_lora_ddp_layers" in self.__dict__:
+                from .int8_lora_ddp import keep_record
+                keep_record(self)
             return _training_step_before_int8_auto(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
