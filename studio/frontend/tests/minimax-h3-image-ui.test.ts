@@ -171,7 +171,7 @@ test("the page opens on 6 steps at guidance 1, and the step count is capped at 6
   assert.equal(maxStepsFor(null), null);
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /max=\{maxSteps \?\? stepsSliderMax\(/);
-  assert.match(page, /if \(maxSteps !== null && steps > maxSteps\) setSteps\(maxSteps\)/);
+  assert.match(page, /if \(maxSteps === null \|\| steps <= maxSteps\) return;[^}]*setSteps\(maxSteps\);\s*\}, \[maxSteps, steps\]\)/);
   assert.doesNotMatch(page, /disabled=\{maxSteps !== null\}/);
 });
 

@@ -976,9 +976,11 @@ function AttachmentTargetMenu({
 
 export function ThreadDocumentsBar({
   threadId,
+  besideProjectId,
   onIndexingChange,
 }: {
   threadId: string | null;
+  besideProjectId?: string | null;
   onIndexingChange?: (active: boolean) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -1027,7 +1029,8 @@ export function ThreadDocumentsBar({
     [],
   );
 
-  const threadProjectId = useThreadProjectId(effectiveThreadId);
+  const ownProjectId = useThreadProjectId(effectiveThreadId);
+  const threadProjectId = besideProjectId === undefined ? ownProjectId : besideProjectId;
   const projectUnresolved = threadProjectId === undefined;
   const ragUnavailable = useRagAvailabilityStore((s) => s.isUnavailable());
   // Retrieval keeps the project beside a KB (#9485), so it is always watched for indexing.
@@ -1061,7 +1064,12 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
@@ -1183,10 +1191,14 @@ export function ThreadDocumentsBar({
         );
         return;
       }
-      void upload(items, async () => ({
-        type: "thread",
-        threadId: await ensureThreadId(),
-      }));
+      void upload(items, async () => {
+        const threadId = await ensureThreadId();
+        return {
+          type: "thread",
+          threadId,
+          ...(isThreadIncognito(threadId) ? { temporary: true } : {}),
+        };
+      });
     },
     [ensureThreadId, projectId, sharesWithProject, upload, uploadToProject],
   );

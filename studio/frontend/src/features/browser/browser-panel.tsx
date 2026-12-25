@@ -133,7 +133,7 @@ import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage, saveShownFile } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -2266,7 +2266,7 @@ function BrowserFileToolbar({
         <IconButton
           label={t("browser.download")}
           disabled={!download}
-          onClick={() => download && void saveBrowserDownload(download)}
+          onClick={() => download && void saveShownFile(download)}
           className={NAV_BUTTON}
         >
           <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4.5" />
@@ -2498,7 +2498,7 @@ function FloatingFileToolbar({
         label={t("browser.download")}
         icon={Download01Icon}
         disabled={!download}
-        onClick={() => download && void saveBrowserDownload(download)}
+        onClick={() => download && void saveShownFile(download)}
       />
       <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
