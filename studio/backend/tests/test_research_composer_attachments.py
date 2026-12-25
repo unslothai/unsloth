@@ -611,6 +611,19 @@ def test_a_huge_attachment_leaves_room_for_a_full_report(
         assert rest / 3 + len(block) * tokens_per_char + report <= context_length
 
 
+@pytest.mark.parametrize("text", ["1" * 30_020, "1" * 25_000 + "word " * 20_000])
+def test_a_file_just_over_the_room_is_fitted_in_a_few_passes(monkeypatch, text):
+    from core import research_runs as worker
+
+    passes = []
+    cost = worker._prompt_cost
+    monkeypatch.setattr(worker, "_prompt_cost", lambda part: passes.append(1) or cost(part))
+    fitted = worker._fit_attachments([text], 90_000, 12_000)
+
+    assert len(passes) < 10
+    assert 80_000 < cost(fitted) <= 90_000
+
+
 @pytest.mark.parametrize("context_length", [32_768, 65_536])
 def test_a_huge_attachment_leaves_room_for_the_audit(research_home, monkeypatch, context_length):
     from core import research_runs as worker

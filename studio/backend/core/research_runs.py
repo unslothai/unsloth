@@ -1134,7 +1134,8 @@ def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
         fitted = _bounded_synthesis_evidence(attachments, limit)
         if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
             return fitted
-        limit = max(floor, limit * room // cost)
+        # The extra 1% ends the loop in a few passes when only a little is left to cut.
+        limit = max(floor, len(fitted) * room * 99 // (cost * 100))
 
 
 def _fit_synthesis_context(
