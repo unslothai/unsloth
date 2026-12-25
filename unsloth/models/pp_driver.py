@@ -30,6 +30,8 @@ import weakref
 
 import torch
 
+from . import _decode_graphs
+
 _DRIVER = "_unsloth_pp_driver"
 # Trainer attributes a step fills in and a later log() / step on another rank reads.
 _MIRRORED = (
@@ -368,6 +370,40 @@ class _Pipeline(torch.autograd.Function):
 # -------------------------------------------------------------------------------------------- driver
 
 
+class _StageInput:
+    """Stands where a stage after the first would embed the token: the hidden states of the stage before."""
+
+    hidden = None
+
+    def __call__(self, ids):
+        return self.hidden
+
+    def parameters(self):
+        return ()
+
+
+class _StageView:
+    """A stage's layers with the parts of a model that a decode step and its CUDA graphs read."""
+
+    def modules(self):
+        for module in self.held:
+            yield from module.modules()
+
+    def parameters(self):
+        for module in self.held:
+            yield from module.parameters()
+
+
+class _StageGeneration(_decode_graphs.rl_generation):
+    """CUDA-graph decode on this thread, as inside the trainer's rollout on the driver."""
+
+    __slots__ = ()
+
+
+def _last_hidden(model, hidden):
+    return hidden  # the driver's model computes the logits
+
+
 class PipelineDriver:
     def __init__(self, stage, trainer):
         dist = _dist()
@@ -384,6 +420,8 @@ class PipelineDriver:
         self.decoder_forward = None
         self.layer_work = None
         self.decode_step = None
+        self.view = None
+        self.graphs = None  # the scope of a generate whose decode steps may be captured
         self.keeper = next(
             (
                 level.__dict__["_unsloth_auto_skip"]
@@ -592,7 +630,8 @@ class PipelineDriver:
                 self._set_state(message)
                 self._backward_stage(message["number"], None)
             elif op == "kv":
-                self._watch_kv(message["on"])
+                self._drop(message["drop"])
+                self._generation(message["on"], message["plan_len"])
             elif op == "error":
                 raise RuntimeError(
                     f"Unsloth: pipeline parallel: the trainer step failed on rank {self.driver_rank} (the last "
@@ -1090,46 +1129,94 @@ class PipelineDriver:
         mask = table[:, 2:] if table.shape[1] > 2 else None
         if not self.is_driver and message["adapters"] != self._adapters():
             self._set_state({"training": self.model.training, "adapters": message["adapters"]})
-        inner, held = self.parts.inner, self.caches[message["cache"][0]][0]
-        own = list(self.parts.layers[stage.start : stage.end])
+        held = self.caches[message["cache"][0]][0]
         enabled, dtype = message["autocast"]
+        view = self._stage_view()
+        from .llama import _decode_step_mask
 
-        def received(ids):
-            from ._utils import _get_dtype, dtype_from_config
-
-            hidden = torch.empty(
-                (*ids.shape, inner.config.hidden_size),
-                dtype = _get_dtype(dtype_from_config(inner.config)),
-                device = device,
-            )
-            dist.recv(hidden, src = self.previous, group = stage.group)
-            return hidden
-
-        decoder = self.parts.decoder
-        view = types.SimpleNamespace(
-            config = inner.config,
-            max_seq_length = getattr(inner, "max_seq_length", 1),
-            model = types.SimpleNamespace(
-                embed_tokens = decoder.embed_tokens if stage.is_first else received,
-                layers = own,
-                norm = decoder.norm if stage.is_last else None,
-                rotary_emb = getattr(decoder, "rotary_emb", None),
-            ),
-        )
+        # For captured steps: one host read less.
+        positions._unsloth_position_bound = int(message["table"][:, 1].max()) + 1
         with (
             torch.inference_mode(message["inference"]),
             torch.no_grad(),
             torch.autocast(device.type, dtype = dtype, enabled = enabled),
             self._real_world(),
         ):
-            out = self._decode_step()(
-                view, ids, held.value[stage.start : stage.end], positions, attention_mask = mask
-            )
-            held.advance_fast(out.past_key_values)
+            if not stage.is_first:
+                hidden = torch.empty(
+                    (*ids.shape, view.config.hidden_size), dtype = view.dtype, device = device
+                )
+                dist.recv(hidden, src = self.previous, group = stage.group)
+                view._unsloth_stage_input.hidden = hidden
+            step, past = self._decode_step(), held.value[stage.start : stage.end]
+            out = None
+            if _decode_graphs.enabled():
+                out = _decode_graphs.decode_step(
+                    view, step, _last_hidden, _decode_step_mask, ids, past, positions, mask
+                )
+            if out is None:
+                out = step(view, ids, past, positions, attention_mask = mask)
+                out = out.last_hidden_state, out.past_key_values
+            hidden, kept = out
+            held.advance_fast(kept)
             if not stage.is_last:
-                for work, _ in self._send((out.last_hidden_state,), self.next):
+                for work, _ in self._send((hidden,), self.next):
                     work.wait()
-        return out.last_hidden_state
+        return hidden
+
+    def _stage_view(self):
+        """This stage's part of the model as the one-process decode step (and its CUDA graphs) reads a model."""
+        if self.view is None:
+            from ._utils import _get_dtype, dtype_from_config
+
+            stage, inner, decoder = self.stage, self.parts.inner, self.parts.decoder
+            own = list(self.parts.layers[stage.start : stage.end])
+            entry = None if stage.is_first else _StageInput()
+            view = _StageView()
+            view.config = inner.config
+            view.dtype = _get_dtype(dtype_from_config(inner.config))
+            view.max_seq_length = getattr(inner, "max_seq_length", 1)
+            view.model = types.SimpleNamespace(
+                embed_tokens = decoder.embed_tokens if stage.is_first else entry,
+                layers = own,
+                norm = decoder.norm if stage.is_last else None,
+                rotary_emb = getattr(decoder, "rotary_emb", None),
+            )
+            view.held = [*own, *([decoder.embed_tokens] if stage.is_first else ())]
+            view.held += [decoder.norm] if stage.is_last else []
+            view._unsloth_stage_input = entry
+            # On the model itself, where what frees decode memory before training finds it.
+            view._unsloth_decode_graphs = _decode_graphs._state(inner)
+            self.view = view
+        return self.view
+
+    def _graph_plan(self, args, kwargs):
+        """The longest sequence of this generate (0: unknown) when its decode steps may be captured, else None."""
+        from .llama import _generation_plan_len
+
+        if self._decode_step() is None or not _decode_graphs.enabled():
+            return None
+        return _generation_plan_len(self.parts.inner, args, kwargs) or 0
+
+    def _tell_generation(self, on, plan_len):
+        # Finished caches go now: graphs stay through the training step only when nothing reads their buffers.
+        drop = self._taken(self.dropped_records), self._taken(self.dropped_caches)
+        self._tell({"op": "kv", "on": on, "plan_len": plan_len, "drop": drop})
+        self._drop(drop)
+        self._generation(on, plan_len)
+
+    def _generation(self, on, plan_len):
+        """Around one generate, on every stage: captured decode steps and buffers sized for the whole call."""
+        self._watch_kv(on)
+        if on and plan_len is not None:
+            self.graphs = _StageGeneration()
+            self.graphs.__enter__()
+            _decode_graphs.start_generation(plan_len)
+        elif not on and self.graphs is not None:
+            _decode_graphs.end_generation()
+            self.graphs.__exit__(None, None, None)
+            self.graphs = None
+            _decode_graphs.release_for_training(self.model)
 
     def _watch_kv(self, on):
         """Unsloth's decoder forward returns each layer's keys and values in a tuple: hooks collect this stage's."""
@@ -1163,8 +1250,8 @@ class PipelineDriver:
 
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
-        self._tell({"op": "kv", "on": fast})
-        self._watch_kv(fast)
+        plan_len = self._graph_plan(args, kwargs) if fast else None
+        self._tell_generation(fast, plan_len)
         if self.tp_group is not None:
             from .tp_replica import sync_generation_rng
             sync_generation_rng(model)  # the shards sample the same tokens
@@ -1197,8 +1284,7 @@ class PipelineDriver:
                 module.__dict__["_flag_for_generation"] = flag
             for module, mode in training or ():
                 module.training = mode
-            self._tell({"op": "kv", "on": False})
-            self._watch_kv(False)
+            self._tell_generation(False, None)
 
 
 def _seen_tokens(cache):
