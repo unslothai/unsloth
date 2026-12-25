@@ -251,7 +251,7 @@ _SETUP_SH="$(dirname "$INSTALL_SH")/studio/setup.sh"
 _d=$(mktemp -d -p "$_TMP_ROOT")
 printf 'y\n' > "$_d/tty"
 {
-    grep '^_UNATTENDED=false$' "$INSTALL_SH"
+    grep '^_UNATTENDED="\${_UNSLOTH_UNATTENDED:-false}"$' "$INSTALL_SH"
     grep '^if \[ /dev/stdin -ef /dev/null \]' "$INSTALL_SH"
     echo 'echo "install:$_UNATTENDED"'
 } > "$_d/install"
@@ -262,6 +262,8 @@ printf 'y\n' > "$_d/tty"
 for _sh in sh bash; do
     assert_contains "$_sh install.sh </dev/null: unattended" "$($_sh "$_d/install" </dev/null)" "install:true"
     assert_contains "curl | $_sh: still asks" "$(echo | $_sh "$_d/install")" "install:false"
+    assert_contains "curl | $_sh rerouted from an unattended install" \
+        "$(echo | _UNSLOTH_UNATTENDED=true $_sh "$_d/install")" "install:true"
 done
 assert_contains "setup.sh from an attended install.sh asks" \
     "$(_UNSLOTH_UNATTENDED=false bash "$_d/setup" </dev/null)" "asks"
