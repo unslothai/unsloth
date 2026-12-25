@@ -293,11 +293,10 @@ def _archive_is_degraded() -> bool:
 
 
 def _archive_known_degraded() -> bool:
-    """For the price of a result: a short chat never needs the embedder, which loads for seconds."""
     try:
         from core.rag import conversation_archive
         return conversation_archive.known_degraded()
-    except Exception:  # noqa: BLE001 -- an unreadable flag is "healthy", never an error
+    except Exception:  # noqa: BLE001 -- unreadable flag counts as healthy
         return False
 
 

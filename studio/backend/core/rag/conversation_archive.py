@@ -1437,7 +1437,6 @@ def _log_embedder_pending(model, exc: Exception) -> None:
 
 # Set when an archive write fails, cleared by the next success. Process-wide: the embedder or store fails, not one thread.
 _INGEST_FAILED = False
-# What the last probe of `reachable` found, cleared by the next successful encode.
 _UNREACHABLE = False
 
 

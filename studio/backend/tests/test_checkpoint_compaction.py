@@ -2976,7 +2976,6 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
     monkeypatch.setattr(embeddings, "encode", _broken_encode)
     assert conversation_archive.known_degraded() is False
     assert conversation_archive.reachable() is False
-    # A preview asks for this instead of probing again.
     assert conversation_archive.known_degraded() is True
 
     calls = []
