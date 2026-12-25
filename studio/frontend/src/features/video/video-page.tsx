@@ -10,6 +10,7 @@ import {
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import {
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   memo,
@@ -288,6 +289,7 @@ import {
   isDownloadCancelled,
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -634,6 +636,37 @@ function clipMeta(video: GalleryVideo): string {
 
 function genStepLabel(p: VideoGenerateProgress, hasAudio: boolean): string {
   return generatePhaseLabel(p, { hasAudio, formatEta });
+}
+
+const wholeStep = (p: VideoGenerateProgress | null) => p;
+const stepPreview = (p: VideoGenerateProgress | null) => p?.preview ?? null;
+const hasStepPreview = (p: VideoGenerateProgress | null) => Boolean(p?.preview);
+
+function LivePreviewImage({
+  progress,
+  ...props
+}: { progress: RunProgress<VideoGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
+  return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+function GenerateProgressStatus({
+  progress,
+  queued,
+  hasAudio,
+}: { progress: RunProgress<VideoGenerateProgress>; queued: QueuedVideo | null; hasAudio: boolean }) {
+  const latest = useRunProgress(progress, wholeStep);
+  const step = queued ? null : latest;
+  return (
+    <ModelLoadDescription
+      className="min-h-0"
+      title={null}
+      message={queued ? queuedVideoLabel(queued.position, queued.etaSeconds) : "Starting…"}
+      progressPercent={
+        step?.phase === "denoise" && step.total > 0 ? (step.step / step.total) * 100 : null
+      }
+      progressLabel={step ? genStepLabel(step, hasAudio) : null}
+    />
+  );
 }
 
 const LOAD_TOAST_CLASSNAMES = {
@@ -1106,7 +1139,8 @@ const VideoStripTile = memo(function VideoStripTile({
             />
           </span>
         ) : (
-          <span className="absolute inset-0 flex items-center justify-center">
+          // Rests the spinner while the tile is scrolled out of view.
+          <span className="absolute inset-0 flex items-center justify-center [content-visibility:auto]">
             <Spinner className="size-4 text-muted-foreground" />
           </span>
         )}
@@ -1591,7 +1625,9 @@ function VideoGenerator({
   useEffect(() => {
     if (busy !== "generating") setStopping(false);
   }, [busy]);
-  const [genStep, setGenStep] = useState<VideoGenerateProgress | null>(null);
+  const [genProgress] = useState(() => createRunProgress<VideoGenerateProgress>());
+  const setGenStep = genProgress.set;
+  const hasPreview = useRunProgress(genProgress, hasStepPreview);
   const genPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Set while our job waits in the server queue; busy stays "generating" so the Cancel control shows.
   const [queuedVideo, setQueuedVideo] = useState<QueuedVideo | null>(null);
@@ -1740,8 +1776,7 @@ function VideoGenerator({
     [videos, selectedId],
   );
   const selectedSrc = selected ? srcById[selected.id] : undefined;
-  const livePreviewSrc =
-    busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
+  const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const [viewer, setViewer] = useState<{ id: string; from: Playback } | null>(null);
   const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
   const viewerPositioned = useRef(false);
@@ -3200,7 +3235,7 @@ function VideoGenerator({
     document.addEventListener("visibilitychange", genVisibilityListener.current);
     const timer = setInterval(() => void pollGenerateOnce(), 300);
     genPollTimer.current = timer;
-  }, [ensureSrc, ensureThumbnail, stopGenPoll, storeVideoJob]);
+  }, [setGenStep, ensureSrc, ensureThumbnail, stopGenPoll, storeVideoJob]);
 
   const stopQueuePoll = useCallback(() => {
     if (queuePollTimer.current) clearInterval(queuePollTimer.current);
@@ -3247,7 +3282,7 @@ function VideoGenerator({
       }, VIDEO_QUEUE_POLL_MS);
       queuePollTimer.current = timer;
     },
-    [startGenPoll, stopQueuePoll, storeVideoJob],
+    [setGenStep, startGenPoll, stopQueuePoll, storeVideoJob],
   );
 
   useEffect(() => {
@@ -3365,7 +3400,7 @@ function VideoGenerator({
       stopQueuePoll();
       dismissLoadToast();
     };
-  }, [refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, ensureSrc, ensureThumbnail, loadToast, storeVideoJob, videoJobKey]);
+  }, [setGenStep, refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, ensureSrc, ensureThumbnail, loadToast, storeVideoJob, videoJobKey]);
 
   // Stable because route effects depend on loadOrStage.
   const loadControlsRef = useRef({
@@ -3677,6 +3712,8 @@ function VideoGenerator({
           model_kind: opts.kind,
           // Without the token the lookup fails on a gated base and drops the companion entry.
           hf_token: hfApiToken(getHfToken()),
+          // Speed Off loads 16-bit weights: other files, and maybe another card.
+          speed_mode: advanced.speed_mode,
           transformer_quant: advanced.transformer_quant,
           text_encoder_quant: advanced.text_encoder_quant,
           memory_mode: advanced.memory_mode,
@@ -4356,7 +4393,7 @@ function VideoGenerator({
       // 409 when it already started or ended; the queue poll moves on to its progress.
       setStopping(false);
     }
-  }, [queuedVideoId, stopQueuePoll, storeVideoJob]);
+  }, [setGenStep, queuedVideoId, stopQueuePoll, storeVideoJob]);
 
   // As on Images: a locked ratio keeps the paired side in step; every pair is fitted to the family.
   const dimOptions = useMemo(() => videoDimOptions(sizeLimits), [sizeLimits]);
@@ -4548,6 +4585,7 @@ function VideoGenerator({
     }
     startGenPoll(accepted.video_id ?? null);
   }, [
+    setGenStep,
     livePreview,
     prompt,
     negativePrompt,
@@ -5773,10 +5811,10 @@ function VideoGenerator({
             </MediaViewer>
           )}
           <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6">
-            {livePreviewSrc ? (
+            {livePreviewShown ? (
               // Scaled to clip size from the preview's own aspect; the finished clip replaces it.
-              <img
-                src={livePreviewSrc}
+              <LivePreviewImage
+                progress={genProgress}
                 alt="Live preview of the first frame being generated"
                 data-testid="video-live-preview"
                 style={livePreviewBox}
@@ -5897,7 +5935,7 @@ function VideoGenerator({
               <div
                 className={cn(
                   "pointer-events-none absolute flex justify-center px-4",
-                  livePreviewSrc
+                  livePreviewShown
                     ? "inset-x-0 bottom-4"
                     : selectedSrc
                       ? "inset-x-0 bottom-16"
@@ -5905,22 +5943,10 @@ function VideoGenerator({
                 )}
               >
                 <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <ModelLoadDescription
-                    className="min-h-0"
-                    title={null}
-                    message={
-                      queuedVideo
-                        ? queuedVideoLabel(queuedVideo.position, queuedVideo.etaSeconds)
-                        : "Starting…"
-                    }
-                    progressPercent={
-                      !queuedVideo && genStep?.phase === "denoise" && genStep.total > 0
-                        ? (genStep.step / genStep.total) * 100
-                        : null
-                    }
-                    progressLabel={
-                      !queuedVideo && genStep ? genStepLabel(genStep, Boolean(status?.has_audio)) : null
-                    }
+                  <GenerateProgressStatus
+                    progress={genProgress}
+                    queued={queuedVideo}
+                    hasAudio={Boolean(status?.has_audio)}
                   />
                 </div>
               </div>
@@ -5941,8 +5967,8 @@ function VideoGenerator({
                   the new one renders. */}
               {busy === "generating" && (
                 <div className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 ring-2 ring-wash-30">
-                  {livePreviewSrc ? (
-                    <img src={livePreviewSrc} alt="" className="size-full object-cover" />
+                  {livePreviewShown ? (
+                    <LivePreviewImage progress={genProgress} alt="" className="size-full object-cover" />
                   ) : (
                     <Spinner className="size-5 text-muted-foreground" />
                   )}

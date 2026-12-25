@@ -1370,6 +1370,8 @@ def smoke_test_staged_server(
             else None
         )
         detail = "\n".join(output.splitlines()[-20:]) or hint or "no output"
+        if core.LIBGOMP_ABSENT in detail:
+            detail += f"\n{core.LIBGOMP_INSTALL_HINT}"
         raise RuntimeError(
             f"staged {SERVER_NAME} --help exited {result.returncode}; this host cannot run the bundle, "
             f"keeping the existing install:\n{detail}"

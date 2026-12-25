@@ -4,10 +4,7 @@
 import remend from "remend";
 import { mathSafeRemendOptions } from "../../lib/math-safe-remend.ts";
 import { type BlockProps } from "streamdown";
-import {
-  parseMarkdownBlockDetails,
-  parseMarkdownIntoBlocks,
-} from "../../lib/parse-markdown-blocks.ts";
+import { parseMarkdownBlockDetails } from "../../lib/parse-markdown-blocks.ts";
 
 // The block list interleaves "\n\n" separators, so this is about four paragraphs of slack.
 const ROLLBACK_BLOCKS = 8;
@@ -32,8 +29,6 @@ const INLINE_CODE_UNDERSCORE_CONTEXT = "`a _b_ c`\n\n";
 // opener off the tail's first line and stops the link-destination scan. No `\[` twin; see
 // hasUncarriableMath.
 const INLINE_LATEX_CONTEXT = "\\(\n\n";
-const FOOTNOTE_REFERENCE_RE = /\[\^[\w-]{1,200}\](?!:)/;
-const FOOTNOTE_DEFINITION_RE = /\[\^[\w-]{1,200}\]:/;
 // Marked's `def` label; err toward false positives (only costs retention). 999 is CommonMark's
 // cap; `u` so the bound counts code points.
 const LINK_DEFINITION_RE = /\[(?:\\[\s\S]|[^\]\\]){1,999}\]:/u;
@@ -227,6 +222,7 @@ let splitMarkdown: string | null = null;
 let splitBlocks: readonly string[] = [];
 let splitReferenceProse = "";
 let splitDefinitions: readonly string[] = [];
+let splitHasFootnote = false;
 
 function blocksOf(markdown: string): readonly string[] {
   if (splitMarkdown !== markdown) {
@@ -235,6 +231,7 @@ function blocksOf(markdown: string): readonly string[] {
     splitBlocks = details.blocks;
     splitReferenceProse = details.referenceProse.join("\n\n");
     splitDefinitions = details.definitions;
+    splitHasFootnote = details.hasFootnote;
   }
   return splitBlocks;
 }
@@ -276,9 +273,11 @@ function documentProse(markdown: string): string | null {
   if (!hasLinkDefinition(normalizeLineEndings(markdown))) {
     return null;
   }
+  const blocks = blocksOf(markdown);
+  // With a footnote the one block is the whole reply, which may start with code.
   const prose = normalizeLineEndings(
-    blocksOf(markdown)
-      .filter((block) => !isCodeBlock(block))
+    blocks
+      .filter((block) => splitHasFootnote || !isCodeBlock(block))
       .join("\n"),
   );
   if (FOOTNOTE_DEFINITION_LINE_RE.test(prose)) return prose;
@@ -302,7 +301,12 @@ export function markdownRenderKey(markdown: string): string {
   if (prose === null) {
     return "blocks";
   }
-  return `document:${(prose.match(LINK_DEFINITION_KEY_RE) ?? []).join("\n")}`;
+  // A footnote counts by label alone: its text redraws in place, see rehype-footnote-position.ts.
+  const definitions = (prose.match(LINK_DEFINITION_KEY_RE) ?? []).map(
+    (definition) =>
+      FOOTNOTE_DEFINITION_LINE_RE.exec(definition)?.[0] ?? definition,
+  );
+  return `document:${definitions.join("\n")}`;
 }
 
 export function parseMarkdownIntoRenderableBlocks(markdown: string): string[] {
@@ -1430,15 +1434,14 @@ export class IncrementalMarkdownCache {
 
     // Global definitions must render in the same document as their uses. Computed late because the
     // precise scope costs a lex of everything received so far.
+    const { blocks, hasFootnote } = parseMarkdownBlockDetails(repaired);
     if (
-      FOOTNOTE_REFERENCE_RE.test(repaired) ||
-      FOOTNOTE_DEFINITION_RE.test(repaired) ||
+      hasFootnote ||
       (hasLinkDefinition(this.tail) &&
         markdownRenderScope(markdown) === "document")
     ) {
       return this.renderFullDocument(markdown);
     }
-    const blocks = parseMarkdownIntoBlocks(repaired);
 
     const candidateCount = Math.max(0, blocks.length - ROLLBACK_BLOCKS);
     if (candidateCount === 0) {
