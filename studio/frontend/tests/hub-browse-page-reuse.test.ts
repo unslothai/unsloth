@@ -20,6 +20,7 @@ function setup() {
     fail: false,
     release: 1,
     truncate: false,
+    phase: "available",
   };
   const fetchWithTimeout = async (input: string | URL) => {
     const url = new URL(input);
@@ -75,13 +76,16 @@ function setup() {
       providerSearchTerms: () => [],
       providerHubOrgs: () => [],
     },
-    "../lib/network": { fetchWithTimeout },
+    "../lib/network": { fetchWithTimeout, getHubPhase: () => hub.phase },
     "../lib/unsloth-support": { classifyUnslothSupport: () => ({ status: "supported" }) },
     "./use-hub-paginated-search": {
       MAX_RAW_ITEMS_PER_BATCH: 192,
       useHubPaginatedSearch: (create: (signal: AbortSignal) => AsyncGenerator<unknown>) => {
-        iterator = create(new AbortController().signal);
-        return { results: [] };
+        const start = () => {
+          iterator = create(new AbortController().signal);
+        };
+        start();
+        return { results: [], retry: start };
       },
     },
   };
@@ -91,14 +95,15 @@ function setup() {
     { relativePassthrough: true },
   );
   /** The picker's own options; names of the first `count` rows. */
-  const browse = async (count = 60, query = "", options: Options = {}) => {
-    mod.useHubModelSearch(query, {
+  const browse = async (count = 60, query = "", options: Options = {}, refresh = false) => {
+    const { retry } = mod.useHubModelSearch(query, {
       ownerScope: query ? "all" : "unsloth",
       sortBy: "fresh",
       sortDirection: "desc",
       pinUnslothFirst: true,
       ...options,
     } as Options);
+    if (refresh) retry();
     const names: string[] = [];
     while (names.length < count) {
       const next = await iterator.next();
@@ -189,6 +194,26 @@ test("a refused or interrupted answer is not kept", async () => {
   }
   hub.requests.length = 0;
   assert.equal((await browse()).length, 60);
+  assert.equal(hub.requests.length, 2);
+});
+
+test("Refresh and Retry ask the Hub, and the list after them is the new one", async () => {
+  const { hub, browse } = setup();
+  await browse();
+  hub.requests.length = 0;
+  hub.release = 2;
+  assert.match((await browse(60, "", {}, true))[0], /-r2-/);
+  assert.equal(hub.requests.length, 2);
+  assert.match((await browse())[0], /-r2-/);
+  assert.equal(hub.requests.length, 2);
+});
+
+test("after a lost connection the list asks the Hub, so its answer ends the offline state", async () => {
+  const { hub, browse } = setup();
+  await browse();
+  hub.requests.length = 0;
+  hub.phase = "probing";
+  await browse();
   assert.equal(hub.requests.length, 2);
 });
 

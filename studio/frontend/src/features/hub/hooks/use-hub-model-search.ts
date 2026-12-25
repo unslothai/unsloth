@@ -29,7 +29,7 @@ import {
   providerHubOrgs,
   providerSearchTerms,
 } from "../lib/provider-search";
-import { fetchWithTimeout } from "../lib/network";
+import { fetchWithTimeout, getHubPhase } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
 import { fingerprintToken } from "../lib/token-fingerprint";
 import {
@@ -801,19 +801,22 @@ async function* providerUnslothFirstIterator(
   }
 }
 
-// Picking a model or clearing the search box starts the browse list anew.
 const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
 const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
 
-/** Sends a listing's first page only when the same request was not answered in the last minutes: same URL, so
- * same endpoint, sort and filters, and same token. Only a page that arrived whole is kept. */
+/** Reuses a listing's first page for the same URL (endpoint, sort, filters) and token. After a failure the
+ * Hub is asked: only its answer ends the offline state. */
 function reuseRecentPage(accessToken?: string): typeof fetchWithTimeout {
   return async (input, init, timeoutMs) => {
     const url = String(input instanceof Request ? input.url : input);
     if (new URL(url).searchParams.has("cursor")) return fetchWithTimeout(input, init, timeoutMs);
     const key = `${fingerprintToken(accessToken)} ${url}`;
     let page = recentPages.get(key);
-    if (!page || Date.now() - page.at >= RECENT_PAGE_TTL_MS) {
+    if (
+      !page ||
+      Date.now() - page.at >= RECENT_PAGE_TTL_MS ||
+      getHubPhase() !== "available"
+    ) {
       const response = await fetchWithTimeout(input, init, timeoutMs);
       if (!response.ok) return response;
       page = { at: Date.now(), body: await response.text(), link: response.headers.get("Link") };
@@ -891,7 +894,6 @@ function createChannelIterator(
     parameterFilter?: string;
     task?: PipelineType;
     limit?: number;
-    /** Browsing: coming back to the list within minutes shows the page it already read. */
     reuseRecent?: boolean;
   },
 ): AsyncGenerator<unknown> {
@@ -1487,6 +1489,12 @@ export function useHubModelSearch(
   );
 
   const search = useHubPaginatedSearch(createIter, mapModel, { enabled });
+  const { retry: restart } = search;
+  // Refresh and Retry must reach the Hub, not a kept page.
+  const retry = useCallback(() => {
+    recentPages.clear();
+    restart();
+  }, [restart]);
 
   // Stable-append contract: keep the sorted prefix and append only new pages, else late rows jump
   // and bump the viewport. Re-sort only when the listing resets.
@@ -1574,5 +1582,5 @@ export function useHubModelSearch(
     });
   }, [cacheNeedsUpdate, nextCache, stableCache]);
 
-  return { ...search, results };
+  return { ...search, results, retry };
 }

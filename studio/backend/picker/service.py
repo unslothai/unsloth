@@ -394,7 +394,7 @@ def read_default_chat_template(
 
         @functools.cache
         def _remote_sizes() -> dict:
-            """One lookup for every file this read may want; a failed one is not kept, so the next file asks again."""
+            # cache keeps no exception, so after a failed lookup the next file asks again.
             return {
                 info.path: getattr(info, "size", None)
                 for info in _api.get_paths_info(
