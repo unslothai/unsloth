@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Any
 
+from utils.bool_settings import coerce_bool as _coerce_bool
+
 MANAGED_PRIVATE_PROVIDER_URLS_SETTING_KEY = "managed_private_provider_urls_allowed"
 DEFAULT_MANAGED_PRIVATE_PROVIDER_URLS_ALLOWED = False
 
@@ -45,18 +47,6 @@ def forget_cached_setting() -> None:
     with _cache_lock:
         _cached = None
         _generation += 1
-
-
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 def private_urls_locked_by_environment() -> bool:

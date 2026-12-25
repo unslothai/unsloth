@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -434,24 +435,175 @@ def stream_to_stdout(stream, show_thinking: bool) -> str:
     return raw
 
 
+# A "[label]" that a later "[label]: url" line would turn into a link.
+_LINK_LABEL = re.compile(r"\[(?!\s*\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+
+
 class _LatestMarkdown:
     # visible_text() and Markdown() each scan the whole reply: run them per drawn frame, not per chunk.
     def __init__(self, show_thinking: bool):
         self.state = ("", False)  # (raw, final), swapped whole so the Live thread never sees a mix
         self._show_thinking = show_thinking
-        self._built = None
+        self._key = None
+        self._rows = None
+        self._redraw_at = 0.0
+        self._forget_printed()
+
+    def _forget_printed(self):
+        # text[:_mark] is on the screen for good. Its last block, from _start on, is parsed again with
+        # the rest for the space between blocks (not between list items: _start is _mark there).
+        self._printed = ""
+        self._start = self._mark = 0
+        self._in_fence = False
+        self._refs = {}
+        self._skip = (None, 0)
+
+    def _text(self, state):
+        return visible_text(state[0], self._show_thinking, final = state[1])
 
     def __rich_console__(self, console, options):
+        from rich.segment import Segment
         from rich.text import Text
 
-        state = self.state
-        if self._built is None or self._built[0] is not state:
-            text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
-        yield self._built[1]
+        if self._rows is None:  # Files, pipes and notebooks: the finished reply, once.
+            text = self._text(self.state)
+            yield _literal_html_markdown(text) if text.strip() else Text("")
+            return
+        for row in self._rows:
+            yield from row
+            yield Segment.line()
+
+    def _render(
+        self,
+        console,
+        text,
+        in_fence = False,
+    ):
+        if not text.strip():
+            return []
+        rows = console.render_lines(
+            _literal_html_markdown(text, {"references": dict(self._refs)}),
+            console.options,
+            pad = False,
+        )
+        rows = [_unpadded(row) for row in rows]
+        # An open code block has a blank row below it that moves down as code arrives.
+        return rows[:-1] if in_fence else rows
+
+    def advance(self, console, *, final):
+        """Set the rows to redraw; return the finished rows above them, to print once."""
+        state, (width, height) = self.state, console.size
+        key = (state, width, height, final)
+        if key == self._key:
+            return []
+        started = time.monotonic()
+        # A block that cannot be split may get slow to draw: leave most of the time to the reply.
+        if started < self._redraw_at and not final:
+            return []
+        text = self._text(state)
+        if not text.startswith(self._printed):
+            self._forget_printed()
+        rows = self._render(console, text[self._start :])
+        if self._start < self._mark:
+            if self._skip[0] != width:
+                printed = self._render(console, text[self._start : self._mark], self._in_fence)
+                self._skip = (width, len(printed))
+            skip = self._skip[1]
+        else:  # Rich begins a list with a blank row.
+            skip = int(self._mark > 0 and _plain(rows[:1]) == [""])
+        done = []
+        if not final:
+            cut = self._cut(text, height, len(rows) - skip > height)
+            if cut:
+                start, mark, in_fence, refs = cut
+                previous_refs, self._refs = self._refs, refs
+                above = self._render(console, text[self._start : mark], in_fence)
+                if skip < len(above) and _plain(above) == _plain(rows[: len(above)]):
+                    done = rows[skip : len(above)]
+                    self._start, self._mark, self._in_fence = start, mark, in_fence
+                    self._printed = text[:mark]
+                    self._skip = (None, 0)
+                    skip = len(above)
+                else:
+                    self._refs = previous_refs
+        rows = rows[skip:]
+        # The cursor cannot go above the window: a taller area leaves a copy behind on every redraw.
+        self._rows = (rows if final else rows[-height:]) if text.strip() else [[]]
+        self._key = key
+        finished = time.monotonic()
+        self._redraw_at = finished + 3 * (finished - started)
+        return done
+
+    def _cut(self, text, height, too_tall):
+        """Where the reply can be split: (last block's start, end, inside a code block, link targets)."""
+        # Only whole lines: "2" ends the list above it and "2." continues it.
+        tail = text[self._start : max(text.rfind("\n") + 1, self._start)]
+        env = {"references": dict(self._refs)}
+        tokens = _literal_html_markdown(tail, env).parsed
+        if not isinstance(tokens, list):
+            return None
+        starts, items, limit = [], [], None
+        for index, token in enumerate(tokens):
+            # The "[x] " of a task list is no label.
+            box = (
+                token.content[:4] in ("[x] ", "[X] ") and tokens[index - 2].type == "list_item_open"
+            )
+            if token.level == 0 and token.map and token.nesting >= 0:
+                starts.append(token.map[0])
+                items, last = [], token
+            elif token.level == 1 and token.type == "list_item_open":
+                items.append(token.map[0])
+            elif (
+                token.type == "inline"
+                and _LINK_LABEL.search(token.content, 4 if box else 0)
+                and any(child.type == "text" and "[" in child.content for child in token.children)
+            ):
+                limit = token.map[0] if token.map else starts[-1]
+                break
+        if not starts:
+            return None
+        ends = [0, *(match.end() for match in _LINE_BREAK.finditer(tail))]
+        if limit is not None:
+            starts, items = ([line for line in lines if line <= limit] for lines in (starts, items))
+        start, line, in_fence = starts[-2] if len(starts) > 1 else 0, starts[-1], False
+        if too_tall and limit is None and last.type == "fence":
+            line_in_code = last.map[1] - height // 2
+            if line_in_code > last.map[0] + 1:
+                start, line, in_fence = last.map[0], line_in_code, True
+        elif too_tall and len(items) > 1:
+            first = int(last.attrs.get("start", 1))
+            number = first + len(items) - 1
+            item = tail[ends[items[-1]] :].lstrip(" ")
+            # The tenth item widens the number column of the ones above it.
+            if last.type == "bullet_list_open" or (
+                number >= 9 and item.startswith((f"{number}.", f"{number})"))
+            ):
+                start = line = items[-1]
+            # Rich counts up from the first number, whatever the items say ("1." for each).
+            elif first < 10 <= number + 1:
+                start, line = last.map[0], items[-1]
+        mark = self._start + ends[line]
+        if mark <= self._mark:
+            return None
+        return self._start + ends[start], mark, in_fence, env["references"]
 
 
-def _literal_html_markdown(text):
+def _unpadded(row):
+    # Spaces up to the edge wrap into a second row when the window gets narrower or "^C" is echoed.
+    while row and not (row[-1].style and row[-1].style.bgcolor):
+        text = row[-1].text.rstrip(" ")
+        if text:
+            return [*row[:-1], row[-1]._replace(text = text)]
+        row = row[:-1]
+    return row
+
+
+def _plain(rows):
+    return ["".join(segment.text for segment in row).rstrip() for row in rows]
+
+
+def _literal_html_markdown(text, env = None):
     from rich.markdown import Markdown
 
     markdown = Markdown("")
@@ -465,7 +617,7 @@ def _literal_html_markdown(text):
     # Rich added Markdown tables in 13.4.
     if "table_open" in markdown.elements:
         parser.enable("table")
-    tokens = parser.parse(text)
+    tokens = parser.parse(text, env)
     for token in tokens:
         for child in token.children or ():
             if child.type == "html_inline":
@@ -477,10 +629,23 @@ def _literal_html_markdown(text):
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
     from rich.live import Live
+    from rich.segment import Segment, Segments
+
+    class _ReplyLive(Live):
+        def refresh(self):
+            with self._lock:
+                done = ()
+                if console.is_interactive and not console.is_jupyter:
+                    done = view.advance(console, final = not self.is_started)
+                if done:
+                    line = Segment.line()
+                    console.print(Segments([part for row in done for part in (*row, line)]))
+                else:
+                    super().refresh()
 
     raw = ""
     view = _LatestMarkdown(show_thinking)
-    with Live(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
+    with _ReplyLive(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
         for chunk in stream:
             if isinstance(chunk, str):
                 raw = chunk
