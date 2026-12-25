@@ -93,6 +93,8 @@ def cpu(monkeypatch):
     gemm.resolve_peft_forward()
     monkeypatch.setattr(cols, "on_card", lambda _x: True)
     monkeypatch.setattr(cols, "_HANDLE", cols._op())
+    monkeypatch.setattr(cols, "_QUANT_HANDLE", cols._quant_op())
+    monkeypatch.setattr(rotq, "_rotq_run", lambda x, group, v2, v2d = None, tail = 0: _quant(x))
     monkeypatch.setattr(gemm, "_MIN_ROWS", 1)
     monkeypatch.setattr(cols, "WIDE_K", {})
     monkeypatch.setattr(gemm, "_LORA_WIDE_K", cols.WIDE_K)
@@ -100,7 +102,9 @@ def cpu(monkeypatch):
     monkeypatch.setattr(
         rotq,
         "convrot_act_quant",
-        lambda x, group, v2, exact = False: _quant(x),
+        lambda x, group, v2, exact = False, columns = None: (
+            _quant(x) if columns is None else cols.quant(-1, x, None, None, group, v2, columns)
+        ),
     )
     monkeypatch.setattr("core.inference.diffusion_int8_fused.resident_cuda_cards", lambda _t: (0,))
     yield
@@ -251,13 +255,14 @@ def test_a_strong_adapter_takes_more_columns_and_does_not_saturate():
         assert int(cols.widen(codes, group)[:, K:].abs().max()) < 127
 
 
-def test_the_step_kernels_run_on_the_widened_weights(monkeypatch):
+@pytest.mark.parametrize("kind", ["Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock"])
+def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind):
     """With the columns a FLUX.3 block keeps its fused start, Q / K / V and SwiGLU kernels while the LoRA is on."""
     from core.inference import diffusion_int8_attention as i8a
 
     lin = lambda i, o: torch.nn.Linear(i, o, bias = False)  # noqa: E731
 
-    class Flux3SingleTransformerBlock(torch.nn.Module):
+    class Block(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.norm = torch.nn.LayerNorm(step.DIM, elementwise_affine = False, eps = 1e-6)
@@ -275,7 +280,8 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch):
 
     from peft import LoraConfig, inject_adapter_in_model
 
-    block = Flux3SingleTransformerBlock()
+    Block.__name__ = kind
+    block = Block()
     targets = ["to_q", "to_k", "to_v", "to_out.0", "linear_in", "linear_out"]
     inject_adapter_in_model(LoraConfig(r = 32, lora_alpha = 32, target_modules = targets), block, "style")
     for layer in [x for x in block.modules() if isinstance(x.__dict__.get("scaling"), dict)]:
@@ -307,15 +313,16 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch):
         seen = {}
 
         def pre(c, x, *_a):
-            return torch.zeros(17, step.DIM, dtype = torch.int8), torch.ones(17)
+            rows = x.shape[0] + (0 if c is None else c.shape[0])
+            return torch.zeros(rows, step.DIM, dtype = torch.int8), torch.ones(rows)
 
         def qkv(codes, _xs, w, *_a):
             seen["qkv"] = (tuple(codes.shape), tuple(w.shape), w.is_contiguous())
-            return torch.zeros(17, 3 * step.DIM, dtype = BF)
+            return torch.zeros(codes.shape[0], 3 * step.DIM, dtype = BF)
 
         def gate(codes, _xs, w, *_a):
             seen["gate"] = (tuple(codes.shape), tuple(w.shape), w.is_contiguous())
-            return torch.zeros(17, 256, dtype = BF)
+            return torch.zeros(codes.shape[0], 256, dtype = BF)
 
         monkeypatch.setattr(step, "_PRE_OP", pre)
         monkeypatch.setattr(step, "_QKV_OP", qkv)
@@ -328,10 +335,12 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch):
                 x_ for x_ in block.modules() if isinstance(x_.__dict__.get("scaling"), dict)
             ]:
                 layer.__dict__["_disable_adapters"] = off
-            assert step.run(block, ctx, x, mod, mod, (None, None)) is not None
-            wide = step.DIM + 128
+            text = () if "Mode" in kind else (ctx, mod)
+            args = (text[0], x, text[1]) if text else (None, x, None)
+            assert step.run(block, *args, mod, (None, None)) is not None
+            wide, rows = step.DIM + 128, 17 if text else 12
             assert seen == {
-                "qkv": ((17, wide), (3 * step.DIM, wide), True),
-                "gate": ((17, wide), (512, wide), True),
+                "qkv": ((rows, wide), (3 * step.DIM, wide), True),
+                "gate": ((rows, wide), (512, wide), True),
             }
             seen.clear()

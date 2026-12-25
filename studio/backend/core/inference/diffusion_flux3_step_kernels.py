@@ -394,11 +394,10 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     h = i8.int8_attention_call(q, k, v, mode) if mode else i8.int8_attention_call(q, k, v)
     h = h.flatten(2, 3)
     if "gate" in active:
-        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True)
+        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True, columns = tail)
         if quant is None:
             return None
-        down = quant[0] if tail is None else columns.widen(quant[0], tail)
-        ff = gemm._OP_HANDLE(down, wo, quant[1], so, None)[None]
+        ff = gemm._OP_HANDLE(quant[0], wo, quant[1], so, None)[None]
     else:
         up = gemm._OP_HANDLE(codes, wi, xs, si, None)[None]
         half = up.shape[-1] // 2

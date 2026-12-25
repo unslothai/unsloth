@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from . import diffusion_int8_lora_columns as _lora_columns
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ROTQUANT_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT"
@@ -356,9 +357,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         q_ptr,
         gidx,
         live,
+        row,
         QMIN: tl.constexpr,  # int8 clamp min
         QMAX: tl.constexpr,  # int8 clamp max
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr,  # bytes left free after each row of codes (LoRA columns)
     ):
         offs = tl.arange(0, 256)
         p = z * inv_t[:, None]
@@ -366,7 +369,10 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             p = _rbf16(p)
         p = libdevice.rint(p)
         p = tl.minimum(tl.maximum(p, QMIN), QMAX)
-        tl.store(q_ptr + gidx[:, None] * 256 + offs[None, :], p.to(tl.int8), mask = live[:, None])
+        q_ptrs = q_ptr + gidx[:, None] * 256 + offs[None, :]
+        if TAIL > 0:
+            q_ptrs = q_ptrs + tl.where(live, row, 0)[:, None] * TAIL
+        tl.store(q_ptrs, p.to(tl.int8), mask = live[:, None])
 
     @triton.jit
     def _h16_amax_chunk(
@@ -411,11 +417,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         QMIN: tl.constexpr,  # int8 clamp min
         QMAX: tl.constexpr,  # int8 clamp max
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr,
     ):
         live = row < M
         gidx = tl.where(live, row * NG + c * CG + gl, 0)
         z = _h16_tile(x_ptr, v_ptr, gidx, live, h, h32, ROWS * CG, SWIGLU, TF32X3)
-        _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+        _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
 
     @triton.jit(do_not_specialize = ["M"])
     def rotq_h16(
@@ -439,6 +446,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         DIV: tl.constexpr,  # amax divisor (127)
         EPS: tl.constexpr,  # norm epsilon, per model
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr = 0,
     ):
         # ONE_PASS: rotate, amax, quantize from registers. Else an amax pass, then recompute + quant (row re-read from L2).
         TM: tl.constexpr = ROWS * CG
@@ -474,7 +482,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             inv = _rbf16(inv)
         inv_t = tl.reshape(tl.broadcast_to(inv[:, None], (ROWS, CG)), (TM,))
         if ONE_PASS:
-            _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+            _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
         elif UNROLL:
             for c in tl.static_range(NCH):
                 _h16_quant_chunk(
@@ -496,6 +504,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    TAIL,
                 )
         else:
             for c in range(0, NCH):
@@ -518,6 +527,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    TAIL,
                 )
         srow = pid.to(tl.int64) * ROWS + tl.arange(0, ROWS)
         tl.store(s_ptr + srow, s.to(s_ptr.dtype.element_ty), mask = srow < M)
@@ -712,6 +722,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         QMAX: tl.constexpr,
         FP32_SCALE: tl.constexpr,
         ACT: tl.constexpr,  # 0 SwiGLU, 1 SiTU-GLU
+        TAIL: tl.constexpr,
     ):
         z = _h16x_chunk(
             c,
@@ -740,7 +751,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         )
         live = (row < M) & (c * CG + gl < NG)
         gidx = tl.where(live, row * NG + c * CG + gl, 0)
-        _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+        _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
 
     @triton.jit(do_not_specialize = ["M", "SEQ"])
     def rotq_h16x(
@@ -774,6 +785,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         EPS: tl.constexpr,
         FP32_SCALE: tl.constexpr,
         ACT: tl.constexpr,  # 0 SwiGLU, 1 SiTU-GLU
+        TAIL: tl.constexpr = 0,
     ):
         # rotq_h16 with the producer's loads in front: strided SwiGLU halves (and an attention prefix in any layout),
         # so the bf16 activation never reaches HBM. Same rotation, amax and rounding as rotq_h16.
@@ -879,7 +891,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         if ONE_PASS:
             live = (row < M) & (gl < NG)
             gidx = tl.where(live, row * NG + gl, 0)
-            _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+            _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
         elif UNROLL:
             for c in tl.static_range(NCH):
                 _h16x_quant(
@@ -911,6 +923,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMAX,
                     FP32_SCALE,
                     ACT,
+                    TAIL,
                 )
         else:
             for c in range(0, NCH):
@@ -943,6 +956,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMAX,
                     FP32_SCALE,
                     ACT,
+                    TAIL,
                 )
         srow = pid.to(tl.int64) * ROWS + tl.arange(0, ROWS)
         tl.store(s_ptr + srow, s.to(s_ptr.dtype.element_ty), mask = srow < M)
@@ -1138,6 +1152,7 @@ def _h16_launch(
     tile_rows: int = _H16_TILE_ROWS,
     warps: Optional[int] = None,
     tf32x3: Optional[bool] = None,
+    tail: int = 0,
 ) -> tuple:
     """``rotq_h16`` on a contiguous bf16 ``[M, K]`` (K a multiple of 256): (int8 [M, K], scale [M]). ``v2d``: the
     SwiGLU value half (``x2d`` the gate)."""
@@ -1162,7 +1177,7 @@ def _h16_launch(
     h = build_convrot_hadamard(16, device = x2d.device, dtype = torch.bfloat16)
     h32 = build_convrot_hadamard(16, device = x2d.device, dtype = torch.float32)
     fp32_scale = _rotq_scale_fp32(kind)
-    q = torch.empty((m, k), device = x2d.device, dtype = torch.int8)
+    q = torch.empty((m, k + tail), device = x2d.device, dtype = torch.int8)
     s = torch.empty((m,), device = x2d.device, dtype = torch.float32 if fp32_scale else torch.bfloat16)
     if m == 0:
         return q, s
@@ -1188,6 +1203,7 @@ def _h16_launch(
             DIV = div,
             EPS = eps,
             FP32_SCALE = fp32_scale,
+            TAIL = int(tail),
             num_warps = warps,
             num_stages = 1,
             enable_fp_fusion = False,
@@ -1295,6 +1311,7 @@ def _h16x_launch(
     warps: Optional[int] = None,
     pad: Optional[bool] = None,
     act: int = 0,
+    tail: int = 0,
 ) -> tuple:
     """``rotq_h16x`` on a producer accepted by ``producer_layout_ok``: (int8 [M, K], scale [M]). ``act`` 1 builds the
     SiTU-GLU product instead of SwiGLU (no prefix), 2 GELU(tanh) of ``gate`` (``value`` is not read). Strides stay
@@ -1327,7 +1344,7 @@ def _h16x_launch(
     h = build_convrot_hadamard(16, device = gate.device, dtype = torch.bfloat16)
     h32 = build_convrot_hadamard(16, device = gate.device, dtype = torch.float32)
     fp32_scale = _rotq_scale_fp32(kind)
-    q = torch.empty((m, k), device = gate.device, dtype = torch.int8)
+    q = torch.empty((m, k + tail), device = gate.device, dtype = torch.int8)
     s = torch.empty((m,), device = gate.device, dtype = torch.float32 if fp32_scale else torch.bfloat16)
     if m == 0:
         return q, s
@@ -1363,6 +1380,7 @@ def _h16x_launch(
             EPS = eps,
             FP32_SCALE = fp32_scale,
             ACT = int(act),
+            TAIL = int(tail),
             num_warps = warps,
             num_stages = 1,
             enable_fp_fusion = False,
@@ -1445,8 +1463,9 @@ def _rotq_run(
     group: int,
     v2: bool,
     v2d: Any = None,
+    tail: int = 0,
 ) -> tuple:
-    """Op body: ``rotq_h16`` where it passed its probe, else the probed dense tile for this device and K, else the stock
+    """Op body (``tail``: free bytes after each row, only ``rotq_h16`` leaves them): ``rotq_h16`` where it passed its probe, else the probed dense tile for this device and K, else the stock
     rotation + quant. ``v2d``: ``x2d`` is a SwiGLU gate and this its value half."""
     _ROTQ_CALLS[0] += 1
     kind = "v2" if v2 else "v1"
@@ -1458,7 +1477,7 @@ def _rotq_run(
     if _h16_ok(x2d, group, v2d):
         try:
             _H16_CALLS[0] += 1
-            return _h16_launch(x2d, kind, v2d)
+            return _h16_launch(x2d, kind, v2d, tail = tail)
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -1529,15 +1548,16 @@ def _producer_run(
     group: int,
     v2: bool,
     act: int = 0,
+    tail: int = 0,
 ) -> tuple:
-    """Op body: ``rotq_h16x`` where it passed its probe, else the stock product (and concat), rotation and quant."""
+    """Op body (``tail`` as in ``_rotq_run``): ``rotq_h16x`` where it passed its probe, else the stock product (and concat), rotation and quant."""
     kind = "v2" if v2 else "v1"
     index = gate.device.index
     verdicts = (_PRODUCER_DEVICE, _SITU_DEVICE, _GELU_DEVICE)[act]
     (_PRODUCER_CALLS, _SITU_CALLS, _GELU_CALLS)[act][0] += 1
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
-            return _h16x_launch(prefix, gate, value, kind, act = act)
+            return _h16x_launch(prefix, gate, value, kind, act = act, tail = tail)
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -2579,7 +2599,13 @@ def gelu_armed(index: Any) -> bool:
     return _GELU_HANDLE is not None and index not in _GELU_OFF and bool(_GELU_DEVICE.get(index))
 
 
-def convrot_gelu_act_quant(prefix: Any, gate: Any, group: int, v2: bool) -> Optional[tuple]:
+def convrot_gelu_act_quant(
+    prefix: Any,
+    gate: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
+) -> Optional[tuple]:
     """``convrot_act_quant`` of ``cat([prefix, gelu_tanh(gate)], -1)`` read from the producers' own buffers (the
     projection output and the attention output in its native layout), so neither the activation nor the concat
     reaches HBM. None when this device / layout / group is not covered: the caller keeps the stock GELU (and concat)
@@ -2594,6 +2620,8 @@ def convrot_gelu_act_quant(prefix: Any, gate: Any, group: int, v2: bool) -> Opti
         return None
     if not producer_layout_ok(prefix, gate, gate):
         return None
+    if columns is not None:
+        return _lora_columns.quant(2, gate, None, prefix, group, v2, columns)
     return _GELU_HANDLE(prefix, gate, group, v2)
 
 
@@ -2611,7 +2639,12 @@ def producer_armed(index: Any) -> bool:
 
 
 def convrot_producer_act_quant(
-    prefix: Any, gate: Any, value: Any, group: int, v2: bool
+    prefix: Any,
+    gate: Any,
+    value: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
 ) -> Optional[tuple]:
     """``convrot_act_quant`` of ``cat([prefix, silu(gate) * value], -1)`` read from the producer's own buffers (the
     projection output halves and the attention output in its native layout), so neither the product nor the concat
@@ -2621,6 +2654,8 @@ def convrot_producer_act_quant(
         return None
     if not producer_layout_ok(prefix, gate, value):
         return None
+    if columns is not None:
+        return _lora_columns.quant(0, gate, value, prefix, group, v2, columns)
     return _PRODUCER_HANDLE(prefix, gate, value, group, v2)
 
 
@@ -2645,12 +2680,14 @@ def convrot_act_quant(
     group: int,
     v2: bool,
     exact: bool = False,
+    columns: Any = None,
 ) -> Optional[tuple]:
     """``(int8 [M, K], scale [M])`` of ``x2d @ blockdiag(H_group)`` quantized like torchao (v2 = ``Int8Tensor``, else
     the v1 per-token quant), from the fused kernel; None when this device / shape / group is not covered, so the caller
     keeps its own rotation + quant. Safe inside a traced forward: no host sync, the probe ran at install time.
     ``exact`` (eager only; ignored while tracing): the dense ``rotq_i8`` tile, bit-identical to the stock rotation +
-    quant, never ``rotq_h16``."""
+    quant, never ``rotq_h16``. ``columns``: a group of ``diffusion_int8_lora_columns``; the codes come back widened by its
+    LoRA columns (every ``convrot_*_act_quant``)."""
     import torch
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
@@ -2682,10 +2719,18 @@ def convrot_act_quant(
         or rotquant_supported(x2d, group, rotq_tile_for(x2d.device.index, x2d.shape[-1], group))
     ):
         return None
+    if columns is not None:
+        return _lora_columns.quant(-1, x2d, None, None, group, v2, columns)
     return _ROTQ_HANDLE(x2d, group, v2)
 
 
-def convrot_swiglu_act_quant(g2d: Any, v2d: Any, group: int, v2: bool) -> Optional[tuple]:
+def convrot_swiglu_act_quant(
+    g2d: Any,
+    v2d: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
+) -> Optional[tuple]:
     """``convrot_act_quant`` of ``silu(g2d) * v2d`` without the product ever reaching HBM: the down projection of a
     rotated SwiGLU MLP. None when this device / shape / group is not covered (the caller keeps the stock product and
     its own rotation + quant). Safe inside a traced forward: no host sync, the probe ran at install time."""
@@ -2704,6 +2749,8 @@ def convrot_swiglu_act_quant(g2d: Any, v2d: Any, group: int, v2: bool) -> Option
         return None
     if not _h16_ok(g2d, group, v2d):
         return None
+    if columns is not None:
+        return _lora_columns.quant(-2, g2d, v2d, None, group, v2, columns)
     return _SWIGLU_HANDLE(g2d, v2d, group, v2)
 
 

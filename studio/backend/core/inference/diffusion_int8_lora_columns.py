@@ -28,6 +28,7 @@ ENV = "UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS"
 REC = "_unsloth_lora_columns"
 _NS = "unsloth_studio"
 _OP_NAME = "int8_lora_codes"
+_QUANT_OP_NAME = "int8_lora_rotq"
 STEP = 64  # the native kernels take K in steps of 64
 MAX_COPIES = 4
 _CODES_RMS = 40.0  # rms of a row of codes (the row's largest is 127)
@@ -77,6 +78,7 @@ def _kernel() -> Optional[types.SimpleNamespace]:
         K,
         KW,
         COPIES,
+        SA,
         BLOCK_M: tl.constexpr,
         BLOCK_P: tl.constexpr,
         BLOCK_K: tl.constexpr,
@@ -88,7 +90,7 @@ def _kernel() -> Optional[types.SimpleNamespace]:
         rm = tl.max_contiguous(tl.multiple_of(tl.where(live, rows, 0), BLOCK_M), BLOCK_M)
         cols = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
         offs_k = tl.arange(0, BLOCK_K)
-        a_ptrs = a_ptr + rm[:, None] * K + offs_k[None, :]
+        a_ptrs = a_ptr + rm[:, None] * SA + offs_k[None, :]
         o_ptrs = o_ptr + rows[:, None] * KW + offs_k[None, :]
         q_ptrs = q_ptr + cols[None, :] * K + offs_k[:, None]
         acc = tl.zeros((BLOCK_M, BLOCK_P), dtype = tl.int32)
@@ -123,7 +125,7 @@ def reference(
     return torch.cat([codes, p.clamp(-127, 127).to(torch.int8)], 1)
 
 
-_TILE = (128, 128, 64, 4, 3)
+_TILE = (64, 128, 64, 4, 3)  # RTX 4070 Ti Super, 3072 x 128: 0.031 ms, with 128 rows 0.098
 
 
 def _launch(
@@ -135,8 +137,9 @@ def _launch(
     scales: Any,
     copies: int,
     tile: tuple = _TILE,
-    copy: bool = True,
+    out: Any = None,
 ) -> Any:
+    """``out``: the wide buffer whose first columns ``codes`` are; None copies the codes into a new one."""
     import torch
 
     k = _kernel()
@@ -144,7 +147,9 @@ def _launch(
     bm, bp, bk, warps, stages = tile
     bp = bp if pp % bp == 0 else STEP
     bk = bk if kk % bk == 0 else STEP
-    out = codes.new_empty((m, kk + pp))
+    copy = out is None
+    if copy:
+        out = codes.new_empty((m, kk + pp))
     with torch.cuda.device(codes.device):
         k.lora_codes[(k.triton.cdiv(m, bm), pp // bp)](
             codes,
@@ -159,6 +164,7 @@ def _launch(
             kk,
             kk + pp,
             copies,
+            codes.stride(0),
             BLOCK_M = bm,
             BLOCK_P = bp,
             BLOCK_K = bk,
@@ -170,13 +176,21 @@ def _launch(
     return out
 
 
-def _run(codes: Any, aq: Any, beta: Any, part: Any, index: Any, scales: Any, copies: int) -> Any:
+def _run(
+    codes: Any,
+    aq: Any,
+    beta: Any,
+    part: Any,
+    index: Any,
+    scales: Any,
+    copies: int,
+    out: Any = None,
+) -> Any:
     CALLS[0] += 1
-    codes = codes if codes.is_contiguous() else codes.contiguous()
     card = codes.device.index if codes.is_cuda else None
     if card is not None and card not in _OFF_CARDS and codes.shape[0]:
         try:
-            return _launch(codes, aq, beta, part, index, scales, copies)
+            return _launch(codes, aq, beta, part, index, scales, copies, out = out)
         except Exception as exc:  # noqa: BLE001
             from .diffusion_convrot_quant import _is_oom
 
@@ -212,7 +226,52 @@ def _op() -> Any:
     return getattr(getattr(torch.ops, _NS), _OP_NAME)
 
 
+def _quant_run(
+    act: int, x: Any, value: Any, prefix: Any, group: int, v2: bool, columns: tuple
+) -> tuple:
+    """Op body: the codes of the plain op ``act`` stands for, written straight into the wide buffer where the H16 kernels
+    run, then the LoRA columns beside them."""
+    from . import diffusion_convrot_quant as rotq
+
+    k, tail = columns[0].shape[1], columns[0].shape[0]
+    if act < 0:
+        q, s = rotq._rotq_run(x, group, v2, value, tail = tail)
+    else:
+        q, s = rotq._producer_run(prefix, x, x if value is None else value, group, v2, act, tail)
+    if q.shape[1] == k:
+        return _run(q, *columns), s
+    return _run(q[:, :k], *columns, out = q), s
+
+
+@lru_cache(maxsize = 1)
+def _quant_op() -> Any:
+    try:
+        import torch
+
+        @torch.library.custom_op(
+            f"{_NS}::{_QUANT_OP_NAME}",
+            mutates_args = (),
+            schema = "(int act, Tensor x, Tensor? value, Tensor? prefix, int group, bool v2, Tensor aq, Tensor beta, "
+            "Tensor part, Tensor index, Tensor scales, int copies) -> (Tensor, Tensor)",
+        )
+        def _quant(act, x, value, prefix, group, v2, aq, beta, part, index, scales, copies):
+            return _quant_run(
+                act, x, value, prefix, group, v2, (aq, beta, part, index, scales, copies)
+            )
+
+        @_quant.register_fake
+        def _(act, x, value, prefix, group, v2, aq, beta, part, index, scales, copies):
+            from .diffusion_convrot_quant import _fake_quant
+            return x.new_empty(
+                (x.shape[0], aq.shape[1] + aq.shape[0]), dtype = torch.int8
+            ), _fake_quant(x, v2)[1]
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(getattr(torch.ops, _NS), _QUANT_OP_NAME)
+
+
 _HANDLE = None
+_QUANT_HANDLE = None
 
 
 def quantize(
@@ -424,8 +483,16 @@ def _off(group: Group) -> bool:
 
 def widen(codes: Any, group: Group) -> Any:
     """``[codes | p]`` for the group's widened weights (``p`` = 0 while its adapters are off)."""
+    return _HANDLE(codes, *group.args, group.zero if _off(group) else group.scales, group.copies)
+
+
+def quant(
+    act: int, x: Any, value: Any, prefix: Any, rotation: int, v2: bool, group: Group
+) -> tuple:
+    """(``widen`` of the codes, scales) of one ``convrot_*_act_quant``: act -1 ``x``, -2 and 0 ``silu(x) * value`` (0 also behind
+    ``prefix``), 2 ``gelu_tanh(x)``. The codes are written once."""
     scales = group.zero if _off(group) else group.scales
-    return _HANDLE(codes, *group.args, scales, group.copies)
+    return _QUANT_HANDLE(act, x, value, prefix, rotation, v2, *group.args, scales, group.copies)
 
 
 def weight_of(group: Group, linear: Any) -> Any:
@@ -452,11 +519,11 @@ def forward(layer: Any, x: Any) -> Any:
         return None
     from .diffusion_convrot_quant import convrot_act_quant
 
-    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), rec[1], True)
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), rec[1], True, columns = group)
     if q is None:
         return None
     y = gemm._OP_HANDLE(
-        widen(q[0], group),
+        q[0],
         weight_of(group, layer),
         q[1].reshape(-1),
         gemm._payload("v2", rec[3])[1],
@@ -505,7 +572,7 @@ def _families(transformer: Any) -> list:
 
 def install(transformer: Any, logger: Any = None) -> int:
     """After the scales are pinned, before the first trace. Returns the number of LoRA layers now in their GEMM."""
-    global _HANDLE
+    global _HANDLE, _QUANT_HANDLE
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -513,8 +580,8 @@ def install(transformer: Any, logger: Any = None) -> int:
 
     if not enabled() or transformer is None or not resident_cuda_cards(transformer):
         return 0
-    _HANDLE = _op()
-    if _HANDLE is None:
+    _HANDLE, _QUANT_HANDLE = _op(), _quant_op()
+    if _HANDLE is None or _QUANT_HANDLE is None:
         return 0
     count = extra = 0
     real = {w.shape[1] for w in _weights(transformer)}
@@ -533,7 +600,7 @@ def install(transformer: Any, logger: Any = None) -> int:
                     WIDE_K[g.k + g.width] = g.k
                 count += sum("scaling" in m.__dict__ for m in g.layers)
                 extra += g.width * sum(w.shape[0] for w in g.wide) + g.args[0].numel()
-    _refresh_merged(transformer)
+    _refresh_merged(transformer, logger)
     if count and logger is not None:
         logger.info(
             "diffusion.int8_lora_columns: %d LoRA layers run inside their int8 GEMM (%.0f MiB of extra columns)",
@@ -549,7 +616,7 @@ def _weights(transformer: Any) -> list:
     return [gemm._payload(r[0], r[3])[0] for r in recs if r is not None]
 
 
-def _refresh_merged(transformer: Any) -> None:
+def _refresh_merged(transformer: Any, logger: Any = None) -> None:
     """Merged records made before the columns point at the weights that were replaced: aim them at the new ones."""
     from . import diffusion_flux3_step_kernels as step
     from . import diffusion_flux_convrot_fused as flux
@@ -564,6 +631,7 @@ def _refresh_merged(transformer: Any) -> None:
             m.__dict__.pop(flux._QKV_ATTR)
         else:
             m.__dict__[flux._QKV_ATTR] = (*held[:3], (group.merged[:, : group.k], *held[3][1:]))
+    dropped = 0
     for m in transformer.modules():
         if step.REC not in m.__dict__:
             continue
@@ -573,6 +641,11 @@ def _refresh_merged(transformer: Any) -> None:
             continue
         if group is None or layers[3].__dict__.get(REC) is not group or group.merged is None:
             step.drop(m)
+            dropped += 1
+    if dropped and logger is not None:
+        logger.info(
+            "diffusion.int8_lora_columns: %d block(s) leave their fused step kernels", dropped
+        )
 
 
 def _joined(ws: list) -> Any:

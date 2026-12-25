@@ -4678,7 +4678,7 @@ def _shared_with_columns(
         return None
     from .diffusion_convrot_quant import convrot_act_quant
 
-    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), recs[0][1], True)
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), recs[0][1], True, columns = columns)
     if q is None:
         return None
     parts = [
@@ -4687,8 +4687,7 @@ def _shared_with_columns(
     ]
     if merged is not None:
         merged = None if columns.merged is None else (columns.merged, *merged[1:])
-    codes = _lora_columns.widen(q[0], columns)
-    return _shared_gemms(codes, q[1], x.shape[:-1], x.device, bases, recs, parts, merged)
+    return _shared_gemms(q[0], q[1], x.shape[:-1], x.device, bases, recs, parts, merged)
 
 
 def _down_parts(down: Any) -> Optional[tuple]:
@@ -4706,7 +4705,7 @@ def _down_parts(down: Any) -> Optional[tuple]:
 def _down_gemm(down: Any, base: Any, rec: tuple, columns: Any, xq: Any, xs: Any) -> Any:
     wq, ws = _payload(rec[0], rec[3])
     if columns is not None:
-        xq, wq = _lora_columns.widen(xq, columns), _lora_columns.weight_of(columns, down)
+        wq = _lora_columns.weight_of(columns, down)
     if rec[4]:
         return _OP_HANDLE(xq, wq, xs.reshape(-1), ws, base.bias)
     return stock_gemm(xq, wq, xs, ws, base.bias)
@@ -4776,7 +4775,9 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     from .diffusion_convrot_quant import convrot_swiglu_act_quant
 
     k = gate.shape[-1]
-    q = convrot_swiglu_act_quant(gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2")
+    q = convrot_swiglu_act_quant(
+        gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2", columns
+    )
     if q is None:
         return None
     xq, xs = q
@@ -4817,7 +4818,7 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
     q = convrot_producer_act_quant(
-        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2"
+        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2", columns
     )
     if q is None:
         return None
@@ -4856,7 +4857,7 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
         return None
     from .diffusion_convrot_quant import convrot_gelu_act_quant
 
-    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2")
+    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2", columns)
     if q is None:
         return None
     xq, xs = q
