@@ -336,6 +336,7 @@ from .loader_utils import (
     planner_class_mismatch_reason,
     planner_model_class,
     planner_takes_config,
+    planner_text_config,
     exclude_no_placement_params,
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
@@ -5765,9 +5766,8 @@ class FastBaseModel:
                     if _planner_config is not None and not gguf_kwargs and not _plan_text_decoder
                     else None
                 ),
-                # A copy: the planner may set the quantization it sizes on it.
                 **(
-                    {"config": copy.deepcopy(_planner_config)}
+                    {"config": planner_text_config(_planner_config, model_name)}
                     if _plan_text_decoder and not gguf_kwargs
                     else {}
                 ),

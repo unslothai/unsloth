@@ -83,6 +83,32 @@ def test_the_text_decoder_is_planned_from_its_config(repo, one_card):
     assert plan is not None and 0 < text < whole <= 12
 
 
+def test_a_decoder_class_from_the_repos_own_code_is_planned(tmp_path, one_card):
+    from transformers import LlamaConfig
+
+    (tmp_path / "modeling_own.py").write_text(
+        "from transformers import LlamaForCausalLM\n\n\nclass OwnLM(LlamaForCausalLM):\n    pass\n",
+        encoding = "utf-8",
+    )
+    nested = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        auto_map = {"AutoModelForCausalLM": "modeling_own.OwnLM"},
+    )
+    assert not nested._name_or_path
+    layers, plan = _plan(
+        str(tmp_path),
+        config = lu.planner_text_config(nested, str(tmp_path)),
+        trust_remote_code = True,
+        token = None,
+        revision = None,
+    )
+    assert plan is not None and layers == 0 and plan.total_layers == 2
+
+
 def _plan_kwargs(
     text_only,
     takes_config = True,
@@ -122,6 +148,8 @@ def _plan_kwargs(
         _planner_config = config,
         text_only_decoder = text_only,
         planner_takes_config = lambda: takes_config,
+        planner_text_config = lu.planner_text_config,
+        model_name = "org/vlm",
     )
     for node in sorted(wanted, key = lambda n: n.lineno):
         exec(textwrap.dedent(ast.get_source_segment(source, node, padded = True)), ns)
@@ -132,6 +160,7 @@ def test_only_a_text_only_load_hands_its_config_to_the_planner():
     got, config = _plan_kwargs(text_only = True)
     assert got["skip_reason"] is None and got["config"].name == "prepared"
     assert got["config"] is not config  # the planner may write to it
+    assert got["config"]._name_or_path == "org/vlm" and not hasattr(config, "_name_or_path")
     for text_only, takes_config in ((False, True), (True, False)):
         got, _ = _plan_kwargs(text_only, takes_config)
         assert "cannot rebuild" in got["skip_reason"] and "config" not in got
