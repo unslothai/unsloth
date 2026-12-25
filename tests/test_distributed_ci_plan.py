@@ -88,7 +88,7 @@ def _git(repo, *args):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     who = ("-c", "user.name=t", "-c", "user.email=t@t")
     return subprocess.run(
-        ["git", "-C", str(repo), *who, *args], check = True, capture_output = True, text = True, env = env
+        ["git", "-C", str(repo), *who, *args], check=True, capture_output=True, text=True, env=env
     ).stdout
 
 
@@ -98,14 +98,14 @@ def _commit(repo, files):
         if text is None:
             path.unlink()
         else:
-            path.parent.mkdir(parents = True, exist_ok = True)
-            path.write_text(text, encoding = "utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "--allow-empty", "-m", "x")
 
 
 def plan_paths(suite):
-    text = (ROOT / plan.SUITES[suite][0]).read_text(encoding = "utf-8")
+    text = (ROOT / plan.SUITES[suite][0]).read_text(encoding="utf-8")
     return yaml.safe_load(text)[True]["pull_request"]["paths"]
 
 
@@ -119,7 +119,7 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _record(repo, extra = None):
+def _record(repo, extra=None):
     """The record of a full run at HEAD, through pack's format and merge()."""
     empty = {k: [] for k in ("ran", "modules", "reads", "lists", "source", "imports")}
     files = {
@@ -143,23 +143,23 @@ def _record(repo, extra = None):
         "imports": {"import-1": ["unsloth/__init__.py:<module>", "unsloth/a.py:<module>", "unsloth/a.py:setup", "unsloth/models/rl.py:patch"]},
     }  # fmt: skip
     folder = repo.parent / f"{repo.name}_ran"
-    folder.mkdir(exist_ok = True)
-    with gzip.open(folder / "a.json.gz", "wt", encoding = "utf-8") as f:
+    folder.mkdir(exist_ok=True)
+    with gzip.open(folder / "a.json.gz", "wt", encoding="utf-8") as f:
         json.dump(pack, f)
     out = folder / "record.gz"
     plan.merge(str(folder), str(out))
-    with gzip.open(out, "rt", encoding = "utf-8") as f:
+    with gzip.open(out, "rt", encoding="utf-8") as f:
         return out, json.load(f)
 
 
 def _select(
     repo,
     data,
-    base = "HEAD^",
-    head = "HEAD",
+    base="HEAD^",
+    head="HEAD",
 ):
     words = {
-        n: set(plan.re.findall(r"\w+", (repo / n).read_text(encoding = "utf-8")))
+        n: set(plan.re.findall(r"\w+", (repo / n).read_text(encoding="utf-8")))
         for n in data["files"]
         if n != "-"
     }
@@ -170,11 +170,11 @@ def _change(
     repo,
     old,
     new,
-    path = "unsloth/a.py",
-    extra = None,
+    path="unsloth/a.py",
+    extra=None,
 ):
     _, data = _record(repo, extra)
-    text = (repo / path).read_text(encoding = "utf-8")
+    text = (repo / path).read_text(encoding="utf-8")
     assert old in text
     _commit(repo, {path: text.replace(old, new)})
     return _select(repo, data)
@@ -236,7 +236,7 @@ def test_a_function_copied_into_the_generated_trainers(repo):
 def test_code_that_ran_before_the_first_test_counts_for_all(repo):
     extra = {"-": {"ran": ["unsloth/a.py:nobody"]}}
     assert _change(
-        repo, "def nobody(x):\n    return x", "def nobody(x):\n    return 2", extra = extra
+        repo, "def nobody(x):\n    return x", "def nobody(x):\n    return 2", extra=extra
     ) == {ONE, TWO, THREE}
 
 
@@ -278,7 +278,7 @@ def test_a_function_merged_after_the_record_leads_to_its_tests(repo):
             )
         },
     )
-    text = (repo / "unsloth/a.py").read_text(encoding = "utf-8")
+    text = (repo / "unsloth/a.py").read_text(encoding="utf-8")
     _commit(
         repo,
         {
@@ -326,7 +326,7 @@ A = BASE["unsloth/a.py"]
             "LIMIT_K = 2\n",
         ),
     ],
-    ids = ["import", "re-export", "star import", "try and except"],
+    ids=["import", "re-export", "star import", "try and except"],
 )
 def test_a_constant_of_another_module(repo, files, changed, new):
     _commit(repo, files)
@@ -379,7 +379,7 @@ def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
         ("def nobody(x):\n    return x\n", "from . import a\ndef f(x = a.nobody): pass"),
         (None, "from . import a"),
     ],
-    ids = ["function", "through a star import", "constant", "attribute", "default", "module"],
+    ids=["function", "through a star import", "constant", "attribute", "default", "module"],
 )
 def test_a_name_that_is_gone_where_a_module_loads(repo, gone, by):
     start = BASE["unsloth/__init__.py"] if gone else ""
@@ -428,7 +428,7 @@ def test_a_new_function_that_takes_the_place_of_an_import(repo):
 @pytest.mark.parametrize("name", ["*", "Model", "Model.save"])
 def test_a_test_that_reads_the_source_of_a_function_or_what_it_is_in(repo, name):
     extra = {ONE: {"source": [f"unsloth/a.py:{name}"]}}
-    assert ONE in _change(repo, "return 0", "return 5", extra = extra)
+    assert ONE in _change(repo, "return 0", "return 5", extra=extra)
 
 
 def test_a_helper_of_another_test_file(repo):
@@ -451,13 +451,16 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
 
 
 DEEP = """class Runner:
-    def prepare(self):
-        return deep()
+    def prepare(self, on):
+        return on and deep()
 
 def middle():
-    return Runner().prepare()
+    return Runner().prepare(True)
 
 def outer():
+    return middle()
+
+def run_outer():
     return middle()
 
 def deep():
@@ -466,40 +469,40 @@ def deep():
 
 
 @pytest.mark.parametrize(
-    "before, after, reached, lost, tests",
+    "before, after, other, tests",
     [
-        ("Runner().prepare()", "Runner().prepare() or 0", True, False, {ONE}),
-        ("Runner().prepare()", "Runner().prepare() or 0", True, True, {ONE, TWO}),
-        ("m", "Runner().prepare()", False, False, {ONE, TWO}),
-        ("m", "m.prepare()", False, False, {ONE, TWO}),
-        ("m", "outer()", False, False, {ONE, TWO}),
-        ("m and Runner().prepare()", "Runner().prepare()", False, False, {ONE, TWO}),
-        ("m and outer()", "outer()", False, False, {ONE, TWO}),
+        ("m", "m.prepare(True)", "", {ONE, TWO}),
+        ("m", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "outer()", "", {ONE, TWO}),
+        ("m and outer()", "outer()", "", {ONE, TWO}),
+        ("Runner().prepare(False)", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "def run_outer():\n    return 0\n", {ONE}),
+        ("m", "m.outer()", "", {ONE}),
     ],
-    ids = [
-        "called it before",
-        "old version not at hand",
-        "calls it now",
-        "calls a method of an object it is given",
-        "calls it now through older functions",
-        "called it before under a condition",
-        "called it before through older functions under a condition",
+    ids=[
+        "a method of an object it is given",
+        "a method",
+        "through older functions",
+        "a condition is gone",
+        "another argument",
+        "a name one file defines",
+        "a name several files define",
+        "a name of one word",
     ],
 )
 def test_a_function_merged_after_the_record_that_calls_what_leads_to_the_change(
-    repo, before, after, reached, lost, tests
+    repo, before, after, other, tests
 ):
-    imports = "" if after == "m.prepare()" else "from .deep import Runner, outer\n"
+    imports = "" if "m." in after else "from .deep import Runner, outer\n"
     start = imports + "\ndef start(m):\n    return "
-    _commit(repo, {"unsloth/deep.py": DEEP, "unsloth/start.py": start + before})
-    both = ["unsloth/deep.py:Runner.prepare"]
+    files = {"unsloth/deep.py": DEEP, "unsloth/other.py": other}
+    _commit(repo, {**files, "unsloth/start.py": start + before})
     ran = {
-        ONE: {"ran": [*both, "unsloth/deep.py:deep"]},
-        TWO: {"ran": ["unsloth/start.py:start", *(both if reached else ())]},
+        ONE: {"ran": ["unsloth/deep.py:Runner.prepare", "unsloth/deep.py:deep"]},
+        TWO: {"ran": ["unsloth/start.py:start", "unsloth/deep.py:Runner.prepare"]},
     }
     _, data = _record(repo, ran)
-    if lost:
-        data["blobs"]["unsloth/start.py"] = "1" * 40
     _commit(repo, {"unsloth/start.py": start + after})
     _commit(repo, {"unsloth/deep.py": DEEP.replace("return 1", "return 2")})
     assert _select(repo, data) == tests
@@ -526,7 +529,7 @@ def test_a_helper_no_test_names_starts_the_tests_that_loaded_it(repo):
 
 
 def test_a_test_that_runs_another_program_on_the_checkout_always_runs(repo):
-    assert _change(repo, "# a comment", "# b", extra = {TWO: {"programs": ["git"]}}) == {TWO}
+    assert _change(repo, "# a comment", "# b", extra={TWO: {"programs": ["git"]}}) == {TWO}
 
 
 # Files and jobs
@@ -543,7 +546,7 @@ def workflow(repo, monkeypatch):
 def _plan(
     repo,
     record,
-    event = "pull_request",
+    event="pull_request",
 ):
     out = plan.plan(event, str(record), "distributed", "HEAD^", "HEAD")
     return (
@@ -561,7 +564,7 @@ def test_only_a_pull_request_with_a_fresh_record_is_narrowed(workflow):
     assert _plan(workflow, record, "push")[0] == "true"
     assert _plan(workflow, workflow / "none")[0] == "true"
     for change in ({"time": time.time() - 9 * 86400}, {"format": 0}):
-        with gzip.open(record, "wt", encoding = "utf-8") as f:
+        with gzip.open(record, "wt", encoding="utf-8") as f:
             json.dump({**data, **change}, f)
         assert _plan(workflow, record)[0] == "true"
 
@@ -590,9 +593,9 @@ def test_a_conftest_merged_after_the_record_runs_everything(workflow):
 def test_a_file_recorded_with_recorder_errors_always_runs(workflow):
     record, _ = _record(workflow)
     folder = record.parent
-    with gzip.open(folder / "a.json.gz", "rt", encoding = "utf-8") as f:
+    with gzip.open(folder / "a.json.gz", "rt", encoding="utf-8") as f:
         pack = json.load(f)
-    with gzip.open(folder / "a.json.gz", "wt", encoding = "utf-8") as f:
+    with gzip.open(folder / "a.json.gz", "wt", encoding="utf-8") as f:
         json.dump({**pack, "errors": 1}, f)
     record.unlink()
     plan.merge(str(folder), str(record))
@@ -631,10 +634,10 @@ def test_a_missing_part_of_a_split_shard_is_not_a_whole_record(repo):
             "loads": {},
             "imports": {},
         }
-        with gzip.open(folder / f"{part[0]}.json.gz", "wt", encoding = "utf-8") as f:
+        with gzip.open(folder / f"{part[0]}.json.gz", "wt", encoding="utf-8") as f:
             json.dump(pack, f)
     plan.merge(str(folder), str(folder / "out"))
-    with gzip.open(folder / "out", "rt", encoding = "utf-8") as f:
+    with gzip.open(folder / "out", "rt", encoding="utf-8") as f:
         assert set(json.load(f)["files"]) == {ONE}
 
 
@@ -665,7 +668,7 @@ def test_jobs_hold_every_file_once_with_the_settings_of_its_shard():
 
 
 def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
-    jobs = yaml.safe_load((ROOT / plan.SUITES["distributed"][0]).read_text(encoding = "utf-8"))[
+    jobs = yaml.safe_load((ROOT / plan.SUITES["distributed"][0]).read_text(encoding="utf-8"))[
         "jobs"
     ]
     for full, some, output in (
@@ -679,7 +682,7 @@ def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
         )
         assert jobs[some]["steps"] == jobs[full]["steps"] and jobs[some]["env"] == jobs[full]["env"]
     assert set(jobs["record"]["needs"]) == {"distributed-cpu-tests", "cp-floor-pins"}
-    core = yaml.safe_load((ROOT / plan.SUITES["core"][0]).read_text(encoding = "utf-8"))["jobs"]
+    core = yaml.safe_load((ROOT / plan.SUITES["core"][0]).read_text(encoding="utf-8"))["jobs"]
     assert core["core-repo-tests"]["if"] == jobs["distributed-cpu-tests"]["if"].replace(
         "needs.plan", "needs.core-plan"
     )
@@ -725,10 +728,10 @@ def test_core_jobs_hold_whole_files_the_longest_first():
     assert max(length) - min(length) <= 60
     for part in parts:
         assert [seconds.get(f, 40) for f in part] == sorted(
-            (seconds.get(f, 40) for f in part), reverse = True
+            (seconds.get(f, 40) for f in part), reverse=True
         )
     assert plan.pack_files(set(), [{}], seconds, 5) == []
-    assert len(plan.pack_files({*seconds}, [{}], seconds, 5, most = 3)) == 3
+    assert len(plan.pack_files({*seconds}, [{}], seconds, 5, most=3)) == 3
 
 
 def test_the_nightly_records_every_core_file(tmp_path):
@@ -766,25 +769,25 @@ def test_a_core_change_outside_unsloth_and_tests_runs_everything(repo):
 # The recorder
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason = "sys.monitoring")
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="sys.monitoring")
 def test_the_recorder_sees_children_with_any_environment(tmp_path):
     root, out, site = tmp_path / "repo", tmp_path / "raw", tmp_path / "site"
     for folder in (root / "unsloth", root / "tests", site):
-        folder.mkdir(parents = True)
+        folder.mkdir(parents=True)
     (root / "unsloth/__init__.py").write_text(
-        "def at_import(): pass\nat_import()\n", encoding = "utf-8"
+        "def at_import(): pass\nat_import()\n", encoding="utf-8"
     )
     (root / "unsloth/m.py").write_text(
         "".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four", "five"))
         + "def inlined(x): return x + 1\ndef compiled(x): return inlined(x)\n",
-        encoding = "utf-8",
+        encoding="utf-8",
     )
     (site / "sitecustomize.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\n"
         # A run that records already has a recorder in every process: this one takes its place.
         "if sys.modules.pop('ran_record', None):\n    sys.monitoring.free_tool_id(3)\n"
         f"import ran_record; ran_record.start({str(out)!r}, {str(root)!r})\n",
-        encoding = "utf-8",
+        encoding="utf-8",
     )
     (root / "tests/test_a.py").write_text(
         "import os, subprocess, sys\nfrom unsloth import m\n"
@@ -797,22 +800,22 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "def test_pytest():\n    import pytest\n"
         "    subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'ran_record', '-p', 'no:cacheprovider', 'tests/inner.py'], check = True)\n"
         "def test_fork():\n    pid = os.fork()\n    if pid == 0:\n        m.three(); os._exit(0)\n    os.waitpid(pid, 0)\n",
-        encoding = "utf-8",
+        encoding="utf-8",
     )
     (root / "tests/test_b.py").write_text(
         "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    run = __import__('subprocess').run; run(['true']); run(['uname'])\n    run(['cc', '--version']); run(['gcc', '-fsyntax-only', 'unsloth/m.py'])\n",
-        encoding = "utf-8",
+        encoding="utf-8",
     )
     (root / "tests/test_d.py").write_text(
         "import torch\nfrom unsloth import m\n"
         "def test_d(): torch.compile(m.compiled, backend = 'eager')(torch.ones(1))\n",
-        encoding = "utf-8",
+        encoding="utf-8",
     )
     (root / "tests/inner.py").write_text(
-        "from unsloth import m\ndef test_i(): m.four()\n", encoding = "utf-8"
+        "from unsloth import m\ndef test_i(): m.four()\n", encoding="utf-8"
     )
     (root / "tests/test_c.py").write_text(
-        "import pytest\npytest.skip('no', allow_module_level = True)\n", encoding = "utf-8"
+        "import pytest\npytest.skip('no', allow_module_level = True)\n", encoding="utf-8"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "COV", "UNSLOTH"))}
     env["PYTHONPATH"] = os.pathsep.join([str(site), str(root)])
@@ -829,7 +832,7 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "no:xdist",
         "tests",
     ]
-    run = subprocess.run(cmd, cwd = root, env = env, capture_output = True, text = True, timeout = 300)
+    run = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=300)
     assert run.returncode == 0, run.stdout + run.stderr
     packed = ran.pack(str(out), "main", "")
     files = packed["files"]

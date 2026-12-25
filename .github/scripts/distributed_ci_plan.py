@@ -506,12 +506,6 @@ class Git:
     def has(self, commit: str, folder: str) -> bool:
         return bool(self.run("ls-tree", "-d", commit, folder))
 
-    def at_hand(self, commit: str) -> bool:
-        try:
-            return bool(self.run("cat-file", "-t", commit))
-        except subprocess.CalledProcessError:
-            return False
-
     def units(self, blob) -> dict:
         if blob is None:
             return {}
@@ -741,10 +735,12 @@ def select(
     }
     needing = []
     done, defined, climbed = set(), collections.defaultdict(set), set()
-    users = collections.defaultdict(list)
+    users, definers = collections.defaultdict(list), collections.defaultdict(set)
     if newer:
         for path, blob in tree.items():
             for key, unit in git.units(blob).items():
+                if key[0] in "fc":
+                    definers[key[2:].rpartition(".")[2]].add(path)
                 for name in unit[1]:
                     users[name].append((path, key, unit))
 
@@ -776,41 +772,24 @@ def select(
                         gone.add((path, name))
                     names[name].add(path)  # from .module import *: the name is this file's too
 
-    before_it = {}
-
-    def named(path, key):
-        """The names a function used when the record was made; none when that version is not at hand."""
-        if path not in before_it:
-            try:
-                before_it[path] = git.units(record.blobs.get(path))
-            except subprocess.CalledProcessError:
-                before_it[path] = {}
-        unit = before_it[path].get(key)
-        return unit[1] if unit else set()
-
     def climb(path, name):
-        """Queues the newer units that call a function, and those that since the record call something that leads to it.
-        A call that was there before counts for the tests that ran the unit but not what it calls."""
+        """Queues the newer units that lead to a function, through any chain of callers. Past its callers a name
+        links by itself only when one file defines it and it has several words: `forward` or `strip` are everywhere."""
         todo = [(path, name, 0)]
         while todo:
-            path, name, depth = (
-                todo.pop()
-            )  # 0: the function, 1: its callers, 2: theirs, through any chain
+            path, name, depth = todo.pop()  # 0: the function, 1: its callers, 2: theirs and so on
             for part in name.split("."):
                 if part == "<locals>" or part.startswith("__") or (path, part, depth) in climbed:
                     continue
                 climbed.add((path, part, depth))
+                telling = "_" in part.strip("_") and len(definers[part]) == 1
                 for user, key, unit in users[part]:
                     if key[0] == "i":
                         continue
                     near = user == path or _module(path) in git.names(tree[user])
-                    if (user, key) in newer and (near or depth < 2):
-                        if not depth or key[0] != "f" or part not in named(user, key):
-                            queue.append((user, key, unit, unit))
-                            continue
-                        ran = record.ran.get(f"{user}:{key[2:]}", set())
-                        tests.update(ran - record.ran.get(f"{path}:{name}", set()))
-                    if key[0] in "fc" and near:
+                    if (user, key) in newer and (near or telling or depth < 2):
+                        queue.append((user, key, unit, unit))
+                    elif key[0] in "fc" and near:
                         todo.append((user, key[2:], min(depth + 1, 2)))
 
     while queue or names:
@@ -1114,10 +1093,6 @@ def plan(
     }
     record = Record(data, {name: text[path] for name, path in current.items()})
     now = git.tree(head)
-    if not git.at_hand(data["commit"]):
-        # For the names its functions used. A checkout with the whole history has them and must stay whole.
-        with contextlib.suppress(subprocess.CalledProcessError):
-            git.run("fetch", "-q", "--no-tags", "--depth=1", "origin", data["commit"])
     moved = {
         path
         for path, blob in data["blobs"].items()
