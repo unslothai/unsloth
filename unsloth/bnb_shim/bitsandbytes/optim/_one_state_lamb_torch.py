@@ -39,6 +39,7 @@ def one_state_torch(
     step,
     lr,
     beta1,
+    beta2,  # unused, as in bitsandbytes
     eps,
     weight_decay,
     max_unorm = 0.0,

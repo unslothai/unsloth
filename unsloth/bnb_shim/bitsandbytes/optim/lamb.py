@@ -7,8 +7,8 @@ max_unorm times the weight's. bitsandbytes builds LAMB8bit but has no CUDA kerne
 
 import torch
 
-from ._one_state import begin_step, notice_ignored, run_step
-from .optimizer import Optimizer2State, _python_lr
+from ._one_state import notice_ignored, step_all, step_one
+from .optimizer import Optimizer2State
 
 __all__ = ["LAMB", "LAMB8bit", "LAMB32bit"]
 
@@ -47,11 +47,18 @@ class _LAMBBase(Optimizer2State):
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
         from ._one_state_lamb_torch import lamb_torch
+        step_one(self, group, p, gindex, pindex, ("state1", "state2"), lamb_torch)
 
-        state, config = begin_step(self, group, p, gindex, pindex, ("state1", "state2"))
-        args = (p, p.grad, state, state["step"], _python_lr(config["lr"]), *config["betas"][:2], config["eps"],
-                config["weight_decay"], config["max_unorm"])  # fmt: skip
-        run_step(p, "lamb_step", lamb_torch, args)
+    @classmethod
+    def _steps_all(cls):
+        return (
+            cls.update_step is _LAMBBase.update_step
+            and cls.init_state is Optimizer2State.init_state
+            and cls.get_config is Optimizer2State.get_config
+        )
+
+    def _step_all(self):
+        return step_all(self)
 
 
 class LAMB(_LAMBBase):

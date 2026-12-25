@@ -445,11 +445,15 @@ UNORM = {"lars": 0.02, "lamb": 1.0}
 def step(name, arm, p, g, st, t, wd):
     unorm = UNORM.get(name, 0.0)
     kw = {} if arm == "triton" else {"compute_dtype": torch.float64 if arm == "f64" else torch.float32}
-    if name == "lamb":
-        (K.lamb_step if arm == "triton" else T.lamb_torch)(p, g, st, t, 1e-2, 0.9, 0.999, 1e-8, wd, unorm, **kw)
+    lr, beta, eps = HYPER.get(name, (1e-2, 0.9, 1e-8))
+    scalars = (lr, beta, 0.999, eps, wd)
+    if arm == "triton":
+        members = [(p, {"step": t - 1, **st}, 0)]
+        K.StepPlan(name, members, K.StepPlan.sign(members)).launch([p], [g], [scalars], unorm)
+    elif name == "lamb":
+        T.lamb_torch(p, g, st, t, *scalars, unorm, **kw)
     else:
-        lr, beta, eps = HYPER[name]
-        (K.one_state_step if arm == "triton" else T.one_state_torch)(name, p, g, st, t, lr, beta, eps, wd, unorm, **kw)
+        T.one_state_torch(name, p, g, st, t, *scalars, unorm, **kw)
 out = {}
 for name in ("momentum", "rmsprop", "adagrad", "lars", "lamb"):
     for eight in (True, False):
@@ -519,10 +523,10 @@ for cls in ("SGD8bit", "RMSprop8bit", "Adagrad8bit", "LARS8bit", "LAMB8bit"):
     c = torch.nn.Parameter(torch.zeros(64, device = dev, dtype = torch.bfloat16))
     x = torch.randn(256, 1024, device = dev, dtype = torch.bfloat16)
     y = x @ (torch.randn(1024, 1024, device = dev, dtype = torch.bfloat16) * 0.01)
-    opt = getattr(bnb.optim, cls)([a, b, c], lr = {"SGD8bit": 0.02, "LARS8bit": 0.5}.get(cls, 3e-3), **KW.get(cls, {}))
+    opt = getattr(bnb.optim, cls)([a, b, c], lr = {"SGD8bit": 1, "LARS8bit": 5, "LAMB8bit": 0.01}.get(cls, 3e-3), **KW.get(cls, {}))
     losses = []
     for t in range(80):
-        loss = ((x @ a.t() @ b.t()) + c.sum() - y).float().square().mean()
+        loss = ((x @ a.t() @ b.t()) + c.mean() - y).float().square().mean()
         loss.backward()
         losses.append(loss.item())
         opt.step()
@@ -575,3 +579,63 @@ print("OUT " + json.dumps(out))
 def test_new_classes_step_the_same_with_offloaded_state():
     for name, (on, held, left, same) in run(OFFLOAD).items():
         assert on and held and left == 0 and same, (name, on, held, left, same)
+
+
+ALL_AT_ONCE = """
+import json, os, torch
+import bitsandbytes as bnb
+from unsloth.kernels import one_state_lamb_8bit as K
+launches = [0]
+run = K._run
+def counted(kernel, *args, **kwargs):
+    launches[0] += 1
+    return run(kernel, *args, **kwargs)
+K._run = counted
+KW = {"SGD": {"lr": 0.01, "momentum": 0.9}, "LARS": {"lr": 0.1, "momentum": 0.9}}
+mng = bnb.optim.GlobalOptimManager.get_instance()
+def train(name, together, groups = 6, shared = False):
+    os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = "1" if together else "0"
+    torch.manual_seed(0)
+    new = lambda n, d: torch.nn.Parameter((torch.randn(n, device = "cuda") * 0.1).to(d))
+    ps = [new(n, d) for n in (1, 300, 4096, 70_001) for d in (torch.float32, torch.bfloat16, torch.float16)]
+    odd = new((90, 100), torch.float32)
+    odd.data = odd.data.t()  # strided: every weight takes its own step until the first one made it contiguous
+    ps.append(odd)
+    if shared:
+        ps.append(torch.nn.Parameter(ps[-3].detach()[256:9000]))
+    mng.override_config(ps[6], "optim_bits", 32)
+    mng.override_config(ps[9], "weight_decay", 0.3)
+    make = lambda: getattr(bnb.optim, name + "8bit")(
+        [{"params": ps[i::groups], "lr": KW.get(name, {"lr": 1e-3})["lr"] * (1 + i), "weight_decay": 0.01 * i}
+         for i in range(groups)], **KW.get(name, {}))
+    opt = make()
+    for t in range(8):
+        for i, p in enumerate(ps):
+            # weights that miss steps count their own; new gradient tensors move
+            p.grad = None if (i + t) % 5 == 0 else torch.sin(p.detach() * 3) + 0.1 * torch.randn_like(p)
+        if t == 4:
+            saved, opt = opt.state_dict(), make()
+            opt.load_state_dict(saved)
+        launches[0] = 0
+        opt.step()
+    steps = [opt.state[p]["step"] for p in ps]
+    return [p.detach().clone() for p in ps] + [
+        v for p in ps for k, v in sorted(opt.state[p].items()) if torch.is_tensor(v)], steps, launches[0]
+out = {}
+for name in ("SGD", "RMSprop", "Adagrad", "LARS", "LAMB"):
+    one, steps1, n1 = train(name, False)
+    all_, steps2, n2 = train(name, True)
+    same = lambda a, b: len(a) == len(b) and all(torch.equal(x, y) for x, y in zip(a, b))
+    out[name] = [same(one, all_), steps1 == steps2 and len(set(steps1)) > 1, n1, n2,
+                 same(train(name, False, 2, True)[0], train(name, True, 2, True)[0])]
+print("OUT " + json.dumps(out))
+"""
+
+
+@pytest.mark.skipif(_SM75, reason = "bfloat16 weights take the torch path")
+def test_all_weights_in_one_launch_step_as_each_on_its_own():
+    for name, (same, steps, each, together, shared) in run(ALL_AT_ONCE).items():
+        per_launch = 3 if name in ("LARS", "LAMB") else 1
+        assert same and steps and shared, (name, same, steps, shared)
+        # 13 weights less 2 or 3 without a gradient, against 3 dtypes x 2 state kinds x 2 slices of 4 param groups
+        assert each >= 10 * per_launch and together < each, (name, each, together)

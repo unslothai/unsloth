@@ -1363,7 +1363,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.to_gpu()
             self.initialized = True
         self._unsloth_preflight_overrides()
-        if _multi_tensor_step(self):
+        if self._step_all():
             return loss
         self.__dict__[_TOGETHER] = []
         try:
@@ -1381,6 +1381,10 @@ class Optimizer8bit(torch.optim.Optimizer):
             _step_together(self, self.__dict__.pop(_TOGETHER))
         # No per-parameter device sync: the kernels run on the current stream (nothing is paged).
         return loss
+
+    def _step_all(self):
+        """One launch for all weights; False: nothing changed, each weight takes update_step."""
+        return _multi_tensor_step(self)
 
     def get_config(self, gindex, pindex, group):
         config = {}
