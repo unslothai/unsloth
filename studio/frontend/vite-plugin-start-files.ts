@@ -113,9 +113,9 @@ export function startParts(graph: ModuleGraph, smallest?: number): StartParts {
 }
 
 /**
- * The same code with every character above ASCII written as an escape. A browser keeps a file that holds one
- * character above U+00FF at two bytes for each of its characters, and in the start files 8,800 of them did
- * that to 7.3 million. Text a program can see unescaped (String.raw, licenses) stays as it is.
+ * The same code with characters above ASCII written as escapes: one character above U+00FF makes a browser
+ * keep the whole file at two bytes per character. String.raw and license comments stay as they are; the
+ * `source` of a regular expression shows the escapes and compiles to the same expression.
  */
 export function asciiOnly(fileName: string, code: string): string {
   const { code: ascii, errors } = minifySync(fileName, code, {

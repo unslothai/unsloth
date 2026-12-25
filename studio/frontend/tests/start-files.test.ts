@@ -275,6 +275,16 @@ test("escaped code does the same, and text a program can see stays", () => {
   assert.throws(() => asciiOnly("broken.js", "let = ;;("), /broken\.js/);
 });
 
+test("a pattern built from the source of an escaped one matches the same", () => {
+  const source =
+    "const part=/[\\u2044\u2032\u{1f9a5}-\u{1f9a9}]|(?<\u00e9>\u2192)/u;out=['\u2032','\u{1f9a7}','\u{1f9aa}','\u2192','x'].map((text)=>new RegExp(`^(?:${part.source})$`,'u').test(text));";
+  const run = (code: string) =>
+    new Function(`let out;${code};return out`)() as boolean[];
+  const matches = [true, true, false, true, false];
+  assert.deepEqual(run(source), matches);
+  assert.deepEqual(run(asciiOnly("a.js", source)), matches);
+});
+
 test("the vite build joins the start files", () => {
   const config = readFileSync(
     new URL("../vite.config.ts", import.meta.url),
