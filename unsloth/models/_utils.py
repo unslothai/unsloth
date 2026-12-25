@@ -8208,12 +8208,20 @@ def patch_gradient_accumulation_fix(Trainer):
         @functools.wraps(_training_step_before_int8_auto)
         def _unsloth_training_step_settling_int8_auto(self, *args, **kwargs):
             if not self.__dict__.get("_unsloth_int8_lora_auto_settled", False):
+                import sys
+
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
                     from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
+
                     note_longest_int8_batch(self)
                     settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                    packed = sys.modules.get("unsloth.models.gguf_packed")
+                    if packed is not None:
+                        packed.settle_tight_gguf_int8(
+                            getattr(self, "model", None), not _step_runs_once(self)
+                        )
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
@@ -15656,15 +15664,39 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
-def _gguf_int8_after_oom(trainer, marks):
-    """ "int8" when the automatic int8 base of a packed GGUF model can make way: its codes are larger than the blocks."""
+def _gguf_int8_can_leave(trainer):
     import sys
-
     packed = sys.modules.get("unsloth.models.gguf_packed")
+    return packed is not None and bool(packed.automatic_gguf_int8_bases(trainer.model))
+
+
+def _batch_numel(inputs):
+    from collections.abc import Mapping
+    if not isinstance(inputs, Mapping):
+        return 0
+    return sum(v.numel() for v in inputs.values() if isinstance(v, torch.Tensor))
+
+
+def _gguf_int8_marks(trainer, marks, inputs):
+    """What puts the gradients back if this micro-batch runs out of memory on the automatic GGUF int8 base: grad_marks(),
+    and a copy when it adds to gradients of earlier ones and is larger than any that fitted (a copy costs time)."""
+    if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
+        return marks
+    if marks is None:
+        params = [p for p in trainer.model.parameters() if p.requires_grad]
+        marks = {id(p): (p.grad, None if p.grad is None else p.grad._version) for p in params}
+    if _batch_numel(inputs) > trainer.__dict__.get("_unsloth_gguf_int8_fitted", 0):
+        from . import varlen_pack
+        if varlen_pack.HELD_GRADS not in trainer.__dict__:
+            varlen_pack._copy_held_grads(trainer)
+    return marks
+
+
+def _gguf_int8_after_oom(trainer, marks):
+    """Whether the automatic int8 base of a packed GGUF model makes way: its codes are larger than the blocks."""
     if (
-        packed is None
-        or marks is None
-        or not packed.automatic_gguf_int8_bases(trainer.model)
+        marks is None
+        or not _gguf_int8_can_leave(trainer)
         or _step_runs_once(trainer)
         or not _drop_partial_grads(trainer.model, marks)
     ):
@@ -15754,8 +15786,9 @@ def _before_oom_retry(trainer, state, freed):
         from .gguf_packed import leave_gguf_int8
         leave_gguf_int8(trainer.model)
         note = (
-            "Out of memory with the automatic int8 base of the packed GGUF model. Retrying this step on the packed "
-            "blocks, and training on that way: less memory, slower steps. UNSLOTH_GGUF_LORA_INT8 = 0 never uses int8."
+            "Out of memory: the faster int8 base of this packed GGUF model needs more room than the packed blocks. "
+            "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
+            "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
         )
     elif freed == "cached":
         note = (
@@ -15799,10 +15832,16 @@ def _retry_step_on_oom(training_step):
             adds = marks != {} and not _step_runs_once(self)
             self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
+        inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+        marks = _gguf_int8_marks(self, marks, inputs)
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         try:
             while True:
                 try:
-                    return training_step(self, *args, **kwargs)
+                    loss = training_step(self, *args, **kwargs)
+                    fitted = self.__dict__.get("_unsloth_gguf_int8_fitted", 0)
+                    self.__dict__["_unsloth_gguf_int8_fitted"] = max(_batch_numel(inputs), fitted)
+                    return loss
                 except torch.cuda.OutOfMemoryError:
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
@@ -15816,6 +15855,7 @@ def _retry_step_on_oom(training_step):
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
                 _before_oom_retry(self, state, freed)
                 state = _step_state(self)
+                marks = _gguf_int8_marks(self, marks, inputs)
         finally:
             if varlen_pack is not None:
                 self.__dict__.pop(varlen_pack.HELD_GRADS, None)

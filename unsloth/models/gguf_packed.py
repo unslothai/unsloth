@@ -1609,13 +1609,54 @@ def _report_gguf_int8(model, lines):
         print(line)
 
 
+# On a base: Auto's int8 fits only if a step that runs out of memory can go back (settle_tight_gguf_int8 decides).
+_GGUF_INT8_TIGHT = "_unsloth_gguf_int8_tight"
+# On the model: its trainer can do that / a step ran out of memory with int8, so Auto stays on the packed blocks.
+_GGUF_INT8_TIGHT_OK = "_unsloth_gguf_int8_tight_ok"
+_GGUF_INT8_LEFT = "_unsloth_gguf_int8_left"
+
+
+def settle_tight_gguf_int8(model, can_retry):
+    """The first training step: int8 with less room, for a trainer that can run a failed step again (_retry_step_on_oom).
+    Others (GRPO, several processes, a training loop of one's own) keep the packed blocks. Returns the layer count."""
+    if model is None:
+        return 0
+    roots = _gguf_int8_roots(model)
+    # Swapped layers: the micro-batches of an accumulated step can run interleaved, which has no second try.
+    can_retry = can_retry and getattr(model, "_unsloth_block_swap", None) is None
+    if not can_retry and any([r.__dict__.pop(_GGUF_INT8_TIGHT_OK, False) for r in roots]):
+        # An earlier trainer of this model could go back, this one cannot.
+        bases = automatic_gguf_int8_bases(model)
+        for base in bases:
+            base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+            base.__dict__[_GGUF_INT8_TIGHT] = True
+        _drop_gguf_int8(bases)
+    bases = [m for m in model.modules() if _GGUF_INT8_TIGHT in m.__dict__]
+    if not bases:
+        return 0
+    if not can_retry:
+        print(
+            "Unsloth: the packed GGUF base stays as is: int8 would train faster, but leaves this trainer too little "
+            "GPU memory (UNSLOTH_GGUF_LORA_INT8=1 forces it)."
+        )
+        return 0
+    for root in roots:
+        root.__dict__[_GGUF_INT8_TIGHT_OK] = True
+    for base in bases:
+        for name in (_GGUF_INT8_TIGHT, "_unsloth_gguf_int8_ok", "_unsloth_gguf_int8_auto_refused"):
+            base.__dict__.pop(name, None)
+    return prepare_gguf_int8(model)
+
+
 def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
-    if not enabled:
+    roots = _gguf_int8_roots(model)
+    if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
     try:
@@ -1710,12 +1751,21 @@ def prepare_gguf_int8(model):
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         needed = nbytes + peak[device] + margin
-        if auto and leaving.get(device):
-            # The packed blocks go to host RAM once every layer has its codes: training keeps the margin beyond the
-            # codes alone, and both fit side by side until then.
-            needed = max(
-                nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN, nbytes - leaving[device] + margin
-            )
+        # The packed blocks go to host RAM once every layer has its codes: training needs the margin beyond the codes
+        # alone, and both side by side until then. Only for a trainer that can run a failed step again.
+        tight = max(
+            nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
+            nbytes - leaving.get(device, 0) + margin,
+        )
+        if auto and leaving and free is not None and tight <= free < needed:
+            if any(_GGUF_INT8_TIGHT_OK in root.__dict__ for root in roots):
+                needed = tight
+            else:
+                for base in bases:
+                    base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+                    base.__dict__[_GGUF_INT8_TIGHT] = True
+                _drop_gguf_int8(bases)
+                return 0
         if free is None or free < needed:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
             if auto:
@@ -1874,6 +1924,8 @@ def automatic_gguf_int8_bases(model):
 def leave_gguf_int8(model):
     """Back to the packed blocks for good: a training step ran out of memory with the automatic int8 base."""
     bases = automatic_gguf_int8_bases(model)
+    for root in _gguf_int8_roots(model):
+        root.__dict__[_GGUF_INT8_LEFT] = True
     # Every code goes before any block comes back.
     for base in bases:
         base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
