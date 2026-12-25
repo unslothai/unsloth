@@ -27,6 +27,7 @@ from storage import studio_db
 from utils.datasets.remote_images import is_network_share
 
 _BLANK_LINE_RUN = re.compile(r"\n\n\n+")
+_TITLE_SPACE = re.compile(r"\s+")
 
 logger = get_logger(__name__)
 
@@ -276,14 +277,38 @@ def folder_name(path: str) -> str:
     return str(relative) if str(relative) != "." else "Home"
 
 
+def _drop_lone_surrogates(text: str) -> str:
+    return "".join(ch for ch in text if not (0xD800 <= ord(ch) <= 0xDFFF))
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _cut_utf16(text: str, max_units: int) -> str:
+    units = 0
+    out: list[str] = []
+    for ch in text:
+        width = 2 if ord(ch) > 0xFFFF else 1
+        if units + width > max_units:
+            break
+        out.append(ch)
+        units += width
+    return "".join(out)
+
+
 def title_from(text: str, default: str) -> str:
     """Matches the frontend's fallback title."""
-    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-    if not first_line:
+    raw = text or ""
+    first_line = raw.split("\n", 1)[0]
+    if first_line.endswith("\r"):
+        first_line = first_line[:-1]
+    cleaned = _TITLE_SPACE.sub(" ", _drop_lone_surrogates(first_line)).strip()
+    if not cleaned:
         return default
-    if len(first_line) <= TITLE_MAX_CHARS:
-        return first_line
-    return first_line[: TITLE_MAX_CHARS - 1].rstrip() + "…"
+    if _utf16_units(cleaned) <= TITLE_MAX_CHARS:
+        return cleaned
+    return _cut_utf16(cleaned, TITLE_MAX_CHARS - 1).rstrip() + "…"
 
 
 def file_times_ms(path: Path) -> tuple[int, int]:
