@@ -109,23 +109,39 @@ def test_other_ranks_write_nothing(tmp_path):
     assert not (tmp_path / "rank1" / fp8.ADAPTER_FP8_RECORD).exists()
 
 
-def test_a_trainer_checkpoint_names_the_original(tmp_path):
+def _train(
+    model,
+    folder,
+    steps,
+    resume = None,
+):
     import torch
     from transformers import Trainer, TrainingArguments
 
-    copy = _copy(tmp_path)
-    rows = [{"input_ids": torch.arange(8), "labels": torch.arange(8)} for _ in range(2)]
+    rows = [{"input_ids": torch.arange(8), "labels": torch.arange(8)} for _ in range(4)]
     args = TrainingArguments(
-        output_dir = str(tmp_path / "out"),
-        max_steps = 1,
+        output_dir = str(folder),
+        max_steps = steps,
         save_steps = 1,
         per_device_train_batch_size = 1,
         report_to = [],
         use_cpu = True,
     )
-    trainer = Trainer(model = _lora(copy), args = args, train_dataset = rows)
-    trainer._save(str(tmp_path / "out" / "checkpoint-1"))
+    trainer = Trainer(model = model, args = args, train_dataset = rows)
+    # Trainer's own loop: Unsloth replaces it on the class for GPU models.
+    trainer.train(resume_from_checkpoint = resume)
+    return trainer
+
+
+def test_checkpoints_name_the_original_and_resume(tmp_path):
+    copy = _copy(tmp_path)
+    _train(_lora(copy), tmp_path / "out", 1)
     _check(tmp_path / "out" / "checkpoint-1", copy)
+    trainer = _train(
+        _lora(copy), tmp_path / "out", 2, resume = str(tmp_path / "out" / "checkpoint-1")
+    )
+    assert trainer.state.global_step == 2
+    _check(tmp_path / "out" / "checkpoint-2", copy)
 
 
 def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatch):
@@ -148,6 +164,47 @@ def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatc
     assert fp8.ADAPTER_FP8_RECORD in sent
     assert json.loads(sent["adapter_config.json"])["base_model_name_or_path"] == "org/tiny"
     assert not [name for name, text in sent.items() if copy in text]
+    # The Hub refuses a card whose base_model is no repo id, and with it the whole upload.
+    from huggingface_hub import ModelCard
+    from huggingface_hub.utils import validate_repo_id
+
+    validate_repo_id(ModelCard(sent["README.md"], ignore_metadata_errors = False).data.base_model)
+
+
+def test_a_local_model_is_named_by_its_own_folder(tmp_path):
+    source = str(tmp_path / "my model")
+    copy = _copy(tmp_path, source = source)
+    _lora(copy).save_pretrained(tmp_path / "lora")
+    assert (
+        json.loads((tmp_path / "lora" / "adapter_config.json").read_text())[
+            "base_model_name_or_path"
+        ]
+        == source
+    )
+    assert copy not in (tmp_path / "lora" / "README.md").read_text()
+
+
+@pytest.mark.parametrize("part", ["whole model", "text model"])
+def test_vision_models_and_a_lora_on_their_text_model(tmp_path, part):
+    import sys
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _tiny_mm
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models.vision import _carry_loader_state_to_core
+
+    copy = _copy(tmp_path)
+    model = _tiny_mm.build("gemma3", layers = 1, lora = False)
+    model.config._name_or_path = model.name_or_path = copy
+    fp8.record_fp8_source(model, copy)
+    if part == "text model":
+        core = model.model.language_model
+        _carry_loader_state_to_core(model, core, "model.language_model")
+        model = core
+    config = LoraConfig(r = 2, target_modules = ["q_proj"])
+    get_peft_model(model, config).save_pretrained(tmp_path / "lora")
+    _check(tmp_path / "lora", copy)
 
 
 def test_gguf_exports_see_the_original(tmp_path):
@@ -222,6 +279,7 @@ def _load(monkeypatch, entry, adapter, **flags):
 
     def convert(name, mode, **kwargs):
         calls.append((name, mode, kwargs["revision"]))
+        assert kwargs["text_only"] == bool(flags.get("text_only"))
         raise _Reached()
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -270,6 +328,15 @@ def test_a_reload_in_another_precision_says_how_to_get_fp8(monkeypatch, tmp_path
     monkeypatch.setattr(loader, "bf16_repo_loads_16bit", stop)
     assert _load(monkeypatch, entry, adapter) == []
     assert "load_in_4bit = False, load_in_fp8 = True" in capsys.readouterr().out
+
+
+@ENTRIES
+def test_text_only_reaches_the_conversion(monkeypatch, tmp_path, entry):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    note = {"load_in_fp8": True, "model_name": base, "revision": None}
+    flags = {"load_in_4bit": False, "load_in_fp8": True, "text_only": True}
+    assert _load(monkeypatch, entry, _saved(tmp_path, base, note), **flags) == [(base, "row", None)]
 
 
 @ENTRIES
