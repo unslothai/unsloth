@@ -86,7 +86,7 @@ def fast_layernorm_inference(
 
 # QK norm in Cohere.
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def CohereAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
