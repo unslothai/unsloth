@@ -2735,6 +2735,16 @@ export const fa = {
         sttLoaded: "بارگذاری شده",
         sttUnavailable:
           "روی این سرور نصب نشده است. برای فعال کردن دیکتهٔ محلی، `unsloth studio update` را اجرا کنید.",
+        sttWhisperCppPending:
+          "whisper.cpp هنوز نصب نشده است، بنابراین دیکته با Transformers اجرا می‌شود. Studio به‌محض آماده شدن نسخهٔ سازگار، آن را در پس‌زمینه نصب می‌کند.",
+        sttWhisperCppMissing:
+          "whisper.cpp نصب نشده است، بنابراین دیکته با Transformers اجرا می‌شود.",
+        sttWhisperCppIncomplete:
+          "برخی فایل‌های whisper.cpp موجود نیست، بنابراین دیکته با Transformers اجرا می‌شود.",
+        sttWhisperCppRepair:
+          "برای تعمیر آن، `unsloth studio update` را اجرا کنید.",
+        sttWhisperCppFailed:
+          "whisper.cpp ناموفق بود، بنابراین دیکته تا راه‌اندازی دوبارهٔ Studio با Transformers اجرا می‌شود.",
         sttRetry: "تلاش دوباره",
         sttDownloadChecking: "در حال بررسی وضعیت دانلود…",
         sttNotDownloaded: "دانلود نشده",

@@ -309,6 +309,27 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
         assert any("mtp" in t for t in kept), (vram, profile, kept)
 
 
+def test_short_chat_turns_on_strix_halo(plan):
+    """LLAMA_SERVER_CKPT_MIN_SPAN: the measured models on Linux only, and nothing else of the launch changes."""
+    res = plan["results"]
+    cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
+    want = {
+        cell.format("rocm-linux", "inkling2_mini_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen35_9b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen4_35b_a3b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "gemma4_26b_a4b_q4kxl", ""): None,
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", "_off"): None,
+        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): None,
+    }
+    got = {c: (res[c].get("env_added") or {}).get("LLAMA_SERVER_CKPT_MIN_SPAN") for c in want}
+    assert got == want
+    on = cell.format("rocm-linux", "qwen38_27b_q4kxl", "")
+    assert _flag(res[on]["argv"], "-c", "--ctx-size") == _flag(
+        res[on + "_off"]["argv"], "-c", "--ctx-size"
+    )
+
+
 def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
     """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
     Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
@@ -371,6 +392,8 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
         assert not kernels & added(f"{group}|qwen4_35b_a3b_q4kxl|v16|g4|r64|r9700_hip_torch_pk")
         gemma = added(f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700_hip_pk")
         assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
+        assert ("LLAMA_SWA_KV_MAX" in gemma) == linux
+        assert "LLAMA_SWA_KV_MAX" not in added(cell + "r9700_hip_pk")
 
 
 def test_strix_halo_prompt_kernels_change_nothing_else(plan):

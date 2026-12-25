@@ -96,14 +96,17 @@ def _markers(group) -> list[str]:
     return [str(r.marker).replace("'", '"') for r in group if r.marker is not None]
 
 
-def _pyproject_extras() -> dict[str, list[Requirement]]:
+def _pyproject() -> dict:
     try:
         import tomllib
     except ModuleNotFoundError:  # pragma: no cover - 3.10 runs use tomli
         import tomli as tomllib
-    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))
+    return tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"]
+
+
+def _pyproject_extras() -> dict[str, list[Requirement]]:
     out = {}
-    for extra, lines in data["project"]["optional-dependencies"].items():
+    for extra, lines in _pyproject()["optional-dependencies"].items():
         out[extra] = [Requirement(l) for l in lines]
     return out
 
@@ -341,3 +344,17 @@ def test_x64_python_on_an_arm64_pc_gets_the_x64_pyarrow(monkeypatch, arm64_pc, n
     # Nothing else moves, and the datasets rewrite still applies on top.
     names = lambda some: sorted(r.name for r in some if r.name != "pyarrow")
     assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+
+
+def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():
+    rows = [Requirement(line) for line in _pyproject()["dependencies"]]
+    rows = [row for row in rows if row.name == "pyarrow"]
+    for plat, py, env in ENVS:
+        live = _live(rows, env)
+        if plat[0] != "win32" or plat == WOA:
+            assert not live, f"{plat[0]}/{plat[2]} must stay as it was"
+            continue
+        pins = [r for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
+        (cap,), ((studio,),) = live, [[s.version for s in r.specifier] for r in pins]
+        allowed = [v for v in (studio, "24.0.0", "25.0.0", "27.0.0") if cap.specifier.contains(v)]
+        assert allowed == [studio, "24.0.0"]
