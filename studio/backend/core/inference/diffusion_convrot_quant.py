@@ -2096,7 +2096,9 @@ def _producer_probe(index: int) -> bool:
 
         synchronize_outside_capture(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            raise
         return False
 
 
@@ -2116,7 +2118,9 @@ def _arm_producer(index: int) -> bool:
         ok = False
         try:
             ok = _producer_op() is not None and _producer_probe(index)
-        except Exception:  # noqa: BLE001 - the stock producer stays
+        except Exception as exc:  # noqa: BLE001 - the stock producer stays
+            if _is_oom(exc):
+                return False  # not a verdict: a streamed load probes with little free memory
             ok = False
         _PRODUCER_DEVICE[index] = ok
         if ok and (_ROTQ_DEVICE.get(index) is not None or _unlisted_verdict(index)):
