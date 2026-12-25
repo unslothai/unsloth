@@ -2222,6 +2222,8 @@ _TEARDOWN_TASK_RECANCEL_S = 0.01
 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S = 15.0
 # How often a UI stream looks for new prefill progress while the generator is silent.
 _LIVE_PROGRESS_POLL_S = 0.25
+# How often a waiting stream checks whether its llama-server was replaced under a stopped request.
+_ABANDONED_STEP_POLL_S = 0.5
 _LIVE_DECODE_FRAME_INTERVAL_S = 0.25
 _APPROVAL_CACHE_RECLAIM_POLL_S = 0.25
 
@@ -9096,13 +9098,21 @@ class _PrefillProgressSignal:
         return True
 
 
-async def _stall_wait_frames(next_task, signal: _PrefillProgressSignal, first_timeout: float):
+async def _stall_wait_frames(
+    next_task,
+    signal: _PrefillProgressSignal,
+    first_timeout: float,
+    abandoned: Optional[Callable[[], bool]] = None,
+):
     """Wait for a local generator step, yielding keep-alives on stall and, when live, progress frames.
-    Never cancels ``next_task``: the caller's finally drains it."""
+    Never cancels ``next_task``: the caller's finally drains it. Returns with the step unfinished only
+    once ``abandoned`` says so."""
     timeout = first_timeout
     waited = 0.0
     while True:
-        poll = min(timeout - waited, _LIVE_PROGRESS_POLL_S) if signal.live else timeout
+        poll = min(timeout - waited, _LIVE_PROGRESS_POLL_S) if signal.live else timeout - waited
+        if abandoned is not None:
+            poll = min(poll, _ABANDONED_STEP_POLL_S)
         done_tasks, _ = await asyncio.wait({next_task}, timeout = poll)
         if done_tasks:
             # Steps faster than the poll get their pending prefill sample, then decode figures, sent here.
@@ -9110,6 +9120,8 @@ async def _stall_wait_frames(next_task, signal: _PrefillProgressSignal, first_ti
                 frame = signal.live_frame()
                 if frame is not None:
                     yield frame
+            return
+        if abandoned is not None and abandoned():
             return
         frame = signal.live_frame()
         if frame is not None:
@@ -9122,6 +9134,57 @@ async def _stall_wait_frames(next_task, signal: _PrefillProgressSignal, first_ti
         )
         waited = 0.0
         timeout = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
+
+
+def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
+    """Whether this request was stopped and the llama-server it runs on was unloaded or replaced since.
+
+    Its worker may be blocked in something a stop cannot interrupt. Until the server goes the slot stays
+    taken, since the worker may still use it; afterwards there is no slot left to protect, and waiting on
+    would keep the chat registered as running until Studio restarts. Each load picks a new port."""
+    served_by = getattr(llama_backend, "base_url", None)
+    return lambda: cancel_event.is_set() and getattr(llama_backend, "base_url", None) != served_by
+
+
+# A task waiting on a blocked worker needs a reference of its own once its stream has ended.
+_abandoned_steps: set = set()
+
+
+def _abandon_gguf_step(step, gen) -> None:
+    """Leave ``step`` to its worker thread and close ``gen`` when it comes back."""
+
+    def _close(done) -> None:
+        _abandoned_steps.discard(done)
+        if not done.cancelled():
+            done.exception()
+        # Off the loop: closing runs the generator's finally blocks.
+        threading.Thread(target = _close_gen, name = "studio-gen-close", daemon = True).start()
+
+    def _close_gen() -> None:
+        try:
+            gen.close()
+        except Exception:
+            logger.debug("Error closing an abandoned GGUF stream generator", exc_info = True)
+
+    logger.warning("Stopped waiting for a stopped chat whose llama-server is gone")
+    _abandoned_steps.add(step)
+    step.add_done_callback(_close)
+
+
+async def _drain_gguf_step(step, gen, cancel_event, abandoned: Callable[[], bool]) -> bool:
+    """Wait out the generator step a closing stream left running. False if it was abandoned instead."""
+    while step is not None and not step.done():
+        if abandoned():
+            _abandon_gguf_step(step, gen)
+            return False
+        try:
+            # asyncio.wait never cancels the step.
+            await asyncio.wait({step}, timeout = _ABANDONED_STEP_POLL_S)
+        except asyncio.CancelledError:
+            cancel_event.set()
+    if step is not None and not step.cancelled():
+        step.exception()
+    return True
 
 
 def _monitor_call_text(name: Any, arguments: Any = None) -> str:
