@@ -377,19 +377,21 @@ const textsOf = (parts: readonly unknown[] | undefined) =>
 export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier: readonly MessageWithFiles[] = []) {
   let files: TextFile[] = [];
   let current: TextFile[] = [];
+  let sent: TextFile[] = [];
   let elsewhere = 0;
   const readFiles = (message: MessageWithFiles) => {
     const documents = ((message.attachments ?? []) as { type?: string; content?: readonly unknown[] }[])
       .filter(({ type }) => type === "document")
       .flatMap(({ content }) => textsOf(content))
       .filter((text) => text && !text.startsWith("<document_annotations "));
+    sent = [];
     if (documents.length === 0) return;
     const read = documents.map(wrappedFile);
     const own = read.filter((file) => file !== null);
     files = [...files.filter((file) => !own.some(({ name }) => name === file.name)), ...own];
     const attached = own.filter((file) => !file.pasted);
     // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
-    current = attached.length > 0 || read.includes(null) ? attached : own;
+    sent = current = attached.length > 0 || read.includes(null) ? attached : own;
     elsewhere = 0;
   };
   const readText = (message: MessageWithFiles) => {
@@ -403,8 +405,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     if (count > 1) elsewhere = Math.max(elsewhere, count);
     // "line 91 of the same file" is about the file just named, and about one sent along with that question.
     const named = filesIn(placesOf(plainText(text), files));
-    const sent = message.attachments?.length && !current.some((file) => named.includes(file)) ? current : [];
-    if (named.length > 0) current = [...new Set([...sent, ...named])];
+    if (named.length > 0) current = sent.some((file) => named.includes(file)) ? named : [...sent, ...named];
     return text;
   };
   let next = 0;

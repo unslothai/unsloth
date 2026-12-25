@@ -168,6 +168,8 @@ test("a follow-up is about the file named last", () => {
   const sent = [user("Read these", code), user("And this", other)];
   assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And line 91 of the same file?")), lines(row(91)));
   assert.deepEqual(added(...sent, user("What is app.py for?"), user("Line 12?")), lines(row(12)));
+  const shot = { type: "image", content: [{ type: "text", text: "" }] };
+  assert.deepEqual(added(...sent, user("What is app.py for?", shot), user("Line 12?")), lines(row(12)));
   assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And here?", other), user("Line 12?")), [["util.py", row(12, "util")]]);
   assert.deepEqual(added(user("Read this", code), user("Does app.py use this?", other), user("Line 12?")), [
     ["util.py", row(12, "util")],

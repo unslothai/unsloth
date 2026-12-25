@@ -1308,6 +1308,7 @@ _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calc
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
 # The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
 _LABELLED_TEXT_RE = re.compile(r"\[[A-Z]+: [^\n]*\]\n")
+_TRAILING_NOTES_RE = re.compile(r"(?:\n{1,2}\[[^\n]*\])*")
 # Room left for the fit's own additions (carried block, recall), so a cut turn is not refused one step later.
 _ATTACHMENT_FIT_MARGIN = 0.125
 # No tokenizer packs more characters than this into one token, so a longer body cannot fit and is never counted.
@@ -1381,7 +1382,7 @@ def _attachment_spans(text: str):
 def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
     """Attachments longer than ``keep_chars`` keep their first whole lines (``excerpt``) or only their path."""
     # Split off first: a PDF's text has no closing tag, so they would be cut as part of it.
-    files = _without_named_lines(text)
+    files, named = _split_named_lines(text)
     spans = list(_attachment_spans(files))
     if not spans:
         return text
@@ -1408,7 +1409,7 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
             out.append(
                 f"[{name} ({total} lines) is too long for the context window to show. {where}.]{tail}"
             )
-    return "".join(out) + text[len(files) :]
+    return "".join(out) + named
 
 
 def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
@@ -1426,8 +1427,20 @@ def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
     return content
 
 
+def _split_named_lines(text: str) -> tuple[str, str]:
+    """The text without the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with, and those blocks."""
+    closing, named = "\n</attachment_lines>", ""
+    while (end := text.rfind(closing)) >= 0:
+        end += len(closing)
+        start = text.rfind("\n<attachment_lines name=", 0, end)
+        # Only Studio's own bracketed notes (mcp_image.note_attached_image) may follow.
+        if start < 0 or not _TRAILING_NOTES_RE.fullmatch(text, end):
+            break
+        text, named = text[:start] + text[end:], text[start:end] + named
+    return text, named
+
+
 def _without_named_lines(content: Any) -> Any:
-    """The content minus the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with."""
     if isinstance(content, list):
         return [
             {**part, "text": _without_named_lines(part["text"])}
@@ -1435,12 +1448,7 @@ def _without_named_lines(content: Any) -> Any:
             else part
             for part in content
         ]
-    while isinstance(content, str) and content.endswith("\n</attachment_lines>"):
-        start = content.rfind("\n<attachment_lines name=")
-        if start < 0:
-            break
-        content = content[:start]
-    return content
+    return _split_named_lines(content)[0] if isinstance(content, str) else content
 
 
 def _attachment_body_chars(message: dict) -> int:
