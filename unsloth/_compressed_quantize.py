@@ -22,6 +22,10 @@ import os
 import sys
 
 
+# Exit code: the export does not fit on the card, start it again with --cpu.
+NO_ROOM_ON_THE_CARD = 86
+
+
 def _is_moe(config):
     """True if the model config looks like a sparse Mixture-of-Experts model."""
     if config is None:
@@ -298,6 +302,56 @@ def _use_plain_fp4_helpers():
     return True
 
 
+def _card_bytes_needed(folder, scheme):
+    """Card memory the export of the 16-bit checkpoint in `folder` takes: its weights stay there, and the largest layer is
+    rounded and packed on top. Measured: 10 bytes per weight of that layer for FP8, 54 for NVFP4."""
+    total = largest = 0
+    try:
+        with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
+            config = json.load(file)
+        words = {(x or {}).get("vocab_size") for x in (config, config.get("text_config"))}
+    except (OSError, ValueError):
+        words = set()
+    for path in glob.glob(os.path.join(folder, "*.safetensors")):
+        with open(path, "rb") as file:
+            header = json.loads(file.read(int.from_bytes(file.read(8), "little")))
+        for name, entry in header.items():
+            if name == "__metadata__":
+                continue
+            size = entry["data_offsets"][1] - entry["data_offsets"][0]
+            total += size
+            # Embeddings and the head stay as they are.
+            shape = entry["shape"]
+            if len(shape) == 2 and shape[0] not in words and "embed" not in name:
+                largest = max(largest, size // 2)
+    return total + largest * (64 if "FP4" in scheme.upper() else 16) + (256 << 20)
+
+
+def _no_room(folder, scheme):
+    """(needed, free) bytes when the card is too full for this export, else None."""
+    import torch
+
+    try:
+        if not torch.cuda.is_available():
+            return None
+        needed = _card_bytes_needed(folder, scheme)
+        free = sum(torch.cuda.mem_get_info(i)[0] for i in range(torch.cuda.device_count()))
+    except Exception:
+        return None
+    return (needed, free) if needed > free else None
+
+
+def _out_of_memory(error):
+    """True if `error`, or what it came from, is a card out of memory."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if type(error).__name__ == "OutOfMemoryError" or "out of memory" in str(error).lower():
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 def _lora_rounding():
     # By file: importing the unsloth package would patch the transformers this process quantizes with.
     import importlib.util
@@ -391,8 +445,51 @@ def main():
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument("--cpu", action = "store_true", help = "leave the card alone")
+    ap.add_argument(
+        "--or-cpu",
+        action = "store_true",
+        help = f"exit with {NO_ROOM_ON_THE_CARD} when the card is too full: the caller then starts it with --cpu",
+    )
     args = ap.parse_args()
 
+    if args.cpu:
+        # Before torch is imported. -1 is no device, for ROCm too.
+        os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+    elif args.or_cpu:
+        full = _no_room(args.model, args.scheme)
+        if full:
+            print(
+                f"Unsloth: this export needs about {full[0] / 1e9:.1f} GB on the card and {full[1] / 1e9:.1f} GB are "
+                "free. Quantizing on the CPU instead.",
+                flush = True,
+            )
+            sys.exit(NO_ROOM_ON_THE_CARD)
+    try:
+        _export(args)
+    except Exception as e:
+        if args.cpu or not _out_of_memory(e):
+            raise
+        if args.or_cpu:
+            print(
+                "Unsloth: the card ran out of memory. Quantizing on the CPU instead.",
+                flush = True,
+            )
+            sys.exit(NO_ROOM_ON_THE_CARD)
+        print(
+            "Unsloth: the card ran out of memory during the export. Close other programs that use the card and export "
+            "again"
+            + (
+                ', or use save_method = "nvfp4a16" or "fp8": they need no calibration samples and can run on the CPU.'
+                if args.needs_calibration
+                else ". The CPU was not used because there is too little free RAM for this model."
+            ),
+            flush = True,
+        )
+        raise
+
+
+def _export(args):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from llmcompressor import oneshot
     from llmcompressor.modifiers.quantization import QuantizationModifier
@@ -501,6 +598,8 @@ def main():
         try:
             kept = _keep_lora(model, args.lora)
         except Exception as e:
+            if args.or_cpu and _out_of_memory(e):
+                raise
             kept = 0
             print(
                 f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
