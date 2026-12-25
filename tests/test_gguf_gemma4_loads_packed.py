@@ -118,3 +118,19 @@ def test_a_request_for_the_unpacked_model_says_why_not(tmp_path, load, request_,
     folder = _file(tmp_path, "gemma4")
     with pytest.raises(error, match = "gemma4"):
         load(folder, gguf_file = "m.gguf", **request_)
+
+
+def test_an_adapter_trained_on_the_unpacked_model_still_loads(tmp_path, load):
+    from unsloth._gguf_load import ADAPTER_GGUF_RECORD, recorded_gguf_retry_kwargs
+
+    base = _file(tmp_path / "base", "gemma4")
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": base}))
+    record = {"gguf_file": "m.gguf", "gguf_packed": False}
+    (adapter / ADAPTER_GGUF_RECORD).write_text(json.dumps(record))
+    kwargs = recorded_gguf_retry_kwargs(str(adapter), {})
+    assert load(str(adapter), **kwargs).get("gguf_packed") is True
+    kwargs = recorded_gguf_retry_kwargs(str(adapter), {"gguf_packed": False})
+    with pytest.raises(ValueError, match = "gemma4"):
+        load(str(adapter), **kwargs)
