@@ -269,7 +269,6 @@ PROFILES = {
         "rocm_torch": "gfx1201",
         "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    # Build whose GPU library reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
     "hip_sync_q07": {"host_sync_lib": "hip", "cpu_quota": 0.7},
     "hip_sync_q4": {"host_sync_lib": "hip", "cpu_quota": 4.0},
     "hip_sync_uncapped": {"host_sync_lib": "hip"},

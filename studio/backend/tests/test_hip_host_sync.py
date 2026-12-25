@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGML_CUDA_HOST_SYNC=block for a ROCm or CUDA llama-server under a small cgroup CPU quota, gated on its library."""
 
 from __future__ import annotations
 

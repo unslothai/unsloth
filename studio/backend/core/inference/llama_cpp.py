@@ -15256,8 +15256,6 @@ def _host_sync_env(
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the GPU library reads it and the CPU quota is at most that
-    backend's limit, else None (also when the user set it: "default" keeps polling)."""
     if _CUDA_HOST_SYNC_ENV in env:
         return None
     limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS, "cuda": _CUDA_HOST_SYNC_MAX_CPUS}
