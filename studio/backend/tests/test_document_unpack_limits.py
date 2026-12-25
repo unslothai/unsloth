@@ -173,6 +173,15 @@ def test_word_file_past_the_element_limit_is_refused(tmp_path, monkeypatch):
         parsers.parse(path)
 
 
+def test_a_larger_word_file_may_hold_up_to_twice_the_elements(tmp_path, monkeypatch):
+    monkeypatch.setattr(office_formats, "_MAX_XML_ELEMENTS", 90)
+    photo = {"word/media/a.png": b"\0" * (3 << 20)}
+    stored = {"word/media/a.png": zipfile.ZIP_STORED}
+    assert _text(_docx(tmp_path, "<w:p/>" * 150, parts = photo, compress = stored)) == ""
+    with pytest.raises(ValueError, match = "too large to index"):
+        parsers.parse(_docx(tmp_path, "<w:p/>" * 200, parts = photo, compress = stored))
+
+
 def test_word_parts_share_one_element_limit(tmp_path, monkeypatch):
     styles = f"<w:styles {_W}>" + "<w:style/>" * 60 + "</w:styles>"
     path = _docx(tmp_path, "<w:p/>" * 60, [("styles", "styles.xml")], {"word/styles.xml": styles})

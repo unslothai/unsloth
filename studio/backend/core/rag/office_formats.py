@@ -12,6 +12,7 @@ import decimal
 import email
 import email.policy
 import math
+import os
 import posixpath
 import re
 import struct
@@ -135,7 +136,9 @@ class _Archive:
             raise ValueError("file is not a valid archive") from exc
         self._names = {name.lower(): name for name in self._zip.namelist()}
         self._budget = _MAX_TOTAL_BYTES
-        self._markup = _Budget(_MAX_XML_ELEMENTS)
+        # Real files, up to 2.6 million elements, hold about one per packed byte; prepared ones far more.
+        packed_mb = os.path.getsize(path) / 2**20
+        self._markup = _Budget(int(_MAX_XML_ELEMENTS * min(max(packed_mb, 1), 2)))
 
     def __enter__(self):
         return self
@@ -155,7 +158,7 @@ class _Archive:
         return data
 
     def markup(self, name: str) -> bytes:
-        """A part for another parser; all of them together stay within one xml() part's elements."""
+        """A part for another parser; all of them together stay within one limit."""
         return spend_markup(self.read(name), name, self._markup)
 
     def _xml_events(self, name: str, events: tuple[str, ...]):
