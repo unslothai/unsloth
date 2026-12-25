@@ -218,6 +218,8 @@ test("with several files, the line comes from the file the question names, else 
     "Vergleiche Zeile 3 von app.py mit Zeile 4 von util.py",
     "app.pyの3行目とutil.pyの4行目を比べて",
     "app.py line 3 against line 4 of util.py",
+    "Compare line 3 of app.py against util.py line 4",
+    "Compare line 3 of app.py and util.py line 4",
     "Unlike util.py, line 3 of app.py. And util.py line 4",
     "比较app.py的第3行和util.py的第4行",
     "app.py의 3번째 줄과 util.py의 4번째 줄",
@@ -281,6 +283,10 @@ test("an error message about another file adds none of its lines", () => {
     'app.py fails: File "/usr/lib/other.py", line 12, in run',
     "app.py is fine, yet other.py: line 12: bad",
     "app.pyではなくother.pyの12行目",
+    "What does line 12 of report.pdf say?",
+    "Unlike app.py, what does line 12 of report.docx say?",
+    "In analysis.ipynb, line 12 fails",
+    "line 12 of notes.epub",
   ]) {
     assert.deepEqual(added(user(message, code)), [], message);
   }

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { escapeRegExp } from "../../lib/escape-regexp.ts";
-import { isServerDocumentAttachmentName } from "./open-document-accept.ts";
+import { isServerDocumentAttachmentName, isToolOnlyAttachmentName } from "./open-document-accept.ts";
 import { isTextAttachmentName } from "./text-attachment-accept.ts";
 
 const MAX_CHARS = 8000;
@@ -222,8 +222,15 @@ const IN_FILE =
 
 // app.py.bak is a file too, and so is the one in "other.pyの".
 const trimName = (text: string) => text.replace(/\P{ASCII}+$/u, "").replace(/[,:.]+$/, "");
-const isFileName = (text: string) =>
-  isTextAttachmentName(trimName(text)) || isTextAttachmentName(trimName(text).replace(/\.\w+$/, ""));
+const isFileName = (text: string) => {
+  const name = trimName(text);
+  return (
+    [name, name.replace(/\.\w+$/, "")].some(isTextAttachmentName) ||
+    /\w\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/.test(name) ||
+    isServerDocumentAttachmentName(name) ||
+    isToolOnlyAttachmentName(name)
+  );
+};
 
 // `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
 function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): Beside {
@@ -262,13 +269,15 @@ const SHORTHAND = new RegExp(`(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?
 
 const filesIn = (places: Placed[]) => [...new Set(places.map(({ file }) => file))];
 
-// "of a.py and b.py", "a.py and b.py line 3"
-function listedWith(line: string, places: Placed[], { place, of }: Beside): Placed[] {
+const LIST_GAP = lazy(() => new RegExp(`^["'\`)\\s,&]*(?:${LANGUAGES.map(({ and }) => and).join("|")})?["'\`(\\s]*$`, "u"));
+
+// "of a.py and b.py", "a.py and b.py line 3", up to a file beside another line
+function listedWith(line: string, places: Placed[], { place, of }: Beside, taken: Set<Placed | undefined>): Placed[] {
   let [first, last] = [places.indexOf(place!), places.indexOf(place!)];
-  const joined = (index: number) =>
-    index > 0 && index < places.length && /^["'`)\s,&]*(?:\p{L}+ )?["'`(]*$/u.test(line.slice(places[index - 1].end, places[index].start));
-  if (of) while (joined(last + 1)) last += 1;
-  else while (joined(first)) first -= 1;
+  const joined = (index: number, next: number) =>
+    index > 0 && index < places.length && !taken.has(places[next]) && LIST_GAP().test(line.slice(places[index - 1].end, places[index].start));
+  if (of) while (joined(last + 1, last + 1)) last += 1;
+  else while (joined(first, first - 1)) first -= 1;
   return places.slice(first, last + 1);
 }
 
@@ -276,7 +285,8 @@ function listedWith(line: string, places: Placed[], { place, of }: Beside): Plac
 // take turns pair up in order: "in a.py line 3 and in b.py line 4". Any other mention means every file.
 function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[], files: TextFile[]): Map<Mention, TextFile[]> {
   if ([...mentions.values()].some(({ of }) => of)) {
-    return new Map([...mentions].map(([mention, beside]) => [mention, beside.place ? filesIn(listedWith(line, places, beside)) : files]));
+    const taken = new Set([...mentions.values()].map(({ place }) => place));
+    return new Map([...mentions].map(([mention, beside]) => [mention, beside.place ? filesIn(listedWith(line, places, beside, taken)) : files]));
   }
   const fileRuns: Placed[][] = [];
   const mentionRuns: Mention[][] = [];
