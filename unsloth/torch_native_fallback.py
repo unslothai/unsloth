@@ -45,7 +45,6 @@ def _what_is_missing(exc):
 
 
 def _what_to_install():
-    """(what is missing, this Linux's command that installs it), or None: a wrong CC, or nothing is missing."""
     cc = os.environ.get("CC")
     if not sys.platform.startswith("linux") or (cc is not None and shutil.which(cc) is None):
         return None
@@ -56,11 +55,11 @@ def _what_to_install():
         return None
     major, minor = sys.version_info[:2]
     python = f"python{major}.{minor}-dev"
-    # A new system (WSL, Docker) knows no package before its first update.
+    # Fresh WSL/Docker has no package lists, so -S alone finds nothing.
     lists = glob.glob("/var/lib/pacman/sync/*.db")
     commands = {
         "apt-get": ("sudo apt update && sudo apt install", python),
-        # python3-devel is another Python's on RHEL 9 (3.9) and openSUSE Leap (3.6).
+        # python3-devel is Python 3.9 on RHEL 9 and 3.6 on openSUSE Leap.
         "dnf": ("sudo dnf install", f"python{major}.{minor}-devel"),
         "zypper": ("sudo zypper install", f"python{major}{minor}-devel"),
         "pacman": ("sudo pacman -S" if lists else "sudo pacman -Sy", "python"),
