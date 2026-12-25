@@ -2957,7 +2957,9 @@ def main():
             json.dump(res, f)
         return 0
     if (a.release or a.regen) and not os.environ.get("LAUNCH_PLAN_REAL_LIBS"):
-        os.environ["LAUNCH_PLAN_RELEASE"] = "1"
+        # golden.txt always comes from the stored release; --release keeps a file chosen in the environment.
+        if a.regen or os.environ.get("LAUNCH_PLAN_RELEASE", "0") in ("", "0"):
+            os.environ["LAUNCH_PLAN_RELEASE"] = "1"
     t0 = time.time()
     if a.root:
         os.makedirs(a.root, exist_ok = True)

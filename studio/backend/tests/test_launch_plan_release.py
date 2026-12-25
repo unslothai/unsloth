@@ -47,6 +47,32 @@ def test_a_simulated_build_is_never_planned_with_the_release(table):
     assert not [n for n in built if H.plans_release(H.cell_from_id(PC + n))]
 
 
+@pytest.mark.parametrize(
+    "flag, chosen, used",
+    [
+        ("--release", "other.json", "other.json"),
+        ("--release", "0", "1"),
+        ("--regen", "other.json", "1"),
+    ],
+)
+def test_a_chosen_release_file_is_kept_except_for_the_stored_table(
+    monkeypatch, tmp_path, flag, chosen, used
+):
+    seen = []
+
+    def run_matrix(*_):
+        seen.append(os.environ["LAUNCH_PLAN_RELEASE"])
+        return {"models_dir": "", "results": {}}
+
+    monkeypatch.setattr(H, "run_matrix", run_matrix)
+    monkeypatch.setattr(H, "GOLDEN", str(tmp_path / "golden.txt"))
+    monkeypatch.delenv("LAUNCH_PLAN_REAL_LIBS", raising = False)
+    monkeypatch.setenv("LAUNCH_PLAN_RELEASE", chosen)
+    monkeypatch.setattr(sys, "argv", ["harness", flag])
+    assert H.main() == 0
+    assert seen == [used]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason = "the release's Linux files link to each other")
 @pytest.mark.parametrize("system", sorted(M.SYSTEMS))
 def test_studio_reads_the_releases_names(tmp_path, system):
