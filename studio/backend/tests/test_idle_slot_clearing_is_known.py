@@ -40,11 +40,17 @@ class TestTheArgvIsWhatDecides:
             is False
         )
 
-    def test_it_can_be_turned_back_on_by_name(self):
-        assert (
-            active(BASE + ["--cache-ram", "0", "--cache-idle-slots"], supports_cache_ram = True)
-            is True
-        )
+    @pytest.mark.parametrize(
+        "extras, clears",
+        [
+            (["--cache-idle-slots"], True),
+            (["--no-cache-idle-slots", "--cache-idle-slots"], True),
+            (["--cache-ram", "0", "--cache-idle-slots"], False),
+            (["--no-cache-idle-slots", "--cache-ram", "4096"], False),
+        ],
+    )
+    def test_size_zero_and_the_switch_each_turn_it_off_in_any_order(self, extras, clears):
+        assert active(BASE + extras, supports_cache_ram = True) is clears
 
     def test_last_wins_like_llama_cpp(self):
         assert (
@@ -56,9 +62,23 @@ class TestTheArgvIsWhatDecides:
             is True
         )
 
-    @pytest.mark.parametrize("bad", ["", "abc", "-1", None])
-    def test_an_unreadable_value_is_treated_as_no_clearing(self, bad):
-        cmd = BASE + ["--cache-ram"] + ([] if bad is None else [bad])
+    @pytest.mark.parametrize("flag", ["-cram", "--cache_ram"])
+    def test_every_spelling_of_the_flag_counts(self, flag):
+        assert active(BASE + [flag, "0"], supports_cache_ram = True) is False
+        assert active(BASE + ["--cache-ram", "0", flag, "4096"], supports_cache_ram = True) is True
+
+    def test_the_underscore_switch_turns_it_off(self):
+        assert active(BASE + ["--no_cache_idle_slots"], supports_cache_ram = True) is False
+
+    @pytest.mark.parametrize("flag", ["--cache-ram", "-cram"])
+    def test_no_limit_still_clears(self, flag):
+        assert active(BASE + [flag, "-1"], supports_cache_ram = True) is True
+        assert active(BASE + [f"{flag}=-1"], supports_cache_ram = True) is True
+
+    @pytest.mark.parametrize("flag", ["--cache-ram", "-cram"])
+    @pytest.mark.parametrize("bad", ["", "abc", "auto", None])
+    def test_an_unreadable_value_is_treated_as_no_clearing(self, bad, flag):
+        cmd = BASE + [flag] + ([] if bad is None else [bad])
         assert active(cmd, supports_cache_ram = True) is False
 
     def test_a_trailing_flag_does_not_raise(self):
