@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NVIDIA's DeepSeek-V4 and V4.1 Flash NVFP4 files, shown to transformers as the original's MXFP4 and e4m3 tensors."""
 
 import functools
 import re
@@ -57,7 +56,7 @@ def _mxfp4_scales(name, scale, scale_2):
 
 
 def _e4m3_rows(weight):
-    """Two e2m1 values per byte -> one e4m3 byte per value; e4m3 holds every e2m1 value exactly."""
+    """e4m3 holds every e2m1 value exactly, so the conversion is lossless."""
     e4m3 = torch.float8_e4m3fn
     values = torch.tensor(_E2M1 + tuple(-v for v in _E2M1), dtype = torch.float32)
     values = values.to(e4m3).view(torch.uint8)
@@ -73,7 +72,7 @@ def _e4m3_rows(weight):
 
 
 def as_mxfp4_experts(state_dict):
-    """NVFP4 experts and engram rows in the original's names and formats, read lazily; the same object if no experts."""
+    """Show NVFP4 experts and engram rows as MXFP4/e4m3 views, read lazily."""
     names = [m.group(1) for m in map(_EXPERT.match, state_dict) if m]
     if not names:
         return state_dict
