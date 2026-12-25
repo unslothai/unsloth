@@ -1453,3 +1453,27 @@ test("apps picked in another tab reach an untouched New chat as that list, not e
   assert.equal(state().mcpEnabledForChat, true);
   assert.deepEqual(state().mcpChatServerIds, ["notion"]);
 });
+
+test("MCP switched off in another tab keeps an app list this tab has not sent yet", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  state().selectMcpServers(["telegram", "notion"]);
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  await flushPendingChatSettings();
+  const sent = Object.assign({}, ...settingsHttp.puts);
+  assert.deepEqual(sent.mcpChatServerIds, ["telegram", "notion"]);
+  assert.equal(sent.mcpEnabledForChat, undefined);
+});
+
+test("turning MCP on tells other tabs when only this model had it off", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setMcpEnabledForChat(true);
+  useChatRuntimeStore.setState({ mcpEnabledForChat: false });
+  assert.equal(localStorageFake.get(CHAT_MCP_ENABLED_KEY), "true");
+  localStorageFake.delete(CROSS_WINDOW_EDIT_KEY);
+  state().setMcpEnabledForChat(true);
+  assert.equal(JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "null")?.key, CHAT_MCP_ENABLED_KEY);
+});

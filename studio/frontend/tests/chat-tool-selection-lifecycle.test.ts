@@ -564,14 +564,13 @@ test("a held edit committed on leave cannot re-arm Research on an incompatible l
   assert.equal(store.getState().deepResearchEnabled, false);
   store.getState().setActiveThreadId(THREAD);
   runtime.beginThreadScopedPairing(THREAD);
-  store.getState().setMcpEnabledForChat(true);
+  store.getState().setToolsEnabled(true);
   store.getState().setActiveThreadId(null);
   const commit = runtime.commitHeldThreadScopedEditsToTheirThread();
   assert.equal(store.getState().deepResearchEnabled, false);
-  assert.equal(store.getState().mcpEnabledForChat, true);
   await commit;
   assert.equal(threadRows.rows.get(THREAD)?.deepResearchEnabled, false);
-  assert.equal(threadRows.rows.get(THREAD)?.mcpEnabledForChat, true);
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
   assert.equal(storage.get("unsloth_chat_deep_research_enabled"), "true");
   store.getState().clearCheckpoint();
   store.getState().setCheckpoint(MODEL, null);

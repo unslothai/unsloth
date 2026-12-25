@@ -1123,24 +1123,22 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
 
 /** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
-  if (useChatRuntimeStore.getState().incognito) return;
+  const { incognito, mcpEnabledForChat, params } = useChatRuntimeStore.getState();
+  if (incognito) return;
   const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
   const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
   // First: other windows read the list when the switch below is published.
   if (raw !== undefined) persistGlobalSetting(CHAT_MCP_SERVER_IDS_KEY, raw);
   rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled);
-  persistGlobalSetting(
-    CHAT_MCP_ENABLED_KEY, String(enabled), idsChanged, true,
-    useChatRuntimeStore.getState().params.checkpoint,
-  );
-  if (globalThreadScopedDefaults) {
-    globalThreadScopedDefaults = { ...globalThreadScopedDefaults, mcpEnabledForChat: enabled };
-  }
-  if (pairingWindowDefaults) {
-    pairingWindowDefaults = { ...pairingWindowDefaults, mcpEnabledForChat: enabled };
-  }
-  if (isHeldThreadScopedField("mcpEnabledForChat")) {
-    hydratedDefaultsByHeldField.set("mcpEnabledForChat", enabled);
+  const changed = idsChanged || mcpEnabledForChat !== enabled;
+  persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
+  // Research left on as the default would pause MCP in the next new chat.
+  if (enabled) persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", false, false);
+  const defaults = changedPills("mcpEnabledForChat", enabled);
+  if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
+  if (pairingWindowDefaults) pairingWindowDefaults = { ...pairingWindowDefaults, ...defaults };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, value);
   }
 }
 
@@ -8319,7 +8317,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         }
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
-      if (field === "mcpEnabledForChat") {
+      // Turning MCP off saves no list, so one still queued here stands.
+      if (field === "mcpEnabledForChat" && value === true) {
         scalarSettingMutationVersions.mcpChatServerIds += 1;
         for (const patch of queuedSettingsPatches()) delete patch.mcpChatServerIds;
       }

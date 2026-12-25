@@ -289,6 +289,21 @@ test("apps picked on the New chat page survive a reload and reach another browse
   }
 });
 
+test("an app picked in an open chat replaces a saved Deep research default", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setDeepResearchEnabled(true);
+  state().setActiveThreadId("chat-a");
+  state().applyThreadScopedSettings("chat-a", { mcpEnabledForChat: false, deepResearchEnabled: false });
+  state().selectMcpServers(["telegram"]);
+  await runtime.flushPendingChatSettings();
+  const saved = Object.assign({}, ...settingsHttp.puts);
+  assert.equal(saved.deepResearchEnabled, false);
+  openNewChat(runtime);
+  assert.equal(state().deepResearchEnabled, false);
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+});
+
 test("a chat saved with its own MCP switch and no app list keeps every enabled app", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();

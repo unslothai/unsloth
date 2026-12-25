@@ -211,6 +211,13 @@ def check_connector_sign_in(page, token: str) -> None:
         token,
     )
     server_id = server["id"]
+    # Earlier steps picked apps, and a picked list leaves this new one unticked.
+    api(
+        "/api/chat/settings",
+        {"mcpEnabledForChat": True, "mcpChatServerIds": []},
+        token,
+        method = "PUT",
+    )
     try:
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
         page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
