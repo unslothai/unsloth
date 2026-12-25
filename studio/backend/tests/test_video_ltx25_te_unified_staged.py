@@ -119,13 +119,35 @@ def _load_gguf(
     return backend, status, started
 
 
-# A desktop that holds 1 GB of the GPU's half, and one that holds 2.8 GB.
-@pytest.mark.parametrize("free_gib", [30.2, 28.4])
 def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
     fake_runtime,  # noqa: F811
     monkeypatch,
     tmp_path,
+):
+    _unified_linux_host(
+        monkeypatch,
+        backend = "rocm",
+        vendor = "amd",
+        pool_total_gib = 31.2,
+        pool_free_gib = 30.2,  # the desktop holds 1 GB
+        avail_ram_gib = 55.0,
+    )
+    backend, status, started = _load_gguf(monkeypatch, tmp_path)
+    assert status["loaded"] is True
+    assert [k["resident"] for k in started] == [False]
+    assert [k.get("hosted_only") for k in started] == [True]
+    assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
+
+
+# On the card the decode of the default clip ran out of memory in both: the desktop holds 2.8 GB; it holds 1 GB and a
+# LoRA of 643 MiB is loaded with the model.
+@pytest.mark.parametrize("free_gib, lora_mib", [(28.4, 0), (30.2, 643)])
+def test_a_load_whose_clip_would_not_fit_is_refused(
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+    tmp_path,
     free_gib,
+    lora_mib,
 ):
     _unified_linux_host(
         monkeypatch,
@@ -135,11 +157,8 @@ def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
         pool_free_gib = free_gib,
         avail_ram_gib = 55.0,
     )
-    backend, status, started = _load_gguf(monkeypatch, tmp_path)
-    assert status["loaded"] is True
-    assert [k["resident"] for k in started] == [False]
-    assert [k.get("hosted_only") for k in started] == [True]
-    assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
+    with pytest.raises(RuntimeError, match = "unified memory"):
+        _load_gguf(monkeypatch, tmp_path, gguf_bytes = _UD_Q4_K_XL_BYTES + (lora_mib << 20))
 
 
 def test_a_48_gb_linux_cuda_unified_host_loads_the_default_ltx25_gguf(
