@@ -1790,16 +1790,12 @@ export async function batchListChatMessages(
 }
 
 export interface ChatSearchMessages {
-  /** Without the threads still at their known revision. */
+  /** Threads still at their known revision are left out. */
   messages: Map<string, MessageRecord[]>;
-  /** Of every thread the server has; empty from a server that sends none. */
   revisions: Map<string, string>;
 }
 
-/**
- * Messages trimmed to what the search index reads. A revision never names two contents, not even for
- * a chat deleted and imported again; older backends ignore both options and send full messages.
- */
+/** Older backends ignore both options and send full messages; a revision never names two contents. */
 export async function batchListChatSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,

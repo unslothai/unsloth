@@ -139,7 +139,6 @@ function extractText(message: MessageRecord): string {
   return collapseWhitespace(parts.join(" ")).trim();
 }
 
-/** An item's folded text and what it was built from. */
 interface ItemText {
   title: string;
   threadIds: string[];
@@ -149,8 +148,7 @@ interface ItemText {
   userSearchText: string;
 }
 
-// What the texts may hold behind a closed dialog, in chars: enough for one search after another,
-// then no more than the index itself may. V8 needs 1 byte per char, 2 with any non-Latin one.
+// Chars, not bytes: V8 needs 1 byte per char, 2 with any non-Latin one.
 const MAX_RECENT_ITEM_TEXT_CHARS = 16_000_000;
 const RECENT_ITEM_TEXTS_MS = 10 * 60_000;
 
@@ -161,8 +159,7 @@ function forgetItemTexts(): void {
   itemTexts = new Map();
 }
 
-// Scoped to the auth session like the index. A new map per session, so a build that began in an
-// older one cannot store into it.
+// A new map per auth session, so a build that began in an older one cannot store into it.
 function readItemTexts(): Map<string, ItemText> {
   if (itemTextsEpoch !== getAuthSessionEpoch()) {
     itemTextsEpoch = getAuthSessionEpoch();
@@ -171,7 +168,6 @@ function readItemTexts(): Map<string, ItemText> {
   return itemTexts;
 }
 
-/** Keeps the newest chats whose texts fit in `maxChars`. */
 export function trimItemTexts(maxChars = MAX_RECENT_ITEM_TEXT_CHARS): void {
   let total = 0;
   for (const [key, text] of itemTexts) {
@@ -187,7 +183,6 @@ export function trimItemTexts(maxChars = MAX_RECENT_ITEM_TEXT_CHARS): void {
 
 let itemTextsTimer: ReturnType<typeof setTimeout> | undefined;
 
-// An open dialog holds every text anyway, so nothing is dropped until it closes.
 function onItemTextsUsed(): void {
   clearTimeout(itemTextsTimer);
 }
@@ -323,7 +318,6 @@ export async function buildChatSearchIndex(
   const loadedThreadIds = active.slice(0, THREAD_LIMIT).map((t) => t.id);
   if (obsolete()) return { items: [], complete: false };
 
-  // Texts built earlier are offered by revision; the server answers with the changed threads only.
   const keptTexts = readItemTexts();
   const known = new Map<string, string>();
   const reusable = new Map<string, ItemText>();
@@ -421,7 +415,6 @@ export async function buildChatSearchIndex(
   return { items: results, complete };
 }
 
-// Size cap in chars: tool-heavy histories would otherwise hold tens of MB behind a closed dialog.
 const MAX_CACHED_SEARCH_TEXT_CHARS = 4_000_000;
 
 let cachedIndex: ChatSearchItem[] | null = null;

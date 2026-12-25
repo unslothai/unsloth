@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The search index with its real chat API and storage: only sign-in and the modules that need a
-// browser are stubbed, so a test answers fetch.
+// Real chat API and storage; only sign-in and modules a history read never calls are stubbed.
 import { resolve as resolveBundler } from "./bundler-resolver.mjs";
 
 const AUTH = new URL("./helpers/store-stubs/chat-search-auth.ts", import.meta.url).href;
-// Never called by a history read.
 const UNUSED = new Map([
   ["@/features/hf-auth", ["prepareHfTokenForUse"]],
   ["@/features/igpu-carveout", ["dismissCarveoutAdviceForModel", "showCarveoutAdvice"]],

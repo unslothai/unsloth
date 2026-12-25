@@ -3185,8 +3185,7 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             END
             """
         )
-    # Its delete dropped a chat's counter: one that returns under the same id continues above every
-    # revision it ever had, so a revision never names two contents. Either trigger may fire first.
+    # Either trigger may fire first; a recreated chat counts above its old revisions.
     conn.execute(
         f"""
         CREATE TRIGGER IF NOT EXISTS chat_history_revision_thread_insert_floor
@@ -7109,8 +7108,7 @@ def _read_messages_for_threads(
     )
 
 
-# Counters only compare within one database file and one run of the server: a restored or swapped
-# database may count again from a lower number.
+# Counters compare only within one database file and one server run; a restored copy counts again.
 _revision_sources: dict[tuple, str] = {}
 
 
@@ -7128,8 +7126,7 @@ def list_changed_chat_messages_for_threads(
     *,
     include_metadata: bool = True,
 ) -> tuple[dict[str, str], list[str], list[dict]]:
-    """(revision of each thread that exists, ids not at their known revision, those ids' messages),
-    from one read transaction, so no write can land between a revision and its messages."""
+    """Revisions, changed ids and their messages in one read transaction: no write splits them."""
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     revisions: dict[str, str] = {}
     conn = get_connection()

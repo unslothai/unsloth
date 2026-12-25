@@ -935,7 +935,6 @@ class ChatPinsMigrationRequest(BaseModel):
 class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
-    # Revisions from earlier answers: threads still at theirs are left out of this one.
     knownRevisions: Optional[dict[str, str]] = None
 
 
@@ -2538,10 +2537,7 @@ def _search_view_message(message: dict) -> dict:
 def batch_thread_messages(
     payload: ChatMessagesBatchRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists.
-
-    With knownRevisions the answer also has "revisions" (of the threads that exist), and threads still
-    at their known revision have no list."""
+    """With knownRevisions, unchanged threads get no list at all, not even an empty one."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
     revisions = None

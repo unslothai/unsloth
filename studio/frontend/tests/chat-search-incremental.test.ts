@@ -17,7 +17,7 @@ const HOOK = new URL(
 ).href;
 type Hook = typeof import("../src/features/chat/hooks/use-chat-search-index.ts");
 const index = (await import(HOOK)) as Hook;
-// Only ever talks to a server without revisions, so it reads and folds everything each time.
+// A separate module copy; fullBuild() sends no revisions, so it never keeps a text.
 const full = (await import(`${HOOK}?full`)) as Hook;
 const {
   AUTH_SESSION_CLEARED_EVENT,
@@ -52,9 +52,7 @@ class Server {
   history = 0;
   run = 1;
   sendsRevisions = true;
-  /** Batches holding one of these fail. */
   failing = new Set<string>();
-  /** Runs after a batch was read, before its answer arrives. */
   afterRead: (() => void) | null = null;
   readThreads: string[] = [];
   bytes = 0;
@@ -207,7 +205,6 @@ test("after one new message the next open reads that chat only", async () => {
 
 test("a rename keeps no old title, whichever read saw it first", async () => {
   newServer(3);
-  // The list was read before the rename and the messages after it.
   server.afterRead = null;
   const list = server.answer.bind(server);
   server.answer = (url, init) => {
@@ -323,11 +320,9 @@ test("a closed dialog keeps the newest chats up to its cap", async () => {
   assert.deepEqual(server.readThreads, [], "an open dialog keeps all of them");
   index.trimItemTexts();
   const build = await index.buildChatSearchIndex();
-  // Two texts per chat here (all and user only), 5M characters each.
   assert.deepEqual(server.readThreads, ["big4", "big3", "big2", "big1", "big0"]);
   assert.deepEqual(build, await fullBuild());
 
-  // Closed for longer: less stays, and a chat too large for it does not push out the next one.
   server.saveThread(thread("big3", 3));
   server.setMessages("big3", [message("big3", 1, "short")]);
   await index.buildChatSearchIndex();
@@ -409,7 +404,7 @@ test("random edits: every build equals a full one", async () => {
         deleted.push(current as Thread);
         server.deleteThread(id);
       } else if (op === 12 && deleted.length > 0) {
-        // The same id and as many writes as before, with other words in it.
+        // Same id again, other words: its revision must not repeat an older one.
         const back = deleted.splice(rand(deleted.length), 1)[0];
         if (!server.threads.has(back.id)) {
           server.saveThread(back);
@@ -440,6 +435,5 @@ test("random edits: every build equals a full one", async () => {
     server.failing.clear();
     assert.deepEqual(build, await fullBuild(), `step ${step}`);
   }
-  // Proof that the comparison covers kept texts, not a rebuild each time.
   assert.ok(kept > loaded, `${kept} kept, ${loaded} read`);
 });

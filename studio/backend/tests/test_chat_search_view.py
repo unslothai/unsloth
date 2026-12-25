@@ -357,7 +357,6 @@ def _write(thread_id, text):
 
 
 def test_known_revisions_leave_out_unchanged_threads(history):
-    # A request without the field gets the answer it always got.
     plain = json.loads(
         chat_history.batch_thread_messages(
             chat_history.ChatMessagesBatchRequest(threadIds = ["t1", "missing"], view = "search"),
@@ -369,7 +368,7 @@ def test_known_revisions_leave_out_unchanged_threads(history):
     _write("t2", "second")
     first = _changes({}, ("t1", "t2", "missing"))
     assert first["messagesByThreadId"]["t1"] == plain["messagesByThreadId"]["t1"]
-    # A thread the server does not have carries no revision, so nothing keeps its empty answer.
+    # Unknown threads carry no revision, so nothing keeps their empty answer.
     assert set(first["revisions"]) == {"t1", "t2"}
     assert first["messagesByThreadId"]["missing"] == []
 
@@ -426,7 +425,6 @@ def test_an_older_copy_of_the_database_matches_no_newer_revision(history, tmp_pa
     _write("t2", "after the copy")
     known = _changes({}, ("t2",))["revisions"]
 
-    # The same number of writes on the copy, in another folder.
     other = tmp_path / "other"
     other.mkdir()
     shutil.copy(copy, other / db_path.name)
