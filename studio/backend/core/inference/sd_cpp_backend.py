@@ -3755,9 +3755,12 @@ def _vulkan_card_free_mib(
         "no",
     ):
         return None, None
-    from core.inference.llama_cpp import LlamaCppBackend
-
-    rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
+    except Exception as exc:  # noqa: BLE001 -- a failed reading keeps the CPU VAE
+        logger.debug("sd_cpp.vae_gpu: Vulkan card unreadable: %s", exc)
+        return None, None
     row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
     if row is None or not row.get("free_mib"):
         return None, None
@@ -3771,20 +3774,17 @@ def _offload_card_limit_mib(
     klass: Optional[str],
     description: Optional[str],
     ordinal: Optional[int],
-    binary: Optional[str] = None,
-    files: Any = None,
+    reading: "Optional[tuple[Optional[int], Optional[int]]]" = None,
 ) -> Optional[int]:
     """Free VRAM of the card the offload load renders on, less the card reserve (or a larger VRAM Budget reserve),
-    read without a device context; None when unread."""
+    read without a device context; None when unread. ``reading``: (free, total) MiB that is already known."""
     if klass not in _GPU_VAE_CLASSES:
         return None
     try:
         from core.inference.diffusion_memory import _user_budget_reserve_mib
         from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
-        free, total = _unmeasured_card_free_mib(klass, description, ordinal)
-        if free is None and klass == "vulkan":
-            free, total = _vulkan_card_free_mib(binary, files)
+        free, total = reading or _unmeasured_card_free_mib(klass, description, ordinal)
         if free is None:
             return None
         reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
@@ -3806,15 +3806,15 @@ def _offload_vae_flags(
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal the VAE moves
-    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it when
-    ``metal_te_fits``. Otherwise (other
-    accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free (not on a Vulkan card only the
+    engine's own library could read). On Apple Metal the VAE moves to the GPU, its tile sized from the host RAM left
+    after the weights, and the text encoder joins it when ``metal_te_fits``. Otherwise (other accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
+    decode_only = False
     whole: tuple = ()
     metal = _offload_on_apple_metal(klass)
     if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
@@ -3823,8 +3823,13 @@ def _offload_vae_flags(
         limit = (
             _offload_host_spare_mib(files)
             if metal
-            else _offload_card_limit_mib(klass, description, ordinal, binary, files)
+            else _offload_card_limit_mib(klass, description, ordinal)
         )
+        if limit is None and klass == "vulkan":
+            limit = _offload_card_limit_mib(
+                klass, description, ordinal, _vulkan_card_free_mib(binary, files)
+            )
+            decode_only = limit is not None
         try:
             from core.inference.sd_cpp_multigpu import file_mib
             vae = file_mib(getattr(files, "vae", None))
@@ -3836,7 +3841,9 @@ def _offload_vae_flags(
     if metal:
         te_gpu = sd_cpp_args_mod.metal_te_fits(family, limit, vae, gpu_tile, whole)
     else:
-        te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
+        # A card read through the Vulkan library only decodes: klein's encode moved pictures by LPIPS 0.01 to 0.06
+        # there (the decode: below 0.001) and saved 0.1 s beside a 16-core CPU.
+        te_gpu = bool(gpu_tile) and not decode_only and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
         f"the card, {gpu_tile} px tiles" if gpu_tile else "the CPU",

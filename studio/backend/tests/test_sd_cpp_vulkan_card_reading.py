@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A PC whose card only works through Vulkan (PyTorch sees none): Studio asks the engine's own Vulkan library how much
-memory the card has free, so the text encoder and the picture decode run on the card, not on the processor."""
+memory the card has free, so the picture is decoded on the card, not on the processor."""
 
 from __future__ import annotations
 
@@ -96,34 +96,46 @@ def pc(monkeypatch):
     return load
 
 
-def test_a_roomy_card_decodes_and_reads_the_prompt_itself(pc):
+def test_a_roomy_card_decodes_the_picture_itself(pc):
     flags, asked = pc([_row(0, 7800)])
-    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags
+    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" in flags
     assert "--offload-to-cpu" in flags
     assert asked == ["/sd/sd-cli"]
 
 
-def test_a_small_card_keeps_the_text_encoder_on_the_processor(pc):
-    flags, _ = pc([_row(0, 4800)])
+@pytest.mark.parametrize(
+    "free_mib, tile", [(3400, "512"), (4096, "512"), (5400, "768"), (7300, "1024"), (15_200, None)]
+)
+def test_the_decode_takes_the_tile_that_fits_the_card(monkeypatch, pc, free_mib, tile):
+    from core.inference import sd_cpp_multigpu
+
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: 320 if path else 0)
+    flags, _ = pc([_row(0, free_mib)])
     assert "--vae-on-cpu" not in flags and "--clip-on-cpu" in flags
+    got = flags[flags.index("--vae-tile-size") + 1]
+    assert got == tile if tile else int(got) >= 1024
+
+
+def test_a_full_card_keeps_the_decode_on_the_processor(pc):
+    flags, _ = pc([_row(0, 1700)])
+    assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
 
 
 def test_the_discrete_card_counts_beside_an_integrated_one(pc):
     flags, _ = pc([_row(0, 400, igpu = True), _row(1, 7800)])
-    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags
+    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" in flags
 
 
-def test_another_librarys_card_number_does_not_pick_the_card(pc):
-    # A load never pins a Vulkan card, so a CUDA number must not make Studio read the other card.
+def test_the_reading_is_of_the_card_the_engine_picks(pc):
+    # A load never pins a Vulkan card, so no card number of another library may choose the reading.
+    pc([_row(0, 500, igpu = True), _row(1, 7800), _row(2, 16_000)])
     files = types.SimpleNamespace()
-    rows = [_row(0, 7800), _row(1, 16_000)]
-    pc(rows)
-    assert bk._offload_card_limit_mib("vulkan", CARD, 1, "/sd/sd-cli", files) == 7800 - 1536
+    assert bk._vulkan_card_free_mib("/sd/sd-cli", files) == (7800, 8000)
 
 
 def test_an_integrated_gpu_gets_what_the_weights_leave_in_ram(pc):
     flags, _ = pc([_row(0, 30_000, igpu = True)], spare_mib = 20_000)
-    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags
+    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" in flags
     flags, _ = pc([_row(0, 30_000, igpu = True)], spare_mib = 500)
     assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
 
@@ -132,6 +144,14 @@ def test_an_integrated_gpu_gets_what_the_weights_leave_in_ram(pc):
 def test_an_unread_card_stays_as_before(pc, rows):
     flags, _ = pc(rows)
     assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
+
+
+def test_a_reading_that_raises_stays_as_before(monkeypatch):
+    def broken(binary = None):
+        raise OSError("vulkan-1.dll")
+
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(broken))
+    assert bk._vulkan_card_free_mib("/sd/sd-cli", types.SimpleNamespace()) == (None, None)
 
 
 def test_the_switch_turns_the_reading_off(pc, monkeypatch):
