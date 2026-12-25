@@ -613,6 +613,20 @@ def verdict(index: int, measure: bool = False) -> Optional[bool]:
     return None if known is None else bool(known["ok"])
 
 
+def cache_fields(
+    target: Any,
+    *,
+    dense: bool,
+    measure: bool = False,
+) -> dict:
+    """What a compile-cache key gains when a dense load will run the kernel: its graphs are other graphs, and a bundle
+    saved without them would be found, not fit, and never be replaced. Empty otherwise, so other keys hold."""
+    index = card_index(target) if dense else None
+    if index is None or verdict(index, measure = measure) is not True:
+        return {}
+    return {SPEED_OPTIM: True}
+
+
 def _error(out: Any, exact: Any) -> float:
     return float((out.double() - exact).square().sum().sqrt() / exact.square().sum().sqrt())
 

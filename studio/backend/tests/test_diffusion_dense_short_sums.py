@@ -344,14 +344,19 @@ def test_a_card_without_a_verdict_is_measured_only_when_asked(card, monkeypatch)
     assert ds.engage(pipe_of(root), None, measure = True) == 10 and asked == [0]
 
 
+def test_only_served_loads_get_their_own_compile_cache_key(card):
+    assert ds.cache_fields(None, dense = True) == {ds.SPEED_OPTIM: True}
+    assert ds.cache_fields(None, dense = False) == {}
+    ds._STATE["verdict"][0] = {"ok": False}
+    assert ds.cache_fields(None, dense = True) == {}
+
+
 def test_a_failed_launch_falls_back_to_the_same_product(card, monkeypatch):
     x, w = ds._operands("random", "cpu", 33, 3072, 256)
     monkeypatch.setattr(torch.Tensor, "is_cuda", True, raising = False)
     monkeypatch.setattr(ds, "_launch", lambda *a: (_ for _ in ()).throw(RuntimeError("no")))
-    fake = types.SimpleNamespace(index = 0)
     monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, failed = {None: None}))
     got = ds._run(x, *ds._scaled(w), None)
-    del fake
     assert torch.allclose(
         got.float(), F.linear(x, w).float(), rtol = 0.02, atol = 0.02 * float(got.abs().max())
     )

@@ -16453,6 +16453,10 @@ class DiffusionBackend:
                                 and not cache_may_toggle
                                 and not speed_offload,
                                 offload_below_hooks = speed_offload and compile_below_hooks_enabled(),
+                            )
+                            | dense_short_sums.cache_fields(
+                                target,
+                                dense = transformer_quant_engaged is None and not gguf_transformer,
                             ),
                             logger = logger,
                             reduction_filter = family_filters_reductions(fam),
@@ -20867,6 +20871,11 @@ class DiffusionBackend:
                     and state.offload_policy == OFFLOAD_NONE,
                     offload_below_hooks = state.offload_policy != OFFLOAD_NONE
                     and compile_below_hooks_enabled(),
+                )
+                | dense_short_sums.cache_fields(
+                    target,
+                    dense = state.transformer_quant is None and not gguf_transformer,
+                    measure = True,
                 ),
                 logger = logger,
                 reduction_filter = family_filters_reductions(state.family),
