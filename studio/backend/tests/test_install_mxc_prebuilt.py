@@ -755,6 +755,7 @@ def test_a_forced_pin_is_never_second_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(
         installer.mxc_runtime, "probe_tier", lambda *_a, **_k: pytest.fail("probed a forced pin")
     )
+    monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
     assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
     assert installed == [installer.mxc_runtime.PRIMARY_PIN]
 
@@ -1516,4 +1517,73 @@ def test_a_file_held_while_it_is_checked_only_delays_the_install(
     monkeypatch.setattr(installer.mxc_runtime, "_sha256_file", sha256)
     monkeypatch.setattr(installer.time, "sleep", waits.append)
     assert installer.install_mxc_release(tmp_path / "rt")
+    assert waits == list(installer._BUSY_DELAYS_S[:2])
+
+
+def _hold(monkeypatch, name, operation, times):
+    """``name`` is open in a program that shares nothing: its next ``times`` reads or deletes are refused."""
+    left, waits = [times], []
+
+    def refuse(path):
+        if Path(path).name == name and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "being used by another process", str(path))
+
+    real_open, real_tar, real_unlink = Path.open, tarfile.open, Path.unlink
+
+    def path_open(
+        self,
+        mode = "r",
+        *args,
+        **kwargs,
+    ):
+        if operation == "verify" and "r" in mode:
+            refuse(self)
+        return real_open(self, mode, *args, **kwargs)
+
+    def tar_open(path, *args, **kwargs):
+        if operation == "unpack":
+            refuse(path)
+        return real_tar(path, *args, **kwargs)
+
+    def unlink(self, missing_ok = False):
+        if operation == "delete":
+            refuse(self)
+        return real_unlink(self, missing_ok = missing_ok)
+
+    monkeypatch.setattr(Path, "open", path_open)
+    monkeypatch.setattr(installer.tarfile, "open", tar_open)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    return waits
+
+
+@pytest.mark.parametrize("operation", ["verify", "unpack", "delete"])
+@pytest.mark.parametrize("held", [2, 99])
+def test_a_scanner_reading_the_downloaded_archive_only_delays_the_install(
+    tmp_path, monkeypatch, capsys, official_release, operation, held
+):
+    monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
+    pin = installer.mxc_runtime.target_pin()
+    monkeypatch.setattr(installer.mxc_runtime, "selection", lambda: (pin, "test"))
+    monkeypatch.setattr(installer.mxc_runtime, "forced_pin", lambda: pin)
+    waits = _hold(monkeypatch, ".mxc-sdk.tgz", operation, held)
+    install_dir = tmp_path / "rt"
+    code = installer.main(["--install-dir", str(install_dir)])
+    if held == 2:
+        assert code == 0 and (install_dir / "wxc-exec.exe").is_file()
+        assert waits == list(installer._BUSY_DELAYS_S[:2])
+    else:
+        assert code == 3 and not install_dir.exists()
+        assert "virus scanner" in capsys.readouterr().err
+
+
+def test_an_installed_runtime_that_is_only_held_is_not_downloaded_again(
+    tmp_path, monkeypatch, official_release
+):
+    install_dir = tmp_path / "rt"
+    assert installer.install_mxc_release(install_dir)
+    monkeypatch.setattr(installer, "_download", lambda *_a: pytest.fail("downloaded again"))
+    waits = _hold(monkeypatch, "wxc-exec.exe", "verify", 2)
+    assert installer.install_mxc_release(install_dir) is False
     assert waits == list(installer._BUSY_DELAYS_S[:2])

@@ -105,11 +105,11 @@ def _download_verified(destination: Path, pin: mxc_runtime.MxcPin) -> None:
             timeout = _MIRROR_TIMEOUT_S if mirror else _PUBLIC_TIMEOUT_S
             try:
                 _download(destination, url, pin.archive_size, timeout)
-                _verify_archive(destination, pin)
+                _when_released(lambda: _verify_archive(destination, pin))
                 return
             # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
             except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
-                destination.unlink(missing_ok = True)
+                _when_released(lambda: destination.unlink(missing_ok = True))
                 failures[url] = _redacted(f"{url.split('@microsoft/')[0]}: {exc}", url)
                 if _worth_another_try(exc):
                     again.append(url)
@@ -145,8 +145,8 @@ def _validate_install(install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
 
 def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
-        _validate_install(install_dir, pin)
-    except (mxc_runtime.MxcRuntimeUnavailable, OSError):
+        _when_released(lambda: _validate_install(install_dir, pin))
+    except (BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable, OSError):
         # OSError: a folder an elevated run left unreadable (#24860) is replaced, not fatal.
         return False
     # A wxc-host-prep left beside a pin without one is an unapproved binary.
@@ -189,8 +189,7 @@ def _share_with_the_user(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
         for target, _size in _approved_members(pin).values():
             shutil.copyfile(install_dir / target, stage / target)
-        _validate_install(stage, pin)
-        swap_into_place(stage, install_dir)
+        _put_in_place(stage, install_dir, pin)
     except (OSError, BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable) as exc:
         # Not fatal: administrators can still use it, and the next install retries.
         print(f"[mxc-prebuilt] could not reset the runtime folder's permissions: {exc}")
@@ -340,16 +339,22 @@ class KeptCurrentRuntime(Exception):
 
 
 def _when_released(step: Callable):
-    """``step()``, tried again for a few seconds while a virus scanner still reads the new files."""
-    for delay in _BUSY_DELAYS_S:
+    """``step()``, tried again for a few seconds while a virus scanner still reads the files."""
+    for delay in (*_BUSY_DELAYS_S, None):
         try:
             return step()
-        except (BusyInstallConflict, mxc_runtime.MxcRuntimeBusy):
+        except (BusyInstallConflict, mxc_runtime.MxcRuntimeBusy, PermissionError) as exc:
+            if delay is None:
+                raise BusyInstallConflict(str(exc)) from exc
             time.sleep(delay)
-    try:
-        return step()
-    except mxc_runtime.MxcRuntimeBusy as exc:
-        raise BusyInstallConflict(str(exc)) from exc
+
+
+def _put_in_place(stage: Path, install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
+    def step() -> None:
+        _validate_install(stage, pin)  # a scanner may have removed a file since the last check
+        swap_into_place(stage, install_dir)
+
+    _when_released(step)
 
 
 def _require_builtin_container(
@@ -434,7 +439,7 @@ def install_mxc_release(
             archive = stage / ".mxc-sdk.tgz"
             _download_verified(archive, pin)
             try:
-                with tarfile.open(archive, "r:gz") as bundle:
+                with _when_released(lambda: tarfile.open(archive, "r:gz")) as bundle:
                     for target, entry in _validate_archive_entries(bundle, pin).items():
                         # Never tar.extract: the member path is not trusted.
                         source = bundle.extractfile(entry)
@@ -446,18 +451,13 @@ def install_mxc_release(
                             os.fsync(output.fileno())
             except (OSError, tarfile.TarError) as exc:
                 raise MxcInstallError("the pinned Microsoft MXC archive is invalid") from exc
-            archive.unlink()
+            _when_released(archive.unlink)
             _when_released(lambda: _validate_install(stage, pin))
             if qualify is not None:
                 qualify(stage)
             if install_dir.is_dir():
                 _replay_retiring_journal(install_dir, pin)
-
-            def put_in_place() -> None:
-                _validate_install(stage, pin)  # a scanner may have removed a file since the check
-                swap_into_place(stage, install_dir)
-
-            _when_released(put_in_place)
+            _put_in_place(stage, install_dir, pin)
             mxc_runtime.forget_verified_runtime()
         finally:
             shutil.rmtree(stage, ignore_errors = True)
@@ -730,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeptCurrentRuntime as exc:
         print(f"[mxc-prebuilt] {exc}")
         return 0
-    except BusyInstallConflict as exc:
+    except (BusyInstallConflict, mxc_runtime.MxcRuntimeBusy) as exc:
         print(
             "[mxc-prebuilt] the files are in use by a running Python or Terminal call or by a virus "
             f"scanner; try again in a minute: {exc}",
