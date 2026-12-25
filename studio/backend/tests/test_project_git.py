@@ -776,6 +776,8 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
     with monkeypatch.context() as patch:
         patch.setitem(env.tools._workdir_calls, str(env.repo), [{}])
         denied(409, "tools_busy")
+        assert routes.get_state("p1")["inUse"]
+    assert not routes.get_state("p1")["inUse"]
     thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
     studio_db.upsert_chat_thread(thread)
     with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):

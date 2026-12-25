@@ -16,7 +16,7 @@ from loggers import get_logger
 
 from core.inference.model_ids import hf_cache_repo_id
 from storage.api_usage_db import canonical_api_subject
-from storage.studio_db import count_chat_message_attachments, get_connection
+from storage.studio_db import chat_attachment_counts, get_connection
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
@@ -306,10 +306,10 @@ def _fold_messages(
     fold = _MessageFold()
     keepers = _fork_keepers(conn)
     surviving = _surviving_original_keys(conn)
+    attachments = chat_attachment_counts(conn)
     rows = conn.execute(
         """
-        SELECT m.thread_id, m.role, m.content_json, m.metadata_json,
-               m.attachments_json, m.created_at,
+        SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
                t.title, t.model_id, t.model_type, t.pair_id,
                t.created_at AS thread_created_at, t.forked_from_thread_id
         FROM chat_messages m
@@ -374,10 +374,7 @@ def _fold_messages(
         if role == "user":
             fold.user_messages += 1
 
-        fold.attachments += count_chat_message_attachments(
-            row["attachments_json"],
-            row["content_json"],
-        )
+        fold.attachments += attachments.get(row["id"], 0)
 
         message_tokens = 0
         metadata: Any = None

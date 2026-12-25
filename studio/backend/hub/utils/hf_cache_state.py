@@ -313,6 +313,11 @@ def _latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
         return None
 
 
+def is_leftover_ref_temp(name: str) -> bool:
+    """``main.<8 hex>.tmp`` in ``refs/``: a temp file of huggingface_hub (>= 1.18) whose move Windows refused."""
+    return re.search(r"\.[0-9a-f]{8}\.tmp$", name) is not None
+
+
 def ref_snapshot_dir(repo_dir: Path, ref: str = "main") -> Optional[Path]:
     if not ref or ref in {".", ".."} or Path(ref).name != ref or PureWindowsPath(ref).name != ref:
         return None

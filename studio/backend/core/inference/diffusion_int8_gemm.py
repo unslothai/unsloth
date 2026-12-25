@@ -4369,11 +4369,23 @@ def lora_split(module: Any) -> Optional[tuple]:
     return base, names
 
 
+def lora_base(module: Any, off: bool = False) -> Any:
+    """The base Linear of a LoRA layer (``module`` itself when it is none), None for a layer ``lora_split`` refuses and,
+    with ``off``, for one with an active adapter."""
+    split = lora_split(module)
+    return None if split is None or (off and split[1]) else split[0]
+
+
 def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
-    """PEFT's ``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM
-    themselves and then add the adapters exactly as the wrapper would."""
+    """``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM themselves
+    and then add the adapters exactly as the wrapper would (PEFT's sum, or Studio's addmm epilogue once installed)."""
     if not adapters:
         return result
+    if getattr(type(module).forward, "_unsloth_original", None) is not None:
+        from .diffusion_lora_addmm import add_adapters
+        y = add_adapters(module, x, result)
+        if y is not None:
+            return y
     torch_result_dtype = result.dtype
     for name in adapters:
         lora_A = module.lora_A[name]
@@ -4500,6 +4512,26 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
     ]
 
 
+def _rdna_lora_sums(x: Any, linears: tuple, splits: list) -> Optional[list]:
+    """The layers' outputs with their adapters added inside the RDNA GEMMs (``diffusion_rdna_lora``), or None."""
+    if not all(rdna_native_rotated(sp[0]) for sp in splits):
+        return None
+    if any(
+        sp[1] and not hasattr(type(m).forward, "_unsloth_original")
+        for m, sp in zip(linears, splits)
+    ):
+        return None
+    from . import diffusion_lora_addmm, diffusion_rdna_lora
+
+    actives = []
+    for m, sp in zip(linears, splits):
+        active = diffusion_lora_addmm._active(m, x) if sp[1] else []
+        if active is None:
+            return None
+        actives.append(active)
+    return diffusion_rdna_lora.sums(x, tuple(sp[0] for sp in splits), linears, actives)
+
+
 class _MergedWeight:
     """Merged rows as a weight for the CUTLASS race; other attributes come from the first part."""
 
@@ -4610,9 +4642,10 @@ def shared_rotq_linears(
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
-        if merged is not None:
-            return None
-        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits))
+        outs = _rdna_lora_sums(x, linears, splits)
+        if outs is not None:
+            return outs
+        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits), merged)
         if outs is None:
             return None
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
@@ -4686,11 +4719,8 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     adapter on: its input product is needed; one with its adapters off runs its base Linear)."""
     import torch
 
-    split = lora_split(down)
-    if split is None or split[1]:
-        return None
-    down = split[0]
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec
@@ -4728,7 +4758,8 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     ``[B, S, H, D]`` as the attention backend returned it."""
     import torch
 
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec
@@ -4771,7 +4802,8 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
     (caller: stock). ``gate``: ``[..., F]`` projection output; ``prefix``: the attention output ``[B, S, H, D]``."""
     import torch
 
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec

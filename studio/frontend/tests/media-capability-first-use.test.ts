@@ -28,11 +28,11 @@ test("a media probe follows an ordinary in-flight system read and publishes its 
   const ordinary = system.fetchSystemInfo();
   const media = system.fetchSystemInfo({ probeMedia: true });
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, "/api/system");
+  assert.equal(requests[0].url, "/api/system?probe_lora_precision=false");
   requests[0].resolve(Response.json({ dense_quant_supported: false }));
   await ordinary;
   await Promise.resolve();
-  assert.equal(requests[1].url, "/api/system?probe_media=true");
+  assert.equal(requests[1].url, "/api/system?probe_media=true&probe_lora_precision=false");
   requests[1].resolve(Response.json({ dense_quant_supported: true, quantised_streaming: true }));
   assert.equal((await media)?.dense_quant_supported, true);
   assert.equal((await system.fetchSystemInfo())?.quantised_streaming, true);
@@ -47,7 +47,7 @@ test("media discovery bypasses the cold cache and concurrent media requests shar
   const first = system.fetchSystemInfo({ probeMedia: true });
   const second = system.fetchSystemInfo({ probeMedia: true });
   assert.equal(requests.length, 2);
-  assert.equal(requests[1].url, "/api/system?probe_media=true");
+  assert.equal(requests[1].url, "/api/system?probe_media=true&probe_lora_precision=false");
   requests[1].resolve(Response.json({ dense_quant_supported: true }));
   const [a, b] = await Promise.all([first, second]);
   assert.equal(a, b);
@@ -60,7 +60,7 @@ test("a failed media probe can retry without poisoning ordinary system reads", a
   requests[0].resolve(new Response(null, { status: 503 }));
   assert.equal(await first, null);
   const next = system.fetchSystemInfo();
-  assert.equal(requests[1].url, "/api/system");
+  assert.equal(requests[1].url, "/api/system?probe_lora_precision=false");
   requests[1].resolve(Response.json({ dense_quant_supported: false }));
   assert.equal((await next)?.dense_quant_supported, false);
 });
