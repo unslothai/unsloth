@@ -414,3 +414,31 @@ def test_text_class_source_is_what_the_compiler_copies(muse):
         - set(dir(__builtins__) if not isinstance(__builtins__, dict) else __builtins__)
     )
     assert not [n for n in read if not hasattr(mg, n)]
+
+
+def test_loader_builds_the_compiled_text_class(muse, monkeypatch):
+    """register() stores the class object: after the compiler swapped its copy in, the Auto class must build that copy."""
+    import sys
+    import types
+
+    from transformers import AutoModelForCausalLM
+    from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
+
+    from unsloth.models.loader import _sync_registered_auto_classes
+    from unsloth.models.muse_glimmer import muse_glimmer_causal_lm
+
+    muse_glimmer_causal_lm()
+    stock = mg.MuseGlimmerForCausalLM
+    extra = AutoModelForCausalLM._model_mapping._extra_content
+    monkeypatch.setitem(extra, mg.MuseGlimmerTextConfig, stock)
+    compiled = type(stock.__name__, stock.__bases__, dict(stock.__dict__))
+    built = types.ModuleType("unsloth_compiled_module_muse_glimmer_test")
+    built.MuseGlimmerForCausalLM = compiled
+    monkeypatch.setitem(sys.modules, built.__name__, built)
+    monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", compiled)
+    _sync_registered_auto_classes(AutoModelForCausalLM)
+    assert extra[mg.MuseGlimmerTextConfig] is compiled
+    # and back, when the stock module is restored
+    monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", stock)
+    _sync_registered_auto_classes(AutoModelForCausalLM)
+    assert extra[mg.MuseGlimmerTextConfig] is stock

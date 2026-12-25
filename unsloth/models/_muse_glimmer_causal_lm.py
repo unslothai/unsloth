@@ -17,6 +17,8 @@ from transformers.models.muse_glimmer.modeling_muse_glimmer import (
 
 class MuseGlimmerForCausalLM(MuseGlimmerPreTrainedModel, GenerationMixin):
     config_class = MuseGlimmerTextConfig
+    # Where the compiler puts its copy of this class (loader._sync_registered_auto_classes looks there).
+    _unsloth_modeling_module = "transformers.models.muse_glimmer.modeling_muse_glimmer"
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _keys_to_ignore_on_load_unexpected = [
