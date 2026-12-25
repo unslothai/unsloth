@@ -18,6 +18,7 @@ if multiprocessing.parent_process() is not None or getattr(
 import copy  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import types  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -82,6 +83,49 @@ def _step(model, ids, tpn):
     }
     model.zero_grad(set_to_none = True)
     return float(loss), grads
+
+
+def swap_first_layer(model, layers, tpn):
+    """offload_layers as the shards see it: layer 0's frozen shards leave their storage, the stand-ins follow, and the
+    shards come back in other storage. Returns whether nothing kept the storage they left."""
+    from torch.multiprocessing.reductions import StorageWeakRef
+    from unsloth.models._utils import _swap_tensor_parallel_shards
+
+    shards = [tpn._frozen_local(p) for p in layers[0].parameters() if not p.requires_grad]
+    shards = [t for t in shards if t.dim() == 2]
+    left = [StorageWeakRef(t.untyped_storage()) for t in shards]
+    host = [t.clone() for t in shards]
+    for t in shards:
+        t.data = t.new_empty(0)
+    _swap_tensor_parallel_shards(model, layers, [0])
+    freed = all(ref.expired() for ref in left)
+    for t, h in zip(shards, host):
+        t.data = h
+    return freed
+
+
+def _moves(tp, ids, tpn, f8, stats):
+    """A device move, then offload_layers over layer 0, on a model that runs its fp8 LoRA kernels."""
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    layers = tp.base_model.model.model.layers
+    old = StorageWeakRef(tpn._local(layers[1].mlp.down_proj.base_layer.weight).untyped_storage())
+    tp._apply(lambda t: t.clone())
+    out = {"move_freed": old.expired()}
+    stats["fwd"] = stats["fwd_16bit"] = 0
+    out["moved"], out["moved_fwd"] = _step(tp, ids, tpn), stats["fwd"]
+    out["swap_freed"] = swap_first_layer(tp, layers, tpn)
+    stats["fwd"] = 0
+    out["swapped"], out["swapped_fwd"] = _step(tp, ids, tpn), stats["fwd"]
+    layers.__dict__["_unsloth_block_swap"] = types.SimpleNamespace(indices = [0])
+    for module in layers[0].modules():
+        module.__dict__.pop(
+            tpn._LOCAL_BASE, None
+        )  # as when the swap came first: none is made over an evicted shard
+    out["again"] = len(f8.enable_fp8_lora(tp, f8.FP8_LORA_RECIPE, allow_cpu = True))
+    out["none_made"] = not any(tpn._LOCAL_BASE in m.__dict__ for m in layers[0].modules())
+    out["bases"] = len(f8._fp8_lora_owner(tp).__dict__["_unsloth_fp8_lora_bases"])
+    return out
 
 
 def _case(rank, world, kind):
@@ -151,6 +195,8 @@ def _case(rank, world, kind):
         res["replica_err"] = float((tp(input_ids = ids, use_cache = False).logits - whole).abs().max())
     release_replica(tp)
     res["again"] = _step(tp, ids, tpn)
+    if not full:
+        res["moves"] = _moves(tp, ids, tpn, f8, stats)
     return res
 
 
@@ -220,5 +266,11 @@ def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
             stats = res["stats"]
             assert stats["fwd"] == LAYERS * PROJS and stats["dgrad"] > 0, stats
             assert stats["fwd_16bit"] == stats["dgrad_16bit"] == 0, stats
+            moves = res["moves"]
+            assert moves["move_freed"] and moves["swap_freed"] and moves["none_made"]
+            assert moves["moved_fwd"] == LAYERS * PROJS
+            assert _distance(moves["moved"][1], res["tp"][1]) < 1e-6
+            assert moves["swapped_fwd"] == moves["again"] == moves["bases"] == (LAYERS - 1) * PROJS
+            assert 1e-3 < _distance(moves["swapped"][1], res["exact"][1]) <= split
         assert res["saved_exact"]
         assert res["replica_err"] == 0.0

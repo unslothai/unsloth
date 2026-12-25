@@ -2581,9 +2581,11 @@ def _block_swapped_modules(model) -> set:
         swapper = module.__dict__.get("_unsloth_block_swap")
         if swapper is None or not isinstance(module, torch.nn.ModuleList):
             continue
+        from .gguf_packed import _modules_and_shards
+
         for index in getattr(swapper, "indices", ()) or ():
             if 0 <= index < len(module):
-                out.update(id(m) for m in module[index].modules())
+                out.update(id(m) for m in _modules_and_shards(module[index]))
     return out
 
 
@@ -3343,6 +3345,7 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
 
     int8 = is_int8_lora_recipe(recipe)
     owner = _fp8_lora_owner(model)
+    swapped = _block_swapped_modules(model)
     converted, skipped = [], {}
     bases = []
     for name, module in model.named_modules():
@@ -3350,6 +3353,9 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
             continue
         if is_hp(module.base_layer, name + ".base_layer") or is_hp(module, name):
             skipped[name] = "high precision layer"
+            continue
+        if id(module) in swapped:
+            skipped[name] = "block-swapped layer"
             continue
         local = lora_base_stand_in(module)
         why = "its base is not a frozen 16-bit shard" if local is None else None

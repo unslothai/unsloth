@@ -612,6 +612,7 @@ def _run_tp(
     rows,
     n,
     model = None,
+    swapped = False,
 ):
     """Tensor parallel: every rank reads all rows and runs its own blocks (whole rows of q / k / v / gate / up,
     whole blocks of each row of o / down) in a stand-in UnslothGGUFLinear."""
@@ -627,6 +628,9 @@ def _run_tp(
     # The tiny file has one key / value head: k / v stay whole, and each rank runs the head's rows.
     whole = [m for m in cut if tpn._local_base(m).shape == m.shape]
     assert len(whole) == 2 * model.config.num_hidden_layers
+    if swapped:
+        from test_tp_low_precision_gloo import swap_first_layer
+        assert swap_first_layer(model, model.base_model.model.model.layers, tpn)
     cut = [m for m in cut if tpn._local_base(m).shape != m.shape]
     held = sum(tpn._local(m.weight_packed).numel() for m in cut)
     census = (len(cut), 0, held, sum(m.weight_packed.numel() for m in cut))
@@ -643,7 +647,7 @@ def _run_tp(
 
 
 def _run_tp_load(kind, path, rank, world, rows, n):
-    """The same from a load that keeps this rank's blocks only."""
+    """The same from a load that keeps this rank's blocks only, with offload_layers over the first layer."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import tp_native as tpn
 
@@ -651,7 +655,7 @@ def _run_tp_load(kind, path, rank, world, rows, n):
     with tpn.sharded_loading(mesh) as state:
         base = _llama_from_gguf(path)
     stats = dict(state["models"][0].__dict__["_unsloth_tp_load_stats"])
-    out = _run_tp(kind, path, rank, world, rows, n, _build_new(kind, path, base))
+    out = _run_tp(kind, path, rank, world, rows, n, _build_new(kind, path, base), swapped = True)
     return (*out[:3], (*out[3], stats), *out[4:])
 
 

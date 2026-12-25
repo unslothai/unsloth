@@ -55,7 +55,7 @@ __all__ = [
 _UNSET = object()
 _LAYOUT = _UNSET
 _LAYOUT_SIGNATURE = None  # parallel_env.layout_signature() when _LAYOUT was read
-_DEPTH = {"load": 0, "peft": 0}
+_DEPTH = {"load": 0, "peft": 0, "swap": 0}
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 
 
@@ -432,6 +432,11 @@ def _model_of(out):
     return out if isinstance(out, torch.nn.Module) else None
 
 
+def _tensor_parallel_model(model):
+    from .tp_native import is_tensor_parallel
+    return is_tensor_parallel(model)
+
+
 def _enable_shard_kernels(model):
     """The fp8 / int8 LoRA base a load asked for, and the int8 codes of packed GGUF blocks, on each rank's shards."""
     from .float8_training import _fp8_lora_request, enable_fp8_lora
@@ -447,7 +452,8 @@ def _apply(model, layout):
         return model
     try:
         out = apply_tensor_parallel(model, layout.tp_mesh)
-        _enable_shard_kernels(model)
+        if not _DEPTH["swap"]:  # else once offload_layers took its layers, which get no codes
+            _enable_shard_kernels(model)
         return out
     except (ValueError, RuntimeError, NotImplementedError) as exc:
         _reraise_with_hint(exc)
@@ -465,11 +471,17 @@ def tensor_parallel_env_peft(fn):
             request = layout_offload.take(kwargs) or layout_offload.asked(base)
             if request is not None:
                 layout_offload.forget(base)
-                out = get_peft_model(*args, **kwargs)
+                _DEPTH["swap"] += 1
+                try:
+                    out = get_peft_model(*args, **kwargs)
+                finally:
+                    _DEPTH["swap"] -= 1
                 model = _model_of(out)
                 layout_offload.note(model, request)
                 if layout_offload.layout_cuts() in ("tp", "ep"):
                     layout_offload.install(model)
+                if model is not None and _tensor_parallel_model(model):
+                    _enable_shard_kernels(model)
                 return out
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:

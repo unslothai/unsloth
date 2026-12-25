@@ -2092,15 +2092,45 @@ def _local_base(base):
     if not torch.compiler.is_compiling():
         shard = _frozen_local(base._parameters[build.unsloth_name])
         if shard is not source and shard.data_ptr() != source.data_ptr():
-            local = build(shard)
+            local = build(base, shard)
             base.__dict__[_LOCAL_BASE] = (local, shard, build)
     return local
+
+
+def _apply_with_local_base(base, fn, *args, **kwargs):
+    """A move takes the stand-in along at once: until the next forward it would keep the old device's memory."""
+    out = type(base)._apply(base, fn, *args, **kwargs)
+    _local_base(base)
+    return out
+
+
+def follow_swapped_shards(layer):
+    """offload_layers took over `layer`: its stand-ins read the shard it swaps, in 16-bit or packed blocks (as on one
+    GPU, no fp8 / int8 codes stay behind). Returns the stand-ins."""
+    from ..kernels.fp8_lora import detach_fp8_lora_base
+
+    out = []
+    for base in layer.modules():
+        held = base.__dict__.get(_LOCAL_BASE)
+        if held is None:
+            continue
+        local, _, build = held
+        detach_fp8_lora_base(local)
+        if "_unsloth_tp_kv_replicated" not in base.__dict__:  # else its own copy of one head's rows
+            shard = _frozen_local(base._parameters[build.unsloth_name])
+            shard.__dict__.update(local._parameters[build.unsloth_name].__dict__)
+            local._parameters[build.unsloth_name] = shard
+            local.__dict__.pop("_unsloth_packed_state", None)
+            base.__dict__[_LOCAL_BASE] = (local, shard, build)
+        out.append(local)
+    return out
 
 
 def _set_local_base(base, name, build):
     build.unsloth_name = name
     shard = _frozen_local(base._parameters[name])
-    base.__dict__[_LOCAL_BASE] = (build(shard), shard, build)
+    base.__dict__[_LOCAL_BASE] = (build(base, shard), shard, build)
+    base.__dict__.setdefault("_apply", types.MethodType(_apply_with_local_base, base))
 
 
 def _local_base_operands(local):
@@ -2148,25 +2178,21 @@ def lora_base_stand_in(proj):
         return None
     if base.__dict__.get(_LOCAL_BASE) is None:
 
-        def build(shard):
+        def build(base, shard):
             old = base.__dict__.get(_LOCAL_BASE)
-            state = None if old is None else old[0].__dict__.get("_unsloth_fp8_lora")
-            local = nn.Linear(shard.shape[1], shard.shape[0], bias = False, device = "meta")
+            if old is None:
+                local = nn.Linear(shard.shape[1], shard.shape[0], bias = False, device = "meta")
+            else:
+                local = old[0]
             local.weight = nn.Parameter(shard, requires_grad = False)
+            state = local.__dict__.get("_unsloth_fp8_lora")
             if state is not None:  # the shard moved: quantized again where it is now
-                _attach_like(local, state)
+                state._key = None
+                state.refresh(local.weight)
             return local
 
         _set_local_base(base, "weight", build)
     return _local_base(base)
-
-
-def _attach_like(local, state):
-    from ..kernels import fp8_lora, int8_lora
-    if isinstance(state, int8_lora.Int8LoRABaseState):
-        int8_lora.attach_int8_lora_base(local, offload = False)
-    else:
-        fp8_lora.attach_fp8_lora_base(local, offload = False)
 
 
 def _is_gguf_linear(base):
@@ -2234,7 +2260,7 @@ def _shard_gguf(base, style, parts, mesh, rank, tp):
     for key in ("_unsloth_gguf_int8_ok", "_unsloth_gguf_int8_auto_refused"):
         base.__dict__.pop(key, None)
 
-    def build(shard):
+    def build(base, shard):
         return UnslothGGUFLinear.from_packed(
             shard,
             base.ggml_type,
@@ -2252,11 +2278,14 @@ def _gguf_kv_rows(base, rows, mesh):
     from .gguf_packed import UnslothGGUFLinear, _drop_gguf_int8
 
     _drop_gguf_int8([base])
+    base.__dict__["_unsloth_tp_kv_replicated"] = True
     _set_dtensor(base, "weight_packed", base._parameters["weight_packed"], mesh, "replicate")
     base.__dict__.pop("_unsloth_packed_state", None)
 
-    def build(blocks):
-        blocks = _kv_rows(blocks, rows)
+    def build(base, blocks):
+        blocks = _kv_rows(
+            blocks, rows
+        ).clone()  # a view would keep the whole blocks when offload_layers takes them
         return UnslothGGUFLinear.from_packed(
             blocks,
             base.ggml_type,
