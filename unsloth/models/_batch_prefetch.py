@@ -16,9 +16,9 @@ import torch
 # The thread competes with the main thread, which launches the step from Python: 17 to 28 ms per small batch, measured.
 MIN_WAIT_SHARE = 0.01
 MIN_WAIT_SECONDS = 0.04  # per batch
-# Or, as a fast CPU prepares a batch in less time and loses less beside it:
-REAL_WAIT_SHARE = 0.1
-REAL_WAIT_SECONDS = 0.005  # per step
+REAL_WAIT_SHARE = (
+    0.1  # enough on its own: a fast CPU prepares a batch in less time and loses less beside it
+)
 WAITING_STEPS = 3  # in a row: one slow read is no reason to start
 MAX_RAM_SHARE = 0.1
 IDLE_SECONDS = 30.0
@@ -152,7 +152,7 @@ class _Run:
             step = now - self.step_began
             taken = self.batches - self.batches_before
             long = max(MIN_WAIT_SECONDS * taken, MIN_WAIT_SHARE * step)
-            waits = self.waited >= min(long, max(REAL_WAIT_SECONDS, REAL_WAIT_SHARE * step))
+            waits = self.waited >= min(long, REAL_WAIT_SHARE * step)
             self.waiting_steps = self.waiting_steps + 1 if waits and taken else 0
             if self.waiting_steps >= WAITING_STEPS:
                 self.engage()
