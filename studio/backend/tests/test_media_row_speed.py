@@ -47,6 +47,8 @@ def _ampere(monkeypatch):
     for name in (gi8.GGUF_INT8_ENV, w8a8.GGUF_W8A8_ENV):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (8, 6))
+    # The card is what these tests vary, not whether this machine has Triton and a compiler.
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
 
 
 def test_rtx_30_and_newer_name_the_int8_ggufs_and_the_slow_bitsandbytes_file():
