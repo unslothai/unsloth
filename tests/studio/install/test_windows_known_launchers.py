@@ -141,12 +141,14 @@ def test_a_launcher_that_started_counts_when_its_folder_cannot_go(venv, monkeypa
 
     class Held(stack.tempfile.TemporaryDirectory):
         def __exit__(self, *args):
-            super().__exit__(*args)
+            self._finalizer.detach()
             raise PermissionError(13, "in use")
 
     monkeypatch.setattr(stack.tempfile, "TemporaryDirectory", Held)
     assert stack._use_known_launchers(prefix) == 4
-    assert len(started) == 1
+    assert len(started) == len(list(prefix.glob("launcher-*"))) == 1
+    assert stack._use_known_launchers(prefix) == 0
+    assert not list(prefix.glob("launcher-*"))
 
 
 def test_a_running_pip_waits_for_the_next_update(venv, monkeypatch):

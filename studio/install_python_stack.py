@@ -1358,6 +1358,8 @@ def _use_known_launchers(prefix: Path) -> int:
     def known() -> "list[bytes]":
         return [read(site / "setuptools" / name) for name in _KNOWN_LAUNCHERS]
 
+    for held in prefix.glob("launcher-*"):  # a trial whose folder Windows would not delete
+        shutil.rmtree(held, ignore_errors = True)
     launchers = {
         name: read(scripts / f"{name}.exe") for v in _TERMINAL_COMMANDS.values() for name in v
     }
