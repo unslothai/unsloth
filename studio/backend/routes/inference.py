@@ -38868,10 +38868,21 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
+        # Only the caller's own tools, which never ask; research and a thread's archive add ours.
+        _client_only_loop = (
+            _studio_local_tool_loop
+            and bool(payload.tools)
+            and payload.enabled_tools == []
+            and not payload.mcp_enabled
+            and not payload.deep_research_armed
+            and not _thread_has_conversation_archive(payload.thread_id)
+            and not _thread_may_archive(payload)
+        )
         # Non-streaming only: pre-switch we know only intent; per-backend guards handle streams.
         if (
             not payload.bypass_permissions
             and not payload.stream
+            and not _client_only_loop
             and (
                 (_confirm_gate_needs_stream(payload) and _studio_local_tool_loop)
                 or (payload.confirm_tool_calls is True and _client_tool_passthrough)
