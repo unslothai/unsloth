@@ -89,27 +89,6 @@ def test_generate_reads_one_token_per_step_and_gives_the_same_text(monkeypatch, 
     assert torch.equal(texts["0"], texts["1"])
 
 
-@pytest.mark.parametrize(
-    "flag, new_tokens, cached",
-    [(None, 3, False), (None, 4, True), ("1", 3, True), ("0", 4, False)],
-)
-def test_short_answers_build_no_cache(monkeypatch, flag, new_tokens, cached):
-    from unsloth.models.deepseek_v41 import decode_cache
-
-    monkeypatch.setattr(decode_cache, "MIN_NEW_TOKENS", 4)
-    monkeypatch.delenv("UNSLOTH_DSV41_KV_CACHE", raising = False)
-    if flag is not None:
-        monkeypatch.setenv("UNSLOTH_DSV41_KV_CACHE", flag)
-    model = _model()
-    ids, mask = _batch((4, 11))
-    seen = []
-    model.model.layers[0].register_forward_pre_hook(lambda m, args: seen.append(args[0].shape[1]))
-    kwargs = {"max_new_tokens": new_tokens, "min_new_tokens": new_tokens}
-    model.generate(input_ids = ids, attention_mask = mask, **kwargs)
-    assert seen == [11] + ([1] * (new_tokens - 1) if cached else list(range(12, 11 + new_tokens)))
-    assert model.generation_config.use_cache is not False
-
-
 def test_generate_with_weights_accelerate_keeps_in_ram():
     from accelerate.hooks import attach_align_device_hook
 
@@ -321,3 +300,31 @@ def test_a_recording_never_outlives_its_generate_call(monkeypatch):
         model(input_ids = text[:, -1:], use_cache = True, past_key_values = cache)
     assert (stats["recorded"], stats["replayed"]) == (2, 21)
     assert dict(stats["refused"]) == {"not in generate": 1}
+
+
+def test_a_long_answer_records_again_when_its_rows_are_full(monkeypatch):
+    from unsloth.models.deepseek_v41 import decode_cache
+
+    model = _model()
+    ids, mask = _batch((4, 11))
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 40, min_new_tokens = 40)
+    monkeypatch.setenv("UNSLOTH_DSV41_RECORD_TOKENS", "0")
+    expected = model.generate(**kwargs)
+    monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
+    monkeypatch.setattr(decode_cache, "_COLUMNS_AT_ONCE", 16)
+    backend, stats = _recording(monkeypatch)
+    assert torch.equal(model.generate(**kwargs), expected)
+    # 39 cached tokens from column 11 on: rows for 16 more columns three times.
+    assert (stats["recorded"], stats["replayed"], dict(stats["refused"])) == (3, 36, {})
+
+
+def test_a_callers_own_loop_moves_the_rows_once():
+    model = _model()
+    ids, mask = _batch((9, 9))
+    with torch.no_grad():
+        cache = model(input_ids = ids, use_cache = True).past_key_values
+        places = set()
+        for _ in range(12):
+            model(input_ids = ids[:, :1], use_cache = True, past_key_values = cache)
+            places.add(tuple(rows.data.data_ptr() for rows in cache.compressed.values()))
+    assert len(places) == 1

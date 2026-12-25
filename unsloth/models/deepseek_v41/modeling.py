@@ -2701,9 +2701,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
 
     # generate's own copy of the config, with max_length already resolved.
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
-        from .decode_cache import DeepseekV41Cache, cache_pays
+        from .decode_cache import DeepseekV41Cache
 
-        mask = model_kwargs.get("attention_mask")
         given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
         length = generation_config.max_length
         if isinstance(
@@ -2711,10 +2710,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         ):  # another call: the adapters may have changed since it was recorded
             given.new_call(length)
         if given is None and length is not None:
-            if mask is not None and not cache_pays(length - mask.shape[1]):
-                generation_config.use_cache = False
-            else:  # the cache of the prompt's forward reserves its rows up to here
-                self.model._unsloth_generate_columns = int(length)
+            # The cache of the prompt's forward reserves its rows up to here.
+            self.model._unsloth_generate_columns = int(length)
         return super()._prepare_cache_for_generation(
             generation_config, model_kwargs, *args, **kwargs
         )

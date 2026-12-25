@@ -30,22 +30,15 @@ import torch
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 from .recorded_token import TokenRecorder
 
-__all__ = ["DeepseekV41Cache", "cache_enabled", "cache_pays", "one_token_step"]
+__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
 
-# From this many new tokens on, generate builds the cache by default.
-MIN_NEW_TOKENS = 0
+# Rows are reserved for this many more tokens at a time: a call that may write 100,000 tokens does not take their memory
+# up front, and a recorded step scores no more than that many empty columns.
+_COLUMNS_AT_ONCE = 2048
 
 
 def cache_enabled():
     return os.environ.get("UNSLOTH_DSV41_KV_CACHE", "1") != "0"
-
-
-def cache_pays(new_tokens):
-    """Whether generate keeps a cache for up to ``new_tokens`` more tokens. UNSLOTH_DSV41_KV_CACHE=1 always does, 0
-    never."""
-    if "UNSLOTH_DSV41_KV_CACHE" in os.environ:
-        return cache_enabled()
-    return new_tokens >= MIN_NEW_TOKENS
 
 
 _EAGER_LOCK = threading.Lock()
@@ -188,19 +181,22 @@ class DeepseekV41Cache:
         self.recorder, self.limit = TokenRecorder(), columns
 
     def reserve(self):
-        """Room for the next token's rows in one go (to the end of the call when that is known): the bound is the host's
-        column count, so no step reads a length back from the card."""
-        for layer, rows in self.compressed.items():
-            ratio, have = self.ratios[layer], rows.data.shape[1]
-            need = max(self.columns // ratio + 1, -(-(self.limit or 0) // ratio))
-            if need > have:
-                if self.recorder.graph is not None:
-                    self.recorder.drop("the cache grew")
-                # No known end, or past it: grow by doubling.
-                room = need if self.columns < (self.limit or 0) else max(need, 2 * have, 64)
-                rows.reserve(room)
-                if layer in self.index_keys:
-                    self.index_keys[layer].reserve(room)
+        """Room for the next tokens' rows in one go. The bound is the host's column count, so no step reads a length
+        back from the card."""
+        held = {layer: rows.data.shape[1] for layer, rows in self.compressed.items()}
+        full = any(self.columns // self.ratios[layer] >= n for layer, n in held.items())
+        if not full and (self.recorder.asked or self.recorder.refused):
+            return
+        if self.recorder.graph is not None:
+            self.recorder = TokenRecorder()  # the rows move: record again
+        ends = self.columns + _COLUMNS_AT_ONCE
+        if self.limit is not None and self.limit > self.columns:
+            ends = min(ends, self.limit)
+        for layer in held:
+            room = -(-ends // self.ratios[layer])
+            self.compressed[layer].reserve(room)
+            if layer in self.index_keys:
+                self.index_keys[layer].reserve(room)
 
     def begin_step(self, input_ids):
         self.reserve()
