@@ -843,7 +843,7 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
-_nf4_lora_linear = None
+_nf4_lora_linear = _gguf_lora_linear = None
 
 
 def _nf4_lora_most_rows(index):
@@ -853,6 +853,7 @@ def _nf4_lora_most_rows(index):
 if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
     except Exception:
         pass
 elif torch.version.cuda is not None:
@@ -2664,6 +2665,28 @@ def fast_linear_forward(
             # LoRA first, then the base onto it: one rounding, with the launches of the path below.
             A, B = lora_cast = lora_cast or _fast_lora_weights(lora_A, lora_B, X.dtype)
             fused = _nf4_onto_lora(X, W, W_quant, A, B, lora_S, bias, out, temp_lora)
+        if fused is not None:
+            return fused
+    if (
+        _gguf_lora_linear is not None
+        and temp_lora is None
+        and bsz <= 16
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and (lora_A is None) == (lora_B is None)
+        and not _is_compiling()
+        and not (
+            torch.is_grad_enabled()
+            and (
+                X.requires_grad
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
+        )
+    ):
+        # Radeon: the same for a weight that stays packed as GGUF blocks, with or without LoRA.
+        A = B = None
+        if lora_A is not None:
+            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _gguf_lora_linear(X, W_quant, A, B, lora_S, bias, out)
         if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():

@@ -504,8 +504,16 @@ def PatchRL(FastLanguageModel):
             with torch.no_grad():
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
+                        from unsloth.models._utils import (
+                            eval_count_batch,
+                            eval_rows_kept,
+                            score_kept_eval_rows,
+                        )
+
+                        kept = eval_rows_kept(self)
+                        if kept is not None:
+                            inputs = score_kept_eval_rows(inputs, *kept)
                         try:
-                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device
                             )
@@ -518,6 +526,11 @@ def PatchRL(FastLanguageModel):
                             num_items_in_batch = num_items_in_batch,
                         )
                     loss = loss.mean().detach()
+                    if kept is not None and num_items_in_batch is not None:
+                        # Each rank holds its part of the batch's token mean, and evaluate() drops the ranks past the
+                        # end of the dataset: give all of them the whole mean.
+                        loss = loss if kept[0] else torch.zeros_like(loss)
+                        loss = self.accelerator.gather(loss.reshape(1)).mean()
 
                     if isinstance(outputs, dict):
                         logits = tuple(
@@ -3953,7 +3966,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             if trainer_file == "dpo_trainer":
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
-                    "    from unsloth.trainer import _dpo_padding_free_allowed\n"
+                    "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
                     "    args.padding_free = _dpo_padding_free_allowed(model)\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
@@ -5030,6 +5043,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
+
+    if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
+        try:
+            from ._repeated_images import install_repeated_images
+            install_repeated_images(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reuse {RLTrainer_name}'s processed images: {e}")
 
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.

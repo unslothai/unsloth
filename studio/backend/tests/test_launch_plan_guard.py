@@ -54,6 +54,7 @@ def plan(tmp_path_factory):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -309,6 +310,27 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
         assert any("mtp" in t for t in kept), (vram, profile, kept)
 
 
+def test_short_chat_turns_on_strix_halo(plan):
+    """LLAMA_SERVER_CKPT_MIN_SPAN: the measured models on Linux only, and nothing else of the launch changes."""
+    res = plan["results"]
+    cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
+    want = {
+        cell.format("rocm-linux", "inkling2_mini_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen35_9b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen4_35b_a3b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "gemma4_26b_a4b_q4kxl", ""): None,
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", "_off"): None,
+        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): None,
+    }
+    got = {c: (res[c].get("env_added") or {}).get("LLAMA_SERVER_CKPT_MIN_SPAN") for c in want}
+    assert got == want
+    on = cell.format("rocm-linux", "qwen38_27b_q4kxl", "")
+    assert _flag(res[on]["argv"], "-c", "--ctx-size") == _flag(
+        res[on + "_off"]["argv"], "-c", "--ctx-size"
+    )
+
+
 def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
     """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
     Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
@@ -487,6 +509,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

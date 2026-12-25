@@ -51,7 +51,8 @@ def test_every_hub_id_of_the_catalog_is_read_whole():
 
 
 def test_a_path_names_its_model_as_the_page_reads_it():
-    cases = json.loads((Path(__file__).parent / "fixtures/model_path_identity.json").read_text())
+    fixture = Path(__file__).parent / "fixtures/model_path_identity.json"
+    cases = json.loads(fixture.read_text(encoding = "utf-8"))
     assert [(p, model_identity(p)) for p, _ in cases] == [tuple(c) for c in cases]
 
 
@@ -141,12 +142,16 @@ def test_an_ltx2_file_is_not_taken_for_the_next_version():
     assert kwargs(fam, "/backup/LTX-2.3") == kwargs(fam, "Lightricks/LTX-2.3")
 
 
-def test_a_moss_sft_model_below_a_base_folder_stays_sft():
-    from core.inference.diffusion_moss_image import is_base_checkpoint
-    for is_base in (is_base_checkpoint, sd_cpp_args.moss_is_base_checkpoint):
-        assert not is_base("/data/MOSS-Image-Base and SFT/MOSS-Image-SFT")
-        assert is_base("/data/MOSS-Image-Base/transformer/model.safetensors")
-        assert is_base("OpenMOSS-Team/MOSS-Image-Base")
+@pytest.mark.parametrize("engine", ["diffusers", "sd.cpp"])
+def test_a_moss_sft_model_below_a_base_folder_stays_sft(engine):
+    if engine == "diffusers":
+        pytest.importorskip("diffusers")
+        from core.inference.diffusion_moss_image import is_base_checkpoint as is_base
+    else:
+        is_base = sd_cpp_args.moss_is_base_checkpoint
+    assert not is_base("/data/MOSS-Image-Base and SFT/MOSS-Image-SFT")
+    assert is_base("/data/MOSS-Image-Base/transformer/model.safetensors")
+    assert is_base("OpenMOSS-Team/MOSS-Image-Base")
 
 
 def test_a_klein_of_unknown_size_takes_none_from_the_folder_above():

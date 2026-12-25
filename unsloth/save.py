@@ -84,6 +84,7 @@ from .models.loader_utils import (
     checkpoint_folder_quant_method,
     get_16bit_model_name,
     prequantized_snapshot_original,
+    keep_compile_settings,
     sync_load_when_quantizing,
     _resolve_hub_repo_cached_file,
     _tokenizer_cache_dir,
@@ -9303,6 +9304,12 @@ def unsloth_generic_save(
             _dense = nullcontext()
         if ("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None:
             state_dict = model.state_dict()
+        if "16bit" in save_method and getattr(model, "_unsloth_onthefly_fp4", 0):
+            # Decode before any cast: an FP4 global scale above 65504 is inf in float16, which decodes to zeros.
+            from unsloth.models.onthefly_quant import _dense_state_dict
+            state_dict = _dense_state_dict(
+                model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
+            )
         _cast_shards = None
         if "16bit" in save_method:
             # The model's own 16-bit dtype is what its saved config names: fp16 cast to bf16 rounds
@@ -10117,7 +10124,8 @@ def _unsloth_save_torchao_with_attached_config(
         )
         return
 
-    _convert_torchao_model(model)
+    with keep_compile_settings():
+        _convert_torchao_model(model)
 
     # TorchAO does not support safe_serialization reliably.
     safe_serialization = False
