@@ -367,8 +367,12 @@ def _room(layer: Any, name: str, scale: float) -> float:
     return max(abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r)), abs(scale))
 
 
-def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
-    """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. None: nothing changed."""
+def make_group(
+    layers: tuple,
+    fused: Any = None,
+    held: Optional[int] = None,
+) -> Optional[Group]:
+    """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. ``held``: the columns per rank another card's copy has. None: nothing changed."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -398,7 +402,7 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
                 return None
             full = _room(layer, name, float(scale))
             args = (_rotated(a.detach(), rec[1]), b.detach(), ws, full)
-            got = quantize(*args)
+            got = quantize(*args, held, keep = held is not None)
             if got is None:
                 return None
             parts.append((li, layer, name, args))
@@ -409,7 +413,7 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     if width > k // 4:
         return None
     copies = min(MAX_COPIES, width // ranks)
-    parts = [(*p[:3], *quantize(*p[3], copies)) for p in parts]
+    parts = [(*p[:3], *quantize(*p[3], copies, keep = held is not None)) for p in parts]
     aq = torch.zeros((width, k), dtype = torch.int8, device = dev)
     beta, part = (torch.zeros(width, device = dev) for _ in range(2))
     index = torch.zeros(width, dtype = torch.int32, device = dev)
@@ -649,8 +653,12 @@ def _families(transformer: Any) -> list:
     return out
 
 
-def install(transformer: Any, logger: Any = None) -> int:
-    """After the scales are pinned, before the first trace. Returns the number of LoRA layers now in their GEMM."""
+def install(
+    transformer: Any,
+    logger: Any = None,
+    like: Any = None,
+) -> int:
+    """After the scales are pinned, before the first trace; ``like``: the denoiser this one is a copy of, which gets the same columns. Returns the number of LoRA layers now in their GEMM."""
     global _HANDLE, _QUANT_HANDLE
     import torch
 
@@ -673,11 +681,19 @@ def install(transformer: Any, logger: Any = None) -> int:
     real = {w.shape[1] for w in _weights(transformer)}
     fused = _fused_linears(transformer)
     with torch.inference_mode(False), torch.no_grad():
-        for parts in _families(transformer):
+        families = _families(transformer)
+        models = families if like is None else _families(like)
+        for parts, model in zip(families, models):
             if any(REC in p.__dict__ for p in parts):
                 continue
+            held = None
+            if like is not None:
+                source = model[0].__dict__.get(REC)
+                if source is None:
+                    continue
+                held = source.copies
             try:
-                g = make_group(parts, fused)
+                g = make_group(parts, fused, held)
             except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
                     raise
@@ -769,4 +785,4 @@ def before_replica_rebuild(source: Any, replica: Any) -> None:
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
-    return install(replica) if _installed(source) else 0
+    return install(replica, like = source) if _installed(source) else 0

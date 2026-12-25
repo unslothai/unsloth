@@ -220,12 +220,16 @@ def test_a_new_strength_is_read_at_run_time_and_zero_is_the_plain_layer():
     )
 
 
-def _close_rows(m, cos):
+def _close_rows(
+    m,
+    cos,
+    rank = 16,
+):
     """Rows at ``cos`` to one of the adapter's directions (Q, K, V in turn)."""
     x = _x()[0].float()
     x /= x.norm(dim = 1, keepdim = True)
     for i in range(len(x)):
-        a = getattr(m, QKV[i % 3]).lora_A["style"].weight[i % 16].float()
+        a = getattr(m, QKV[i % 3]).lora_A["style"].weight[i % rank].float()
         x[i] = cos * a / a.norm() + (1 - cos * cos) ** 0.5 * x[i]
     return (x[None] * K**0.5).to(BF)
 
@@ -525,6 +529,38 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
         assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
     assert cols.rebuild_replica(_attn(), _attn()) == 0
+
+
+def _size_for(strength):
+    """A LoRA whose Q / K / V need one column per rank at strength 1 and more for ``strength``."""
+    for size in torch.linspace(0.002, 0.04, 39).tolist():
+        need = []
+        for s in (1.0, strength):
+            m = _attn(rank = 8, size = size)
+            for t in QKV:
+                getattr(m, t).scaling["style"].fill_(s)
+            cols.install(m)
+            group = m.to_q.__dict__.get(cols.REC)
+            need.append(group and group.copies)
+        if need[0] and need[0] != need[1]:
+            return size
+    raise AssertionError("no such LoRA")
+
+
+def test_a_copy_built_after_the_strength_was_raised_has_the_same_columns(monkeypatch):
+    with torch.no_grad():
+        size = _size_for(2.0)
+        m, replica = _attn(rank = 8, size = size), _attn(rank = 8, size = size)
+        set_strength, x = _pinned(m, monkeypatch), _close_rows(m, 0.45, 8)
+        cols.install(m)
+        assert set_strength(2.0)
+        for t in QKV:
+            getattr(replica, t).scaling["style"].fill_(2.0)
+        assert cols.rebuild_replica(m, replica) == 3
+        mine, its = (n.to_q.__dict__[cols.REC] for n in (m, replica))
+        assert its.copies == mine.copies and all(map(torch.equal, its.args, mine.args))
+        assert all(map(torch.equal, its.wide, mine.wide))
+        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
 
 
 def test_at_strength_zero_only_the_kernels_that_need_the_wide_weight_see_it(monkeypatch):
