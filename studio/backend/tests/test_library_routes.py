@@ -1221,6 +1221,21 @@ def test_each_version_of_a_favorite_is_listed_once(client, monkeypatch):
     assert len(lookups) == 1
 
 
+def test_looking_up_a_file_reads_no_other_chat(client, monkeypatch):
+    from storage import studio_db
+
+    for chat in ("chat", "other"):
+        for message in ("q1", "q2"):
+            _ask(chat, f"{chat}-{message}", _attached("lease.txt", chat, "lease.txt"))
+    read = []
+    content = studio_db._attachment_content
+    monkeypatch.setattr(
+        studio_db, "_attachment_content", lambda *args: read.append(content(*args)) or read[-1]
+    )
+    assert studio_db.chat_attachment_versions("chat-q1", "lease.txt") == ["chat-q1"]
+    assert [parts[0]["text"] for parts in read] == ["chat", "chat"]
+
+
 def test_a_file_still_in_use_in_one_version_stays_in_all(client, monkeypatch):
     from storage import studio_db
 

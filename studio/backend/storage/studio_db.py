@@ -6703,19 +6703,26 @@ def _same_content_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
 
 
 def _chat_attachment_version_groups(
-    conn: sqlite3.Connection, attachment_id: Optional[str] = None
+    conn: sqlite3.Connection, of: Optional[tuple[str, str]] = None
 ) -> list[list]:
+    chat = "COALESCE(NULLIF(t.pair_id, ''), m.thread_id)"
+    in_chat = f"""
+        WHERE i.attachment_id = ? AND {chat} = (
+            SELECT {chat} FROM chat_messages m
+            LEFT JOIN chat_threads t ON t.id = m.thread_id WHERE m.id = ?
+        )
+    """
     held: dict[tuple, list] = {}
     for row in conn.execute(
         f"""
         SELECT i.attachment_id, i.name, m.id, m.thread_id, m.created_at,
-               COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
+               {chat} AS chat
         FROM chat_attachment_inventory i
         JOIN chat_messages m ON m.id = i.message_id
         LEFT JOIN chat_threads t ON t.id = m.thread_id
-        {"" if attachment_id is None else "WHERE i.attachment_id = ?"}
+        {in_chat if of else ""}
         """,
-        () if attachment_id is None else (attachment_id,),
+        of or (),
     ):
         held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
     groups: list[list] = []
@@ -6734,7 +6741,7 @@ def _chat_attachment_version_groups(
 def _chat_attachment_versions(
     conn: sqlite3.Connection, message_id: str, attachment_id: str
 ) -> list[str]:
-    for group in _chat_attachment_version_groups(conn, attachment_id):
+    for group in _chat_attachment_version_groups(conn, (attachment_id, message_id)):
         message_ids = [row["id"] for row in group]
         if message_id in message_ids:
             return message_ids
