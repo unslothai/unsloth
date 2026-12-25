@@ -133,10 +133,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { chatAboutTranslations } from "./chat-handoff";
 import { TranslateHistoryList } from "./history-list";
-import {
-  ImageOverlayDialog,
-  type ImageOverlaySource,
-} from "./image-overlay-dialog";
+import { ImageOverlayDialog } from "./image-overlay-dialog";
 import { isImageTextBlock } from "./translate-image-overlay";
 import {
   TranslateSettingsButton,
@@ -1280,12 +1277,15 @@ export function TranslatePage() {
   );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
-  // Names a downloaded subtitle file after the one it came from.
-  const [sourceFile, setSourceFile] = useState<string | null>(null);
-  // An image Tesseract read, while the box still holds its text.
-  const [imageSource, setImageSource] = useState<
-    (ImageOverlaySource & { text: string }) | null
-  >(null);
+  const sourceFile = useTranslateStore((state) => state.sourceFile);
+  const imageSource = useTranslateStore((state) => state.imageSource);
+  const setImageSource = (next: typeof imageSource) =>
+    useTranslateStore.setState({ imageSource: next });
+  useEffect(
+    () => () =>
+      useTranslateStore.setState({ sourceFile: null, imageSource: null }),
+    [],
+  );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
   const wholeSelected = useRef(false);
@@ -1479,15 +1479,11 @@ export function TranslatePage() {
         }),
       );
     }
-    const undo = replaceText(() => setSource(text, true));
-    setSourceFile(fileName);
     offerUndo(
-      undo &&
-        (() => {
-          setSourceFile(sourceFile);
-          setImageSource(imageSource);
-          return undo();
-        }),
+      replaceText(() => {
+        setSource(text, true);
+        useTranslateStore.setState({ sourceFile: fileName });
+      }),
     );
   };
 

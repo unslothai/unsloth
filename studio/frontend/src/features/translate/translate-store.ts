@@ -10,6 +10,7 @@ import {
 } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
@@ -119,6 +120,10 @@ type TranslateState = {
   attempt: Result | null;
   historyUnsaved: boolean;
   clipped: boolean;
+  /** Names a downloaded subtitle file after the one it came from. */
+  sourceFile: string | null;
+  /** An image Tesseract read, while the box still holds its text. */
+  imageSource: (ImageOverlaySource & { text: string }) | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
   autoCopies: number;
@@ -562,6 +567,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   attempt: null,
   historyUnsaved: false,
   clipped: false,
+  sourceFile: null,
+  imageSource: null,
   readyModels: [],
   autoCopies: 0,
 
@@ -1014,7 +1021,7 @@ export function textWasPutBack(): boolean {
 
 function bringBack(before: TranslateState): void {
   const { attempt, prefs: current, stop } = useTranslateStore.getState();
-  const { source, clipped, output, result, error, historyUnsaved } = before;
+  const { source, clipped, output, result, error, historyUnsaved, sourceFile, imageSource } = before;
   const prefs: TranslatePrefs = {
     ...current,
     ...Object.fromEntries(ENTRY_PREFS.map((key) => [key, before.prefs[key]])),
@@ -1036,7 +1043,7 @@ function bringBack(before: TranslateState): void {
       attempt: redo ? null : before.attempt,
     });
   }
-  useTranslateStore.setState({ source, clipped, prefs });
+  useTranslateStore.setState({ source, clipped, prefs, sourceFile, imageSource });
 }
 
 export function replaceText(replace: () => void): Undo | null {

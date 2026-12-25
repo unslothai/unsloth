@@ -222,6 +222,39 @@ test("a file cut at the limit comes back still marked as cut, under its own name
   assert.deepEqual(page.downloads, ["short.es.srt"]);
 });
 
+const subtitleName = async () => {
+  void page.state().translate();
+  page.world.runs.at(-1)!.finish("1\n00:00:01,000 --> 00:00:01,900\nHola\n");
+  await page.view.settle();
+  page.view.find("Button", { "aria-label": "translate.downloadSubtitles" })[0].props.onClick();
+  await page.view.settle();
+  return page.downloads.at(-1);
+};
+
+const srt = (text: string) => `1\n00:00:01,000 --> 00:00:01,900\n${text}\n`;
+
+test("undoing an Undo brings the edited file back under its own name", async () => {
+  await page.openFile("a.srt", srt("Hello"));
+  await page.openFile("b.srt", srt("Goodbye"));
+  await page.type(srt("Goodbye now"));
+  await page.undo();
+  assert.equal(await subtitleName(), "a.es.srt");
+  await page.undo();
+  assert.equal(page.text(), srt("Goodbye now"));
+  assert.equal(await subtitleName(), "b.es.srt");
+});
+
+test("Undo of an opened translation brings the file's name back after another file was opened", async () => {
+  await page.openFile("a.srt", srt("Hello"));
+  await page.click("Good morning");
+  const [first] = page.toasts.splice(0);
+  await page.openFile("b.srt", srt("Goodbye"));
+  page.toasts.splice(0, Infinity, first);
+  await page.undo();
+  assert.equal(page.text(), srt("Hello"));
+  assert.equal(await subtitleName(), "a.es.srt");
+});
+
 test("a picture's text comes back with the picture", async () => {
   const picture = (text: string) => {
     page.world.read = { text, blocks: [{ text, lines: 1, box: [0, 0, 1, 1] }] };
