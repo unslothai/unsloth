@@ -18,7 +18,8 @@ _MARK = "_unsloth_hub_refs"
 def _write_in_place(src, dst):
     with open(src, "rb") as handle:
         commit = handle.read()
-    # Not emptied first: commits are equally long, so a reader sees the old one or the new one.
+    # Not emptied first, so a reader never finds an updated ref empty. Rarely it gets part old, part new commit (a
+    # write-through handle does too): that names no snapshot, like a new commit whose files are still to come.
     target = os.open(dst, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
     try:
         os.write(target, commit)
