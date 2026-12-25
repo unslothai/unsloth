@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""RTX 50: block FP8 training runs our kernel with one fixed tile, so nothing times 48 variants per weight shape."""
+"""RTX 50: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
 
 import contextlib
 
@@ -30,18 +30,16 @@ def card(monkeypatch):
         getattr(F8, name).cache_clear()
 
 
-@pytest.mark.parametrize("rows", [65, 512, 2048, 8192])
-def test_rtx_50_takes_our_kernel_for_training_rows(card, rows):
+@pytest.mark.parametrize("rows", [1, 16, 64, 65, 512, 8192])
+def test_rtx_50_takes_our_kernel_at_every_row_count(card, rows):
     card((12, 0))
     assert F8._prefer_triton_block_matmul_at(CUDA, rows)
     assert F8._prefer_triton_block_matmul_at(torch.device("cuda"), rows)
 
 
-def test_decode_rows_kill_switch_and_other_cards_keep_their_route(card):
-    card((12, 0))
-    assert not F8._prefer_triton_block_matmul_at(CUDA, 1)
-    assert not F8._prefer_triton_block_matmul_at(CUDA, 64)
+def test_kill_switch_and_other_cards_keep_their_route(card):
     card((12, 0), keep_torchao = True)
+    assert not F8._prefer_triton_block_matmul_at(CUDA, 1)
     assert not F8._prefer_triton_block_matmul_at(CUDA, 2048)
     card((9, 0))
     assert not F8._prefer_triton_block_matmul_at(CUDA, 2048)
@@ -49,9 +47,20 @@ def test_decode_rows_kill_switch_and_other_cards_keep_their_route(card):
     assert F8._prefer_triton_block_matmul_at(CUDA, 1)
 
 
-@pytest.mark.parametrize("rows, searched", [(2048, False), (64, True)])
-def test_torchao_is_not_called_for_training_rows(card, monkeypatch, rows, searched):
+def test_rtx_50_keeps_the_order_of_its_decode_kernels(card, monkeypatch):
+    # The one-row kernels look at which function is bound here (can_use_fp8_block_small_m).
+    monkeypatch.setattr(F8, "torchao_blockwise_gemm", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     card((12, 0))
+    assert F8._select_fp8_block_matmul() is F8.torchao_block_matmul
+    card((8, 9))
+    assert F8._select_fp8_block_matmul() is F8.w8a8_block_fp8_matmul_triton
+
+
+@pytest.mark.parametrize("rows, searched", [(2048, False), (64, False), (1, False), (2048, True)])
+def test_torchao_is_not_called(card, monkeypatch, rows, searched):
+    card((12, 0), keep_torchao = searched)
     calls = []
 
     class OnCard(torch.Tensor):
@@ -79,23 +88,31 @@ def test_torchao_is_not_called_for_training_rows(card, monkeypatch, rows, search
 @pytest.mark.parametrize(
     "capability, rows, block, expected",
     [
-        ((12, 0), 2048, 32, (128, {"num_stages": 4})),
-        ((12, 0), 2048, 128, (128, {"num_stages": 3})),
-        ((12, 0), 64, 32, (32, {})),
-        ((8, 9), 2048, 32, (32, {})),
-        ((8, 9), 2048, 128, (128, {})),
-        ((10, 0), 2048, 128, (128, {})),
+        ((12, 0), 2048, 32, (128, 128, {"num_warps": 8, "num_stages": 4})),
+        ((12, 0), 65, 128, (128, 128, {"num_warps": 8, "num_stages": 3})),
+        ((8, 9), 2048, 32, (128, 32, {"num_warps": 8})),
+        ((8, 9), 40, 128, (64, 128, {"num_warps": 4})),
+        ((10, 0), 1, 128, (16, 128, {"num_warps": 4})),
     ],
 )
 def test_tile(card, capability, rows, block, expected):
     card(capability)
-    assert F8._fp8_block_tile(CUDA, rows, block, block) == expected
+    assert F8._fp8_block_tile(CUDA, rows, 4096, block, block) == expected
+
+
+@pytest.mark.parametrize("sms, columns", [(36, 32), (170, 16)])
+def test_short_prompts_give_every_part_of_the_card_work(card, monkeypatch, sms, columns):
+    card((12, 0))
+    monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
+    for rows, tile_rows in ((1, 16), (17, 32), (64, 64)):
+        tile = F8._fp8_block_tile(CUDA, rows, 4096, 32, 32)
+        assert tile[:2] == (tile_rows, columns)
 
 
 def test_tile_never_splits_an_odd_block(card):
     card((12, 0))
-    assert F8._fp8_block_tile(CUDA, 2048, 48, 48)[0] == 48
-    assert F8._fp8_block_tile(CUDA, 2048, 256, 256)[0] == 256
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 48, 48)[1] == 48
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 256, 256)[1] == 256
 
 
 @pytest.mark.skipif(
@@ -105,8 +122,10 @@ def test_tile_never_splits_an_odd_block(card):
     reason = "needs an NVIDIA card with FP8",
 )
 @pytest.mark.parametrize("block", [32, 64, 128])
-@pytest.mark.parametrize("rows, n, k", [(2048, 512, 640), (300, 672, 1280), (65, 128, 128)])
-def test_wide_tile_matches_one_block_per_tile(monkeypatch, block, rows, n, k):
+@pytest.mark.parametrize(
+    "rows, n, k", [(2048, 512, 640), (300, 672, 1280), (64, 512, 640), (1, 128, 128)]
+)
+def test_other_tiles_match_one_block_per_tile(monkeypatch, block, rows, n, k):
     if n % block:
         n = n // block * block
     g = torch.Generator("cuda").manual_seed(0)
@@ -124,6 +143,8 @@ def test_wide_tile_matches_one_block_per_tile(monkeypatch, block, rows, n, k):
     want = (a.float() * a_s.repeat_interleave(block, 1)) @ (
         w.float() * w_s.repeat_interleave(block, 0).repeat_interleave(block, 1)
     ).t()
-    one, wide = run((block, {})), run((128, {"num_stages": 4}))
-    assert torch.equal(one, wide)
-    torch.testing.assert_close(wide, want, rtol = 1e-4, atol = 1e-4 * float(want.abs().max()))
+    rows_per_tile = 128 if rows >= 128 else 64
+    one = run((rows_per_tile, block, {"num_warps": 8}))
+    torch.testing.assert_close(one, want, rtol = 1e-4, atol = 1e-4 * float(want.abs().max()))
+    for columns in (16, 128):
+        assert torch.equal(one, run((rows_per_tile, columns, {"num_warps": 8, "num_stages": 4})))

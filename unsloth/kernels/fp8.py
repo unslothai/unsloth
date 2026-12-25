@@ -945,7 +945,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
 
 
 # torchao's block GEMM builds and times 48 tiles for every weight shape and every power of two of rows: on DeepSeek-V4.1
-# (8 shapes) most of the first step, and again when a batch has another length. UNSLOTH_FP8_TORCHAO_GEMM=1 keeps it.
+# (8 shapes) most of the first step, and again for a batch or prompt of another length. UNSLOTH_FP8_TORCHAO_GEMM=1 keeps it.
 _FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
     "1",
     "true",
@@ -963,21 +963,28 @@ def _fp8_fixed_tile_at(index):
     )
 
 
-def _fp8_fixed_tile_ok(device, M):
-    """sm_120 above 64 rows: the pointer kernel with one tile as wide as torchao's winners, nothing searched."""
-    if M <= 64 or device.type != "cuda":
+def _fp8_fixed_tile_ok(device):
+    """sm_120 (RTX 50, RTX PRO 6000): the pointer kernel with a tile known in advance, nothing searched."""
+    if device.type != "cuda":
         return False
     return _fp8_fixed_tile_at(
         device.index if device.index is not None else torch.cuda.current_device()
     )
 
 
-def _fp8_block_tile(device, M, block_n, block_k):
-    """(tile along N, launch options). A tile may hold several scale blocks along N, never along K."""
-    if not _fp8_fixed_tile_ok(device, M):
-        return block_n, {}
-    tile = block_n * max(128 // block_n, 1) if 128 % block_n == 0 else block_n
-    return tile, {"num_stages": 3 if block_k >= 128 else 4}
+def _fp8_block_tile(device, M, N, block_n, block_k):
+    """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
+    along N or a part of one, never several along K."""
+    tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
+    if not _fp8_fixed_tile_ok(device):
+        # Default 4 warps starve 128x128 tiles (8 is 1.3-2.1x faster from M >= 128); smaller decode tiles gain nothing.
+        return tile_m, block_n, {"num_warps": 8 if tile_m == 128 else 4}
+    if tile_m == 128:
+        tile_n = block_n * max(128 // block_n, 1) if 128 % block_n == 0 else block_n
+        return tile_m, tile_n, {"num_warps": 8, "num_stages": 3 if block_k >= 128 else 4}
+    # A short prompt or one decoded token: as few columns per tile as give every SM work.
+    tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
+    return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
 
 
 @_opaque_under_compile(
@@ -1016,11 +1023,8 @@ def w8a8_block_fp8_matmul_triton(
     C_shape = A.shape[:-1] + (N,)
     C = A.new_empty(C_shape, dtype = output_dtype)
 
-    BLOCK_SIZE_M = 128
-    if M < BLOCK_SIZE_M:
-        BLOCK_SIZE_M = max(triton.next_power_of_2(M), 16)
     BLOCK_SIZE_K = block_k
-    BLOCK_SIZE_N, stages = _fp8_block_tile(A.device, M, block_n, block_k)
+    BLOCK_SIZE_M, BLOCK_SIZE_N, launch_options = _fp8_block_tile(A.device, M, N, block_n, block_k)
 
     def grid(META):
         return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
@@ -1061,10 +1065,8 @@ def w8a8_block_fp8_matmul_triton(
             BLOCK_SIZE_K = BLOCK_SIZE_K,
             GROUP_SIZE_M = 8,
             LONG_INDEXING = LONG_INDEXING,
-            # Default 4 warps starve 128x128 tiles (8 is 1.3-2.1x faster from M >= 128); smaller decode tiles gain nothing.
-            num_warps = 8 if BLOCK_SIZE_M == 128 else 4,
             enable_fp_fusion = True,
-            **stages,
+            **launch_options,
         )
     return C
 
@@ -1293,7 +1295,7 @@ def _prefer_triton_block_matmul_at(device, M):
     index = device.index if device.index is not None else torch.cuda.current_device()
     if tuple(torch.cuda.get_device_capability(index)) == (8, 9):
         return True
-    if _fp8_fixed_tile_ok(device, M):
+    if _fp8_fixed_tile_ok(device):
         return True
     return (
         M > 64 and _FP8_TMA_GEMM and _TensorDescriptor is not None and _fp8_tma_gemm_arch_at(index)
@@ -1308,7 +1310,8 @@ def _select_fp8_block_matmul():
         return w8a8_block_fp8_matmul_triton
     count = torch.cuda.device_count() if torch.cuda.is_available() else 0
     if count and all(
-        _prefer_triton_block_matmul_at(torch.device("cuda", i), 1) for i in range(count)
+        _prefer_triton_block_matmul_at(torch.device("cuda", i), 1) and not _fp8_fixed_tile_at(i)
+        for i in range(count)
     ):
         return w8a8_block_fp8_matmul_triton
     return torchao_block_matmul
