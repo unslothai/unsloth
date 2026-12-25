@@ -44,6 +44,11 @@ class AccountContext:
     def is_owner(self) -> bool:
         return self.role == ROLE_OWNER
 
+    @property
+    def is_signed_in_owner(self) -> bool:
+        """The owner in a UI session, not an API key, keyless access or background work."""
+        return self.is_owner and self.credential_gen is not None and not self.via_api_key
+
 
 OWNER = AccountContext(OWNER_ACCOUNT_ID, OWNER_USERNAME, ROLE_OWNER)
 
