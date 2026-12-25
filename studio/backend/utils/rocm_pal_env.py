@@ -29,9 +29,20 @@ AMD_SERIALIZE_COPY_DEFAULT = "3"
 # Inherited with Studio's default, so a spawned worker that sees the value as preset still strips it (#20432).
 AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
+# HIP keeps freed GPU memory up to an eighth of what Windows shares with the GPU: 3 GB of a 32 GB PC, which neither
+# torch.cuda.empty_cache() nor another program gets back. In MiB.
+GPU_RESOURCE_CACHE_ENV = "GPU_RESOURCE_CACHE_SIZE"
+GPU_RESOURCE_CACHE_DEFAULT = "64"
+GPU_RESOURCE_CACHE_MARKER_ENV = "UNSLOTH_GPU_RESOURCE_CACHE_DEFAULTED"
+_SMALL_RAM_BYTES = 40 * 1024**3
+# Radeon GPUs inside a processor that Studio's Windows PyTorch runs on; never sold as a card.
+_APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
+
 
 def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
     """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
+    if env.pop(GPU_RESOURCE_CACHE_MARKER_ENV, None) == "1":
+        env.pop(GPU_RESOURCE_CACHE_ENV, None)
     if env.pop(AMD_SERIALIZE_COPY_MARKER_ENV, None) != "1":
         return False
     if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:
@@ -119,13 +130,49 @@ def apply_windows_rocm_copy_serialize_default(
         return None
 
 
+def _small_ram_apu_only() -> bool:
+    """A PC with at most 40 GB of RAM whose only AMD GPUs are part of the processor."""
+    import psutil
+
+    if psutil.virtual_memory().total > _SMALL_RAM_BYTES:
+        return False
+    from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
+
+    cards = _windows_amd_adapter_records_by_luid()
+    return bool(cards) and all(card.get("gfx") in _APU_ARCHES for card in cards.values())
+
+
+def apply_windows_rocm_small_ram_default(
+    environ: Optional[MutableMapping[str, str]] = None,
+    *,
+    platform: Optional[str] = None,
+    torch_version: Optional[Callable[[], Optional[str]]] = None,
+) -> Optional[str]:
+    """Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back (``GPU_RESOURCE_CACHE_SIZE=64``).
+    Same contract as :func:`apply_windows_rocm_pal_defaults`."""
+    env = os.environ if environ is None else environ
+    try:
+        if (platform or sys.platform) != "win32" or GPU_RESOURCE_CACHE_ENV in env:
+            return None
+        if not _is_rocm_torch((torch_version or _installed_torch_version)()):
+            return None
+        if not _small_ram_apu_only():
+            return None
+        env[GPU_RESOURCE_CACHE_ENV] = GPU_RESOURCE_CACHE_DEFAULT
+        if env is os.environ:
+            env[GPU_RESOURCE_CACHE_MARKER_ENV] = "1"
+        return GPU_RESOURCE_CACHE_ENV
+    except Exception:  # noqa: BLE001 - a startup default must never stop the server
+        return None
+
+
 def apply_windows_rocm_runtime_defaults(
     environ: Optional[MutableMapping[str, str]] = None,
     *,
     platform: Optional[str] = None,
     torch_version: Optional[Callable[[], Optional[str]]] = None,
 ) -> list:
-    """Both defaults above, for processes that skip main.py (``core.inference`` calls this on import). Without them
+    """The defaults above, for processes that skip main.py (``core.inference`` calls this on import). Without them
     a Windows gfx1151 Qwen-Image-2.1 render gave NaN latents on 3 of 4 renders. Returns the names it set; warns on
     stderr if HIP already started (read once). Never raises."""
     env = os.environ if environ is None else environ
@@ -134,6 +181,9 @@ def apply_windows_rocm_runtime_defaults(
         for name in (
             apply_windows_rocm_pal_defaults(env, platform = platform, torch_version = torch_version),
             apply_windows_rocm_copy_serialize_default(
+                env, platform = platform, torch_version = torch_version
+            ),
+            apply_windows_rocm_small_ram_default(
                 env, platform = platform, torch_version = torch_version
             ),
         )

@@ -3729,6 +3729,17 @@ def system_ram_reserve_mib(available_mib: int) -> int:
     return max(4096, int(available_mib * 0.10))
 
 
+def _server_ram_mib() -> int:
+    """Ordinary RAM this server holds. Windows counts the GPU memory it uses there too."""
+    if sys.platform != "win32":
+        return int(_rss_anon_mib() or 0)
+    import psutil
+    import torch
+
+    held = psutil.Process().memory_info().rss - torch.cuda.memory_reserved()
+    return max(0, held // (1024 * 1024))
+
+
 def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
     """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
 
@@ -3761,7 +3772,7 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
             else plan.estimates.get("runtime_headroom_mib")
         )
         # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
-        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - int(_rss_anon_mib() or 0)
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands

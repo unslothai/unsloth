@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+# Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back; before HIP initialises.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+    )
+    _apply_windows_rocm_small_ram_default()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
