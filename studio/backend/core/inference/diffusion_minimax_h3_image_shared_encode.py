@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image: one pass over the text encoder reads the prompts of every request that waits.
+"""MiniMax-H3-Image: one pass over the text encoder reads the prompts of every request and queued job that waits.
 
 Each new prompt copies (or reads from disk) the whole 27 GB encoder. Here every decoder layer also runs the other
 known prompts before its weights leave, each as its own batch-1 call, so the embeddings are those of its own encode;
@@ -30,6 +30,8 @@ CALL_PROMPTS_ATTR = "_unsloth_h3_call_prompts"
 # Cancel event of a request that waits for the slot -> its prompts, in arrival order.
 _WAITING: "dict[threading.Event, tuple]" = {}
 _LOCK = threading.Lock()
+# The image queue's waiting prompts, next first. A job reaches the line above only once it runs.
+_queued: Callable[[], Sequence[str]] = tuple
 
 
 def enabled() -> bool:
@@ -71,10 +73,21 @@ def withdraw(cancel: threading.Event) -> None:
         _WAITING.pop(cancel, None)
 
 
+def read_queue(prompts: Callable[[], Sequence[str]]) -> None:
+    """``prompts`` is called on the render's thread."""
+    global _queued
+    _queued = prompts
+
+
 def _waiting_prompts() -> list:
     with _LOCK:
         entries = list(_WAITING.items())
-    return [text for cancel, texts in entries if not cancel.is_set() for text in texts]
+    texts = [text for cancel, texts in entries if not cancel.is_set() for text in texts]
+    try:
+        texts.extend(_queued())
+    except Exception as exc:  # noqa: BLE001 - the queued jobs encode for themselves
+        logger.debug("diffusion.minimax_h3_image: queue not read (%s)", type(exc).__name__)
+    return texts
 
 
 def encoder_moves(pipe: Any) -> bool:

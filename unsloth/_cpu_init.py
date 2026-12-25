@@ -640,6 +640,17 @@ def _cpu_load(
         return FastLanguageModel.from_pretrained(
             *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
         )
+    # As on GPU: config, model and tokenizer share one parse of the GGUF's metadata.
+    with _gguf_packed_module()._gguf_metadata_memo():
+        return _cpu_load_gguf(handling, *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+
+
+def _cpu_load_gguf(
+    handling,
+    *args,
+    unsloth_tiled_mlp = False,
+    **kwargs,
+):
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:
@@ -977,6 +988,8 @@ try:
     del patch_trl_row_tools
 except ImportError:
     pass
+
+_load_by_file("_token_budget", "utils", "token_budget.py").patch_length_grouped_samplers()
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)

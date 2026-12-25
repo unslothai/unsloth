@@ -242,7 +242,7 @@ def test_a_large_frame_is_not_kept_alive():
 
 
 def _live_graphs():
-    return sum(isinstance(o, av.filter.Graph) for o in gc.get_objects())
+    return sum(issubclass(type(o), av.filter.Graph) for o in gc.get_objects())
 
 
 @pytest.fixture

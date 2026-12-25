@@ -946,6 +946,7 @@ def _cgroup_available_bytes():
     """Bytes left under this process's cgroup memory limits (v2 memory.max - memory.current over the
     cgroup and its parents, v1 memory.limit_in_bytes - memory.usage_in_bytes), or None without one.
     A container (Docker, Kubernetes, Kaggle, Colab) is killed at its limit, not at host RAM."""
+    from .._cgroup_path import cgroup_path_in_mount
 
     def read(path):
         try:
@@ -964,6 +965,7 @@ def _cgroup_available_bytes():
     for line in lines:
         hierarchy, controllers, path = (line.split(":", 2) + ["", ""])[:3]
         if hierarchy == "0" and controllers == "":
+            path = cgroup_path_in_mount("/sys/fs/cgroup", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup", *parts[:depth])
@@ -975,6 +977,7 @@ def _cgroup_available_bytes():
                     left.append(limit - used)
         elif "memory" in controllers.split(","):
             # A limit may sit on any ancestor (/job over /job/worker): every level counts, as in v2.
+            path = cgroup_path_in_mount("/sys/fs/cgroup/memory", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup/memory", *parts[:depth])
@@ -2079,6 +2082,8 @@ def reduce_unsharded_trainable_grads(model):
     managed = False
     for name, param in model.named_parameters():
         if id(param) in seen or not param.requires_grad:
+            continue
+        if getattr(param, "_unsloth_ep", None) is not None:
             continue
         if isinstance(param, DTensor):
             if managed is False:
