@@ -42,6 +42,12 @@ def _elements(quant_state):
     return shape[0] * shape[1] if len(shape) == 2 else 0
 
 
+def _base_in_one_launch(x):
+    return K._nf4_lora_linear is not None and x.shape[0] <= K._nf4_lora_most_rows(
+        x.device.index, False
+    )
+
+
 def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     """x [rows, 1, in_features], or [rows, in_features] inside an MoE layer. None: bitsandbytes runs the call."""
     flat = x.dim() == 2
@@ -56,8 +62,9 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     ):
         return None
     rows = x.shape[0]
+    one_launch = _base_in_one_launch(x)
     least_rows, least_elements = _own_from(x.device)
-    if (
+    if not one_launch and (
         not least_rows <= rows <= K._gemv_rows_cap(x.device)
         or _elements(quant_state) < least_elements
     ):
@@ -77,11 +84,14 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
         return None
     if flat:
         x = x.unsqueeze(1)
-    out = K._gemv_rows(x, weight, quant_state, None)
+    if one_launch:
+        out = K._nf4_lora_linear(x, weight, quant_state, None, None, None, bias)
+    else:
+        out = K._gemv_rows(x, weight, quant_state, None)
+        if out is not None and bias is not None:
+            out += bias
     if out is None:
         return None
-    if bias is not None:
-        out += bias
     GENERIC_NF4_DECODE_STATS["own"] += 1
     return out.squeeze(1) if flat else out
 
@@ -194,6 +204,8 @@ def _compiled_forward_steps_aside(args, kwargs):
     if K._nf4_lora_linear is not None and x.dim() == 3:
         if x.shape[0] <= K._nf4_lora_most_rows(x.device.index) and _holds_nf4(module, lora = True):
             return True
+    if _base_in_one_launch(x) and _holds_nf4(module):
+        return True
     least_rows, least_elements = _own_from(x.device)
     if not least_rows <= x.shape[0] <= K._gemv_rows_cap(x.device):
         return False

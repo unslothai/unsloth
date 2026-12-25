@@ -846,8 +846,8 @@ if (
 _nf4_lora_linear = _gguf_lora_linear = None
 
 
-def _nf4_lora_most_rows(index):
-    return 16
+def _nf4_lora_most_rows(index, lora = True):
+    return 16 if lora else 0
 
 
 if _is_rocm_torch(torch):
@@ -2641,27 +2641,36 @@ def fast_linear_forward(
                 fused += bias
             return fused
     if (
-        lora_A is not None
-        and lora_B is not None
+        (lora_A is None) == (lora_B is None)
         and bsz <= _NF4_LORA_ROWS
         and not _is_compiling()
         and X.is_cuda
         and _dequant_cache._is_bnb_nf4(W_quant)
         and not (
             torch.is_grad_enabled()
-            and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
+            and (
+                X.requires_grad
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
         )
     ):
-        fused = None
+        A = B = fused = None
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
-            and bsz <= _nf4_lora_most_rows(X.device.index)
+            and bsz <= _nf4_lora_most_rows(X.device.index, lora_A is not None)
         ):
             # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
-            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+            if lora_A is not None:
+                A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
             fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
-        if fused is None and _LORA_FIRST_DECODE and _USE_NF4_KERNELS and bsz <= _GEMV_MAX_ROWS:
+        if (
+            fused is None
+            and lora_A is not None
+            and _LORA_FIRST_DECODE
+            and _USE_NF4_KERNELS
+            and bsz <= _GEMV_MAX_ROWS
+        ):
             # LoRA first, then the base onto it: one rounding, with the launches of the path below.
             A, B = lora_cast = lora_cast or _fast_lora_weights(lora_A, lora_B, X.dtype)
             fused = _nf4_onto_lora(X, W, W_quant, A, B, lora_S, bias, out, temp_lora)
