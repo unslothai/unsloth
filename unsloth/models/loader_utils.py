@@ -3519,7 +3519,11 @@ def _adapter_fp8_source(
     if source is not None:
         peft_config.base_model_name_or_path = source["model_name"]
         return source
-    if load_in_fp8 == False and not os.path.isdir(adapter_name):
+    if (
+        load_in_fp8 == False
+        and not os.path.isdir(adapter_name)
+        and getattr(peft_config, "revision", None) is None
+    ):
         return None
     from .._gguf_load import _adapter_config
 

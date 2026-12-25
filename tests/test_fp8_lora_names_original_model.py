@@ -281,16 +281,16 @@ def test_a_copy_that_is_gone_names_the_fix(base):
         assert text in str(error.value)
 
 
-@pytest.mark.parametrize("cached", [False, True])
-def test_the_message_names_the_model_when_the_copy_tells(monkeypatch, tmp_path, cached):
+@pytest.mark.parametrize("cached, version", [(False, ""), (True, ""), (True, "\nc0ffee")])
+def test_the_message_names_the_model_when_the_copy_tells(monkeypatch, tmp_path, cached, version):
     import hashlib
 
     model = "some-org/my--model" if cached else "Qwen/Qwen3-1.7B-Base"
     if cached:
         monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
-        (tmp_path / "models--some-org--my--model").mkdir()
+        (tmp_path / "models--some-org--my--model" / "snapshots" / "c0ffee").mkdir(parents = True)
         (tmp_path / "models--other--my--model").mkdir()
-    digest = hashlib.sha256(model.encode()).hexdigest()[:12]
+    digest = hashlib.sha256((model + version).encode()).hexdigest()[:12]
     base = f"/tmp/unsloth-fp8-1000/{model.split('/')[1]}-fp8-row-{digest}"
     with pytest.raises(ValueError, match = f'to "{model}", the model it was trained on'):
         fp8.resolve_adapter_fp8_base("me/lora", base)
@@ -426,3 +426,51 @@ def test_both_loaders_name_the_fix_when_the_copy_is_gone(monkeypatch, tmp_path, 
     adapter = _saved(tmp_path, f"/tmp/unsloth-fp8-1000/{COPY_NAME}")
     with pytest.raises(ValueError, match = "base_model_name_or_path"):
         _load(monkeypatch, entry, adapter, **flags)
+
+
+@ENTRIES
+@pytest.mark.parametrize("older", [False, True])
+@pytest.mark.parametrize("flags", [{}, {"load_in_4bit": False, "load_in_16bit": True}])
+def test_another_precision_keeps_the_pinned_revision(monkeypatch, tmp_path, entry, older, flags):
+    import huggingface_hub
+    from transformers import AutoConfig
+
+    base, name, asked = str(tmp_path / "base"), "org/tiny", []
+    _tiny(base)
+    note = {"load_in_fp8": True, "model_name": name, "revision": "v1.0"}
+    adapter = _saved(tmp_path, _copy(tmp_path, "v1.0")) if older else _saved(tmp_path, name, note)
+    real = AutoConfig.from_pretrained
+
+    def config(source, *args, **kwargs):
+        if source != name:
+            return real(source, *args, **kwargs)
+        asked.append(kwargs.get("revision"))
+        return real(base)
+
+    def weights(*_a, **kwargs):
+        assert (kwargs["model_name"], kwargs["revision"]) == (name, "v1.0")
+        raise _Reached()
+
+    monkeypatch.setattr(AutoConfig, "from_pretrained", config)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(loader, "_adapter_base_is_mistral_format", lambda *_a, **_k: False)
+    for model_class in ("FastLlamaModel", "FastBaseModel"):
+        monkeypatch.setattr(getattr(loader, model_class), "from_pretrained", weights)
+    monkeypatch.setattr(loader, "get_model_name", lambda name, *_a, **_k: name)
+    with pytest.raises(_Reached):
+        getattr(loader, entry).from_pretrained(
+            adapter, fast_inference = False, use_gradient_checkpointing = False, **flags
+        )
+    assert asked[-1] == "v1.0"
+
+
+def test_the_pin_is_dropped_where_the_weights_do_not_have_it():
+    source = {"revision": "v1.0"}
+    pin = lambda name, mode = None, vllm = False: loader._adapter_base_revision(
+        source, mode, name, "org/tiny", False, vllm
+    )
+    assert pin("Org/tiny") == "v1.0"
+    assert pin("unsloth/tiny-bnb-4bit") is None
+    assert pin("/tmp/copy", mode = "row") is None
+    assert pin("org/tiny", vllm = True) is None
+    assert loader._adapter_base_revision(None, None, "a", "a", False, False) is None

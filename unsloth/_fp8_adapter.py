@@ -72,19 +72,24 @@ _PUBLISHERS = (
 
 def _converted_model(copy):
     name = copy["name"]
-    found = [name] + [f"{publisher}/{name}" for publisher in _PUBLISHERS]
+    found = [(model, "") for model in (name, *(f"{owner}/{name}" for owner in _PUBLISHERS))]
     try:
         from huggingface_hub.constants import HF_HUB_CACHE
-        repos = [
-            entry[len("models--") :]
-            for entry in os.listdir(HF_HUB_CACHE)
-            if entry.startswith("models--")
-        ]
-        found += [repo.replace("--", "/", 1) for repo in repos if repo.endswith("--" + name)]
+        for entry in os.listdir(HF_HUB_CACHE):
+            if not entry.startswith("models--") or not entry.endswith("--" + name):
+                continue
+            model = entry[len("models--") :].replace("--", "/", 1)
+            found.append((model, ""))
+            snapshots = os.path.join(HF_HUB_CACHE, entry, "snapshots")
+            if os.path.isdir(snapshots):
+                # As _fp8_source_version.
+                found += [(model, "\n" + commit) for commit in os.listdir(snapshots)]
     except (ImportError, OSError):
         pass
-    digest = lambda model: hashlib.sha256(model.encode("utf-8")).hexdigest()[:12]
-    return next((model for model in found if digest(model) == copy["hash"]), None)
+    for model, version in found:
+        if hashlib.sha256((model + version).encode("utf-8")).hexdigest()[:12] == copy["hash"]:
+            return model
+    return None
 
 
 def resolve_adapter_fp8_base(adapter_name, base):

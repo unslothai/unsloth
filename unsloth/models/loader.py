@@ -382,6 +382,20 @@ def _adapter_base_in_fp8(
     )
 
 
+def _adapter_base_revision(source, fp8_mode, model_name, base, use_exact_model_name, vllm_loads):
+    """The revision an adapter's base was converted from, for a load of `model_name` that converts nothing."""
+    revision = (source or {}).get("revision")
+    if revision is None or fp8_mode is not None:
+        return None
+    if vllm_loads:
+        logger.warning_once(
+            f"Unsloth: Ignoring revision = `{revision}` of `{base}` since vLLM loads weights "
+            "from the default branch. Use `fast_inference = False` to load a pinned revision."
+        )
+        return None
+    return _revision_for_resolved_repo(revision, model_name, base, not use_exact_model_name)
+
+
 def _record_modelscope_repo_id(model, repo_id, local_dir):
     """A ModelScope load hands transformers the local snapshot, which becomes the model's name: PEFT copies it into adapter_config.json and the merge reads it as the base, so a 4bit snapshot refuses merged_16bit / GGUF and the adapter names a path on this machine only (#3726). Record the repo id, as a Hub load does."""
     if repo_id is None or local_dir is None:
@@ -2393,6 +2407,7 @@ class FastLanguageModel(FastLlamaModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        adapter_base_revision = None
         fp8_kept_for_int8 = False
         fp8_prequantized_request = False
         if not use_exact_model_name:
@@ -2810,15 +2825,27 @@ class FastLanguageModel(FastLlamaModel):
                 if _snapshot is not None:
                     modelscope_repo_id, model_name = model_name, _snapshot
                     modelscope_dir = _snapshot
+            adapter_base_revision = _adapter_base_revision(
+                adapter_fp8_source,
+                fp8_mode,
+                model_name,
+                peft_config.base_model_name_or_path,
+                use_exact_model_name,
+                _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+            )
             # After the -bf16 rule: the view path no longer carries the source's suffix.
-            # No revision: the caller's ref names the adapter repo, and the base loads unpinned below.
+            # Not the caller's revision, which names the adapter repo.
             _cache_dir = kwargs.get("cache_dir", None)
             if _adapter_base_is_mistral_format(
-                model_name, token, None, local_files_only, _cache_dir
+                model_name, token, adapter_base_revision, local_files_only, _cache_dir
             ):
                 model_name = (
                     prepare_mistral_format_checkpoint(
-                        model_name, token, None, local_files_only, cache_dir = _cache_dir
+                        model_name,
+                        token,
+                        adapter_base_revision,
+                        local_files_only,
+                        cache_dir = _cache_dir,
                     )
                     or model_name
                 )
@@ -2830,6 +2857,9 @@ class FastLanguageModel(FastLlamaModel):
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
+                **(
+                    {"revision": adapter_base_revision} if adapter_base_revision is not None else {}
+                ),
             )
             _raise_if_modeling_ignores_config(model_config, model_types)
 
@@ -2973,8 +3003,17 @@ class FastLanguageModel(FastLlamaModel):
             base_revision = _revision_for_resolved_repo(
                 base_revision, model_name, old_model_name, mapper_moved_name
             )
+        elif adapter_base_revision is not None and fast_inference:
+            adapter_base_revision = _adapter_base_revision(
+                adapter_fp8_source,
+                fp8_mode,
+                model_name,
+                peft_config.base_model_name_or_path,
+                use_exact_model_name,
+                False,
+            )
         # A PEFT load resolved model_name to the base, which the caller's ref is not for.
-        model_revision = base_revision if not is_peft else None
+        model_revision = base_revision if not is_peft else adapter_base_revision
 
         load_in_4bit_kwargs = load_in_4bit
         load_in_8bit_kwargs = load_in_8bit
@@ -3616,6 +3655,7 @@ class FastModel(FastBaseModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        adapter_base_revision = None
         fp8_kept_for_int8 = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
@@ -4337,15 +4377,27 @@ class FastModel(FastBaseModel):
                 if _snapshot is not None:
                     modelscope_repo_id, model_name = model_name, _snapshot
                     modelscope_dir = _snapshot
+            adapter_base_revision = _adapter_base_revision(
+                adapter_fp8_source,
+                fp8_mode,
+                model_name,
+                peft_config.base_model_name_or_path,
+                use_exact_model_name,
+                fast_inference and is_vLLM_available(),
+            )
             # After the -bf16 rule: the view path no longer carries the source's suffix.
-            # No revision: the caller's ref names the adapter repo, and the base loads unpinned below.
+            # Not the caller's revision, which names the adapter repo.
             _cache_dir = kwargs.get("cache_dir", None)
             if _adapter_base_is_mistral_format(
-                model_name, token, None, local_files_only, _cache_dir
+                model_name, token, adapter_base_revision, local_files_only, _cache_dir
             ):
                 model_name = (
                     prepare_mistral_format_checkpoint(
-                        model_name, token, None, local_files_only, cache_dir = _cache_dir
+                        model_name,
+                        token,
+                        adapter_base_revision,
+                        local_files_only,
+                        cache_dir = _cache_dir,
                     )
                     or model_name
                 )
@@ -4359,6 +4411,11 @@ class FastModel(FastBaseModel):
                     token = token,
                     trust_remote_code = trust_remote_code,
                     local_files_only = local_files_only,
+                    **(
+                        {"revision": adapter_base_revision}
+                        if adapter_base_revision is not None
+                        else {}
+                    ),
                 )
             _raise_if_modeling_ignores_config(model_config, model_types)
 
@@ -4513,7 +4570,7 @@ class FastModel(FastBaseModel):
         # Class probes below fetch remote modeling code exactly as the load will.
         _probe_hub_kwargs = dict(
             trust_remote_code = trust_remote_code,
-            revision = base_revision if not is_peft else None,
+            revision = base_revision if not is_peft else adapter_base_revision,
             code_revision = kwargs.get("code_revision", None),
             token = token,
             cache_dir = kwargs.get("cache_dir", None),
@@ -4577,7 +4634,7 @@ class FastModel(FastBaseModel):
                         model_name,
                         trust_remote_code = trust_remote_code,
                         token = token,
-                        revision = base_revision if not is_peft else None,
+                        revision = base_revision if not is_peft else adapter_base_revision,
                         local_files_only = local_files_only,
                         fast_inference = fast_inference,
                         subfolder = kwargs.get("subfolder"),
@@ -4744,7 +4801,7 @@ class FastModel(FastBaseModel):
                 base_revision, model_name, old_model_name, mapper_moved_name
             )
         # A PEFT load resolved model_name to the base, which the caller's ref is not for.
-        model_revision = base_revision if not is_peft else None
+        model_revision = base_revision if not is_peft else adapter_base_revision
 
         # _grow_vocab_for_adapter resizes the embedding after the load, which the offload hooks do not survive.
         _adapter_grows_vocab = False
