@@ -90,7 +90,7 @@ const WORDS = LANGUAGES.map(({ line, before, between, to, and, spaced }) =>
     return {
       nextNumber: new RegExp(`${join}(?:${line})?${LABEL}(${NUMBER})`, "uy"),
       joinsNumber: new RegExp(`(?<!\\d{7})${GAP}(?:${between})?${join}(?:${before})?${GAP}(?=\\d)`, "uy"),
-      canStart: new RegExp(spaced ? WORD_START : `(?<=(${before}${GAP}))`, "uy"),
+      canStart: new RegExp(`(?<!\\d[.,])${spaced ? WORD_START : `(?<=(${before}${GAP}))`}`, "uy"),
       to: new RegExp(`${DASH}|${spaced ? "(?<!\\p{L})" : ""}(?:${to})`, "u"),
       and: new RegExp(`${COMMA}|${spaced ? "(?<!\\p{L})" : ""}(?:${and})`, "u"),
     };
