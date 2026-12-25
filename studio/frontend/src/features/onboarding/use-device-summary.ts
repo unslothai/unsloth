@@ -8,6 +8,7 @@ import {
   refreshHardwareInfo,
   useHardwareInfo,
 } from "@/hooks/use-hardware-info";
+import { systemUrl } from "@/hooks/use-system";
 import { useEffect, useState } from "react";
 import { onboardingAccelerator } from "./lib/accelerator";
 import { videoAvailable } from "./lib/pages";
@@ -30,7 +31,7 @@ export type DeviceSummary =
 
 async function readRamGb(): Promise<number | null> {
   try {
-    const res = await authFetch("/api/system");
+    const res = await authFetch(systemUrl(false));
     if (!res.ok) return null;
     const data = (await res.json()) as { memory?: Record<string, unknown> };
     const total = data.memory?.total_gb;

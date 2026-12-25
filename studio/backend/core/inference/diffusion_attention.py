@@ -275,7 +275,9 @@ def _sdpa_child_store() -> Any:
     if not _SDPA_CHILD_STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+            _SDPA_CHILD_STORE.append(
+                Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES, quant_sources = False)
+            )
         except Exception:  # noqa: BLE001
             _SDPA_CHILD_STORE.append(None)
     return _SDPA_CHILD_STORE[0]
@@ -727,7 +729,11 @@ ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
 # gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
 # 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
-ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+# gfx1200 (RX 9060 XT), same stride rule: 1.8x at 67.2 MiB, 2.9x at 96, 5.4x at 220; none at 64 MiB and below.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {
+    "gfx1200": (67 * 1024**2, 8 * 1024),
+    "gfx1201": (136 * 1024**2, 8 * 1024),
+}
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
     int, tuple[int, int]
 ] = {}  # device index -> (k + v byte floor, stride floor)
@@ -943,7 +949,7 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1200 / gfx1201: large k/v with a power-of-two
     token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False

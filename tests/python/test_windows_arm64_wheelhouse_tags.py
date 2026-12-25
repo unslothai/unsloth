@@ -592,7 +592,7 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
 
 
 class TestDuplicateRequirementRowsAreSplitByMarker:
-    """extras.txt states MeCab twice, once per marker."""
+    """extras.txt states MeCab several times, once per marker."""
 
     ACTIVE = 'python_version >= "3"'
     INACTIVE = 'sys_platform == "nonesuch"'
@@ -603,7 +603,7 @@ class TestDuplicateRequirementRowsAreSplitByMarker:
 
     def test_the_shipped_file_really_has_the_duplicate(self):
         rows = [line for line in EXTRAS_SRC.splitlines() if line.lower().startswith("mecab")]
-        assert len(rows) == 2, "the case this fix exists for"
+        assert len(rows) >= 2, "the case this fix exists for"
 
     def test_only_the_active_row_is_kept(self, ips, tmp_path):
         req = _req(tmp_path, self._rows())

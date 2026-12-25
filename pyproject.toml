@@ -35,7 +35,10 @@ dependencies = [
     "typer>=0.19.0,<0.29",
     "rich",
     "pydantic",
-    "pyyaml",
+    "pyyaml ; sys_platform != 'win32'",
+    # Windows: see the windows-limits extra.
+    "pyyaml<=6.0.5 ; sys_platform == 'win32'",
+    "hf-xet>=1.5.2,<=1.8.2 ; sys_platform == 'win32' and python_version >= '3.10' and (platform_machine == 'AMD64' or platform_machine == 'ARM64')",
     "json5>=0.9.25",
     "nest-asyncio",
     "huggingface-hub>=0.34.0",
@@ -46,9 +49,8 @@ dependencies = [
     # CA trust store floor: 2026.10.19 removes the distrusted emSign ECC Root CA - G3, and an
     # existing older certifi is upgraded in place by pip install unsloth.
     "certifi>=2026.10.19",
-    # Needed by datasets. Smart App Control can refuse pyarrow 27's parquet.dll; Studio pins 23 too. This holds
-    # datasets below 5.1, which needs 24+. Not on ARM64: PyPI has no wheel, install.ps1 brings one.
-    "pyarrow<24 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
+    # Smart App Control can refuse files of pyarrow 25 to 27; datasets 5.1 needs 24+. No ARM64 wheel on PyPI.
+    "pyarrow<25 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
 ]
 
 [project.scripts]
@@ -162,7 +164,7 @@ studio = [
     "matplotlib==3.10.9",
     # win_arm64 pandas wheels start at 3.0; the 3.11 floor is pandas 3's own requires-python.
     "pandas==2.3.3 ; sys_platform != 'win32' or platform_machine != 'ARM64' or python_version < '3.11'",
-    "pandas>=3.0,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
+    "pandas>=2.3.3,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
     "nest_asyncio==1.6.0",
     "datasets==4.3.0",
     "pyjwt==2.15.1",
@@ -178,9 +180,9 @@ studio = [
     "jeepney>=0.8 ; sys_platform == 'linux'",
     "ddgs==9.14.4 ; python_version >= '3.10'",
     "ddgs==9.8.0 ; python_version < '3.10'",
-    "cryptography>=42.0.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
-    # Windows on ARM: 46.0.7 publishes no win_arm64 wheel and the sdist needs Rust.
-    "cryptography>=42.0.0,<=46.0.3; sys_platform == 'win32' and platform_machine == 'ARM64'",
+    # Web search needs primp. Smart App Control refuses 2.0.3 (2026-12-24): try a newer one on Windows before raising this.
+    "primp==2.0.2 ; python_version >= '3.10' and sys_platform == 'win32'",
+    "cryptography>=42.0.0",
     "httpx>=0.27.0",
     "websockets>=15.0.1",
     "backports.zstd>=1.0.0 ; python_version >= '3.10' and python_version < '3.14'",
@@ -201,6 +203,7 @@ studio = [
     "fonttools>=4.22",
     "python-docx==1.2.0",
     "markdown-it-py>=3.0",
+    "unsloth[studio-windows-limits] ; sys_platform == 'win32'",
 ]
 
 # Optional AWS S3 dataset loading; kept out of the default Studio installation.
@@ -242,6 +245,7 @@ huggingfacenotorch = [
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "trl>=0.18.2,!=0.19.0,<=1.20.0",
     "sentence-transformers",
+    "unsloth[windows-limits] ; sys_platform == 'win32'",
 ]
 # torchcodec ships wheels only for manylinux x86_64 (aarch64 from 0.11), macOS arm64 and win_amd64;
 # markers mirror PLATFORM_LACKS_TORCHCODEC_WHEEL in studio/install_python_stack.py.
@@ -270,6 +274,40 @@ huggingface = [
     "unsloth_zoo>=2026.12.13",
     "torchvision",
     "unsloth[triton]",
+]
+# Packages with native files that the extras above bring to Windows, not newer than Smart App Control was seen to accept.
+# It refuses files it does not know yet, and then the feature stops. Studio's exact versions, and how to raise them:
+# studio/backend/requirements/single-env/constraints.txt.
+windows-limits = [
+    "charset-normalizer<=3.5.3 ; sys_platform == 'win32'",
+    "markupsafe<=3.0.4 ; sys_platform == 'win32'",
+    "numpy<=2.5.5 ; sys_platform == 'win32'",
+    "pillow<=13.0.0 ; sys_platform == 'win32'",
+    "protobuf<=7.37.1 ; sys_platform == 'win32'",
+    "psutil<=7.2.2 ; sys_platform == 'win32'",
+    "regex<=2026.12.23 ; sys_platform == 'win32'",
+    "safetensors<=0.8.0 ; sys_platform == 'win32'",
+    "sentencepiece<=0.2.3 ; sys_platform == 'win32'",
+    "xxhash<=4.1.0 ; sys_platform == 'win32'",
+]
+studio-windows-limits = [
+    "aiohttp<=3.14.5 ; sys_platform == 'win32'",
+    "backports-zstd<=1.9.0 ; sys_platform == 'win32' and python_version < '3.14'",
+    "brotli<=1.2.1 ; sys_platform == 'win32'",
+    "cffi<=2.1.1 ; sys_platform == 'win32'",
+    "contourpy<=1.4.0 ; sys_platform == 'win32'",
+    "cryptography<=51.0.1 ; sys_platform == 'win32'",
+    "fonttools<=4.69.1 ; sys_platform == 'win32'",
+    "frozenlist<=1.8.0 ; sys_platform == 'win32'",
+    "kiwisolver<=1.5.1 ; sys_platform == 'win32'",
+    "lxml<=6.2.1 ; sys_platform == 'win32'",
+    "multidict<=7.3.0 ; sys_platform == 'win32'",
+    "propcache<=0.5.4 ; sys_platform == 'win32'",
+    "pywin32<=312 ; sys_platform == 'win32'",
+    "rpds-py<=2026.12.2 ; sys_platform == 'win32'",
+    "watchfiles<=1.3.0 ; sys_platform == 'win32'",
+    "websockets<=17.4 ; sys_platform == 'win32'",
+    "yarl<=1.25.1 ; sys_platform == 'win32'",
 ]
 # xFormers win_amd64 wheels link one exact (torch, CUDA) pair and PyPI's Windows torch is CPU-only,
 # so this extra stays CUDA-agnostic and uncapped. For a CUDA match use a cuXXX-torchYYY extra:

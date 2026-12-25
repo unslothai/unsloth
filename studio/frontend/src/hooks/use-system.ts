@@ -142,6 +142,7 @@ let cachedSystem: SystemInfoResponse | null = null;
 let systemFetchPromise: Promise<SystemInfoResponse | null> | null = null;
 let systemFetchGpuMaxAgeMs: number | undefined;
 let systemFetchProbesMedia = false;
+let systemFetchProbesLoraPrecision = false;
 const systemSubscribers = new Set<(data: SystemInfoResponse) => void>();
 let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
@@ -238,6 +239,7 @@ export function systemUrl(
   refreshMemory: boolean,
   gpuMaxAgeMs?: number,
   probeMedia = false,
+  probeLoraPrecision = false,
 ): string {
   const params = new URLSearchParams();
   if (refreshMemory) params.set("refresh_memory", "true");
@@ -245,6 +247,8 @@ export function systemUrl(
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
   }
+  // The backend probes by default, for older frontends: a process that imports torch and Unsloth.
+  if (!probeLoraPrecision) params.set("probe_lora_precision", "false");
   const query = params.toString();
   return query ? `/api/system?${query}` : "/api/system";
 }
@@ -254,38 +258,56 @@ export async function fetchSystemInfo({
   refreshMemory = false,
   gpuMaxAgeMs,
   probeMedia = false,
+  probeLoraPrecision = false,
 }: {
   force?: boolean;
   refreshMemory?: boolean;
   /** The backend clamps to 1-10 s. */
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
+  /** Train page only: ask Core which LoRA precisions run here, while `lora_precision_support` is null. */
+  probeLoraPrecision?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
     // A pending fetch with a looser GPU bound would hand a fast poll the 10 s cache.
     const looser =
       gpuMaxAgeMs !== undefined &&
       (systemFetchGpuMaxAgeMs === undefined || systemFetchGpuMaxAgeMs > gpuMaxAgeMs);
-    if (!refreshMemory && !looser && (!probeMedia || systemFetchProbesMedia)) {
+    if (
+      !refreshMemory &&
+      !looser &&
+      (!probeMedia || systemFetchProbesMedia) &&
+      (!probeLoraPrecision || systemFetchProbesLoraPrecision)
+    ) {
       return systemFetchPromise;
     }
     // A resident-memory refresh, fresher GPU read or media probe needs more than an ordinary snapshot.
     await systemFetchPromise;
-    return fetchSystemInfo({ force, refreshMemory, gpuMaxAgeMs, probeMedia });
+    return fetchSystemInfo({
+      force,
+      refreshMemory,
+      gpuMaxAgeMs,
+      probeMedia,
+      probeLoraPrecision,
+    });
   }
-  if (!force && !refreshMemory && !probeMedia && cachedSystem) {
+  const wantsLoraPrecision =
+    probeLoraPrecision && cachedSystem?.lora_precision_support === null;
+  if (!force && !refreshMemory && !probeMedia && !wantsLoraPrecision && cachedSystem) {
     refreshDeviceTypeAfterSystemInfo({ detectHardware: true });
     return cachedSystem;
   }
 
   systemFetchGpuMaxAgeMs = gpuMaxAgeMs;
   systemFetchProbesMedia = probeMedia;
+  systemFetchProbesLoraPrecision = probeLoraPrecision;
   systemFetchPromise = (async () => {
     const timeout = disposableTimeoutSignal(SYSTEM_FETCH_TIMEOUT_MS);
     try {
-      const res = await authFetch(systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia), {
-        signal: timeout.signal,
-      });
+      const res = await authFetch(
+        systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, probeLoraPrecision),
+        { signal: timeout.signal },
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -299,6 +321,7 @@ export async function fetchSystemInfo({
       timeout.dispose();
       systemFetchPromise = null;
       systemFetchProbesMedia = false;
+      systemFetchProbesLoraPrecision = false;
       scheduleVulkanRetry();
     }
   })();
@@ -310,12 +333,14 @@ interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
   gpuFollowsPoll?: boolean;
+  probeLoraPrecision?: boolean;
 }
 
 export function useSystemInfo({
   pollMs,
   enabled = true,
   gpuFollowsPoll = false,
+  probeLoraPrecision = false,
 }: UseSystemInfoOptions = {}): SystemInfoResponse {
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse>(cachedSystem ?? DEFAULT_SYSTEM);
   const [failedPolls, setFailedPolls] = useState(0);
@@ -335,7 +360,11 @@ export function useSystemInfo({
 
     const update = (force: boolean) => {
       inFlight = true;
-      void fetchSystemInfo({ force, gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined })
+      void fetchSystemInfo({
+        force,
+        gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined,
+        probeLoraPrecision,
+      })
         .then((info) => {
           if (cancelled) return;
           setFailedPolls((previous) => nextFailedPolls(previous, info !== null));
@@ -375,7 +404,7 @@ export function useSystemInfo({
       if (timeoutId !== null) window.clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [enabled, pollMs, gpuFollowsPoll]);
+  }, [enabled, pollMs, gpuFollowsPoll, probeLoraPrecision]);
 
   const stale = enabled && isReadingStale(systemInfo.status, failedPolls, Boolean(pollMs));
   return useMemo(

@@ -161,7 +161,9 @@ jobs:
           print("# Auto-generated from pyproject.toml by security-audit.yml.")
           print("# core deps + huggingfacenotorch extras + audio-torch211.")
           for spec in core + extras + audio:
-              print(spec)
+              # Not our own extras (Windows limits): the scan ignores markers and would fetch the published unsloth.
+              if not spec.startswith("unsloth["):
+                  print(spec)
           PY
           for extra in audio-torch210 audio-torch290 audio-torch280; do
           python - "$extra" <<'PY' > "audit-reqs/$extra.txt"
@@ -682,7 +684,9 @@ jobs:
           print("# Auto-generated from pyproject.toml by security-audit.yml.")
           print("# core deps + huggingfacenotorch extras + audio-torch211.")
           for spec in core + extras + audio:
-              print(spec)
+              # Not our own extras (Windows limits): the scan ignores markers and would fetch the published unsloth.
+              if not spec.startswith("unsloth["):
+                  print(spec)
           PY
           for extra in audio-torch210 audio-torch290 audio-torch280; do
           python - "$extra" <<'PY' > "audit-reqs/$extra.txt"

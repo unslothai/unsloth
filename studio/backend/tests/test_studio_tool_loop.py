@@ -750,6 +750,56 @@ def test_denied_call_does_not_spend_an_iteration(executed, monkeypatch):
     assert executed[0]["arguments"] == {"query": "2"}
 
 
+@pytest.mark.parametrize("code", ["x", "x{}"])
+def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+    executed, monkeypatch, code
+):
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", lambda *_args, **_kwargs: "deny")
+    monkeypatch.setattr(loop_mod, "decision_reason", lambda _slot: "unattended")
+
+    def call(i):
+        function = {"name": "python", "arguments": json.dumps({"code": code.format(i)})}
+        return {"tool_calls": [{"index": 0, "id": f"c{i}", "function": function}]}
+
+    turns = [[_sse(call(i)), _sse(finish = "tool_calls"), _DONE] for i in range(10)]
+    transport = FakeTransport([*turns, [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [PY], permission_mode = "ask", confirm_calls = True)
+    assert not executed and len(_events(lines, "tool_end")) == 10
+    assert not transport.requests[-1].get("tools") and '"ok"' in "".join(lines)
+
+
+def _refused_after_a_repeated_search(monkeypatch, after):
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", lambda *_args, **_kwargs: "deny")
+    monkeypatch.setattr(loop_mod, "decision_reason", lambda _slot: "unattended")
+
+    def turn(i, name, arguments):
+        function = {"name": name, "arguments": json.dumps(arguments)}
+        call = {"tool_calls": [{"index": 0, "id": f"c{i}", "function": function}]}
+        return [_sse(call), _sse(finish = "tool_calls"), _DONE]
+
+    turns = [turn(i, "web_search", {"query": "q"}) for i in range(2)]
+    turns += [turn(i, "python", {"code": f"x{i}"}) for i in range(2, 12)]
+    transport = FakeTransport([*turns, *after(turn)])
+    lines = _run(
+        transport, tools = [WEB, PY], permission_mode = "auto", confirm_calls = True, max_calls = 9999
+    )
+    return transport, lines
+
+
+def test_a_repeated_call_before_the_refusals_does_not_cost_the_answer(executed, monkeypatch):
+    answer = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport, lines = _refused_after_a_repeated_search(monkeypatch, lambda _turn: [answer])
+    assert len(executed) == 1 and len(transport.requests) == 13
+    assert not transport.requests[-1].get("tools") and '"ok"' in "".join(lines)
+
+
+def test_a_provider_that_calls_without_tools_after_the_refusals_still_ends(executed, monkeypatch):
+    transport, _lines = _refused_after_a_repeated_search(
+        monkeypatch, lambda turn: [turn(i, "python", {"code": f"x{i}"}) for i in range(12, 60)]
+    )
+    assert len(executed) == 1 and len(transport.requests) == 13
+
+
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
 def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypatch, verdict):
     """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""

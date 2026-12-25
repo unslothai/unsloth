@@ -19,6 +19,8 @@ from typing import Any, Callable, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
+from .video_frames import decoded_frames, frame_threads_first
+
 # Must equal the minimax-h3 family gguf_repo, or the family test passes while downloads come from a community repack (pinned in test_video_backend.py).
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
 # Video loads never read the Comfy-Org repack, cached or not; the VAEs live in our own repo.
@@ -450,6 +452,13 @@ def h3_diffusers_min_host_ram_gb() -> float:
         for dit_streamed in (False, True)
         for te_streamed in (False, True)
     )
+
+
+def h3_shared_memory_host_floor_gb() -> float:
+    """The RAM floor the load applies when a shared-memory GPU holds every component. Windows keeps the offload floor,
+    see ``_h3_unified_pool_holds_whole_set``."""
+    whole_set = None if platform.system() == "Windows" else h3_whole_set_host_ram_gb()
+    return h3_diffusers_min_host_ram_gb() if whole_set is None else whole_set
 
 
 def h3_host_total_bytes() -> int:
@@ -1203,6 +1212,7 @@ def _check_reference_start() -> None:
         check()
 
 
+@frame_threads_first
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1351,7 +1361,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
@@ -1475,7 +1485,7 @@ def _read_h3_video_timestamps(
             )
             frames.extend([image] * (wanted - len(frames)))
 
-        for decoded_count, frame in enumerate(container.decode(video = track), 1):
+        for decoded_count, frame in enumerate(decoded_frames(container, stream), 1):
             _check_reference_start()
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
@@ -1565,7 +1575,7 @@ def _decode_h3_video_trim_by_ordinal(
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if source_index < start_source_frame:
