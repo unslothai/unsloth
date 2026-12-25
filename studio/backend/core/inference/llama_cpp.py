@@ -37246,13 +37246,14 @@ class LlamaCppBackend:
                         health_probe_event = getattr(self, "_health_probe_event", None)
                         if health_probe_event is not None:
                             health_probe_event.set()
-                    # Studio's own probes finish before publish, so only a user request counts.
-                    if (
-                        "stop processing" in line
-                        and getattr(self, "_healthy", False)
-                        and getattr(self, "_served_process", None) is not proc
-                    ):
-                        self._served_process = proc
+                    if "stop processing" in line:
+                        self._last_reply_ended = (proc, time.monotonic())
+                        # Studio's own probes finish before publish, so only a user request counts.
+                        if (
+                            getattr(self, "_healthy", False)
+                            and getattr(self, "_served_process", None) is not proc
+                        ):
+                            self._served_process = proc
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -65126,6 +65127,43 @@ class LlamaCppBackend:
             return
         self._kill_process_body(teardown = False)
 
+    def _let_the_card_finish(self, *, teardown: bool) -> bool:
+        from utils import gpu_stop
+        from utils.process_lifetime import is_process_shutting_down
+
+        # A closing Studio unloads its extra models without teardown.
+        teardown = teardown or is_process_shutting_down()
+        proc = self._process
+        poll = getattr(proc, "poll", None)
+        if not gpu_stop.card_can_stay_busy() or not callable(poll) or poll() is not None:
+            return True
+        if not getattr(self, "_healthy", False):
+            # Still loading: a retry reopens the card at once, a closing Studio does not.
+            return not teardown
+
+        def _last_reply_ended():
+            owner, at = getattr(self, "_last_reply_ended", None) or (None, None)
+            return at if owner is proc else None
+
+        try:
+            with httpx.Client(
+                headers = self._auth_headers, trust_env = False, verify = _local_ssl_context()
+            ) as client:
+
+                def _read_slots(timeout: float):
+                    try:
+                        resp = client.get(f"{self.base_url}/slots", timeout = timeout)
+                        slots = resp.json() if resp.status_code == 200 else None
+                    except (httpx.HTTPError, ValueError):
+                        return None
+                    return slots if isinstance(slots, list) else None
+
+                budget_s = gpu_stop.closing_budget_s() if teardown else gpu_stop.IDLE_BUDGET_S
+                return gpu_stop.wait_until_idle(_read_slots, _last_reply_ended, budget_s = budget_s)
+        except Exception as exc:
+            logger.debug("Could not wait for llama-server to be idle: %s", exc)
+            return False
+
     def _kill_process_body(self, *, teardown: bool):
         """Read both before terminate: getpgid fails once the leader is reaped and children reparent on exit; the visual server must be named while the link exists"""
         self._stop_mtp_crash_watchdog()
@@ -65144,6 +65182,7 @@ class LlamaCppBackend:
         terminable = hasattr(self._process, "terminate")
         if not terminable:
             logger.debug("no terminable llama-server process to kill; clearing state")
+        _card_idle = self._let_the_card_finish(teardown = teardown)
         # Read both before terminate: getpgid fails once the leader is reaped.
         _pid = getattr(self._process, "pid", None)
         _pgid = self._leading_process_group(_pid)
@@ -65233,6 +65272,9 @@ class LlamaCppBackend:
             self._close_attempt_log(
                 reason = "exited" if _exited_first else "killed", exit_code = _exit_code
             )
+            if not _card_idle:
+                from utils.gpu_stop import wake_card
+                wake_card()
 
     def _other_planned_vram_mib(self) -> dict[int, int]:
         """MiB per GPU the other serving backends' running servers and the resident image/video models hold."""
