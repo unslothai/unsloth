@@ -2344,15 +2344,17 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
         laundered_in_body_pattern = (
             rf"\$(?:{laundered_refs}|\{{(?:{laundered_refs})\}})" if laundered_refs else None
         )
+        # A case arm runs a laundered variable just as readily as a substitution.
+        case_arms = _case_arm_ends(command, quote_states)
         sites = []
-        if _SUBST_ENDLESS_PREFIX_RE.search(command):
-            blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
-            laundered_refs = ""
-        else:
-            found_sites = itertools.chain(
-                _command_word_sites(_SUBST_AT_CMD_SITE_RE, command, 0, len(command)),
-                _command_word_sites(_SUBST_EXEC_DIRECTIVE_RE, command, 0, len(command)),
-                _case_arm_sites(command, quote_states),
+        if _HAS_COMMAND_SUBST_RE.search(command):
+            starts = itertools.chain(
+                _separator_ends(command, _SUBST_CMD_SEP_RE),
+                _separator_ends(command, _SUBST_EXEC_DIRECTIVE_RE),
+                case_arms,
+            )
+            found_sites = _words_run_as_command(
+                command, starts, _SUBST_OPENER_RE, _SUBST_PREFIX, "any"
             )
             sites = list(itertools.islice(filter(_site_expands, found_sites), _MAX_SUBST_SITES + 1))
         if len(sites) > _MAX_SUBST_SITES:
@@ -2385,17 +2387,9 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                 # A closing quote ends the word (`"$c"`); trailing word chars join it (`${x}m` runs rm).
                 r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}])"
             )
-            var_hits = list(
-                _command_word_sites(
-                    re.compile(_SUBST_CMD_SEP + _SUBST_WRAPPER_RUN + var_word),
-                    command,
-                    0,
-                    len(command),
-                )
-            )
-            # A case arm runs a laundered variable just as readily as a substitution.
-            var_hits += _case_arm_sites(
-                command, quote_states, re.compile(r"\)\s*" + _SUBST_WRAPPER_RUN + var_word)
+            starts = itertools.chain(_separator_ends(command, _SUBST_VAR_SEP_RE), case_arms)
+            var_hits = _words_run_as_command(
+                command, starts, re.compile(var_word), _SUBST_VAR_PREFIX, "wrappers only"
             )
             for hit in var_hits:
                 if _is_wrapper_flag_operand(command, hit.start("var")):
@@ -8302,11 +8296,10 @@ _SCRIPT_LONG_VALUE_OPTS = (
 _COMMAND_SUBST_AT_CMD_RE = re.compile(_AT_CMD_START + r"(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)")
 # `:` is absent: its arguments expand but never run; a coproc operand is a command position.
 _SUBST_CMD_SEP = (
-    r"(?:(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until)\b)\s*|\n[^\S\n]*"
-    r"|\bcoproc\b\s*(?:[A-Za-z_]\w*\s+)?)"
+    r"(?:^|[;&|\n({!]|\b(?:then|do|else|elif|if|while|until)\b"
+    # `coproc NAME cmd`: the group ends where the command starts.
+    r"|\bcoproc\b(?:(?=\s*([A-Za-z_]\w*\s+))|))\s*"
 )
-# Bounded, flat repetitions (nesting backtracked catastrophically). A wrapper's first plain word
-# IS its command; option values are swallowed so `xargs -P $n` is not read as the command.
 _ALL_WRAPPER_VALUE_FLAGS = frozenset(
     flag for flags in _WRAPPER_VALUE_FLAGS_BY_CMD.values() for flag in flags
 ) | {
@@ -8315,73 +8308,55 @@ _ALL_WRAPPER_VALUE_FLAGS = frozenset(
     "-C",
     "--chdir",
 }
-# The letters as one class: `-p|-P` is two readings of one word where case is ignored.
 _WRAPPER_VALUE_FLAG_ALT = "|".join(
-    [
-        *(re.escape(flag) for flag in sorted(_ALL_WRAPPER_VALUE_FLAGS) if len(flag) > 2),
-        "-["
-        + "".join(sorted(flag[1] for flag in _ALL_WRAPPER_VALUE_FLAGS if len(flag) == 2))
-        + "]",
-    ]
+    re.escape(flag) for flag in sorted(_ALL_WRAPPER_VALUE_FLAGS, key = len, reverse = True)
 )
-_SHELL_WORD = r"[^\s;&|()]+"
-# Each word before the command may be read one way only: with two ways per word the time doubled per word. A new line
-# starts a command itself (_SUBST_CMD_SEP), so a finished word is followed by blanks of its own line: read on over the
-# line end, a long row was scanned again from each of its lines.
-_BLANKS = r"[^\S\n]+"
-_SUBST_WRAPPER = (
-    r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
-    r"|setpriv|sudo|doas|su|xargs)(?=\s)"
-)
-_SUBST_VALUE_FLAG = r"(?:" + _WRAPPER_VALUE_FLAG_ALT + r")(?=\s)"
-# timeout accepts strtod durations, so scientific forms are valid too.
-_SUBST_WRAPPER_ARG = (
-    r"(?:-[^\s;&|()]*|[A-Za-z_]\w*=[^\s;&|()]*"
-    r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?)(?=\s)"
-)
-_WRAPPER_GAP = rf"(?:{_BLANKS}|[^\S\n]*\n\s*(?!{_SUBST_WRAPPER}))"
-# `-n -n` is a flag with its value or two flags: a row of value flags is taken whole, then any one word may follow.
-_SUBST_WRAPPER_STEP = (
-    rf"{_WRAPPER_GAP}(?:{_SUBST_VALUE_FLAG}(?:\s+{_SUBST_VALUE_FLAG})*(?!\s+{_SUBST_VALUE_FLAG})"
-    rf"(?:{_WRAPPER_GAP}(?!{_SUBST_WRAPPER}|{_SUBST_WRAPPER_ARG}){_SHELL_WORD}(?=\s))?"
-    rf"|(?!{_SUBST_VALUE_FLAG})(?:{_SUBST_WRAPPER}|{_SUBST_WRAPPER_ARG}))"
-)
-_SUBST_WRAPPER_RUN = rf"(?:{_SUBST_WRAPPER}(?:{_SUBST_WRAPPER_STEP})*{_BLANKS})?"
-# Redirections may precede the command word. Target and trailing space are mandatory so a
-# substitution that IS the target (`>$(ls) cmd`) is not read as the command. `>>`, `<<` and `<<<` alone take the
-# next word, or are `>` or `<` with the rest as its target: a row of them is taken whole, too.
-_SUBST_REDIR = (
-    rf"(?:(?!\d*(?:>>|<<<?)\s)\d*[<>]&?\s*{_SHELL_WORD}{_BLANKS}"
-    rf"|\d*(?:>>|<<<?)(?:{_BLANKS}\d*(?:>>|<<<?|[<>])(?=\s))*"
-    rf"(?:{_BLANKS}(?!\d*(?:>>|<<<?|[<>])\s)(?:(?!\d*[<>]){_SHELL_WORD}{_BLANKS})?"
-    rf"|[^\S\n]*\n\s*{_SHELL_WORD}{_BLANKS}))"
-)
-_SUBST_ASSIGN = rf"[A-Za-z_]\w*=[^\s;&|()]*{_BLANKS}"
+
+
+def _command_prefix(flags: int) -> dict:
+    """The words that may stand in front of a command word: per state, each kind of word and the state after it."""
+    assignment = r"[A-Za-z_]\w*=[^\s;&|()]*\s+"
+    redirection = re.compile(r"\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+")
+    # Without the next word: `>` or `<` whose target is the rest of the operator.
+    lone_operator = re.compile(r"\d*(?:>>|<<<?)\s+")
+    wrapper = re.compile(
+        r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
+        r"|setpriv|sudo|doas|su|xargs)\s+",
+        flags,
+    )
+    # Swallowed, so `xargs -P $n` is not read as the command.
+    flag_value = re.compile(r"(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+\s+", flags)
+    # timeout accepts strtod durations, so scientific forms are valid too.
+    argument = re.compile(
+        r"(?:-[^\s;&|()]*\s+|"
+        + assignment
+        + r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?\s+)",
+        flags,
+    )
+    return {
+        "any": (
+            (redirection, "any"),
+            (lone_operator, "any"),
+            (re.compile(assignment, flags), "any"),
+            (wrapper, "wrapped"),
+        ),
+        "wrappers only": ((wrapper, "wrapped"),),
+        "wrapped": ((wrapper, "wrapped"), (flag_value, "wrapped"), (argument, "wrapped")),
+    }
+
+
+_SUBST_PREFIX = _command_prefix(re.IGNORECASE)
+_SUBST_VAR_PREFIX = _command_prefix(0)
+_SUBST_CMD_SEP_RE = re.compile(_SUBST_CMD_SEP, re.IGNORECASE)
+_SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
-_SUBST_OPENER = r"(?P<opener>\"\$\((?!\()|\$\((?!\()|\"`|`)"
-_SUBST_CMD_WORD_PREFIX = (
-    rf"{_SUBST_REDIR}*(?:(?:{_SUBST_ASSIGN})+{_SUBST_REDIR}*)?" + _SUBST_WRAPPER_RUN
-)
-# A row this long is read again from each `then` or line in it. No command has one: refused, never let through.
-_SUBST_ENDLESS_PREFIX_RE = re.compile(
-    rf"(?<![^\s;&|()])(?:(?:\d*(?:>>|<<<?|[<>]){_BLANKS}){{256}}|{_SUBST_REDIR}{{256}}"
-    rf"|(?:{_SUBST_ASSIGN}){{256}}|{_SUBST_WRAPPER}(?:{_SUBST_WRAPPER_STEP}){{256}})",
-    re.IGNORECASE,
-)
-_SUBST_AT_CMD_SITE_RE = re.compile(
-    _SUBST_CMD_SEP + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
-# A case arm's `)` is a command position, only inside case ... esac and not closing a substitution.
-_SUBST_CASE_ARM_RE = re.compile(
-    r"\)\s*" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
+_SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+# A case arm's `)` is a command position, only inside case ... esac and not closing a substitution.
+_CASE_ARM_RE = re.compile(r"\)\s*")
 # The words after -exec are the executed argv.
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
-    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
+    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
 )
 # Lead on any separator or whitespace; widening only collects, reporting stays at command position.
 _ASSIGN_LEAD = (
@@ -8449,37 +8424,44 @@ def _subst_is_word_fragment(command: str, opener: int) -> bool:
     return end < len(command) and (command[end].isalnum() or command[end] in "_.-/")
 
 
-def _command_word_sites(pattern: "re.Pattern", command: str, start: int, stop: int):
-    """Every place a command word can start at. One separator can lead to several: in ``<< `a` `b` `` a word is the
-    target of the operator or the command."""
-    ends: "set[int]" = set()
-    begun: "set[int]" = set()
-    todo = [start]
-    while todo:
-        match = pattern.search(command, todo.pop(), stop)
-        if not match or match.start() in begun:
-            continue
-        begun.add(match.start())
-        # A line inside the match starts a command of its own.
-        line = command.find("\n", match.start() + 1, match.end())
-        if line >= 0:
-            todo.append(line)
-        while match:
-            if match.end() not in ends:
-                ends.add(match.end())
-                todo.append(match.end())
+def _words_run_as_command(command: str, starts, word: "re.Pattern", prefix: dict, state: str):
+    """Every match of ``word`` where a command word can stand after one of ``starts``. A place is read once per state,
+    so the time grows with the length of a repeated prefix and not with the ways to read it."""
+    seen: "set[tuple[int, str]]" = set()
+    found: "set[int]" = set()
+    for start in starts:
+        todo = [(start, state)]
+        while todo:
+            place = todo.pop()
+            if place in seen:
+                continue
+            seen.add(place)
+            at, reading = place
+            match = word.match(command, at)
+            if match and at not in found:
+                found.add(at)
                 yield match
-            match = pattern.match(command, match.start(), match.start(match.lastgroup))
+            for step, after in prefix[reading]:
+                taken = step.match(command, at)
+                if taken:
+                    todo.append((taken.end(), after))
 
 
-def _case_arm_sites(
-    command: str,
-    quote_states: "list[str]",
-    pattern: "re.Pattern | None" = None,
-) -> "list[re.Match]":
+def _separator_ends(command: str, separator: "re.Pattern"):
+    for match in separator.finditer(command):
+        yield match.end()
+        if match.lastindex:
+            yield match.end(1)
+
+
+def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
-    pattern = pattern if pattern is not None else _SUBST_CASE_ARM_RE
-    if not _CASE_REGION_RE.search(command):
+    arms = [
+        arm
+        for region in _CASE_REGION_RE.finditer(command)
+        for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
+    ]
+    if not arms:
         return []
     # Every `)` that closes an unquoted `$(`: those belong to the substitution, not to an arm.
     closers: "set[int]" = set()
@@ -8490,13 +8472,7 @@ def _case_arm_sites(
         end = _substitution_span(command, at)
         if end <= len(command):
             closers.add(end - 1)
-    sites = []
-    for region in _CASE_REGION_RE.finditer(command):
-        start, stop = region.start(1), region.end(1)
-        for site in _command_word_sites(pattern, command, start, stop):
-            if site.start() not in closers:
-                sites.append(site)
-    return sites
+    return [arm.end() for arm in arms if arm.start() not in closers]
 
 
 def _is_wrapper_flag_operand(command: str, start: int) -> bool:

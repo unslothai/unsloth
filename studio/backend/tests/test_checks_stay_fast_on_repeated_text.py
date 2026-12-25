@@ -50,6 +50,9 @@ def _seconds(check, *args, **kwargs):
         "echo hi" + "\n" * 8000 + "x",
         "echo hi;" + "> then " * 2500,
         "echo hi" + ">>\n<0  " * 2500,
+        "echo hi; " + ">> a={ " * 2500,
+        "echo hi; " + "nice -n { " * 2500 + "`a`",
+        "case y in " + "$(" * 8000,
     ],
     ids = [
         "here strings",
@@ -59,6 +62,9 @@ def _seconds(check, *args, **kwargs):
         "blank lines",
         "keyword targets",
         "targets on the next line",
+        "targets or assignments",
+        "wrappers in braces",
+        "unclosed substitutions in a case",
     ],
 )
 def test_blocked_command_scan(command):
@@ -124,6 +130,9 @@ def test_document_question_and_cursor_files_with_blank_lines():
         "case x in\nx) >out $(echo mkfs) /dev/sda;; esac",
         "find . -exec nice $(echo mkfs) {} +",
         "c=mkfs; env -u A nice -n 5 $c /dev/sda",
+        "coproc N $(echo mkfs) /dev/sda",
+        "coproc nice -n 5 $(echo mkfs) /dev/sda",
+        "a=1 >out b=2 $(echo mkfs) /dev/sda",
     ],
 )
 def test_a_blocked_command_is_still_found_behind_its_prefix(command):
@@ -136,11 +145,25 @@ def test_every_word_that_can_be_the_command_is_read():
     assert "mkfs" in tools._scan_blocked_shell_words("<< `a` `mkfs` b", posix = True)
 
 
-def test_an_endless_prefix_is_refused_and_ordinary_rows_are_not():
-    refused = {tools._BLOCKED_SYNTHESIZED_COMMAND}
-    for row in ("<<< ", ">a ", "a=1 ", ">\nb "):
-        assert refused <= tools._scan_blocked_shell_words("echo; " + row * 300 + "x", posix = True)
-    assert refused <= tools._scan_blocked_shell_words("nice " + "-n 5 " * 300 + "x", posix = True)
-    for body in ("> quoted text\n", "1 2 3 4\n", "- item\n", "<td> x </td>\n", "A=1\n", ">\n"):
-        command = "cat > notes.txt <<'EOF'\n" + body * 2000 + "EOF"
-        assert not tools._scan_blocked_shell_words(command, posix = True)
+@pytest.mark.parametrize("row", ["<<< a ", ">a ", "a=1 ", ">\nb ", "nice -n 5 ", ">> a={ "])
+def test_a_prefix_of_any_length_hides_nothing(row):
+    command = "echo; " + row * 2000 + "$(echo mkfs) /dev/sda"
+    assert "mkfs" in tools._scan_blocked_shell_words(command, posix = True)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "> quoted text\n",
+        "1 2 3 4\n",
+        "- item\n",
+        "<td> x </td>\n",
+        "A=1\n",
+        "a=1 b=2 ",
+        ">\n",
+        "0.5 1.5\n",
+    ],
+)
+def test_a_long_data_file_is_not_refused(body):
+    command = "cat > notes.txt <<'EOF'\n# distance time\n" + body * 2000 + "\nEOF\necho $(date)"
+    assert not tools._scan_blocked_shell_words(command, posix = True)
