@@ -251,11 +251,18 @@ H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
 # The same floor since the load pins only the blocks that stream, at the lowest free RAM of two loads, with the copies
 # the card kept added back: 29.3 GB (RTX 3070, all 50 blocks streaming), 32.5 GB (RTX 3090 in a 32 GB PC, 18 streaming).
 H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB = 34.0
-# Below this the whole floor stays: the default clip gives back about 5 GB on a 16 GB card and 1 GB on a 12 GB card.
+# Below this it is not used: the default clip gives back about 5 GB on a 16 GB card and 1 GB on a 12 GB card.
 H3_RELEASED_SET_MIN_GB = 4.0
+# With few or no copies given back (8 to 12 GB cards) the pins decide: they stop at the pin reserve, and the other blocks
+# stream from the mapped model file. An RTX 3070 in a 31 GB PC pinned 40 of 50 and kept 3.4 GiB free.
+H3_BUDGETED_PINS_GB = 29.0
+# The reserve that number stands for, 1.2 GiB above the usual one of a 32 GB PC: a clip takes 2.1 to 3.4 GiB after the load.
+H3_BUDGETED_PINS_RESERVE_MIB = 5800
+# A clip asks for less than its load, or a load at the limit would refuse its own clips.
+H3_BUDGETED_PINS_CLIP_SLACK_GB = 1.0
 # No lower than the least free RAM a default clip was measured with (24 GB card): larger cards keep their limit.
 H3_RELEASED_SET_LEAST_GB = 26.0
-# "0": the 40 GB above, so 16 GB cards need a PC with more than 32 GB of RAM.
+# "0": the 40 GB above, so 8 to 16 GB cards need a PC with more than 32 GB of RAM.
 H3_HOST_RELEASED_SET_ENV = "UNSLOTH_H3_HOST_RELEASED_SET"
 # Smallest host such a load was measured on (a 29.8 GiB limit).
 H3_RELEASED_LOAD_HOST_GB = 32.0
@@ -276,29 +283,77 @@ def h3_host_released_floor_enabled() -> bool:
     )
 
 
-def h3_released_set_gb() -> float:
-    """What a streamed int8 load needs before the copies its card gives back are taken off."""
+def _h3_released_set_enabled() -> bool:
+    """Not on WSL2, which is unmeasured: there card memory counts against the PC's RAM too."""
     from utils.paths.path_utils import _is_wsl
 
     value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
-    # WSL2 is unmeasured: there card memory counts against the PC's RAM too. A larger PC's load pins every block first.
+    return value not in ("0", "off", "false", "no") and not _is_wsl()
+
+
+def h3_released_set_gb() -> float:
+    """What a streamed int8 load needs before the copies its card gives back are taken off."""
+    # A larger PC's load pins every block first.
     if (
-        value in ("0", "off", "false", "no")
-        or _is_wsl()
+        not _h3_released_set_enabled()
         or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     ):
         return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
 
 
-def h3_released_host_ram_gb(released_gb: float, clip_gb: float = 0.0) -> float:
-    """RAM of a streamed int8 load whose card gives ``released_gb`` of host copies back. ``clip_gb``: the clip's frames
-    beyond the default clip's, in RAM twice at most (the frames and the encoder's queue)."""
-    whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb
-    if released_gb < H3_RELEASED_SET_MIN_GB:
+def _h3_budgeted_pins_apply() -> bool:
+    from .diffusion_prequant import prequant_mmap_enabled
+
+    # Unmapped, a block that is not pinned is a private copy as well.
+    return (
+        h3_host_released_floor_enabled()
+        and _h3_released_set_enabled()
+        and prequant_mmap_enabled("cuda")
+    )
+
+
+def h3_budgeted_pins_gb() -> float:
+    """What a streamed int8 load needs when the pin reserve, which grows with the PC's RAM, stops its pins."""
+    from .diffusion_memory import _pin_reserve_mib
+
+    if not _h3_budgeted_pins_apply():
+        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    more = _pin_reserve_mib(h3_host_total_bytes() >> 20) - H3_BUDGETED_PINS_RESERVE_MIB
+    need = H3_BUDGETED_PINS_GB + max(0, more) * 2**20 / 1e9
+    return min(need, H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB)
+
+
+def h3_budgeted_pins_spare_bytes() -> int:
+    """What the pins of a load that streams every block leave free beyond the usual reserve; 0 in larger PCs."""
+    from .diffusion_memory import _pin_reserve_mib
+
+    if not _h3_budgeted_pins_apply():
+        return 0
+    usual = _pin_reserve_mib(h3_host_total_bytes() >> 20)
+    return max(0, H3_BUDGETED_PINS_RESERVE_MIB - usual) << 20
+
+
+def h3_released_host_ram_gb(
+    released_gb: float,
+    clip_gb: Optional[float] = None,
+    *,
+    adapter_gb: float = 0.0,
+    budgeted_pins: bool = False,
+) -> float:
+    """RAM of a streamed int8 load whose card gives ``released_gb`` of host copies back, or of a clip on it.
+    ``clip_gb``: the clip's frames beyond the default clip's, in RAM twice at most (the frames and the encoder's queue).
+    ``adapter_gb``: attached LoRAs. ``budgeted_pins``: the pin reserve decided which blocks got a copy."""
+    whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb + adapter_gb
+    lowered = whole
+    if released_gb >= H3_RELEASED_SET_MIN_GB:
+        lowered = h3_released_set_gb() - released_gb + adapter_gb
+    if budgeted_pins:
+        slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
+        lowered = min(lowered, h3_budgeted_pins_gb() - slack + adapter_gb)
+    if lowered == whole:
         return whole
-    lowered = h3_released_set_gb() + 2 * clip_gb - released_gb
-    return min(whole, max(lowered, H3_RELEASED_SET_LEAST_GB))
+    return min(whole, max(lowered + 2 * (clip_gb or 0.0), H3_RELEASED_SET_LEAST_GB))
 
 
 def h3_small_host() -> bool:
@@ -318,8 +373,16 @@ def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
     return max(0, width * height * frames - usual_w * usual_h * fam.default_num_frames) * 3 / 1e9
 
 
-def h3_predicted_released_gb(card_gb: float) -> float:
-    """Host copies (GB) the default clip gives back on a card of card_gb, with the int8 denoiser hosted."""
+def h3_streamed_card_gib() -> float:
+    """The smallest card that renders the streamed int8 model."""
+    return H3_8GB_TIER_GPU_GIB if h3_sink_decode_floor_enabled() else H3_12GB_TIER_GPU_GIB
+
+
+def h3_predicted_released_gb(card_gb: float) -> Optional[float]:
+    """Host copies (GB) the default clip gives back on a card of card_gb, with the int8 denoiser hosted; None: the card
+    is too small for any clip."""
+    if card_gb * 1e9 / 2**30 < h3_streamed_card_gib():
+        return None
     from .video_families import detect_video_family
     from .video_minimax_h3_residency import H3_TOP_LEVEL_GB, h3_phase_need_gb
     from .video_minimax_h3_te import H3_TE_STREAMED_GB
@@ -343,12 +406,13 @@ def estimate_h3_diffusers_host_ram_gb(
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
     clip_gb: float = 0.0,
+    budgeted_pins: bool = False,
 ) -> float:
     """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
     ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
     ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM.
-    ``released_gb``: denoiser host copies given back because their blocks stay on the card. ``clip_gb``: see
-    ``h3_released_host_ram_gb``."""
+    ``released_gb``: denoiser host copies given back because their blocks stay on the card. ``clip_gb``,
+    ``budgeted_pins``: see ``h3_released_host_ram_gb``."""
     if whole_set_resident:
         resident_floor = h3_whole_set_host_ram_gb()
         if resident_floor is not None:
@@ -370,7 +434,7 @@ def estimate_h3_diffusers_host_ram_gb(
         and _within_measured_streamed_set(text_encoder, transformer)
     ):
         # Both stream from reclaimable page cache, so the component sum overstates the floor.
-        return h3_released_host_ram_gb(released_gb, clip_gb)
+        return h3_released_host_ram_gb(released_gb, clip_gb, budgeted_pins = budgeted_pins)
     if transformer_streamed:
         transformer *= 2
     total = text_encoder + transformer + H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
@@ -399,6 +463,7 @@ def h3_host_ram_shortfall(
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
     clip_gb: float = 0.0,
+    budgeted_pins: bool = False,
 ) -> Optional[str]:
     """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
     None."""
@@ -412,6 +477,7 @@ def h3_host_ram_shortfall(
         shared_render_gb = shared_render_gb,
         released_gb = released_gb,
         clip_gb = clip_gb,
+        budgeted_pins = budgeted_pins,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
@@ -533,7 +599,8 @@ def h3_diffusers_preload_host_shortfall(
     env: Optional[dict] = None,
     *,
     whole_set_resident: bool = False,
-    released_gb: float = 0.0,
+    released_gb: Optional[float] = None,
+    adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
 ) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
@@ -542,9 +609,9 @@ def h3_diffusers_preload_host_shortfall(
     the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
     can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
-    on the GPU, so only that placement's floor applies. ``released_gb`` lowers the floor, but then only free RAM counts:
-    a host this small is killed when other programs hold the rest. ``outgoing_bytes``: what the load unloads first gives
-    back (``gpu_residency.outgoing_server_host_bytes``)."""
+    on the GPU, so only that placement's floor applies. ``released_gb`` (the card streams the int8 model) lowers the
+    floor, but then only free RAM counts: a host this small is killed when other programs hold the rest.
+    ``outgoing_bytes``: what the load unloads first gives back (``gpu_residency.outgoing_server_host_bytes``)."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -562,8 +629,10 @@ def h3_diffusers_preload_host_shortfall(
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
-    need_gb = h3_released_host_ram_gb(released_gb)
-    if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+    need_gb = floor_gb
+    if released_gb is not None:
+        need_gb = h3_released_host_ram_gb(released_gb, adapter_gb = adapter_gb, budgeted_pins = True)
+    if need_gb < floor_gb and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
         if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
@@ -690,9 +759,7 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
     if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
         tiers.append(
             {
-                "gpu_gb": H3_8GB_TIER_GPU_GIB
-                if h3_sink_decode_floor_enabled()
-                else H3_12GB_TIER_GPU_GIB,
+                "gpu_gb": h3_streamed_card_gib(),
                 "system_ram_gb": ram_gib,
                 "requires_quantised_streaming": True,
             }
@@ -705,10 +772,15 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
-        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
-            # 16 GB cards report 15.5 to 16.0 GiB; from 15.4 on enough blocks stay on the card for 27 GiB of free RAM.
+        need_gb = h3_budgeted_pins_gb()
+        if h3_12gb_tier_applies(laptop) and need_gb < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
             tiers.append(
-                {"gpu_gb": 15.4, "system_ram_gb": 27.0, "requires_quantised_streaming": True}
+                {
+                    "gpu_gb": h3_streamed_card_gib(),
+                    # 0.5 GB: the load's own tolerance
+                    "system_ram_gb": float(math.ceil((need_gb - 0.5) * 1e9 / 2**30)),
+                    "requires_quantised_streaming": True,
+                }
             )
     return tiers
 
