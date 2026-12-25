@@ -704,3 +704,68 @@ def test_chunk_recompute_bypasses_replaced_checkpoint(rocm, monkeypatch):
     Q.requires_grad_(True)
     ad.scaled_dot_product_attention(Q, Q, Q, is_causal = True)
     assert len(seen) == 4, seen
+
+
+@pytest.mark.parametrize("how", ["wraps", "zoo", "unsloth"])
+def test_original_checkpoint_found_behind_an_earlier_patch(monkeypatch, how):
+    import functools
+    import torch.utils.checkpoint as torch_checkpoint
+
+    original = ad._torch_checkpoint
+    assert ad._original_checkpoint() is original
+
+    def patched(*args, **kwargs):
+        raise AssertionError("not torch's checkpoint")
+
+    if how == "wraps":
+        patched = functools.wraps(original)(patched)
+        assert patched.__module__ == "torch.utils.checkpoint"
+    elif how == "zoo":
+        monkeypatch.setattr(torch_checkpoint, "_old_checkpoint", original, raising = False)
+    else:
+        patched._unsloth_original = original
+    for name in ("_unsloth_pristine_checkpoint",) + (() if how == "zoo" else ("_old_checkpoint",)):
+        monkeypatch.delattr(torch_checkpoint, name, raising = False)
+    monkeypatch.setattr(torch_checkpoint, "checkpoint", patched)
+    assert ad._original_checkpoint() is original
+
+
+def test_chunk_recompute_leaves_the_device_rng_alone(rocm, monkeypatch):
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the chunk read or restored RNG state")
+
+    for name in ("get_rng_state", "set_rng_state", "fork_rng"):
+        monkeypatch.setattr(torch.random, name, refuse)
+        monkeypatch.setattr(torch, name, refuse, raising = False)
+    Q, _, _ = _qkv()
+    Q.requires_grad_(True)
+    ad.scaled_dot_product_attention(Q, Q, Q, is_causal = True).sum()
+    assert len(seen) == 4, seen
+
+
+@pytest.mark.parametrize("outer", [None, False, True])
+def test_each_chunk_is_recomputed_once_per_backward(monkeypatch, outer):
+    # Inside a checkpointed layer: the layer's own recompute plus one replay per chunk.
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    calls = []
+
+    def sdpa(*args, **kwargs):
+        calls.append(1)
+        return F.scaled_dot_product_attention(*args, **kwargs)
+
+    weight = torch.randn(8, requires_grad = True)
+
+    def layer(x):
+        x = x * weight
+        return ad._rocm_chunked_math_sdpa(sdpa, (x, x, x), {"is_causal": True})
+
+    x = torch.randn(1, 4, 12, 8, requires_grad = True)
+    out = layer(x) if outer is None else ad._torch_checkpoint(layer, x, use_reentrant = outer)
+    assert len(calls) == 4
+    out.sum().backward()
+    # The layer's recompute stops early, before the last chunk, under a non-reentrant checkpoint.
+    assert len(calls) == {None: 8, False: 11, True: 12}[outer]

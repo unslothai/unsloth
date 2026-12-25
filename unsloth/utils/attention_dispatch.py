@@ -27,9 +27,6 @@ from typing import Any, Optional, Tuple
 import torch
 import torch.utils.checkpoint
 from torch import Tensor
-
-# Unsloth later replaces the module attribute with versions that can offload all of Q / K / V per chunk.
-from torch.utils.checkpoint import checkpoint as _torch_checkpoint
 import torch.nn.functional as F
 from packaging.version import Version
 
@@ -121,6 +118,26 @@ _XFORMERS_FP32_UNSUPPORTED = (
 )
 
 
+def _original_checkpoint():
+    """torch's own checkpoint even if it was replaced before this import: Unsloth's versions can offload
+    all of Q / K / V per chunk. By code, not __module__, which a functools.wraps wrapper copies."""
+    module = torch.utils.checkpoint
+    for name in ("checkpoint", "_unsloth_pristine_checkpoint", "_old_checkpoint"):
+        func = getattr(module, name, None)
+        for _ in range(16):
+            if func is None:
+                break
+            if getattr(func, "__globals__", {}).get("__name__") in (
+                "torch._compile",
+                module.__name__,
+            ):
+                return func
+            func = getattr(func, "__wrapped__", None) or getattr(func, "_unsloth_original", None)
+    return module.checkpoint
+
+
+_torch_checkpoint = _original_checkpoint()
+
 # Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed this many bytes run in row chunks.
 _ROCM_MATH_SCORES_BUDGET = 256 << 20
 # torch takes the first six positionally; scale and enable_gqa are keyword-only.
@@ -195,7 +212,15 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
             call,
         )
         if recompute:
-            outs.append(_torch_checkpoint(_math_sdpa_rows, *part, use_reentrant = False))
+            # No dropout here, so nothing random to replay: skip reading and restoring the device RNG.
+            outs.append(
+                _torch_checkpoint(
+                    _math_sdpa_rows,
+                    *part,
+                    use_reentrant = False,
+                    preserve_rng_state = False,
+                )
+            )
         else:
             outs.append(_sdpa_rows(*part))
     return torch.cat(outs, dim = -2)
