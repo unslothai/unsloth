@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-time move of remembered Qwen3.5 / 3.6 / 3.8 sampling from the old shared thinking defaults to each model card's."""
-
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -49,7 +47,6 @@ def move_qwen_thinking_defaults(conn: sqlite3.Connection) -> None:
 
 
 def _moved_rows(conn: sqlite3.Connection) -> dict | None:
-    """Every remembered row with the old defaults moved, or None when none holds them."""
     chat = {
         key: json.loads(value)
         for key, value in conn.execute(
@@ -80,7 +77,6 @@ def _moved_rows(conn: sqlite3.Connection) -> dict | None:
         held = {key for key in _API_FIELDS if own_preset or edited.get(key)}
     moved = False
     for model_id in old:
-        # external::<provider>::<encoded id>
         name = (
             unquote(model_id.split("::", 2)[-1]) if model_id.startswith("external::") else model_id
         )

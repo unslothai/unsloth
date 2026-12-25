@@ -16,7 +16,6 @@ import { isPresenceBumpQwen, resolveQwenThinkingParams } from "./qwen-sampling-t
 
 let latestRequest = 0;
 
-/** The open chat's own sampling, as opposed to what the other mode wrote into it. */
 function chatHeldKeys(
   model: string,
   thinkingOn: boolean,

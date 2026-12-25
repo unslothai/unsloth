@@ -120,7 +120,6 @@ def saved_sampling_defaults(model_id: Optional[str]) -> dict[str, Any]:
 
 
 def saved_sampling_in(raw: Any, model_id: str) -> dict[str, Any]:
-    """:func:`saved_sampling_defaults` on the stored value itself, for the database upgrade."""
     return _find(model_id, *_build_index(raw))
 
 

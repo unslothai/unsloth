@@ -15,7 +15,6 @@ export type QwenThinkingParams = {
 
 // Boundary-anchored so "Qwen3.80" or "Qwen3.8B" do not match.
 const QWEN_CARD = /(?:^|[^a-z0-9])(qwen3\.[568])(?:[-_:\\/](\d+b))?(?![a-z0-9])/g;
-/** [temperature, presence penalty] with Thinking on, as each model card gives them; _QWEN_CARD_THINKING mirrors it. */
 const QWEN_CARD_THINKING: Record<string, readonly [number, number]> = {
   "qwen3.5": [1.0, 1.5],
   "qwen3.5-397b": [0.6, 0.0],
@@ -61,7 +60,6 @@ export const MODEL_FAMILIES = [
   "kimi-k2", "kimi", "lfm2", "smollm", "olmo", "falcon", "ernie", "seed", "grok", "mimo",
 ];
 
-/** The file name, else its nearest folder, that names a family, with what follows it (an Ollama tag); mirrors get_inference_family. */
 function familyName(checkpoint: string): string {
   const id = bareModelId(checkpoint).toLowerCase();
   const parts = id.split(/[\\/]/);
@@ -69,7 +67,6 @@ function familyName(checkpoint: string): string {
   return parts.slice(Math.max(named.lastIndexOf(true), 0)).join("/");
 }
 
-/** The card's Thinking values for a name from familyName; null for any other family. */
 function qwenCardThinking(name: string): readonly [number, number] | null {
   const family = MODEL_FAMILIES.find((pattern) => name.includes(pattern));
   const card = [...name.matchAll(QWEN_CARD)].filter((match) => match[1] === family).at(-1);

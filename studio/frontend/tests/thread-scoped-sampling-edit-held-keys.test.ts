@@ -481,7 +481,6 @@ test("the Qwen thinking switch keeps a chat's edit while that chat's settings ar
 });
 
 test("the Qwen thinking switch moves an older chat's previous default temperature", async (t) => {
-  // Saved before thinking defaulted to 1.0, and before chats recorded which sliders were edited.
   const row = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 };
   await t.test("saved without a marker", async (st) => {
     const w = await world(st);

@@ -3,7 +3,6 @@
 
 export const settingsHttp = {
   settings: {} as Record<string, unknown>,
-  /** The model's saved sampling, in API names; "unavailable" fails the read. */
   savedSampling: null as Record<string, number> | "unavailable" | null,
   getResponses: [] as Array<
     Record<string, unknown> | Promise<Record<string, unknown>>

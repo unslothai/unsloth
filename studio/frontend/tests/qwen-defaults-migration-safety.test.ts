@@ -1016,7 +1016,6 @@ test("adopting a migrated row never puts the Max marker on screen", async () => 
 });
 
 test("0.6 beside current values is the user's own and stays", async () => {
-  // The database upgrade moved the previous thinking defaults once, before any client read them.
   const qwen35 = "unsloth/Qwen3.5-9B-GGUF";
   const row = { ...LEGACY_SNAPSHOT, minP: 0, presencePenalty: 1.5 };
   resetHttp({ ...BUILTIN_DEFAULT, inferenceParamsByModel: { [qwen35]: row } });

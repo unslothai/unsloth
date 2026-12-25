@@ -130,7 +130,6 @@ def test_qwen38_reuses_qwen36_sampling_defaults():
     }
 
 
-# The chat page's table is tested on the same file (qwen38-sampling-defaults.test.ts).
 _QWEN_CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "qwen_thinking_sampling.json").read_text(encoding = "utf-8")
 )

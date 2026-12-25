@@ -171,7 +171,6 @@ export function migrateLegacyQwenDefaults(
   thinkingOn: boolean,
   globalBelongsToActiveCheckpoint = false,
   migrateOwnedGlobalAlongsideModelMemory = false,
-  /** Saved by the user for this model, so these fields keep their values. */
   savedSampling: SavedSampling | null = null,
 ): QwenDefaultsMigration {
   const storedRaw = settings.inferenceParamsByModel;
