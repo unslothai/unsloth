@@ -179,7 +179,7 @@ test("a formula is copied once, as the page shows it", () => {
 });
 
 test("powers, indices, fractions and roots keep the formula's own notation", () => {
-  const formulas = ["x^2", "1.5 \\times 10^{-5}", "\\text{CO}_2", "\\frac{1}{2}", "\\sqrt{2}", "\\bar{x}", "22\\frac{1}{2}^\\circ", "{10^2}^\\circ", "\\phantom{-}5", "\\cancel{10}"];
+  const formulas = ["x^2", "1.5 \\times 10^{-5}", "\\text{CO}_2", "\\frac{1}{2}", "\\sqrt{2}", "\\bar{x}", "22\\frac{1}{2}^\\circ", "{10^2}^\\circ", "25^{\\phantom{\\circ}}", "\\phantom{-}5", "\\cancel{10}"];
   assert.deepEqual(pick("CSV", ...formulas.map((formula) => `$${formula}$`)), formulas);
 });
 

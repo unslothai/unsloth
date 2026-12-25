@@ -8,7 +8,7 @@ const SHAPED =
 function formulaText(formula: Element): string {
   for (const power of formula.querySelectorAll("msup")) {
     const [base, raised] = power.children;
-    if (raised?.textContent === "∘" && !base.matches(SHAPED) && !base.querySelector(SHAPED)) {
+    if (raised?.textContent === "∘" && !power.querySelector(SHAPED)) {
       power.replaceWith(base.textContent ?? "", "°");
     }
   }
