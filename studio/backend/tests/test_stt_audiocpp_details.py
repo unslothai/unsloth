@@ -148,8 +148,6 @@ class Fake:
 
     @property
     def starts(self):
-        """One entry per load. Another process can take the reserved port first, and the load then starts the server
-        again on a new port under the same model id: still one load."""
         return list({start["entry"]["id"]: start for start in self.log("starts.jsonl")}.values())
 
 
@@ -739,14 +737,13 @@ def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypa
 
 
 def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypatch):
-    """The reserved port is free for a moment before the server binds it; under parallel tests another one gets it."""
     real_reserve, blockers = srv._reserve_free_port, []
 
     def reserve():
         reservation, port = real_reserve()
         if not blockers:
             reservation.listen()
-            blockers.append(reservation.dup())  # still listening once the reservation is closed
+            blockers.append(reservation.dup())
         return reservation, port
 
     monkeypatch.setattr(srv, "_reserve_free_port", reserve)
@@ -756,5 +753,4 @@ def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypa
     finally:
         for blocker in blockers:
             blocker.close()
-    # At least two: the second port can be lost as well.
     assert len(fake.log("starts.jsonl")) >= 2 and len(fake.starts) == 1
