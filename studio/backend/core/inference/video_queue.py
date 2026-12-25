@@ -209,11 +209,6 @@ def clip_started(key: ClipKey, steps: Optional[int]) -> None:
     clock.started(key, steps)
 
 
-def clip_finished(ok: bool, steps: Optional[int] = None) -> None:
-    clock.finished(ok, steps)
-    notify()
-
-
 def reset() -> None:
     """Test hook."""
     order.reset()
