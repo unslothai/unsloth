@@ -185,9 +185,10 @@ def test_both_spellings_of_a_symlinked_workdir_get_a_mount_point(bwrap, tmp_path
 def test_the_private_tmpfs_replaces_the_shared_directories(prepared):
     argv = prepared.argv
     remount = argv.index("--remount-ro")
-    tmpfs = [argv[i + 1] for i, token in enumerate(argv) if token == "--tmpfs"]
-    assert tmpfs[:2] == ["/dev/shm", "/tmp"]
-    assert argv.index("--tmpfs") > remount
+    # A container that cannot mount a new /proc gets an empty one first, before the remount.
+    tmpfs = [i for i, token in enumerate(argv) if token == "--tmpfs" and argv[i + 1] != "/proc"]
+    assert [argv[i + 1] for i in tmpfs[:2]] == ["/dev/shm", "/tmp"]
+    assert tmpfs[0] > remount
 
 
 def test_no_private_key_directory_enters_the_jail_at_all(prepared):

@@ -47,12 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
-        unavailable: ['']
-        include:
-          # Structurally unable (no user namespaces in this container); run anyway so the summary shows it.
-          - os: ubuntu-slim
-            unavailable: 'unprivileged container without user namespaces'
+        # ubuntu-slim is a container whose /proc cannot be mounted again: the layout for containers.
+        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-slim]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -65,7 +61,6 @@ jobs:
       - name: Install bubblewrap and the AppArmor bwrap profile
         # Same steps as studio-backend-ci.yml.
         timeout-minutes: 25
-        continue-on-error: ${{ matrix.unavailable != '' }}
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
@@ -92,8 +87,6 @@ jobs:
 
       - name: Linux sandbox suites
         working-directory: studio/backend
-        # A documented-unable leg (ubuntu-slim) runs the suites for the record; its gate says what was not proven.
-        continue-on-error: ${{ matrix.unavailable != '' }}
         run: |
           shopt -s nullglob
           # shellcheck disable=SC2206
@@ -105,10 +98,9 @@ jobs:
         if: always()
         env:
           LEG: linux-${{ matrix.os }}
-          UNAVAILABLE: ${{ matrix.unavailable }}
         run: |
           python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
-            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID" --unavailable "$UNAVAILABLE"
+            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID"
 
   macos:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -224,7 +216,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          files=(tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
+          files=(tests/test_install_mxc_prebuilt.py tests/test_sandbox_setup_plan.py tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
             tests/test_mxc_ffi_backend.py tests/test_mxc_native_escape.py tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
           # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
           # "did not complete cleanly" instead of their expected reasons; every other native test runs.
