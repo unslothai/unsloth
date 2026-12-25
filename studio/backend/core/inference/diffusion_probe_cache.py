@@ -123,11 +123,7 @@ def _definitions(file: str) -> dict:
     Comments, docstrings and line numbers are not part of a digest."""
     found: dict = {}
 
-    def add(
-        name: str,
-        code: str,
-        nodes: tuple = (),
-    ) -> None:
+    def add(name: str, code: str, nodes: tuple) -> None:
         digest, own, other = found.get(name) or ("", frozenset(), frozenset())
         names, attributes = set(), set()
         for node in nodes:
@@ -144,13 +140,10 @@ def _definitions(file: str) -> dict:
     source = (Path(__file__).resolve().parent / file).read_text(encoding = "utf-8")
     for node in ast.parse(source).body:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            where = f"{node.level}{node.module}" if isinstance(node, ast.ImportFrom) else ""
-            for a in node.names:
-                name = (a.asname or a.name).split(".")[0]
-                add(name, f"{where} {a.name} {a.asname}", (ast.Name(a.name),))
-                if where:  # from .other import name
-                    digest, own, other = found[name]
-                    found[name] = (digest, own - {a.name}, other | {a.name})
+            origin = f"{node.level} {node.module}" if isinstance(node, ast.ImportFrom) else ""
+            for a in node.names:  # one by one: a new name beside it changes nothing for the others
+                one = ast.ImportFrom(node.module, [a], node.level) if origin else ast.Import([a])
+                add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", (one,))
             continue
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue  # the file's docstring
