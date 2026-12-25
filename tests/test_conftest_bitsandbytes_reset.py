@@ -39,6 +39,9 @@ def optimizer_module(request):
     else:
         module.GlobalOptimManager = types.SimpleNamespace(_instance = _Manager())
     with pytest.MonkeyPatch.context() as patch:
+        # `import a.b.c` also imports a: without the parents the import fails where bitsandbytes is not installed.
+        for parent in ("bitsandbytes", "bitsandbytes.optim"):
+            patch.setitem(sys.modules, parent, types.ModuleType(parent))
         patch.setitem(sys.modules, _NAME, module)
         yield module
 
