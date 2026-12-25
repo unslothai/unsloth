@@ -3415,11 +3415,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
 
     extra_args = ""
-    if "train_dataset" in call_args:
-        extra_args += (
-            "from unsloth.import_fixes import refuse_empty_train_dataset\n"
-            "refuse_empty_train_dataset(train_dataset)\n"
-        )
     if "args" in call_args and "model" in call_args:
         mixed_precision = (
             "_unsloth_precision_requested = tuple(getattr(args, k, False) for k in ('fp16', 'bf16', 'fp16_full_eval', 'bf16_full_eval'))\n"
@@ -4936,6 +4931,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         overwrite = False,
     )
     patched_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
+    from ..import_fixes import name_empty_train_dataset
+
+    name_empty_train_dataset(patched_trainer)
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
 

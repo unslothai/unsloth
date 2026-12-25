@@ -6894,10 +6894,10 @@ def patch_trainer_max_steps_none():
 
 
 _FILTERED_ROWS_HINT = "If you filter rows by length, compare len(dataset) before and after the filter, and raise the limit."
+_STOCK_SAMPLERS = ("torch", "accelerate", "transformers", "trl", "unsloth")
 
 
 def refuse_empty_train_dataset(dataset):
-    """TRL reads the first row of an empty dataset and stops with a bare StopIteration."""
     try:
         empty = len(dataset) == 0
     except Exception:
@@ -6908,30 +6908,64 @@ def refuse_empty_train_dataset(dataset):
         )
 
 
-def _refuse_zero_step_training(trainer):
-    """With fewer rows than one full batch, GRPO and dataloader_drop_last skip that batch: training ends at step 0."""
-    args = trainer.args
-    try:
-        rows = len(trainer.train_dataset)
-    except Exception:
+def name_empty_train_dataset(cls):
+    """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
+    renamed: a trainer that brings its own dataloader may hold an empty placeholder."""
+    if cls is None:
         return
-    refuse_empty_train_dataset(trainer.train_dataset)
-    batch = getattr(args, "generation_batch_size", None)
-    generations = getattr(trainer, "num_generations", None)
-    if batch and generations:
-        needed = batch // generations
-        sampler = trainer._get_train_sampler() if rows < needed else None
-        if sampler is None or len(sampler):
+    original = cls.__init__
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        except Exception:
+            try:
+                bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
+            except Exception:
+                bound = kwargs
+            refuse_empty_train_dataset(bound.get("train_dataset"))
+            raise
+
+    cls.__init__ = __init__
+
+
+def _refuse_zero_batches(trainer, loader):
+    """GRPO and dataloader_drop_last skip a batch that is not full: with too few rows training ends at step 0.
+
+    Reads the loader the Trainer runs, not its arguments: samplers, split_batches and resume change the batch. A
+    custom sampler or a dataset that may still grow is left alone."""
+    try:
+        from datasets import Dataset
+
+        if len(loader) or not isinstance(loader.dataset, Dataset):
             return
-        why = f"{needed} prompts (a batch of {batch} completions, num_generations = {generations})"
-        lower = "per_device_train_batch_size or gradient_accumulation_steps"
-    elif getattr(args, "dataloader_drop_last", False):
-        needed = args.train_batch_size * args.world_size
-        why, lower = f"{needed} rows (dataloader_drop_last = True)", "per_device_train_batch_size"
+        rows = len(loader.dataset)
+        shard = batches = loader.batch_sampler
+        while hasattr(batches, "batch_sampler"):
+            batches = batches.batch_sampler
+        sampler = batches.sampler
+        for part in (batches, sampler):
+            if type(part).__module__.split(".")[0] not in _STOCK_SAMPLERS:
+                return
+        generations = getattr(sampler, "mini_repeat_count", None)
+        if generations and not len(sampler):
+            needed = sampler.batch_size
+            why = f"{needed} prompts (a batch of {needed * generations} completions, num_generations = {generations})"
+            lower = "per_device_train_batch_size or gradient_accumulation_steps"
+        else:
+            split = getattr(shard, "split_batches", False)
+            processes = getattr(shard, "num_processes", trainer.accelerator.num_processes)
+            needed = batches.batch_size * (1 if split else processes)
+            why, lower = (
+                f"{needed} rows (dataloader_drop_last = True)",
+                "per_device_train_batch_size",
+            )
         if rows >= needed:
             return
-    else:
+    except Exception:
         return
+    refuse_empty_train_dataset(loader.dataset)
     raise ValueError(
         f"Unsloth: train_dataset has only {rows} row{'s' * (rows > 1)}, but one full batch takes {why}. Smaller "
         f"batches are skipped, so training would end after 0 steps. Add rows or lower {lower}. {_FILTERED_ROWS_HINT}"
@@ -6949,8 +6983,28 @@ def patch_trainer_zero_steps():
 
     @functools.wraps(original)
     def train(self, *args, **kwargs):
-        _refuse_zero_step_training(self)
-        return original(self, *args, **kwargs)
+        build = self.get_train_dataloader
+        previous = self.__dict__.get("get_train_dataloader")
+
+        @functools.wraps(build)
+        def checked(*build_args, **build_kwargs):
+            try:
+                loader = build(*build_args, **build_kwargs)
+            except Exception:
+                refuse_empty_train_dataset(getattr(self, "train_dataset", None))
+                raise
+            _refuse_zero_batches(self, loader)
+            return loader
+
+        self.get_train_dataloader = checked
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if self.__dict__.get("get_train_dataloader") is checked:
+                if previous is None:
+                    del self.get_train_dataloader
+                else:
+                    self.get_train_dataloader = previous
 
     train._unsloth_zero_steps = True
     Trainer.train = train

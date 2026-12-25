@@ -1637,27 +1637,14 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
-def _install_cpu_empty_dataset_check(cls):
-    # The GPU route's generated trainers call this check themselves.
-    if cls is None:
-        return
-    from .import_fixes import refuse_empty_train_dataset
-
-    original = cls.__init__
-
-    @functools.wraps(original)
-    def __init__(self, *args, **kwargs):
-        refuse_empty_train_dataset(kwargs.get("train_dataset"))
-        return original(self, *args, **kwargs)
-
-    cls.__init__ = __init__
-
+# The GPU route wraps its generated trainers in models/rl.py.
+from .import_fixes import name_empty_train_dataset
 
 for _kind in ("DPO", "KTO", "GRPO", "RLOO"):
     _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
-    _install_cpu_empty_dataset_check(getattr(_module, f"{_kind}Trainer", None))
-_install_cpu_empty_dataset_check(None if _SFTTrainer is _SFTConfig else _SFTTrainer)
-del _kind, _module
+    name_empty_train_dataset(getattr(_module, f"{_kind}Trainer", None))
+name_empty_train_dataset(None if _SFTTrainer is _SFTConfig else _SFTTrainer)
+del _kind, _module, name_empty_train_dataset
 
 
 def _install_cpu_parallel_resume_guard():
