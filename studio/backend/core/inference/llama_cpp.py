@@ -45162,6 +45162,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_parks = False
                 # Set by the except arm below: the placement threw, so nothing was priced.
                 _placement_unpriced = False
                 _managed_lazy_flags: Optional[list[str]] = None
@@ -55276,6 +55277,16 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
+                    # ROCm attention reads the cells of every chat on the card. With a sized cache the server parks an idle
+                    # chat in RAM, as on Linux: beside idle 8K / 40K chats an R9700 wrote Gemma 4 1.27x / 1.47x faster.
+                    _win_radeon_parks = (
+                        sys.platform == "win32"
+                        and not is_vulkan_backend
+                        and gpu_indices is not None
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                        and self._llama_server_runs_on_rocm(binary)
+                        and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
+                    )
                     # Windows full offload (never use_fit) states its cache with the Windows cache flags below.
                     _size_win_full_cache = (
                         sys.platform == "win32"
@@ -55283,8 +55294,8 @@ class LlamaCppBackend:
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # NVIDIA only: the copy to RAM was never measured on a Windows Radeon or with Vulkan.
-                        and self._sysmem_fallback_risk()
+                        # Never measured: a Radeon with one slot, and Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
                         and not is_vulkan_backend
                         # An RTX Spark charges GPU memory and this cache to the same Windows commit: keep 0 there.
                         and not (
@@ -55503,6 +55514,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _win_full_cache_ram = None
+                    _win_radeon_parks = False
                     _placement_unpriced = True
                     _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
@@ -57521,7 +57533,11 @@ class LlamaCppBackend:
                             self._sized_cache_ram_flags = list(_cache_flags_emitted)
                             # Idle chats stay on the card, as with 0: only a displaced one is copied to RAM.
                             _slots = _extra_args_n_parallel(extra_args, {}) or n_parallel
-                            if _slots > 1 and server_caps.get("supports_cache_idle_slots"):
+                            if (
+                                _slots > 1
+                                and not _win_radeon_parks
+                                and server_caps.get("supports_cache_idle_slots")
+                            ):
                                 _idle_slot_flags = ["--no-cache-idle-slots"]
                     else:
                         unsupported_cache_flags.append("--cache-ram")

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, model whole on an NVIDIA card: the host-RAM prompt cache is sized as on Linux (UNSLOTH_WINDOWS_PROMPT_CACHE)."""
+"""Windows, model whole on the card: the host-RAM prompt cache is sized as on Linux (UNSLOTH_WINDOWS_PROMPT_CACHE)."""
 
 from __future__ import annotations
 
@@ -149,6 +149,30 @@ def test_a_windows_build_without_cuda_keeps_the_zero(launch, monkeypatch):
     cmd = win(launch, n_parallel = 2)
     assert cache_ram_flags(cmd) == ["0"]
     assert IDLE not in cmd
+
+
+@pytest.fixture
+def radeon(monkeypatch):
+    cls = lc.LlamaCppBackend
+    monkeypatch.setattr(cls, "_sysmem_fallback_risk", staticmethod(lambda *a, **k: False))
+    monkeypatch.setattr(cls, "_llama_server_runs_on_rocm", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(cls, "_rocm_unified_memory_gpu_ids", staticmethod(lambda *a, **k: set()))
+
+
+def test_a_windows_radeon_parks_idle_chats_in_ram(launch, radeon):
+    cmd = win(launch, n_parallel = 2)
+    assert last(cmd, "--cache-ram") == last(launch(n_parallel = 2), "--cache-ram")
+    assert IDLE not in cmd  # the server frees the cells of an idle chat only without this flag
+
+
+def test_a_windows_radeon_with_one_chat_keeps_the_zero(launch, radeon):
+    assert cache_ram_flags(win(launch)) == ["0"]
+    assert cache_ram_flags(win(launch, n_parallel = 2, extra_args = ["--parallel", "1"])) == ["0"]
+
+
+def test_the_switch_restores_the_zero_on_a_radeon(launch, radeon, monkeypatch):
+    monkeypatch.setenv(SWITCH, "0")
+    assert cache_ram_flags(win(launch, n_parallel = 2)) == ["0"]
 
 
 def test_the_user_value_wins(launch, monkeypatch):
