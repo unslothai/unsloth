@@ -2928,20 +2928,18 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     role = arguments.get("role")
     if role not in ("user", "assistant", "tool"):
         role = None
-    first = arguments.get("turn") or 1
-    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+
+    def number(name, least):
+        n = arguments.get(name)
+        return n if type(n) is int and n >= least else None
+
+    turn = number("turn", 1)
+    first = turn or 1
+    last = number("end_turn", first) or turn or 1 << 60
     context = arguments.get("context")
-    context = 96 if context in (None, "") else context
-    cursor = arguments.get("cursor") or "1.1.0"
+    context = min(max(context, 0), 1024) if type(context) is int else 96
     # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
-    if isinstance(cursor, str):
-        cursor = cursor_in(cursor) or "1.1.0"
-    if (
-        any(type(n) is not int for n in (first, last, context))
-        or not (1 <= first <= last and 0 <= context <= 1024)
-        or not isinstance(cursor, str)
-    ):
-        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    cursor = cursor_in(arguments.get("cursor")) or "1.1.0"
     start_turn, start_record, offset = map(int, cursor.split("."))
     limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
     if query.strip():

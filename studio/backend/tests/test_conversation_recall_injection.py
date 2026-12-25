@@ -967,7 +967,32 @@ def test_a_filter_sent_empty_is_no_filter(archived):
     assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
     assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
     assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
-    assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
+
+
+@pytest.mark.parametrize(
+    "made_up, found",
+    [
+        ({"turn": -1}, "a bird"),
+        ({"turn": "any"}, "a bird"),
+        ({"turn": 2, "end_turn": 1}, "bird two"),
+        ({"end_turn": -1}, "a bird"),
+        ({"context": -1}, "[1.1.2 user] …bird"),
+        ({"context": 10**9}, "a bird"),
+        ({"context": "all"}, "a bird"),
+        ({"cursor": 7}, "a bird"),
+    ],
+)
+def test_an_option_that_makes_no_sense_is_no_error(archived, made_up, found):
+    said = [
+        {"role": "user", "content": "a bird"},
+        {"role": "assistant", "content": "Yes."},
+        {"role": "user", "content": "bird two"},
+        {"role": "assistant", "content": "Yes."},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": said}
+    page = tools_mod._search_conversation({"query": "bird", "exact": True, **made_up}, scope)
+    assert found in page
+    assert ("[1." in page) == (made_up.get("turn") != 2)
 
 
 def test_transcript_range_paging_fits_including_cursor(archived):
