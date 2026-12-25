@@ -17053,10 +17053,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # llama.cpp keeps the buffer plans of the last graphs: without it, each prompt step after the first prompt is planned again.
-    # RTX 4090, b13683-mix-ca6b126, 4 slots, prompts of 8K to 32K tokens: Qwen3.5-9B +3%, 4B +5%, decode flat, same text.
-    # Not with a drafter (Gemma-4-26B MTP: prompts +3.6 to +6.7%, but decode -0.4%), not with a MoE cache (no gain, and its
-    # extra CUDA graphs take up to 200 MiB), not on ROCm (+0.4% on an R9700).
+    # +3% (9B), +5% (4B) on prompts. Not with a drafter (decode -0.4%), a MoE cache (no gain), or on ROCm (+0.4% only).
     _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
