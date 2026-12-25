@@ -1420,6 +1420,16 @@ def test_rocm_with_rocm_working_but_no_build_keeps_the_resolver_reason(monkeypat
     assert options["rocm"]["unavailable_hint"] is None
 
 
+def test_the_installers_cuda_reason_reaches_the_page(monkeypatch):
+    # No vendor found, as in WSL2: it has no NVIDIA device node, but the installer saw the card.
+    monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda reachable = True: set())
+    entries = [{"backend": "cuda", "hint": "the driver is old"}, {"backend": "cuda", "hint": None}]
+    options = upd._backend_options({"backends": entries})
+    upd._explain_unavailable_options(options)
+    shown = [(option["unavailable_hint"], option["applies_to_host"]) for option in options]
+    assert shown == [("the driver is old", True), (None, False)]
+
+
 def test_rocm_is_not_offered_on_a_host_with_no_amd_card(monkeypatch, tmp_path):
     options = _host(monkeypatch, tmp_path, vendors = {"nvidia"}, rocm_tools = False)
 

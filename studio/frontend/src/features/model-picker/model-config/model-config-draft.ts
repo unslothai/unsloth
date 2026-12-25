@@ -48,13 +48,6 @@ const editedDrafts = new Set<string>();
 // Shared, or a second editor re-quotes a half-typed line and judges it loadable.
 const extraArgsEditByDraftKey = new Map<string, ModelConfigExtraArgsEdit>();
 
-export function modelConfigEditorKey(
-  modelId: string,
-  ggufVariant: string | null | undefined,
-): string {
-  return draftStorageKey(modelId, ggufVariant);
-}
-
 export function modelConfigDraftKey(
   configId: string,
   ggufVariant: string | null | undefined,

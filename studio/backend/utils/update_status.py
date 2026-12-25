@@ -56,15 +56,6 @@ _latest_version_cache: _LatestVersionCacheEntry | None = None
 _latest_version_fetching = False
 
 
-def reset_update_status_cache() -> None:
-    """Clear the in-process PyPI cache. Intended for tests."""
-    global _latest_version_cache, _latest_version_fetching
-    with _cache_condition:
-        _latest_version_cache = None
-        _latest_version_fetching = False
-        _cache_condition.notify_all()
-
-
 _INSTALL_SOURCE_METADATA_FILES = (
     "RECORD",
     "direct_url.json",
