@@ -110,7 +110,7 @@ class DiffusionTrainer(UnslothTrainer):
                 "Unsloth: DiffusionTrainer needs a text-diffusion model. "
                 f"Got model_type={getattr(_unwrap_config(model), 'model_type', None)!r}."
             )
-        # Here: on the CPU route context_parallel is still loading when it imports the models.
+        # Not at module level: context_parallel imports unsloth.models before it defines this.
         from ..context_parallel import _cp_requested
 
         if _cp_requested(kwargs) or (getattr(args, "context_parallel_size", 1) or 1) > 1:
