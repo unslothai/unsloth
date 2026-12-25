@@ -13,6 +13,7 @@ import { isExternalModelId } from "./external-providers";
 import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { buildShortRequest } from "./utils/chat-title";
+import { type DraftPart, isTypedPart } from "./utils/pasted-text";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -224,19 +225,68 @@ export async function askChatModel(
   return result;
 }
 
+const ATTACHED_NOTE =
+  "The draft is a request about a text that stays attached. Rewrite the request, in the language it is written in. Do not write what it asks for.";
+const PLACEHOLDER_NOTE =
+  "[pasted text 1] and the like in the draft stand for texts the user pasted there. Keep each in its place. Rewrite only the words around them, in the language they are written in, and do not write what they ask for.";
+
 export function enhancePrompt(
   draft: string,
   instruction: string,
   signal: AbortSignal,
   onText: (text: string) => void,
+  { system = SYSTEM_PROMPT, note = "" } = {},
 ): Promise<string> {
   return askChatModel(
-    SYSTEM_PROMPT,
-    `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+    system,
+    `${note}Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
     draft.length,
     signal,
     onText,
   );
+}
+
+export async function enhanceTyped(
+  parts: readonly DraftPart[],
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+): Promise<string> {
+  const typed = parts.filter(isTypedPart);
+  const pastes = parts.filter((part) => part.pasted);
+  if (typed.length === 1 && parts.every((part) => part.pasted || part === typed[0] || !part.text.trim())) {
+    const own = typed[0].text.trim();
+    const inPlace = (rewrite: string) =>
+      parts.map((part) => (part === typed[0] ? part.text.replace(own, () => rewrite) : part.text)).join("");
+    return inPlace(
+      await enhancePrompt(own, instruction, signal, (text) => onText(inPlace(text)), {
+        system: `${SYSTEM_PROMPT} ${ATTACHED_NOTE}`,
+      }),
+    );
+  }
+  // An earlier rewrite may have left such names in the typed text.
+  const taken = typed.flatMap(({ text }) => [...text.matchAll(/\[pasted text (\d+)\]/g)].map((match) => Number(match[1])));
+  const first = Math.max(0, ...taken) + 1;
+  const placeholders = pastes.map((_, index) => `[pasted text ${first + index}]`);
+  const draft = parts.map((part) => (part.pasted ? placeholders[pastes.indexOf(part)] : part.text)).join("");
+  // A paste that began its line does so again: text or an indent before it would shift only its first line.
+  const fill = (text: string) =>
+    text.replace(/([^\S\n]*)(\[pasted text \d+\])/g, (found, space, name, at) => {
+      const paste = pastes[placeholders.indexOf(name)];
+      if (!paste) return found;
+      const indent = /(?:^|\n)([^\S\n]*)$/.exec(draft.slice(0, draft.indexOf(name)))?.[1];
+      if (indent === undefined) return space + paste.text;
+      return (at === 0 || text[at - 1] === "\n" ? "" : "\n") + indent + paste.text;
+    });
+  const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
+    note: `${PLACEHOLDER_NOTE}\n\n`,
+  });
+  const endsLine = (text: string, placeholder: string) => /^[^\S\n]*(\n|$)/.test(text.slice(text.indexOf(placeholder) + placeholder.length));
+  const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));
+  return kept.join() === placeholders.join() &&
+    placeholders.every((placeholder) => endsLine(rewrite, placeholder) || !endsLine(draft, placeholder))
+    ? fill(rewrite)
+    : [rewrite, ...pastes.map(({ text }, index) => `${placeholders[index]}\n${text}`)].join("\n\n");
 }
 
 /** Small models sometimes echo the <draft> wrapper back. */

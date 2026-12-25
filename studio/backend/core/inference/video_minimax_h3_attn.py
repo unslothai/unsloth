@@ -127,14 +127,14 @@ def h3_int8_load_gate(
     speed_on: bool,
     hosted_int8: bool,
     comfy_checkpoint: bool,
-    adapters: bool,
     capability: Optional[tuple],
 ) -> H3Int8Gate:
     """Gate for off/auto/force (per-load On/Off over UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL); force
     (env 1 or explicit INT8 backend) runs INT8 every step, no arch check; auto only on evidenced
     config, off on H3_INT8_AUTO_OFF_ARCHS; h3_int8_exact_steps() only if auto engages."""
     forced = mode == "force" or (mode != "off" and _i8.requested(attention_backend))
-    # Auto only on the evidenced config: Studio attention, speed on, hosted INT8 ConvRot, diffusers, no adapters
+    # Auto only on the evidenced config: Studio attention, speed on, hosted INT8 ConvRot, diffusers. A side-branch LoRA
+    # is no exception: it changes q, k and v inside the projections, before the attention call the kernel replaces.
     auto_config = (
         not forced
         and mode == "auto"
@@ -142,7 +142,6 @@ def h3_int8_load_gate(
         and auto_attention
         and hosted_int8
         and not comfy_checkpoint
-        and not adapters
     )
     arch_off = h3_int8_auto_off_reason(capability) if auto_config else None
     auto = auto_config and arch_off is None
@@ -157,7 +156,7 @@ def h3_int8_load_gate(
     elif arch_off is not None:
         reason = arch_off
     elif not auto:
-        reason = "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser without adapters"
+        reason = "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser"
     else:
         reason = None
     exact = h3_int8_exact_steps() if auto else 0
@@ -702,7 +701,8 @@ def install_gfx1151_video_auto(
                 rdna4
                 or all(
                     rdna_native_rotated(p) and p.weight_q.device.index == index
-                    for p in (m.to_q, m.to_k, m.to_v)
+                    # a side-branch LoRA wraps the projection it runs beside
+                    for p in (getattr(q, "base_layer", q) for q in (m.to_q, m.to_k, m.to_v))
                 )
             )
             for m in modules
