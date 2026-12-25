@@ -5,8 +5,7 @@
 
 name: Dependency snapshot
 
-# main once a day, not at each merge: on a busy day a run waits hours for a runner, and each merge that changed an
-# installer cancelled the run waiting behind it.
+# Not on each merge to main: runs queue for hours on busy days, and each installer merge cancelled the one waiting.
 on:
   push:
     branches: [pip]
