@@ -618,6 +618,50 @@ def _arrow_lengths(dataset):
     return lengths
 
 
+def _stored_lengths(dataset):
+    """`_arrow_lengths` of a plain `datasets.Dataset` whose rows show the stored `input_ids`, else None."""
+    from datasets import Dataset
+
+    # Rows of a table format are not dicts, which Transformers refuses.
+    if type(dataset) is not Dataset or dataset._format_type in ("arrow", "pandas", "polars"):
+        return None
+    shown = getattr(dataset, "_format_columns", None)
+    if shown is not None and "input_ids" not in shown:
+        return None
+    return _arrow_lengths(dataset)
+
+
+def patch_length_grouped_samplers():
+    """`group_by_length` read every full row of the dataset for its length, at train() and at each evaluate()."""
+    import functools
+    from transformers import trainer_pt_utils
+
+    def patched(init):
+        signature = inspect.signature(init)
+
+        @functools.wraps(init)
+        def __init__(self, *args, **kwargs):
+            try:
+                call = signature.bind(self, *args, **kwargs).arguments
+                known = call.get("lengths") is not None
+                if not known and call.get("model_input_name") in (None, "input_ids"):
+                    lengths = _stored_lengths(call.get("dataset"))
+                    if lengths:
+                        call["lengths"] = lengths
+                        args, kwargs = (), {k: v for k, v in call.items() if k != "self"}
+            except Exception:
+                pass  # Transformers reads the rows, or raises its own error.
+            init(self, *args, **kwargs)
+
+        __init__._unsloth_stored_lengths = True
+        return __init__
+
+    for name in ("LengthGroupedSampler", "DistributedLengthGroupedSampler"):
+        sampler = getattr(trainer_pt_utils, name, None)
+        if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
+            sampler.__init__ = patched(sampler.__init__)
+
+
 def _dataset_lengths(dataset):
     column_names = getattr(dataset, "column_names", None)
     if column_names is None or "input_ids" not in column_names:

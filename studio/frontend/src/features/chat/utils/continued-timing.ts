@@ -115,20 +115,18 @@ export function withPriorServerTimings<T extends object>(
   for (const key of ADDED) {
     if (key in now || key in prior) merged[key] = value(now, key) + value(prior, key);
   }
-  for (const [rate, ms, n, perToken] of [
-    ["prompt_per_second", "prompt_ms", "prompt_n", "prompt_per_token_ms"],
-    ["predicted_per_second", "predicted_ms", "predicted_n", "predicted_per_token_ms"],
+  for (const [rate, ms, perToken] of [
+    ["prompt_per_second", "prompt_ms", "prompt_per_token_ms"],
+    ["predicted_per_second", "predicted_ms", "predicted_per_token_ms"],
   ] as const) {
-    const totalMs = value(merged, ms);
-    if (totalMs <= 0) continue;
+    if (value(merged, ms) <= 0) continue;
     // Weighted over rated passes only: a rate-less pass (a burst reply) must not dilute the rate.
     const rated = (fields: Record<string, unknown>) => (value(fields, rate) > 0 ? value(fields, ms) : 0);
     const ratedMs = rated(now) + rated(prior);
     if (ratedMs > 0) {
       merged[rate] = (value(now, rate) * rated(now) + value(prior, rate) * rated(prior)) / ratedMs;
     }
-    const tokens = value(merged, n);
-    if (tokens > 0) merged[perToken] = totalMs / tokens;
+    if (value(merged, rate) > 0) merged[perToken] = 1000 / value(merged, rate);
   }
   return merged as T;
 }

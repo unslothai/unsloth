@@ -98,7 +98,6 @@ import {
   extractOfficeAttachmentText,
   extractPdfAttachmentText,
   getDocumentAttachmentSizeError,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
 } from "./attachment-content";
 import {
@@ -113,6 +112,7 @@ import { failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
 import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
+import type { MessageWithFiles } from "./named-lines";
 import { readableText } from "./readable-text";
 import { type Readings, addWhileReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
@@ -147,22 +147,18 @@ import {
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
-  type OpenDocumentAttachmentContent,
-  readActiveOpenDocumentAttachmentContent,
-  readOpenDocumentAttachmentContent,
-} from "./open-document";
-import {
-  OPEN_DOCUMENT_ATTACHMENT_ACCEPT,
-  RTF_ATTACHMENT_ACCEPT,
+  OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
+  RTF_ATTACHMENT_EXTENSIONS,
   SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
   TOOL_ONLY_ATTACHMENT_EXTENSIONS,
+  isOpenDocumentAttachmentName,
+  isRtfAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import {
   providerHostsCodeExecution,
   providerSupportsBuiltinCodeExecution,
 } from "./provider-capabilities";
-import { readRtfAttachmentContent } from "./rtf";
 import {
   awaitThreadScopedSettingsWrite,
   getThreadSettingsEditVersion,
@@ -179,6 +175,7 @@ import {
   temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { adoptChatMaxTokens, compareRowSaved, compareSettingsForRow } from "./stores/compare-settings-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ensureResearchRunFollowed,
@@ -209,6 +206,7 @@ import {
 import {
   generationChunkCountsTowardTiming,
   generationChunkHasSubstantiveDelta,
+  generationChunksWereDropped,
   generationIsCorroboratedLive,
   generationIsSettled,
   generationReplayMetadata,
@@ -239,6 +237,11 @@ import {
   reconcileOrdinarySavedMessagesInView,
   subscribeThreadSwitchRecovery,
 } from "./utils/saved-history-reconciliation";
+import {
+  TRAILING_PUBLISH,
+  createStreamPublishGate,
+  withTrailingPublish,
+} from "./utils/stream-pacing";
 import { watchRemoteHistory } from "./utils/remote-history-watch";
 import { createGenerationToolRecovery } from "./utils/generation-tool-recovery";
 import { providerCompactionConnectionKey } from "./utils/provider-compaction";
@@ -285,6 +288,7 @@ import {
   awaitStoredChatThreadWrites,
   deleteStoredChatThreads,
   ensureStoredChatThread,
+  getSettledReply,
   getStoredChatMessage,
   getStoredChatThread,
   getStoredChatThreadReadResult,
@@ -324,6 +328,7 @@ import {
   pastedTextOf,
 } from "./utils/pasted-text";
 import { annotationsOfFile } from "./utils/document-annotations";
+import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
 import {
   adoptPreStreamRunReservation,
@@ -408,7 +413,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
       toast.error(reason, { description: UNSUPPORTED_ATTACHMENT_HINT });
       throw new Error(reason);
     }
-    if (file !== state.file) state = { ...state, file };
+    if (file !== state.file) state = { ...state, file: withProjectPlace(file, projectPlaceOf(state.file)) };
     // A composite picks its adapter synchronously from the name and MIME type, and both say "video"
     // for an audio-only 3GP recording or a TypeScript .ts, so settle that from the file's own bytes
     // first, as the native readers do. Every other file goes straight through.
@@ -421,7 +426,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private async addInspected(state: {
     file: File;
   }): Promise<PendingAttachment> {
-    const file = await classifiedAttachmentFile(state.file);
+    const file = withProjectPlace(await classifiedAttachmentFile(state.file), projectPlaceOf(state.file));
     const added = await this.delegate.add({ ...state, file });
     if (Symbol.asyncIterator in added) {
       let last: PendingAttachment | undefined;
@@ -863,12 +868,10 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    const refusal = await getDocxAttachmentError(file);
-    if (refusal) throw new Error(await officeFileError(file, refusal));
     try {
       return await extractDocxAttachmentText(file);
-    } catch {
-      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    } catch (cause) {
+      throw new Error(await officeFileError(file, (cause as Error).message));
     }
   }
 }
@@ -909,22 +912,12 @@ class OfficeAttachmentAdapter extends ReadDocumentAdapter {
   }
 }
 
-class RtfAttachmentAdapter extends ReadDocumentAdapter {
-  accept = RTF_ATTACHMENT_ACCEPT;
-
-  protected label = () => "RTF";
-
-  protected async read(file: File): Promise<string> {
-    try {
-      return (await readRtfAttachmentContent(file, file.name)).text;
-    } catch (cause) {
-      throw new Error(`RTF file could not be read: ${file.name}: ${(cause as Error).message}`);
-    }
-  }
-}
-
 class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
-  accept = SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS;
+  accept = [
+    SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
+    OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
+    RTF_ATTACHMENT_EXTENSIONS,
+  ].join(",");
   // null: no text to inline, so the python tool opens the file, as when .epub/.odp were tool-only.
   private readonly texts = new Map<string, Promise<string | null>>();
 
@@ -936,10 +929,13 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     // Loaded on use: the first screen has no document to read.
     const text = import("./server-document").then((m) => m.extractServerDocumentText(file));
     return text.catch((cause: unknown) => {
-      // Not PDFs: their originals stop at 50 MB (chat_originals.max_bytes), so a textless one here is refused.
+      // Only tool-only types keep an original over 50 MB (chat_originals.max_bytes), and the python tool
+      // needs one, so a larger textless file of another type, such as a PDF, is refused.
       if (
         (cause as Error | undefined)?.name === "NoDocumentTextError" &&
-        isToolOnlyAttachmentName(file.name) &&
+        (isToolOnlyAttachmentName(file.name) ||
+          (file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&
+            (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
         pythonToolOpensAttachments()
       ) {
         return null;
@@ -1036,84 +1032,6 @@ class OfficeTemplateAdapter implements AttachmentAdapter {
     return this.server.owns(attachment.id)
       ? this.server.remove(attachment)
       : this.text.remove(attachment);
-  }
-}
-
-class OpenDocumentAttachmentAdapter implements AttachmentAdapter {
-  private readonly active = new Set<string>();
-  private readonly sending = new Set<string>();
-  private readonly content = new Map<
-    string,
-    Promise<OpenDocumentAttachmentContent | null>
-  >();
-
-  accept = OPEN_DOCUMENT_ATTACHMENT_ACCEPT;
-
-  async *add({
-    file,
-  }: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    const id = crypto.randomUUID();
-    this.active.add(id);
-    const attachment = {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "running", reason: "uploading", progress: 0 },
-    } satisfies PendingAttachment;
-
-    yield attachment;
-    const content = readActiveOpenDocumentAttachmentContent(
-      file,
-      file.name,
-      file.type,
-      () => this.active.has(id),
-    );
-    this.content.set(id, content);
-
-    try {
-      if ((await content) && this.active.has(id) && !this.sending.has(id)) {
-        yield {
-          ...attachment,
-          status: { type: "requires-action", reason: "composer-send" },
-        };
-      }
-    } catch {
-      const removed = !this.active.delete(id);
-      this.content.delete(id);
-      if (removed || this.sending.has(id)) return;
-      const message = translate("chatComposer.attachment.unreadable", { name: file.name });
-      toast.error(message);
-      yield failedAttachment(attachment, { message });
-    }
-  }
-
-  async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    this.sending.add(attachment.id);
-    try {
-      const content =
-        (await this.content.get(attachment.id)) ??
-        (await readOpenDocumentAttachmentContent(
-          attachment.file,
-          attachment.name,
-          attachment.contentType ?? "",
-        ));
-      const { label, text } = content;
-
-      return documentText(attachment, `[${label}: ${attachment.name}]\n${text}`);
-    } finally {
-      this.active.delete(attachment.id);
-      this.content.delete(attachment.id);
-      this.sending.delete(attachment.id);
-    }
-  }
-
-  remove(attachment: { id: string }): Promise<void> {
-    this.active.delete(attachment.id);
-    this.sending.delete(attachment.id);
-    this.content.delete(attachment.id);
-    return Promise.resolve();
   }
 }
 
@@ -1573,9 +1491,9 @@ function scheduleGenerationRecovery(
       nextMetadata: Record<string, unknown>,
       running: boolean,
       save = true,
+      content = rebuild(),
     ) => {
       currentMetadata = nextMetadata;
-      const content = rebuild();
       if (save) {
         await saveStoredChatMessage({
           id: storedMessage.id,
@@ -1629,7 +1547,11 @@ function scheduleGenerationRecovery(
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     let pendingHandoff = false;
+    const canPublish = createStreamPublishGate();
+    let heldRun: ChatGenerationRun | null = null;
     const publish = async (run: ChatGenerationRun) => {
+      heldRun = null;
+      canPublish.published();
       const status = run.status;
       const runModel = useChatRuntimeStore
         .getState()
@@ -1696,9 +1618,14 @@ function scheduleGenerationRecovery(
       // Catch the follower's no-progress deadline throw here, or the message stays running forever.
       let followStalled = false;
       try {
-        for await (const update of followChatGenerationRun(runId, {
-          replayFrom: toolRecovery.replayFrom,
-        })) {
+        for await (const update of withTrailingPublish(
+          followChatGenerationRun(runId, { replayFrom: toolRecovery.replayFrom }),
+          canPublish,
+        )) {
+          if (update === TRAILING_PUBLISH) {
+            if (heldRun && canPublish(raw.length)) await publish(heldRun);
+            continue;
+          }
           if (!identityValidated) {
             if (
               update.run.id !== runId ||
@@ -1746,6 +1673,14 @@ function scheduleGenerationRecovery(
             identityValidated = true;
           }
           lastRun = update.run;
+          if (update.event && generationChunksWereDropped(cursor, update.event.seq)) {
+            const saved = await getSettledReply(threadId, storedMessage.id);
+            if (saved) {
+              forgetServerActiveGenerationRun(runId);
+              await commit(saved.metadata ?? {}, false, false, saved.content);
+              return;
+            }
+          }
           let advanced = false;
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply
@@ -1920,7 +1855,20 @@ function scheduleGenerationRecovery(
                 cursor,
                 update.run.lastEventSeq,
               ));
-          if (shouldPublish) {
+          const toolEvent = (
+            update.event?.payload as { _toolEvent?: { type?: unknown } } | undefined
+          )?._toolEvent?.type;
+          // A tool card, a status change and the end publish at once, held text included.
+          if (
+            shouldPublish &&
+            toolEvent !== "tool_start" &&
+            toolEvent !== "tool_end" &&
+            update.run.status === lastPublishedStatus &&
+            !isTerminalChatGenerationRun(update.run) &&
+            !canPublish(raw.length)
+          ) {
+            heldRun = update.run;
+          } else if (shouldPublish) {
             lastPublishedStatus = update.run.status;
             await publish(update.run);
           }
@@ -1930,6 +1878,7 @@ function scheduleGenerationRecovery(
           }
         }
       } catch (error) {
+        if (heldRun) await publish(heldRun);
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
@@ -2068,7 +2017,7 @@ function scheduleGenerationRecovery(
 
 const temporaryThreadCreation = new Map<
   string,
-  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number }
+  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number; memoryOff?: boolean }
 >();
 
 export async function ensureThreadRecord({
@@ -2083,6 +2032,7 @@ export async function ensureThreadRecord({
   createdAt,
   title,
   settings,
+  memoryOff,
 }: {
   threadId: string;
   modelType: ModelType;
@@ -2095,6 +2045,7 @@ export async function ensureThreadRecord({
   createdAt?: number;
   title?: string;
   settings?: ThreadRecord["settings"];
+  memoryOff?: boolean;
 }): Promise<void> {
   if (isChatThreadDeleted(threadId)) {
     return;
@@ -2108,11 +2059,13 @@ export async function ensureThreadRecord({
       ? modelGgufVariant
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
+  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
   // Gate on the caller knowing the thread is new: `__LOCALID_` ids are permanent for all chats.
   const creation = {
     modelId: modelIdAtInit,
     modelGgufVariant: modelGgufVariantAtInit,
     createdAt: createdAtInit,
+    memoryOff,
   };
   if (incognitoAtInit && neverSent) {
     markThreadIncognito(threadId);
@@ -2143,11 +2096,13 @@ export async function ensureThreadRecord({
     projectId: projectId ?? null,
     archived: false,
     createdAt: createdAtInit,
-    ...(settings && { settings }),
+    ...(settingsAtInit && { settings: settingsAtInit }),
+    ...(memoryOff && { memoryOff }),
   };
 
   try {
     await saveStoredChatThread(record);
+    if (pairId) compareRowSaved(pairId);
   } catch (error) {
     // assistant-ui can overlap first-message persistence, so a concurrent create is success.
     const existingAfterRace = await getStoredChatThread(threadId).catch(
@@ -2195,6 +2150,7 @@ export async function persistTemporaryThread({
       ...(creation && {
         modelId: creation.modelId,
         modelGgufVariant: creation.modelGgufVariant,
+        memoryOff: creation.memoryOff,
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
@@ -2305,6 +2261,8 @@ function createStudioDbAdapter(
         : runtimeStateAtInit.activeGgufVariant;
       const createdAtInit = claim ? claim.createdAt : Date.now();
       const projectIdAtInit = claim ? claim.projectId : projectId;
+      const memoryOffAtInit =
+        claim && !pairId ? claim.memoryOff : runtimeStateAtInit.draftMemoryOff.includes(pairId ?? "");
       trackStoredChatThreadRecord(threadId, () =>
         ensureThreadRecord({
           threadId,
@@ -2317,6 +2275,7 @@ function createStudioDbAdapter(
           modelId: modelIdAtInit,
           modelGgufVariant: modelGgufVariantAtInit,
           createdAt: createdAtInit,
+          memoryOff: memoryOffAtInit,
         }),
       );
       // Re-key handles a running stream filed under "__default".
@@ -3349,10 +3308,8 @@ function useStudioRuntimeAdapters(
           text,
           new HtmlAttachmentAdapter(),
           largeFallback(new PDFAttachmentAdapter()),
-          largeFallback(new DocxAttachmentAdapter()),
+          new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
-          largeFallback(new OpenDocumentAttachmentAdapter()),
-          new RtfAttachmentAdapter(),
           new ToolOnlyAttachmentAdapter(detached),
         ]),
         () => {
@@ -3944,7 +3901,7 @@ function ThreadScopedSettingsSync({
       return;
     }
     if (!enabled) {
-      // Compare panes share one composer, so they use installation defaults.
+      // Compare panes share one composer, so they start on installation defaults.
       applyThreadScopedSettings(null, null);
       return;
     }
@@ -4038,6 +3995,7 @@ function ThreadScopedSettingsSync({
             return;
           }
           paired = true;
+          adoptChatMaxTokens(activeThreadId, thread.settings);
           // Omitted fields come back as null, which is not a value to apply.
           applyThreadScopedSettings(
             activeThreadId,
@@ -4102,6 +4060,7 @@ function ThreadScopedSettingsSync({
           if (cancelled || read.signal.aborted) return;
           if (version !== getThreadSettingsEditVersion()) continue;
           if (!thread || !cacheable) return;
+          adoptChatMaxTokens(activeThreadId, thread.settings);
           applyThreadScopedSettings(
             activeThreadId,
             thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null,
@@ -4810,6 +4769,7 @@ const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];
+  messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
 

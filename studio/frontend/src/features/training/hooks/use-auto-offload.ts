@@ -24,7 +24,10 @@ export function useAutoOffload(): (model: ModelTypeCapabilityFlags) => boolean {
     })),
   );
   const layoutAllows = useTrainingParallelStore((s) =>
-    layoutAllowsOffload(parallelRequestFields(s.override, s.capabilities)),
+    layoutAllowsOffload(
+      parallelRequestFields(s.override, s.capabilities),
+      s.capabilities,
+    ),
   );
   return useCallback(
     (model) => layoutAllows && autoOffloads(config, model, system),

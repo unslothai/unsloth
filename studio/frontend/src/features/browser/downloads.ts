@@ -117,6 +117,20 @@ export function saveLinkedFile(url: string, name: string, file: LinkedFile, askF
   else void save();
 }
 
+/** Loads the file whose text a tab shows, or null when only the text is left. */
+export const shownOriginals = new WeakMap<Blob, () => Promise<File | null>>();
+
+export async function saveShownFile(download: BrowserDownload): Promise<void> {
+  const temporary = download.temporary ?? useChatRuntimeStore.getState().incognito;
+  try {
+    const file = await shownOriginals.get(download.blob)?.();
+    const shown = file ? { ...download, blob: file, name: file.name, contentType: file.type } : download;
+    await saveBrowserDownload({ ...shown, temporary });
+  } catch {
+    toast.error(translate("linkMenu.saveFailed", {}, getLocale()));
+  }
+}
+
 /** Website files wait for approval first. `target`: a location already picked, null for none; omitted, the dialog opens when Settings asks. */
 export async function saveBrowserDownload(given: BrowserDownload, target?: SaveHandle | null): Promise<void> {
   const download = { ...given, name: downloadName(given.name, given.contentType) };

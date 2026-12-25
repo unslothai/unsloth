@@ -14,6 +14,10 @@ export type Question = {
   host: string;
   name: string;
   detail: string;
+  /** What the action types and then sends: the page can't show it yet, so the panel does. */
+  text?: string;
+  /** What Always allow covers besides the site: this button, not the site's others. */
+  grant?: string;
 };
 
 /** `linked`: allowed only because the page links there, so its site isn't approved for addresses the model makes up. */
@@ -176,7 +180,7 @@ const SECRET_NAME = /\b(password|passcode|card ?number|cvc|cvv|security code|ssn
 
 // What a button does when its words say it spends, sends, publishes, signs in or deletes.
 const CONSEQUENTIAL =
-  /\b(buy|purchase|order|checkout|check out|pay|payment|donate|subscribe|send|post|publish|tweet|reply|comment|share|delete|remove|erase|transfer|book|reserve|sign ?up|register|log ?in|sign ?in|authori[sz]e|allow|accept|agree|confirm|install|unsubscribe|cancel)\b/i;
+  /\b(buy|purchase|order|checkout|check out|pay|payment|donate|subscribe|send|post|publish|tweet|reply|comment|share|delete|remove|erase|transfer|withdraw|bid|book|reserve|sign ?up|register|log ?in|sign ?in|authori[sz]e|allow|approve|accept|agree|confirm|submit|apply now|merge|deploy|deactivate|install|unsubscribe|cancel)\b/i;
 
 const CONSEQUENTIAL_LINK = /\b(buy|purchase|order now|checkout|check out|pay|donate|delete|unsubscribe|subscribe)\b/i;
 
@@ -234,21 +238,36 @@ export function gateElement(
   }
   if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
   // Only a filled password makes it a sign-in; with the field empty, it still asks as any form send.
+  const grant = action === "submit" && info.submitter ? info.submitter : (info.label ?? info.name);
   if (submits && info.formHasPassword && info.formPasswordFilled) {
-    return { kind: "ask", ask: "signIn", host, name: "", prompt: `Sign in on ${host}?`, detail: describe(info) };
+    return { kind: "ask", ask: "signIn", host, name: "", grant, prompt: `Sign in on ${host}?`, detail: describe(info) };
   }
   if (submits && (info.formHasPassword || info.formMethod === "post")) {
-    return { kind: "ask", ask: "submit", host, name: "", prompt: `Submit this form on ${host}?`, detail: describe(info) };
+    return { kind: "ask", ask: "submit", host, name: "", grant, prompt: `Submit this form on ${host}?`, detail: describe(info) };
   }
-  // Links count fewer verbs; Enter in a field counts the form's default button as a click.
+  // Links count fewer verbs, unless they lead nowhere and so act as buttons.
   const label = action === "submit" && info.submitter ? info.submitter : info.name;
-  const consequential = (info.role === "link" ? CONSEQUENTIAL_LINK : CONSEQUENTIAL).test(label) || LOCALIZED.test(label);
+  const leads = info.role === "link" && !/^javascript:/i.test(info.href) && !(/#!?$/.test(info.href) && samePage(info.href, pageUrl));
+  const consequential = (leads ? CONSEQUENTIAL_LINK : CONSEQUENTIAL).test(label) || LOCALIZED.test(label);
   // Checkbox, radio, switch: click by name; select: by chosen option, as pages act on change.
   const clicks = action === "click" || submits || action === "select";
   if (clicks && consequential) {
     return { kind: "ask", ask: "click", host, name: clip(label), prompt: `Click “${clip(label)}” on ${host}?`, detail: describe(info) };
   }
   return ALLOW;
+}
+
+const samePage = (a: string, b: string) => a.split("#")[0] === b.split("#")[0];
+
+const MESSAGE = /\b(message|chat|write|say something|ask)\b/i;
+
+/** Enter with no named button asks as Send does (chat apps send on it), but a plain one-line field only when it reads like a message box. */
+export function gateEnter(info: ElementInfo, pageUrl: string, permissions: AgentPermissions): Gate {
+  if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
+  if (info.submitter || (info.tag === "input" && !MESSAGE.test(info.name) && !CONSEQUENTIAL.test(info.name) && !LOCALIZED.test(info.name))) return ALLOW;
+  const host = siteOfUrl(pageUrl) || "this site";
+  const name = info.label ?? info.name;
+  return { kind: "ask", ask: "submit", host, name: "", grant: `Enter ${name}`, prompt: `Submit this form on ${host}?`, detail: `Enter: ${describe({ ...info, name })}` };
 }
 
 const clip = (value: string) => (value.length > 60 ? `${value.slice(0, 59)}…` : value);

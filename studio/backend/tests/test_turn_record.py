@@ -1568,3 +1568,10 @@ def test_the_next_best_passage_is_found_without_pricing_all_again():
             for order in range(30)
         ]
         assert turn_record._covering(units, weight) == plain(units)
+
+
+def test_a_long_line_that_many_results_repeat_is_not_quoted():
+    line = "The harbour fee is not set by this office."
+    pages = [call(i, body = f"{line}\nEntry {i} is short.", url = f"{URL}/{i}") for i in range(4)]
+    units = turn_record._units(exchanged(*pages), [0, 1, 2, 3], turn_record._features("the fee"))
+    assert [unit.text for unit in units] == [f"Entry {i} is short." for i in range(4)]

@@ -31,6 +31,7 @@ SETTINGS = {
     "toolsEnabled": True,
     "codeToolsEnabled": False,
     "deepResearchEnabled": False,
+    "researchOverTools": True,
     "permissionMode": "auto",
     "fullAccess": True,
     "ragEnabled": True,
@@ -42,7 +43,15 @@ SETTINGS = {
     "reasoningEffort": "high",
     "temperature": 0.7,
     "temperatureEdited": True,
+    "topP": None,
     "topPEdited": False,
+    "maxTokens": 512,
+    "compare": {
+        "preset": "Creative",
+        "changed": ["maxTokens"],
+        "recommended": ["topP"],
+        "model": "org/a",
+    },
 }
 
 
@@ -187,6 +196,20 @@ def test_fork_keeps_the_chat_memory_choice(tmp_path, monkeypatch, memory_disable
     assert chat_memory.context("thread-2")["status"] == expected
     assert chat_memory.context("thread-1")["status"] == expected
     assert bool(chat_memory.offer("thread-2")) is not memory_disabled
+
+
+def test_a_chat_can_be_created_with_memory_off(tmp_path, monkeypatch):
+    from core import chat_memory
+    from routes.chat_history import save_thread
+
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_app_settings({"learned_memory_enabled": True})
+    thread = ChatThread(id = "chat", modelType = "base", createdAt = 1, memoryOff = True)
+    save_thread(thread, "unsloth")
+    assert chat_memory.context("chat")["status"] == "thread_disabled"
+    studio_db.upsert_app_settings({"memory_disabled:chat": False})
+    save_thread(thread, "unsloth")
+    assert chat_memory.context("chat")["status"] == "enabled"
 
 
 def test_settings_column_is_added_to_an_existing_database(tmp_path, monkeypatch):
