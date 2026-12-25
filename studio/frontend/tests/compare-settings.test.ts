@@ -30,6 +30,7 @@ const {
   mergeBackendRecommendedInference,
   toPresetParams,
 } = await import("../src/features/chat/presets/preset-policy.ts");
+const { snapshotQueuedChatRunSettings } = await import("../src/features/chat/utils/queued-chat-run-settings.ts");
 const { resolveQwenThinkingParams } = await import("../src/features/chat/utils/qwen-sampling-table.ts");
 const { useCompareReasoningStore, withComparePaneReasoning } = await import(
   "../src/features/chat/stores/compare-reasoning-store.ts"
@@ -655,6 +656,28 @@ for (const how of ["still on its way", "that failed"]) {
   });
 }
 
+test("a change that failed to save as the tab was hidden is in a copy made after coming back", async () => {
+  const page = await start("compare-hidden-failed");
+  page.openCompare("pair");
+  page.makeRows("pair");
+  page.type("typed before hiding");
+  settingsHttp.patchStatus = 500;
+  browser.fireWindowEvent("pagehide", {});
+  settingsHttp.patchStatus = 200;
+  await page.compare.settleThreadScopedSettingsForCopy(PANES[0]);
+  assert.equal(threadRows.rows.get(PANES[0])?.systemPrompt, "typed before hiding");
+});
+
+test("a prompt queued in a fork keeps the Max Tokens it was queued with", async () => {
+  const page = await start("compare-fork-queued");
+  const row = { maxTokens: 512, compare: { preset: "Default", changed: ["maxTokens"] } } as never;
+  page.newChat().setActiveThreadId("fork");
+  page.compare.adoptChatMaxTokens("fork", row);
+  const queued = snapshotQueuedChatRunSettings(page.compare.withChatMaxTokens(page.newChat(), "fork") as never);
+  page.slide("maxTokens", 700);
+  assert.deepEqual([queued.params.maxTokens, page.panel().params.maxTokens], [512, 700]);
+});
+
 test("a change whose save failed outlives one from another tab, and is saved with the next try", async () => {
   const page = await start("compare-failed-then-refreshed");
   page.openCompare("pair");
@@ -1145,5 +1168,5 @@ test("Run settings, a Compare's rows and its runs all use its settings", () => {
   assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId\) : undefined\)/);
   assert.match(provider, /await saveStoredChatThread\(record\);\s*if \(pairId\) compareRowSaved\(pairId\);/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
+  assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*if \(!queuedRunSettings \|\| options\.pairId\)\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
 });

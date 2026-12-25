@@ -2126,12 +2126,12 @@ export function sendThreadScopedSettingsBeacon(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
   merge = false,
-): void {
-  if (keepTemporaryChatSettings(threadId)) return;
+): Promise<boolean> {
+  if (keepTemporaryChatSettings(threadId)) return Promise.resolve(true);
   const { fields, settingsDefaults } = merge
     ? { fields: stageThreadFields(threadId, snapshot ?? {}), settingsDefaults: undefined }
     : captureThreadWrite(threadId, snapshot);
-  if (!fields.size && !settingsDefaults) return;
+  if (!fields.size && !settingsDefaults) return Promise.resolve(true);
   const body = {
     settingsPatch: threadFieldsPayload(fields),
     settingsDefaults: withoutPatchDefaults(settingsDefaults, fields),
@@ -2142,7 +2142,7 @@ export function sendThreadScopedSettingsBeacon(
   takeThreadSettingsWriteTicket(threadId);
   threadSettingsWriteAborts.get(threadId)?.abort();
   rememberThreadSettingsForReplay(threadId, body);
-  void authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+  return authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -2150,9 +2150,10 @@ export function sendThreadScopedSettingsBeacon(
   })
     .then((response) => {
       if (response.ok) acknowledgeThreadFields(threadId, fields);
+      return response.ok;
     })
     .finally(() => forgetThreadReads([threadId]))
-    .catch(() => undefined);
+    .catch(() => false);
 }
 
 // A newer write carries any unacknowledged fields from earlier edits in this window.
@@ -2280,7 +2281,7 @@ function flushThreadScopedSettingsWrite(keepalive = false): void {
   threadSettingsWriteSnapshot = null;
   if (threadId === null) return;
   if (keepalive) {
-    sendThreadScopedSettingsBeacon(threadId, snapshot);
+    void sendThreadScopedSettingsBeacon(threadId, snapshot);
     return;
   }
   trackUnsettledThreadSettingsWrite(threadId, snapshot);
@@ -2316,7 +2317,7 @@ function beaconUnsettledThreadSettingsWrites(
   unsettledThreadSettingsWrites.clear();
   for (const [threadId, entry] of unsettled) {
     if (alreadySent.has(threadId)) continue;
-    sendThreadScopedSettingsBeacon(threadId, entry.snapshot);
+    void sendThreadScopedSettingsBeacon(threadId, entry.snapshot);
   }
 }
 
@@ -2465,7 +2466,7 @@ export function commitHeldThreadScopedEditsToTheirThread(
   const changes = withSavedChatFullAccess(threadId, heldThreadScopedChanges(held));
   restoreDefaultsOverCommittedEdits(threadId, held);
   if (keepalive) {
-    sendThreadScopedSettingsBeacon(threadId, changes, true);
+    void sendThreadScopedSettingsBeacon(threadId, changes, true);
     return Promise.resolve();
   }
   // Returned, not fire-and-forget: forking copies settings_json server side.

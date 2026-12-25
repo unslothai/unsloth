@@ -384,7 +384,7 @@ import {
   codeToolsOn,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
-import { settleThreadScopedSettingsForCopy } from "@/features/chat/stores/compare-settings-store";
+import { settleThreadScopedSettingsForCopy, withChatMaxTokens } from "@/features/chat/stores/compare-settings-store";
 import {
   forkBoundaryAnchor,
   setForkBoundaryAnchor,
@@ -4716,7 +4716,7 @@ const Composer: FC<{
           : chatStateAtQueueStart.params.checkpoint,
       ) === null;
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
-      chatStateAtQueueStart,
+      withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),

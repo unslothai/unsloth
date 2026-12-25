@@ -5691,7 +5691,8 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
-      runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
+      if (!queuedRunSettings || options.pairId)
+        runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
       // Before params are read: the speaker's model replaces the chat's for this turn.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,

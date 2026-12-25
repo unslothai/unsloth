@@ -482,7 +482,7 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
+    /snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart, [^)]*\),\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
   );
 });
 

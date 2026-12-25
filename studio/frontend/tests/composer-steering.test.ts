@@ -635,6 +635,7 @@ async function targetForSelection(
     indexingActiveRef: { current: false },
     useChatRuntimeStore: { getState: () => runtime },
     compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+    withChatMaxTokens: (chat: unknown) => chat,
     snapshotQueuedChatRunSettings: (...args: Parameters<typeof snapshotQueuedChatRunSettings>) => {
       settings = snapshotQueuedChatRunSettings(...args);
       return settings;

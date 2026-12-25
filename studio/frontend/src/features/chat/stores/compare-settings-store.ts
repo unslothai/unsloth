@@ -255,6 +255,7 @@ const rows = new Map<string, Map<string, string | undefined>>();
 const recommendedByRow = new Map<string, Values>();
 const savedRows = new Map<string, string>();
 const sending = new Map<string, CompareRow>();
+const beacons = new Map<string, { row: CompareRow; done: Promise<void> }>();
 const appliedReads = new Map<string, number>();
 let reads = 0;
 const unsaved = new Set<string>();
@@ -357,17 +358,35 @@ function saveNow(leaving = false): void {
       if (leaving) continue;
       mergeThreadScopedSettingsIntoRow(id, row).then(
         () => sending.get(id) === row && sending.delete(id),
-        () => {
-          savedRows.delete(id);
-          unsaved.add(pairId);
-        },
+        () => saveAgain(id),
       );
     }
   }
   unsaved.clear();
   if (!leaving) return;
-  for (const [id, row] of sending) sendThreadScopedSettingsBeacon(id, row, true);
-  sending.clear();
+  for (const [id, row] of sending) {
+    if (beacons.get(id)?.row === row) continue;
+    const done = sendThreadScopedSettingsBeacon(id, row, true).then((saved) => {
+      if (beacons.get(id)?.row === row) beacons.delete(id);
+      if ((sending.get(id) ?? row) !== row) return;
+      if (!saved) return saveAgain(id);
+      sending.delete(id);
+      savedRows.set(id, JSON.stringify(row));
+    });
+    beacons.set(id, { row, done });
+  }
+}
+
+function saveAgain(id: string): void {
+  savedRows.delete(id);
+  for (const [pairId, models] of rows) if (models.has(id)) unsaved.add(pairId);
+}
+
+/** The page was hidden, not closed: what it sent then can have failed. */
+async function saveAfterBeacons(ids: readonly string[]): Promise<void> {
+  const sent = ids.flatMap((id) => beacons.get(id)?.done ?? []);
+  if (sent.length > 0) await Promise.all(sent);
+  saveNow();
 }
 
 if (typeof window !== "undefined") {
@@ -435,9 +454,9 @@ export function compareRowSaved(pairId: string): void {
 }
 
 export async function refreshCompareSettings(pairId: string): Promise<void> {
-  saveNow();
   const ids = [...modelByRow(pairId).keys()];
   const before = edits;
+  await saveAfterBeacons(ids);
   await Promise.all(ids.map(awaitThreadScopedSettingsWrite));
   forgetThreadReads(ids);
   const { getStoredChatThread } = await import("../utils/chat-history-storage");
@@ -471,7 +490,7 @@ export function closeCompareSettings(): void {
 }
 
 export async function settleThreadScopedSettingsForCopy(threadId: string): Promise<void> {
-  saveNow();
+  await saveAfterBeacons([threadId]);
   await settleChatSettingsForCopy(threadId);
 }
 
