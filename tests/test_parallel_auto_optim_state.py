@@ -316,6 +316,7 @@ class _UnchunkedOptimizer(torch.optim.SGD):
         (lambda p: _UnchunkedOptimizer(p, lr = 0.1), True),
         (lambda p: _UnchunkedOptimizer, True),  # optimizer_cls_and_kwargs[0]
         (lambda p: torch.optim.AdamW, False),
+        (lambda p: torch.optim.Adafactor(p), False),  # __module__ == "torch.optim"
     ],
 )
 def test_trainer_checks_a_supplied_optimizer_after_a_credited_load(opt, supplied, raises):
@@ -462,3 +463,21 @@ def test_supplied_paged_optimizer_gets_no_offload_credit(opt, supplied, want):
     """offload_optimizer_state skips paged optimizers, also when supplied as a class with its kwargs."""
     _, _, auto = opt
     assert auto._custom_optim(supplied) == want
+
+
+_SCHEDULE_FREE = type(
+    "AdamWScheduleFree",
+    (torch.optim.AdamW,),
+    {"step": lambda self, closure = None: None, "__module__": "schedulefree.adamw_schedulefree"},
+)
+
+
+@pytest.mark.parametrize("cls", [torch.optim.Adafactor, torch.optim.Muon, _SCHEDULE_FREE])
+def test_supplied_optimizer_chunks_as_state_offload_does(opt, cls):
+    """torch.optim Muon / Adafactor (__module__ "torch.optim") and schedule-free step chunked in state_offload."""
+    from unsloth.optimizers import state_offload
+
+    _, _, auto = opt
+    assert state_offload._chunk_safe(cls([torch.nn.Parameter(torch.zeros(4, 4))]))
+    for supplied in (cls([torch.nn.Parameter(torch.zeros(4, 4))]), cls, (cls, {"lr": 1e-3})):
+        assert auto._custom_optim(supplied) == "custom:chunked"
