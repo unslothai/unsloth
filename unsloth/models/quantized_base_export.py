@@ -13,6 +13,7 @@ import torch
 __all__ = [
     "quantized_base_format",
     "has_bnb_weights",
+    "has_torchao_weights",
     "write_base_checkpoint_16bit",
     "dense_state_dict",
     "saved_as_dense",
@@ -29,7 +30,8 @@ _COMPANIONS = (
 )  # fmt: skip
 _EXPERT_STACKS = (".experts.gate_up_proj", ".experts.up_proj", ".experts.down_proj")
 # transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
-_DECODE_OPS = ("Dequantize", "DecompressExperts")
+# TorchAoDeserialize: a saved torchao checkpoint, which load_in_fp8 loads.
+_DECODE_OPS = ("Dequantize", "DecompressExperts", "TorchAoDeserialize")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
 
 
@@ -101,6 +103,35 @@ def _dense_bnb_state_dict(model, dtype):
         out.pop(f"{base}.SCB", None)
         out.pop(f"{base}.weight_format", None)
         out[name] = dense.to(device = "cpu", dtype = dtype)
+    return out
+
+
+def _torchao_weights(model):
+    """(name, weight) of every weight that is a torchao quantized tensor (load_in_fp8, TorchAoConfig), also after
+    merge_and_unload()."""
+    for prefix, module in model.named_modules(remove_duplicate = False):
+        for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
+            if type(param).__module__.startswith("torchao.") and hasattr(param, "dequantize"):
+                yield f"{prefix}.{name}" if prefix else name, param
+
+
+def has_torchao_weights(model):
+    return next(_torchao_weights(model), None) is not None
+
+
+def _dense_torchao_state_dict(model, dtype):
+    print(
+        "Unsloth: this model's weights are in torchao's quantized format (load_in_fp8), so they are written as the "
+        "16-bit values they decode to. To merge a LoRA into the original 16-bit weights instead, call "
+        "save_pretrained_merged or save_pretrained_gguf on the LoRA model, without merge_and_unload()."
+    )
+    # The save functions run in inference mode, where detaching a torchao tensor raises.
+    with torch.inference_mode(False), torch.no_grad():
+        out = model.state_dict()
+        for name, weight in _torchao_weights(model):
+            if name in out:
+                # One weight at a time: the GPU never holds a second copy of the model.
+                out[name] = weight.dequantize().to(device = "cpu", dtype = dtype)
     return out
 
 
@@ -228,10 +259,11 @@ def write_base_checkpoint_16bit(
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
         return False
-    from .loader_utils import checkpoint_folder_quant_method
+    from .loader_utils import checkpoint_folder_quant_method, fp8_source_checkpoint
 
-    if checkpoint_folder_quant_method(folder) == "bitsandbytes":
-        return False  # already 4-bit or 8-bit on disk: decoded from the loaded weights instead
+    method = checkpoint_folder_quant_method(folder)
+    if method == "bitsandbytes" or (method == "torchao" and not fp8_source_checkpoint(folder)):
+        return False  # already quantized on disk: decoded from the loaded weights instead
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
@@ -311,6 +343,8 @@ def dense_state_dict(
     dtype = dtype or _export_dtype(model)
     if state_dict is None and has_bnb_weights(model):
         return _dense_bnb_state_dict(model, dtype)
+    if state_dict is None and has_torchao_weights(model):
+        return _dense_torchao_state_dict(model, dtype)
     state_dict = model.state_dict() if state_dict is None else state_dict
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 

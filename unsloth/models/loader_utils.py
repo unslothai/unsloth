@@ -3496,6 +3496,17 @@ def _record_fp8_source(artifact, source, revision):
         print(f"Unsloth: could not record the fp8 source of {artifact} ({error}).")
 
 
+def fp8_source_checkpoint(artifact):
+    """The 16-bit checkpoint an fp8 artifact was converted from, or None when none is recorded or it was a pinned
+    revision, which a 16-bit export cannot read again."""
+    try:
+        with open(os.path.join(artifact, FP8_SOURCE_FILE), encoding = "utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return record.get("model_name") if record.get("revision") is None else None
+
+
 def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
     """True when no pre-quantized FP8 repo was mapped and vLLM won't quantize it on the fly."""
     if resolved_name is not None and str(resolved_name).lower() != str(requested_name).lower():
