@@ -180,8 +180,9 @@ def test_a_refused_call_runs_as_before(monkeypatch):
     [
         (None, "gfx1151", True),
         (None, "gfx1201", True),
-        (None, "gfx1200", False),
-        ("all", "gfx1200", True),
+        (None, "gfx1200", True),
+        (None, "gfx1100", False),
+        ("all", "gfx1100", True),
         ("all", "gfx90a", False),
         ("0", "gfx1151", False),
     ],
@@ -225,8 +226,11 @@ def test_without_triton_torch_serves_the_call(monkeypatch, triton_works):
         monkeypatch.delitem(sys.modules, name, raising = False)
         monkeypatch.setitem(sys.modules, "triton", None)  # as _triton_off.switch_off leaves it
     q = _CardTensor()
+    monkeypatch.setattr(ra, "ROCM_TILED_STATS", {"calls": 0, "fallback": 0, "refused": 0})
     for _ in range(2):
         assert ra.rocm_tiled_attention(q, q, q) == ("tiled" if triton_works else None)
+    took = 2 if triton_works else 0
+    assert ra.ROCM_TILED_STATS == {"calls": took, "fallback": 0, "refused": 2 - took}
 
 
 def _attend(q, k, v, cu, window):

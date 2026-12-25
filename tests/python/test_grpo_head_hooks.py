@@ -151,6 +151,20 @@ def test_accelerate_device_hook_keeps_hidden_states():
     assert rl._unsloth_grpo_head_hooked(model) is True
 
 
+def test_head_that_accelerate_keeps_in_ram_falls_back():
+    """device_map = "auto" on a card that is too small: between calls the weight is an empty meta tensor."""
+    hooks = pytest.importorskip("accelerate.hooks")
+    model = _TinyLM()
+    expected = model.lm_head(torch.ones(1, HIDDEN))
+    weights = {name: value.clone() for name, value in model.lm_head.state_dict().items()}
+    hooks.attach_align_device_hook(
+        model.lm_head, execution_device = "cpu", offload = True, weights_map = weights
+    )
+    assert model.lm_head.weight.device.type == "meta"
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    assert torch.equal(model.lm_head(torch.ones(1, HIDDEN)), expected)
+
+
 def test_square_head_keeps_hidden_states():
     """vocab_size == hidden_size: the width dispatch could not tell real logits from hidden states."""
     model = _TinyLM(hidden = VOCAB, vocab = VOCAB)

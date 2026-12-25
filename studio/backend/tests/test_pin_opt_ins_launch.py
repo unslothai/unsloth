@@ -65,6 +65,7 @@ ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
 KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
 POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
@@ -179,7 +180,7 @@ def test_build_without_the_switches_is_left_alone(plans):
         if k
         not in PINS
         + KV_LEND_KEEPS
-        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
+        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE, LOGITS_PRESERVE)
     }
     assert on == stock
     # Same plan apart from the added env and the larger --fit-target.
@@ -352,6 +353,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
     assert _env(plans["q4_cpu"], "GGML_CPU_Q8_THREE") == "1"
     for key in ("q4", "q4_16", "q4_rocm16", "g_cpu", "g_cpu16", "ink_cpu", "g12_ot"):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
+
+
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):

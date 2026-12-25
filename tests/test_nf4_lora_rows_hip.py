@@ -44,7 +44,7 @@ def taken(monkeypatch):
     """CPU tensors stand for a Radeon's: records what would be launched."""
     calls = []
     monkeypatch.setattr(L, "_on_this_card", lambda device: True)
-    monkeypatch.setattr(L, "_FAILED", [])
+    monkeypatch.setattr(L, "_FAILED", {})
 
     def launch(X, W, *parts):
         calls.append((tuple(X.shape), parts[-3]))

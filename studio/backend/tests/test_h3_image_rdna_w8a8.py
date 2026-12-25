@@ -759,6 +759,9 @@ def test_preflight_refuses_what_the_rdna_route_cannot_read_under_the_stub(
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, True)
     repo = str(tmp_path) if local else REPO
+    if lora:  # merged into the hosted file, unless that is switched off
+        assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO, has_lora = True) is None
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
     assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda", repo_id = repo, has_lora = lora)
     assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO) is None
 

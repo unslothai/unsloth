@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import threading
 import weakref
-from typing import Any, Callable, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
 
 SETTLE_GC_ENV = "UNSLOTH_DIFFUSION_SETTLE_GC"
 
@@ -30,6 +32,126 @@ def _off() -> bool:
     import gc
     value = (os.environ.get(SETTLE_GC_ENV) or "").strip().lower()
     return value in ("0", "off", "false", "no") or not gc.isenabled()
+
+
+HOLD_GC_ENV = "UNSLOTH_DIFFUSION_HOLD_GC"
+# A load and its first picture build about a million long-lived objects, so Python runs several full collections there.
+# Each stops every thread for 0.1 to 0.3 s and frees next to nothing. The idle collection above does it once instead.
+# Generations 0 and 1 keep running: only the third threshold moves (CPython 3.11 to 3.13; 3.14.0 to 3.14.4 ignore it).
+# No gc.freeze(): it also pins live models in a cycle, and load_pipeline's own closure cells, so they never free.
+HOLD_THRESHOLD = 1_000_000
+HOLD_LIMIT_S = 300.0
+_HOLD: list = [0, None, None]  # holders, the threshold to give back, the time limit's timer
+_FIRST_RENDER: list = [False]
+
+
+def _hold_off() -> bool:
+    import gc
+    value = (os.environ.get(HOLD_GC_ENV) or "").strip().lower()
+    return value in ("0", "off", "false", "no") or not gc.isenabled()
+
+
+def _give_threshold_back_locked() -> None:
+    import gc
+
+    saved, timer = _HOLD[1:]
+    _HOLD[1:] = None, None
+    if timer is not None:
+        timer.cancel()
+    current = gc.get_threshold()
+    if saved is not None and current[2] == HOLD_THRESHOLD:  # else something changed it meanwhile
+        gc.set_threshold(*current[:2], saved)
+
+
+def _hold_limit(box: list) -> None:
+    with _LOCK:
+        if _HOLD[2] is box[0]:  # a later hold has its own timer
+            _give_threshold_back_locked()
+
+
+def _start_limit_locked() -> bool:
+    box: list = []
+    try:
+        timer = threading.Timer(HOLD_LIMIT_S, _hold_limit, (box,))
+        timer.daemon = True
+        box.append(timer)
+        timer.start()
+    except Exception:  # noqa: BLE001 - no thread to end it: do not begin
+        return False
+    if _HOLD[2] is not None:
+        _HOLD[2].cancel()
+    _HOLD[2] = timer
+    return True
+
+
+@contextmanager
+def hold_full_gc() -> Iterator[None]:
+    """No automatic full collection while the block runs, nor after it until the idle collection has run: the one owed
+    by then would stop the next picture instead. HOLD_LIMIT_S at most (a slow download, a hung load, no idle moment).
+    Process-wide, so holders are counted; an explicit gc.collect() works as always."""
+    import gc
+
+    with _LOCK:
+        _HOLD[0] += 1
+        current = gc.get_threshold()
+        if _HOLD[0] == 1 and not _hold_off() and current[0]:
+            if (
+                _HOLD[1] is not None and current[2] == HOLD_THRESHOLD
+            ):  # held for the idle collection
+                _start_limit_locked()
+            elif 0 < current[2] < HOLD_THRESHOLD and _start_limit_locked():
+                _HOLD[1] = current[2]
+                gc.set_threshold(*current[:2], HOLD_THRESHOLD)
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _HOLD[0] -= 1
+            if _HOLD[0] == 0 and _HOLD[1] is not None:
+                if _off():
+                    _give_threshold_back_locked()
+                else:
+                    _STATE[0] = True
+        schedule_settle()  # a client that polls nothing sends no request that would
+
+
+def quiet_load_request(begin: Callable) -> Callable:
+    """The request that starts a load: a video's checks already import most of the stack there."""
+
+    @functools.wraps(begin)
+    def beginning(*args: Any, **kwargs: Any) -> Any:
+        with hold_full_gc():
+            return begin(*args, **kwargs)
+
+    return beginning
+
+
+def quiet_load(load: Callable) -> Callable:
+    """A backend's load worker without automatic full collections; the next render is the model's first."""
+
+    @functools.wraps(load)
+    def loading(*args: Any, **kwargs: Any) -> Any:
+        with hold_full_gc():
+            try:
+                return load(*args, **kwargs)
+            finally:
+                _FIRST_RENDER[0] = True
+
+    return loading
+
+
+def quiet_first_render(generate: Callable) -> Callable:
+    """The first render after a load (it traces and compiles) without automatic full collections."""
+
+    @functools.wraps(generate)
+    def rendering(*args: Any, **kwargs: Any) -> Any:
+        if not _FIRST_RENDER[0]:
+            return generate(*args, **kwargs)
+        _FIRST_RENDER[0] = False
+        with hold_full_gc():
+            return generate(*args, **kwargs)
+
+    return rendering
 
 
 def _dynamo_graph_count() -> int:
@@ -92,6 +214,8 @@ def settle_if_idle() -> bool:
     if _off():
         with _LOCK:
             _STATE[0] = False
+            if _HOLD[0] == 0:
+                _give_threshold_back_locked()
         return False
     if _busy():
         return False
@@ -102,6 +226,9 @@ def settle_if_idle() -> bool:
         logger = _logger[0]
     began = time.perf_counter()
     freed = gc.collect()
+    with _LOCK:
+        if _HOLD[0] == 0:
+            _give_threshold_back_locked()
     _SETTLED_GRAPHS[0] = _dynamo_graph_count()
     if logger is not None:
         try:
