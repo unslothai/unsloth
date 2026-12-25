@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF weight (+ LoRA) in one launch on Radeon (unsloth/kernels/gguf_lora_rows_hip.py): which calls it takes
+"""A packed GGUF or FP8 weight (+ LoRA) in one launch on Radeon (unsloth/kernels/gguf_lora_rows_hip.py): which calls it takes
 (anywhere), its products against the reference decoder in float64 and whole layers and models (on a Radeon it supports)."""
 
 import types
@@ -54,7 +54,18 @@ def taken(monkeypatch):
     monkeypatch.setattr(L, "_FAILED", {})
     monkeypatch.setattr(L, "STATS", {"calls": 0, "refused": 0})
 
-    def launch(X, W, ggml_type, N, A, B, scale, bias, out):
+    def launch(
+        X,
+        W,
+        ggml_type,
+        N,
+        A,
+        B,
+        scale,
+        bias,
+        out,
+        weight_scale = None,
+    ):
         calls.append((tuple(X.shape), ggml_type, None if A is None else A.shape[0], scale))
         return torch.zeros(X.shape[0], N, dtype = X.dtype) if out is None else out.fill_(1)
 
@@ -292,6 +303,73 @@ def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
     assert [call[2] for call in taken] == [None, 16, 16] * 2 and not L._FAILED
 
 
+def _fp8(
+    N,
+    K,
+    kind,
+    dtype = torch.bfloat16,
+):
+    """FP8 weights with every code but NaN in them, and their scales."""
+    g = torch.Generator().manual_seed(N + K)
+    codes = torch.randint(0, 254, (N, K), dtype = torch.uint8, generator = g)
+    codes += (codes >= 127).to(torch.uint8)  # 0x7f and 0xff are NaN
+    shape = {"block": (-(N // -128), -(K // -128)), "row": (N, 1), "tensor": (1,)}[kind]
+    return codes.view(torch.float8_e4m3fn), (torch.rand(shape, generator = g) * 1e-4 + 1e-5).to(dtype)
+
+
+def _full_scale(S, N, K):
+    if S.numel() == 1:
+        return S.double().expand(N, K)
+    if S.shape[0] == N:
+        return S.double().view(N, 1).expand(N, K)
+    return S.double().repeat_interleave(128, 0)[:N].repeat_interleave(128, 1)[:, :K]
+
+
+def test_fp8_scales(taken):
+    for kind, layout in (("block", (128, 3)), ("row", (1, 1)), ("tensor", (300, 1))):
+        W, S = _fp8(300, 320, kind)
+        assert L._fp8_scales(W, S)[1:] == layout
+        X, A, B = _tensors(300, 320, 16, 4)
+        W, S, X, A, B = map(_on_card, (W, S, X, A, B))
+        assert L.fp8_lora_linear(X, W, S, A, B, 2.0).shape == (4, 1, 300)
+        assert L.fp8_lora_linear(X, W, S, None, None, None).shape == (4, 1, 300)
+    assert taken == [((4, 320), L.FP8, r, a) for _ in range(3) for r, a in ((16, 2.0), (None, 0.0))]
+    W, S = _fp8(300, 320, "block")
+    S.block_size = [64, 128]
+    assert L._fp8_scales(W, S) is None  # a grid of other blocks can have the same shape
+    del S.block_size
+    assert L._fp8_scales(W, S[:, :2].contiguous()) is None
+    assert L._fp8_scales(W, S.to(torch.float16)) is None
+    assert L._fp8_scales(W.t(), S) is None
+    assert L._fp8_scales(W[:, :300].contiguous(), S) is None  # K is no multiple of 64
+
+
+def test_the_decode_route_calls_it_for_fp8(monkeypatch):
+    from unsloth.kernels import utils as U
+
+    seen, now = [], {}
+
+    def kernel(X, W, weight_scale, A, B, scale, bias, out):
+        seen.append((W.dtype, weight_scale.shape, A is not None))
+        return torch.zeros(X.shape[0], 1, W.shape[0], dtype = X.dtype)
+
+    monkeypatch.setattr(U, "_gguf_lora_linear", lambda *a: pytest.fail("no GGUF weight"))
+    monkeypatch.setattr(U, "_fp8_lora_linear", kernel)
+    monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
+    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: now["p"])
+    W, S = _fp8(64, 256, "row")
+    X, A, B = _tensors(64, 256, 16, 4)
+    with torch.no_grad():
+        for a, b in ((A, B), (None, None)):
+            now["p"] = (W, torch.nn.Parameter(S), a, b, None if a is None else 1.0, None)
+            assert (U.fast_linear_forward(torch.nn.Linear(256, 64), X) == 0).all()
+    assert seen == [(W.dtype, (64, 1), True), (W.dtype, (64, 1), False)]
+    monkeypatch.setattr(U, "torch_matmul", lambda X, W, out = None: X.new_zeros(*X.shape[:-1], 64))
+    monkeypatch.setattr(U, "fp8_linear", lambda X, W, S: X.new_zeros(*X.shape[:-1], 64))
+    U.fast_linear_forward(torch.nn.Linear(256, 64), _tensors(64, 256, 16, 17)[0])
+    assert len(seen) == 2  # more than 16 answers keep their route
+
+
 def _radeon():
     if torch.version.hip is None or not torch.cuda.is_available():
         return False
@@ -338,6 +416,31 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
             apart[:, :K] = X
             again = L.gguf_lora_rows(apart[:, :K], packed, ggml_type, N, A, B, 0.5, bias)
             assert torch.equal(again, got)
+
+
+@gpu
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("scale_dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("R", [0, 16, 20])
+@pytest.mark.parametrize("kind", ["block", "row", "tensor"])
+@pytest.mark.parametrize("N, K", [(32, 64), (1000, 832), (3072, 1024), (1024, 3072)])
+def test_fp8_products_match_float64(monkeypatch, N, K, kind, R, scale_dtype, dtype):
+    monkeypatch.setattr(L, "_ENV", "all")
+    codes, S = _fp8(N, K, kind, scale_dtype)
+    W = codes.float().double() * _full_scale(S, N, K)
+    scales, codes, W = (L._fp8_scales(codes, S)), codes.cuda(), W.cuda()
+    scales = (scales[0].cuda(), *scales[1:])
+    for rows in (1, 4, 9, 16):
+        X, A, B = _tensors(N, K, max(R, 1), rows, dtype, "cuda")
+        X = X[:, 0]
+        A, B = (None, None) if R == 0 else (A, B)
+        want = X.double() @ W.t()
+        if R:
+            want = want + 0.5 * (X.double() @ A.double().t()) @ B.double().t()
+        got = L.gguf_lora_rows(X, codes, L.FP8, N, A, B, 0.5, weight_scale = scales)
+        norm = want.norm(dim = 1)
+        error, best = ((t.double() - want).norm(dim = 1) / norm for t in (got, want.to(dtype)))
+        assert (error <= 1.01 * best + 1e-5).all(), (rows, error.max(), best.max())
 
 
 @gpu
