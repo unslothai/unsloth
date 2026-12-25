@@ -48,6 +48,7 @@ from hub.utils.hf_cache_state import (
     has_incomplete_blobs,
     hf_cache_roots,
     incomplete_blob_hash,
+    is_leftover_ref_temp,
     iter_repo_cache_dirs,
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
@@ -244,6 +245,15 @@ def _hf_repo_identity(repo_dir_name: str) -> Optional[tuple[str, str]]:
     return repo_type, repo_id.replace("--", "/")
 
 
+def _ref_files(entries: list[Path]) -> list[Path]:
+    """Drops what is no branch: exFAT's ``._main`` metadata (decoding it would lose the repo), refused ``main.<8 hex>.tmp``."""
+    return [
+        entry
+        for entry in drop_appledouble_metadata(entries)
+        if not is_leftover_ref_temp(entry.name)
+    ]
+
+
 def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     """Map commit hash -> ref names under ``refs/``. None if unreadable."""
     refs_by_commit: dict[str, set[str]] = {}
@@ -252,8 +262,7 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
-        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
+        entries = _ref_files(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
@@ -273,7 +282,7 @@ def _refs_metadata_count(refs_dir: Path) -> int:
         entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
     except OSError:
         return 0
-    return len(entries) - len(drop_appledouble_metadata(entries))
+    return len(entries) - len(_ref_files(entries))
 
 
 def _recover_repo_dropped_by_scan(

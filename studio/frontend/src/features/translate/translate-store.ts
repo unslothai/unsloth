@@ -10,6 +10,7 @@ import {
 } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
@@ -119,6 +120,9 @@ type TranslateState = {
   attempt: Result | null;
   historyUnsaved: boolean;
   clipped: boolean;
+  sourceFile: string | null;
+  /** An image Tesseract read, while the box still holds its text. */
+  imageSource: (ImageOverlaySource & { text: string }) | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
   autoCopies: number;
@@ -562,6 +566,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   attempt: null,
   historyUnsaved: false,
   clipped: false,
+  sourceFile: null,
+  imageSource: null,
   readyModels: [],
   autoCopies: 0,
 
@@ -987,6 +993,74 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     mutateHistory(() => [], clearTranslateHistory);
   },
 }));
+
+export type Undo = () => Undo | null;
+
+const ENTRY_PREFS = [
+  "from",
+  "target",
+  "recentSources",
+  "recentTargets",
+  "modelId",
+  "customModel",
+  "mode",
+  "tone",
+  "keepNames",
+  "temperature",
+  "topP",
+] as const satisfies readonly (keyof TranslatePrefs)[];
+
+let putBack: Pick<TranslateState, "source" | "prefs"> | null = null;
+// A target picked by hand stays with this text, although its language is detected anew.
+export function textWasPutBack(): boolean {
+  const { source, prefs } = useTranslateStore.getState();
+  return putBack?.source === source && putBack.prefs === prefs;
+}
+
+function bringBack(before: TranslateState): void {
+  const { attempt, prefs: current, stop } = useTranslateStore.getState();
+  const { source, clipped, output, result, error, historyUnsaved, sourceFile, imageSource } = before;
+  const prefs: TranslatePrefs = {
+    ...current,
+    ...Object.fromEntries(ENTRY_PREFS.map((key) => [key, before.prefs[key]])),
+  };
+  if (!sameModel(prefs, current)) modelPicks += 1;
+  writeJson(PREFS_KEY, prefs);
+  resetEdits();
+  putBack = { source, prefs };
+  // The same attempt is this text's own run, which may have finished since.
+  if (!attempt || attempt !== before.attempt) {
+    stop();
+    // Not stopped by the user, only cut off: translating as you type starts it again.
+    const redo = before.phase !== null && prefs.autoTranslate;
+    useTranslateStore.setState({
+      output,
+      result,
+      error,
+      historyUnsaved,
+      attempt: redo ? null : before.attempt,
+    });
+  }
+  useTranslateStore.setState({ source, clipped, prefs, sourceFile, imageSource });
+}
+
+export function replaceText(replace: () => void): Undo | null {
+  flushStreamed?.();
+  const before = useTranslateStore.getState();
+  replace();
+  const { source } = useTranslateStore.getState();
+  if (
+    before.source.trim() === "" ||
+    before.source === source ||
+    before.history.some((entry) => entry.source === before.source)
+  )
+    return null;
+  return () => {
+    const edited = useTranslateStore.getState().source !== source;
+    const again = replaceText(() => bringBack(before));
+    return edited ? again : null;
+  };
+}
 
 export function translationIsStale(
   state: Pick<TranslateState, "result" | "source" | "prefs">,
