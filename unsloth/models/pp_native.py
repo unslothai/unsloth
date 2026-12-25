@@ -87,6 +87,7 @@ _PP_MOE_NO_AUX_FAMILIES = (
     "Inkling2ForConditionalGeneration",
     "Inkling2LoopForCausalLM",
     "Inkling2LoopForConditionalGeneration",
+    "NemoChonkForCausalLM",
 )
 _ADAPTER_COMPOSED = "Unsloth: pipeline parallelism over {} runs on a pp-only mesh; pp x dp / pp x tp is not supported yet."
 _PP_MOE_COMPOSED = (
@@ -101,8 +102,8 @@ _CROSS_LAYER_CONFIG_KEYS = (
     "kv_lora_rank",
 )
 # Modules registered after the layer list that reduce the layers' output before the lm_head (run once, on the
-# last stage, like the final norm). Qwen4Exp's hyper_connection_mixer folds its hc_count residual streams.
-_POST_LAYER_MODULES = ("hyper_connection_mixer",)
+# last stage, like the final norm). Both fold the residual streams (Qwen4Exp's hc_count, NemoChonk's).
+_POST_LAYER_MODULES = ("hyper_connection_mixer", "streams_read")
 _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attention", "attention"}
 # Hybrid stacks proven by a parity test: gated delta net "linear_attention" and QSA layers keep state only across
 # tokens inside one layer, never across layers, so a stage boundary cuts nothing. transformers names the QSA layer
@@ -618,7 +619,8 @@ def _carry_layout(model, n):
     """Decoders whose layers take and return several tensors (`h, pre_mix = layer(h, pre_mix, ...)`): one
     (trailing shape, dtype) per carried tensor in call order, dtype None = the activation dtype. Each travels
     between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set
-    `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`."""
+    `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`. n = 1 (`h = layer(h, ...)`): None without that method,
+    else its layout, for one tensor of several residual streams [batch, seq, streams, hidden]."""
     text = _text_config(model)
     inner = _unwrap(model)
     layout = None
@@ -631,6 +633,8 @@ def _carry_layout(model, n):
         # DeepSeek-V4.1: hc_mult residual streams, and the next sublayer's float32 stream mixing weights.
         hc, hidden = int(text.hc_mult), int(text.hidden_size)
         layout = [((hc, hidden), None), ((hc,), torch.float32)]
+    if n == 1 and layout is None:
+        return None
     if layout is None or len(layout) != n:
         raise ValueError(
             f"Unsloth: pipeline parallelism found {type(inner).__name__} layers carrying {n} tensors between "
@@ -2118,7 +2122,7 @@ class _StageContext:
             if not self.is_last:
                 raise _StageOutput(hidden)
         if self.carry is not None:
-            return hidden
+            return hidden if len(self.carry) > 1 else hidden[0]
         return (hidden,) if self.tuple_format else hidden
 
 
@@ -3149,6 +3153,7 @@ class PipelineParallel:
         fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
         schedule = self._schedule_for(bsz // m, seq, m)
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "step")
+        self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
@@ -3335,6 +3340,23 @@ class PipelineParallel:
             return None
         tables.frozen_table_next_step()
         return tables
+
+    def _refuse_packed_rows(self, positions, mask):
+        """A model that lays packed texts out on rows of their own (NemoChonk) changes the shape inside a stage:
+        every stage stops here, not one of them while the next waits for its activations."""
+        if positions is None or not getattr(
+            self.parts.inner, "_unsloth_packed_rows_per_document", False
+        ):
+            return
+        rows = positions if positions.dim() == 2 else positions.view(1, -1)
+        restarts = rows[:, 1:] == 0
+        if mask is not None and mask.dim() == 2:
+            restarts = restarts & (mask[:, 1:] != 0) & (mask[:, :-1] != 0)
+        if bool(restarts.any()):
+            raise ValueError(
+                f"Unsloth: pipeline parallelism over {type(self.parts.inner).__name__} takes one right-padded "
+                "sequence per row; packed or left-padded rows are not supported yet."
+            )
 
     def _needs_stage_ids(self):
         """A local stage after the first one runs here: it gets the batch's real token ids (_STAGE_IDS)."""
@@ -3959,11 +3981,9 @@ def apply_pipeline_parallel(
     else:
         call_format = _layer_call_format(parts.decoder, parts.layers_name)
         tuple_format = call_format == "tuple"
-        carry = (
-            _carry_layout(model, int(call_format.split(":")[1]))
-            if call_format.startswith("carry:")
-            else None
-        )
+        carry = None
+        if not tuple_format:
+            carry = _carry_layout(model, int(call_format.partition(":")[2] or 1))
     bounds = derive_pp_split(model, total_stages, config)
     carry_at = None
     if parts.adapter is not None:

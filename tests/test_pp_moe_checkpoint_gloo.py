@@ -26,7 +26,7 @@ import json, os, sys
 import torch
 torch.set_num_threads(1)
 import unsloth
-from unsloth import FastLanguageModel
+from unsloth import FastLanguageModel, FastModel
 from datasets import Dataset
 from transformers import TrainerCallback
 from trl import SFTConfig, SFTTrainer
@@ -34,6 +34,15 @@ path, out, four, aux = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[
 targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
 gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
+wrapper = os.environ.get("TEST_WRAPPER") == "1"  # a multimodal checkpoint, trained on text
+if wrapper:
+    FastLanguageModel = FastModel
+if wrapper and not gpu:  # with the class a GPU loads: the CPU loader takes the text-only one
+    import transformers
+    from unsloth_zoo.cpu import loader
+    loader._causal_lm_from_pretrained = lambda name, load, kw: loader._image_text_from_pretrained(
+        name, transformers.AutoConfig.from_pretrained(name), load, kw
+    )
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 if four and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
@@ -46,8 +55,12 @@ model, tok = FastLanguageModel.from_pretrained(
 model = FastLanguageModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
     target_modules = targets,
+    **({"finetune_vision_layers": False} if wrapper else {}),
     **gc,
 )
+if wrapper:  # the processor's tokenizer
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(path)
 if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
     from unsloth.models import _block_compile as bc
@@ -67,6 +80,8 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
         assert bc.patch_block_compile(model)
     finally:
         torch.cuda.is_available, torch.compile = available, real
+if os.environ.get("TEST_DOUBLE") == "1":
+    model.double()
 packed = sum(type(p).__name__ == "Params4bit" and "experts" in n for n, p in model.named_parameters())
 grads, calls = {}, []
 def named():
@@ -96,7 +111,9 @@ if first:
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
-            module.input_layernorm.register_forward_pre_hook(lambda *_: calls.append(1))
+            first = next((m for n, m in module.named_children() if "norm" in n or "attn" in n), None)
+            if first is not None:
+                first.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
 from unsloth.utils import compile_counters

@@ -455,6 +455,10 @@ class NemoChonkExperts(nn.Module):
             )
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
+            if getattr(blocks, "_unsloth_pp_placeholder", False):
+                param._unsloth_pp_placeholder = (
+                    True  # pipeline_sharded_loading: another stage holds it
+                )
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
@@ -543,6 +547,12 @@ class NemoChonkMoE(nn.Module):
         routed = self.experts(self.latent_down_proj(flat), index, weights)
         routed = self.latent_up_proj(self.latent_norm(routed)).view(x.shape)
         return self.shared_experts(x) + routed
+
+
+def _pipeline_stage(module):
+    """The context of the pipeline stage that is running this model now (pp_native), else None."""
+    ctx = getattr(module.__dict__.get("_unsloth_pp_stage"), "ctx", None)
+    return ctx if ctx is not None and ctx.active else None
 
 
 class NemoChonkDecoderLayer(GradientCheckpointingLayer):
@@ -719,6 +729,11 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    @staticmethod
+    def _unsloth_pp_carry(config):
+        """What a pipeline stage hands to the next one: the residual streams (pp_native._carry_layout)."""
+        return [((config.num_residual_streams, config.hidden_size), None)]
+
     def get_input_embeddings(self):
         return self.embed_tokens
 
@@ -872,6 +887,16 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             output_hidden_states = output_hidden_states,
         )
         hidden = out.last_hidden_state
+        stage = _pipeline_stage(self) if labels is not None else None
+        if stage is not None:  # the last one: its loss without the logits of the whole vocabulary
+            from ..pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
+
+            loss = _fused_stage_loss(
+                self, hidden, labels, kwargs.get("num_items_in_batch"), stage.loss_scaler
+            )
+            if loss is not None:
+                return CausalLMOutputWithPast(loss = loss)
+            PP_FUSED_CE_STATS["logits"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden
