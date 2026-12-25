@@ -198,6 +198,16 @@ def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, sizes, ram_gib,
     )  # refused in the first run; planned again as a card where the RAM holds it
 
 
+def test_a_denoiser_stored_in_fp8_is_judged_by_its_file(monkeypatch, sizes):
+    base = "nvidia/Cosmos3-Nano-FP8"
+    _pc(monkeypatch, ram_gib = 32)
+    _target(monkeypatch)
+    plans = []
+    monkeypatch.setattr(V, "apu_pool_takes", lambda plan, **_k: plans.append(plan) or True)
+    _early("cosmos3-nano", base, hub_gb = 17.0)
+    assert plans[0].estimates["model_dense_mib"] < 19 * GIB  # 30 GB in bf16
+
+
 def test_a_reserve_that_shrinks_with_free_ram_is_no_refusal(monkeypatch, sizes):
     """128 GB with 73 GB of RAM free: 10% of the pool is kept back now, 20% when the whole pool is counted as free."""
     _pc(monkeypatch, ram_gib = 128, pool_gib = 62, ram_free_gib = 73)
@@ -235,6 +245,8 @@ def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
     _mac(monkeypatch, 16)
     assert _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 0) is None
     assert _early("ltx-2.5", LTX_25, kind = "single_file", file_gb = 42.0) is None
+    assert _early("ltx-2.5", LTX_25) is None  # offline: no listing to size the denoiser from
+    assert _early("ltx-2.5", LTX_25, hub_gb = 42.0) is not None
 
     def broken(*_a, **_k):
         raise RuntimeError("no sizes")

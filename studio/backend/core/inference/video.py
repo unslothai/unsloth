@@ -13390,7 +13390,12 @@ class VideoBackend:
         against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
         if fam is None or getattr(fam, "modular_workflow", None):
             return None
-        if kind not in ("pipeline", "gguf") or (kind == "gguf" and checkpoint_bytes <= 0):
+        # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
+        known = {
+            "gguf": checkpoint_bytes > 0,
+            "pipeline": scheme is not None or transformer_bytes > 0,
+        }
+        if not known.get(kind):
             return None
         try:
             with diffusion_device_scope(gpu_ordinal):
