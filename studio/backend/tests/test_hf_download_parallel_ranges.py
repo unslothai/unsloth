@@ -59,8 +59,10 @@ class _Server:
         first_bps = None,
         first_wait = 0,
         first_sent = 0,
+        refuse = None,
     ):
         self.payload = payload
+        self.refuse = refuse
         self.honour_range = honour_range
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
@@ -85,6 +87,12 @@ class _Server:
                     outer.requests.append(
                         (self.command, self.path, header, "Authorization" in self.headers)
                     )
+                status = outer.refuse(self.path, header) if outer.refuse else None
+                if status:
+                    self.send_response(status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if outer.redirect_to:
                     self.send_response(302)
                     self.send_header("Location", outer.redirect_to)
@@ -550,8 +558,9 @@ def test_parallel_ranges_that_gain_nothing_finish_their_chunks_and_stop(monkeypa
         server = _Server(payload, connection_bps = 1 << 20)
         handle, bar = io.BytesIO(), types.SimpleNamespace(update = lambda n: None)
         try:
+            source = parallel_http._Source(server.url, {})
             position, reason, _, thrown = parallel_http._parallel(
-                server.url, handle, 0, {}, len(payload), "f", bar, 8, pressure, [], single_rate
+                source, handle, 0, len(payload), "f", bar, 8, pressure, [], single_rate
             )
         finally:
             server.close()
@@ -564,6 +573,9 @@ def test_parallel_ranges_that_gain_nothing_finish_their_chunks_and_stop(monkeypa
     assert 0 < position < len(payload) and reason is None and thrown == 0
     monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 0)
     assert run(256 * 1024)[:2] == (len(payload), None)
+
+
+_SERVES = types.SimpleNamespace(serves = lambda position: True)
 
 
 def test_the_wait_grows_with_every_drop_and_needs_an_unbroken_clean_run(monkeypatch):
@@ -580,13 +592,14 @@ def test_the_wait_grows_with_every_drop_and_needs_an_unbroken_clean_run(monkeypa
         spike_at = None,
         thrown = 0,
         cpu = 0.0,
+        source = _SERVES,
     ):
         fake.cpu = cpu
         handle = io.BytesIO(b"x")
         handle.seek(0, 2)
         handle.write = len
         stream = parallel_http._SingleStream(
-            handle, 0, 1 << 50, parallel_http._Pressure(), drops, slow, thrown, []
+            handle, 0, 1 << 50, parallel_http._Pressure(), drops, slow, thrown, [], source
         )
         for second in range(1, 4000):
             clock[0] += 1
@@ -608,6 +621,10 @@ def test_the_wait_grows_with_every_drop_and_needs_an_unbroken_clean_run(monkeypa
     assert returned_after(1, slow = True, bps = 4 * small) == 21
     assert returned_after(1, slow = True, bps = small) == 301
     assert returned_after(2, slow = True, bps = small) == 601
+    asked = []
+    refuses = types.SimpleNamespace(serves = asked.append)
+    assert returned_after(1, bps = small, source = refuses) is None
+    assert len(asked) == 4
 
 
 def test_no_free_file_slot_keeps_the_single_stream(monkeypatch):
@@ -617,7 +634,7 @@ def test_no_free_file_slot_keeps_the_single_stream(monkeypatch):
     slots = threading.BoundedSemaphore(1)
     monkeypatch.setattr(parallel_http, "_file_slots", slots)
     stream = parallel_http._SingleStream(
-        io.BytesIO(), 0, 1 << 40, parallel_http._Pressure(), 1, False, 0, []
+        io.BytesIO(), 0, 1 << 40, parallel_http._Pressure(), 1, False, 0, [], _SERVES
     )
     slots.acquire()
     assert stream.write(b"ab") == 2
@@ -627,6 +644,174 @@ def test_no_free_file_slot_keeps_the_single_stream(monkeypatch):
     assert stream.position == 4
     assert stream.getvalue() == b"abcd"
     assert not slots.acquire(blocking = False)
+
+
+def _dip(
+    fake,
+    at = 0.4,
+    seconds = 0.4,
+):
+    timers = [
+        threading.Timer(at, lambda: setattr(fake, "available", 0)),
+        threading.Timer(at + seconds, lambda: setattr(fake, "available", 64 << 30)),
+    ]
+    for timer in timers:
+        timer.start()
+
+
+def test_dips_cost_the_hub_no_further_request(patched, monkeypatch):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    payload = os.urandom(12 << 20)
+    cdn = _Server(payload, connection_bps = 1 << 20)
+    hub = _Server(redirect_to = cdn.url)
+    _dip(fake)
+    handle = io.BytesIO()
+    try:
+        patched(
+            hub.url, handle, headers = {"authorization": "Bearer hf_x"}, expected_size = len(payload)
+        )
+    finally:
+        hub.close()
+        cdn.close()
+    assert handle.getvalue() == payload
+    assert _phases(cdn) == "psp"
+    assert [m for m, *_ in hub.requests] == ["HEAD"]
+    assert not any(auth for *_, auth in cdn.requests)
+
+
+def test_a_server_without_range_is_not_made_to_start_over(patched, monkeypatch):
+    fake = _fake_psutil(monkeypatch, available = 0, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    server = _Server(honour_range = False, connection_bps = 2 << 20)
+    _dip(fake, at = 0)
+    handle = io.BytesIO()
+    handle.truncate = lambda *_: pytest.fail("the download started over")
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(_PAYLOAD))
+    finally:
+        server.close()
+    assert handle.getvalue() == _PAYLOAD
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_a_link_that_stopped_working_does_not_end_the_stream_that_works(
+    patched, monkeypatch, status
+):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    payload = os.urandom(8 << 20)
+    singles = []
+
+    def refuse(path, header):
+        if header and header.endswith("-"):
+            singles.append(header)
+        # The single stream still gets in; every request after it is turned down.
+        return status if singles and header != singles[0] else None
+
+    server = _Server(payload, connection_bps = 1 << 20, refuse = refuse)
+    _dip(fake)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert len(singles) == 1
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_connections_refused_after_a_return_end_on_one_stream(patched, monkeypatch, status):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_WINDOW", 0.5)
+    payload = os.urandom(12 << 20)
+    singles = []
+
+    def refuse(path, header):
+        first, _, last = (header or "bytes=0-").split("=")[1].partition("-")
+        if not last:
+            singles.append(first)
+        return status if singles and last and first != last else None
+
+    server = _Server(payload, connection_bps = 2 << 20, refuse = refuse)
+    _dip(fake)
+    handle, began = io.BytesIO(), time.monotonic()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert len(singles) == 2
+    assert time.monotonic() - began < 20
+    assert len(server.requests) < 100
+
+
+def test_one_stream_waits_for_a_server_that_still_counts_the_chunks(patched, monkeypatch):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    singles = []
+
+    def refuse(path, header):
+        if header and header.endswith("-"):
+            singles.append(header)
+            return 503 if len(singles) == 1 else None
+        return None
+
+    server = _Server(connection_bps = 512 << 10, refuse = refuse)
+    _dip(fake, at = 0.8)
+    try:
+        assert _download(patched, server.url) == _PAYLOAD
+    finally:
+        server.close()
+    assert singles[0] == singles[1]
+
+
+def test_a_server_that_stays_busy_fails_the_download_instead_of_cutting_the_file(
+    patched, monkeypatch
+):
+    _fake_psutil(monkeypatch, available = 0, cpu = 0.0)
+    slept = []
+    clock = types.SimpleNamespace(monotonic = time.monotonic, sleep = slept.append)
+    monkeypatch.setattr(parallel_http, "time", clock)
+    # The link answers 503 while it is waited for, then can no longer be resolved either.
+    server = _Server(refuse = lambda path, header: 404 if len(server.requests) > 6 else 503)
+    try:
+        with pytest.raises(huggingface_hub.errors.HfHubHTTPError):
+            _download(patched, server.url)
+    finally:
+        server.close()
+    assert slept == [1, 2, 4, 8]
+
+
+def test_a_link_that_cannot_be_resolved_leaves_the_retries_to_the_stock_writer(
+    patched, monkeypatch
+):
+    _fake_psutil(monkeypatch, available = 0, cpu = 0.0)
+    failure = parallel_http._http_module().ConnectError("no route")
+    monkeypatch.setattr(
+        parallel_http._Source, "resolve", lambda self, stale = None: (_ for _ in ()).throw(failure)
+    )
+    server = _Server()
+    try:
+        assert _download(patched, server.url) == _PAYLOAD
+    finally:
+        server.close()
+    assert [m for m, *_ in server.requests] == ["GET"]
+
+
+def test_a_rate_limited_hub_is_asked_once_per_wait(patched, monkeypatch):
+    monkeypatch.setattr(parallel_http, "REFUSED_WAIT", 0.5, raising = False)
+    cdn = _Server()
+    hub = _Server(
+        redirect_to = cdn.url, refuse = lambda path, header: 429 if len(hub.requests) < 3 else None
+    )
+    try:
+        assert _download(patched, hub.url) == _PAYLOAD
+    finally:
+        hub.close()
+        cdn.close()
+    assert [m for m, *_ in hub.requests] == ["HEAD"] * 3
 
 
 def test_install_is_idempotent(patched):

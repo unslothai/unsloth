@@ -63,6 +63,8 @@ SLOW_LINK_CLEAR_WINDOWS = 2  # in a row at twice SLOW_LINK_BPS
 SLOW_LINK_PROBE = (
     300.0  # one stream can be the slow part, so ranges are tried again after this long anyway
 )
+RETRY_WAIT = 0.5
+REFUSED_WAIT = 5.0  # after a 429 or 503
 
 _installed = False
 _file_slots = threading.BoundedSemaphore(2)
@@ -70,6 +72,10 @@ _file_slots = threading.BoundedSemaphore(2)
 
 class _Abort(Exception):
     pass
+
+
+class _Refused(Exception):
+    """HTTP 429 or 503: this server wants fewer requests."""
 
 
 class _Recovered(Exception):
@@ -184,12 +190,103 @@ class _Pressure:
         return not busy and available >= RAM_FLOOR + RAM_CLEAR_WINDOWS * WINDOW * CHUNK
 
 
-class _SingleStream:
-    """The caller's handle while the stock writer downloads under pressure: raises ``_Recovered`` after a write
-    once the pressure has cleared, with one of ``_file_slots`` held."""
+class _Source:
+    """One file's link for all its connections: the Hub redirect is resolved once (again on expiry), so chunks go
+    straight to the CDN; the token never leaves the Hub host."""
 
-    def __init__(self, temp_file, position, expected_size, pressure, drops, slow, thrown, threads):
+    def __init__(self, url, headers):
+        self._httpx = _http_module()
+        self._url = url
+        self._headers = copy.deepcopy(headers) or {}
+        self._headers["Accept-Encoding"] = "identity"
+        self._timeout = self._httpx.Timeout(20.0, read = READ_TIMEOUT)
+        self._lock = threading.Lock()
+        self._link = None
+        self._at = self._quiet_until = 0.0
+
+    def _origin(self, url):
+        url = self._httpx.URL(url)
+        return url.scheme, url.host, url.port
+
+    def resolve(self, stale = None):
+        """The link and its headers; ``stale`` is one the server no longer takes."""
+        from huggingface_hub.utils import get_session
+        with self._lock:
+            now = time.monotonic()
+            if self._link and self._link[0] != stale and now - self._at < CDN_URL_TTL:
+                return self._link
+            if now < self._quiet_until:
+                raise _Refused
+            target, headers = self._url, self._headers
+            for _ in range(5):
+                r = get_session().head(
+                    target, headers = headers, timeout = self._timeout, follow_redirects = False
+                )
+                loc = r.headers.get("Location")
+                if r.status_code in (301, 302, 303, 307, 308) and loc:
+                    target = str(self._httpx.URL(target).join(loc))
+                    if self._origin(target) != self._origin(self._url):
+                        headers = {
+                            k: v for k, v in self._headers.items() if k.lower() != "authorization"
+                        }
+                    continue
+                break
+            if r.status_code in (401, 403, 404, 410):
+                raise _Abort(f"HTTP {r.status_code} resolving the download URL")
+            if r.status_code in (429, 503):
+                self._quiet_until = time.monotonic() + REFUSED_WAIT
+                raise _Refused
+            self._link, self._at = (target, headers), time.monotonic()
+            return self._link
+
+    def stream(self, start, end):
+        """The link used and the response of a GET for these bytes."""
+        from huggingface_hub.utils import get_session
+
+        target, headers = self.resolve()
+        return target, get_session().stream(
+            "GET",
+            target,
+            headers = {**headers, "Range": f"bytes={start}-{end}"},
+            timeout = self._timeout,
+            follow_redirects = True,
+        )
+
+    def serves(self, position):
+        """Whether a new connection gets the bytes from here. A server without Range support or an expired link
+        would lose the stream that works."""
+        try:
+            for _ in range(2):
+                target, response = self.stream(position, position)
+                with response as r:
+                    if r.status_code not in (401, 403, 410):
+                        return r.status_code == 206
+                self.resolve(stale = target)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+class _SingleStream:
+    """The caller's handle while the stock writer downloads: raises ``_Recovered`` after a write once the pressure
+    has cleared, with one of ``_file_slots`` held. ``final`` never does."""
+
+    def __init__(
+        self,
+        temp_file,
+        position,
+        expected_size,
+        pressure,
+        drops,
+        slow,
+        thrown,
+        threads,
+        source,
+        final = False,
+    ):
         self._file = temp_file
+        self._source = source
+        self._final = final
         self._origin = temp_file.tell() - position
         self._expected_size = expected_size
         self._pressure = pressure
@@ -220,6 +317,9 @@ class _SingleStream:
         return written
 
     def _cleared(self, now):
+        # Over 8: the server did not serve another connection after the longest wait either.
+        if self._final or self._backoff > 8:
+            return False
         clear = self._pressure.cleared(now)
         if clear is None:
             return False
@@ -231,7 +331,7 @@ class _SingleStream:
             self.rate = self._link_bytes / (now - self._link_at)
             self._fast = self._fast + 1 if self.rate >= 2 * SLOW_LINK_BPS else 0
             self._link_at, self._link_bytes = now, 0
-        return (
+        if not (
             self._clean_since is not None
             and now - self._clean_since >= CLEAR_FOR * self._backoff
             and (
@@ -244,7 +344,14 @@ class _SingleStream:
             # A connection still waiting for its read timeout holds its part of the dropped window.
             and not any(t.is_alive() for t in self._threads)
             and _file_slots.acquire(blocking = False)
-        )
+        ):
+            return False
+        if self._source.serves(self.position):
+            return True
+        _file_slots.release()
+        self._backoff *= 2
+        self._clean_since = None
+        return False
 
 
 def install() -> bool:
@@ -273,23 +380,6 @@ def install() -> bool:
         _tqdm_bar = None,
         **kwargs,
     ):
-        def fallback(
-            start,
-            handle = temp_file,
-            bar = _tqdm_bar,
-        ):
-            return stock(
-                url,
-                handle,
-                resume_size = start,
-                headers = headers,
-                expected_size = expected_size,
-                displayed_filename = displayed_filename,
-                tqdm_class = tqdm_class,
-                _tqdm_bar = bar,
-                **kwargs,
-            )
-
         if (
             expected_size is None
             or expected_size - resume_size < MIN_FILE
@@ -297,8 +387,51 @@ def install() -> bool:
             or (headers and "Range" in headers)
             or (resume_size == 0 and expected_size > constants.MAX_HTTP_DOWNLOAD_SIZE)
         ):
-            return fallback(resume_size)
+            return stock(
+                url,
+                temp_file,
+                resume_size = resume_size,
+                headers = headers,
+                expected_size = expected_size,
+                displayed_filename = displayed_filename,
+                tqdm_class = tqdm_class,
+                _tqdm_bar = _tqdm_bar,
+                **kwargs,
+            )
         name = displayed_filename or url
+        source = _Source(url, headers)
+
+        def one_stream(handle, progress, own_url):
+            # The chunks' link, so a dip costs the Hub no request; the caller's own URL once that link fails.
+            waits = [8, 4, 2, 1]
+            while True:
+                target, target_headers = url, headers
+                if not own_url:
+                    try:
+                        target, target_headers = source.resolve()
+                    except Exception:  # noqa: BLE001 - the stock writer retries or names the reason
+                        own_url = True
+                try:
+                    return stock(
+                        target,
+                        handle,
+                        resume_size = handle.position,
+                        headers = target_headers,
+                        expected_size = expected_size,
+                        displayed_filename = name,
+                        tqdm_class = tqdm_class,
+                        _tqdm_bar = progress,
+                        **kwargs,
+                    )
+                except _http_module().HTTPError as e:
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    if status == 503 and waits:
+                        time.sleep(waits.pop())  # the chunks' connections may still count
+                    elif status is None or own_url:
+                        raise
+                    else:
+                        own_url = True
+
         pressure = _Pressure()
         position = resume_size
         threads: list[threading.Thread] = []
@@ -316,10 +449,9 @@ def install() -> bool:
                 while True:
                     if parallel:
                         position, reason, slow, thrown = _parallel(
-                            url,
+                            source,
                             temp_file,
                             position,
-                            headers,
                             expected_size,
                             name,
                             progress,
@@ -339,13 +471,21 @@ def install() -> bool:
                         position,
                         f" ({reason})" if reason else "",
                     )
-                    if not reason or drops > MAX_RETURNS:
-                        return fallback(position, bar = progress)
+                    final = not reason or drops > MAX_RETURNS
                     handle = _SingleStream(
-                        temp_file, position, expected_size, pressure, drops, slow, thrown, threads
+                        temp_file,
+                        position,
+                        expected_size,
+                        pressure,
+                        drops,
+                        slow,
+                        thrown,
+                        threads,
+                        source,
+                        final,
                     )
                     try:
-                        return fallback(position, handle, progress)
+                        return one_stream(handle, progress, own_url = final)
                     except _Recovered:
                         parallel = True
                     position, single_rate = handle.position, handle.rate
@@ -384,10 +524,9 @@ def _progress_bar(fd, name, total, initial, tqdm_class):
 
 
 def _parallel(
-    url,
+    source,
     temp_file,
     resume_size,
-    headers,
     expected_size,
     name,
     progress,
@@ -398,45 +537,6 @@ def _parallel(
 ):
     """Return the absolute size written (``resume_size`` plus appended bytes), the passing reason it stopped for
     (None: done or for good), whether that was the slow link, and the bytes received but not written."""
-    from huggingface_hub.utils import get_session
-
-    httpx = _http_module()
-    session = get_session()
-    base_headers = copy.deepcopy(headers) or {}
-    base_headers["Accept-Encoding"] = "identity"
-    timeout = httpx.Timeout(20.0, read = READ_TIMEOUT)
-
-    def origin(u):
-        u = httpx.URL(u)
-        return u.scheme, u.host, u.port
-
-    hub_origin = origin(url)
-
-    # Resolve the Hub redirect once (again on expiry), so chunks go straight to the CDN; the token never leaves the Hub host.
-    cdn = {"url": None, "at": 0.0, "headers": base_headers}
-    cdn_lock = threading.Lock()
-
-    def resolve(force = False):
-        with cdn_lock:
-            if cdn["url"] and not force and time.monotonic() - cdn["at"] < CDN_URL_TTL:
-                return cdn["url"], cdn["headers"]
-            target, hdrs = url, base_headers
-            for _ in range(5):
-                r = session.head(target, headers = hdrs, timeout = timeout, follow_redirects = False)
-                loc = r.headers.get("Location")
-                if r.status_code in (301, 302, 303, 307, 308) and loc:
-                    target = str(httpx.URL(target).join(loc))
-                    if origin(target) != hub_origin:
-                        hdrs = {
-                            k: v for k, v in base_headers.items() if k.lower() != "authorization"
-                        }
-                    continue
-                break
-            if r.status_code in (401, 403, 404, 410):
-                raise _Abort(f"HTTP {r.status_code} resolving the download URL")
-            cdn.update(url = target, headers = hdrs, at = time.monotonic())
-            return target, hdrs
-
     starts = list(range(resume_size, expected_size, CHUNK))
     n = len(starts)
     done: dict[int, bytes] = {}
@@ -446,7 +546,15 @@ def _parallel(
     heard_at: dict[int, float] = {}
     speeds: deque[float] = deque(maxlen = 3)  # few, so a line that speeds up shows at once
     cond = threading.Condition()
-    state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0, "end": n}
+    state = {
+        "next": 0,
+        "head": 0,
+        "abort": None,
+        "retry": set(),
+        "bytes": 0,
+        "end": n,
+        "refused": 0,
+    }
     passing = {"reason": None, "slow": False}
     link = {"at": time.monotonic(), "bytes": 0}
 
@@ -455,11 +563,18 @@ def _parallel(
         # Slow everywhere means the line, not one CDN edge, is the limit: drop to one stream rather than churn.
         reason = None
         if now - link["at"] >= SLOW_LINK_WINDOW:
-            rate = (state["bytes"] - link["bytes"]) / (now - link["at"])
+            got = state["bytes"] - link["bytes"]
+            rate = got / (now - link["at"])
             link.update(at = now, bytes = state["bytes"])
-            if single_rate and rate < RETURN_GAIN * single_rate:
-                state["end"] = state["next"]  # finish what is on its way, throw nothing away
+            wanted = RETURN_GAIN * single_rate if single_rate else 0
             single_rate = None
+            refused, state["refused"] = state["refused"], 0
+            if rate < max(SLOW_LINK_BPS, wanted) and (refused or (not got and state["end"] < n)):
+                # The server, not the line: no reason in ``passing``, so one stream ends the file.
+                state["abort"] = f"more connections bring nothing, {refused} refused"
+                return state["abort"]
+            if rate < wanted:
+                state["end"] = state["next"]  # finish what is on its way, throw nothing away
             if rate < SLOW_LINK_BPS and state["end"] == n:
                 reason = f"slow link ({rate / 1024:.0f} KiB/s over all connections)"
                 passing["slow"] = True
@@ -473,21 +588,20 @@ def _parallel(
     def fetch(i):
         start = starts[i]
         end = min(expected_size, start + CHUNK) - 1
-        target, hdrs = resolve()
-        h = dict(hdrs)
-        h["Range"] = f"bytes={start}-{end}"
         buf = bytearray()
-        with session.stream("GET", target, headers = h, timeout = timeout, follow_redirects = True) as r:
+        target, response = source.stream(start, end)
+        with response as r:
             if r.status_code == 200:
                 raise _Abort("server ignored Range")
             if r.status_code in (401, 403, 410):
-                resolve(force = True)
+                source.resolve(stale = target)
                 raise IOError(f"HTTP {r.status_code}")
             if r.status_code == 404:
                 raise _Abort("HTTP 404")
-            if r.status_code == 429:
-                time.sleep(5)
-                raise IOError("HTTP 429")
+            if r.status_code in (429, 503):
+                with cond:
+                    state["refused"] += 1
+                raise _Refused
             r.raise_for_status()
             for b in r.iter_bytes(256 << 10):
                 buf += b
@@ -553,6 +667,7 @@ def _parallel(
 
     def run(i):
         started = time.monotonic()
+        wait = 0
         try:
             data = fetch(i)
             with cond:
@@ -565,15 +680,16 @@ def _parallel(
             with cond:
                 state["abort"] = str(e)
                 cond.notify_all()
-        except Exception:  # noqa: BLE001 - the chunk is fetched again
+        except Exception as e:  # noqa: BLE001 - the chunk is fetched again
+            wait = REFUSED_WAIT if isinstance(e, _Refused) else RETRY_WAIT
             with cond:
                 if i not in done and i >= state["head"]:
                     state["retry"].add(i)
                 cond.notify_all()
-            time.sleep(0.5)
         finally:
             with cond:
                 inflight[i] = max(0, inflight.get(i, 1) - 1)
+                cond.wait_for(lambda: state["abort"] or state["head"] >= state["end"], wait)
 
     def worker():
         while True:
