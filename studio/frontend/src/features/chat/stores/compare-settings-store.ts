@@ -230,18 +230,23 @@ export function withCompareSettings<T extends ChatRuntime>(
   const own = byPair[pairId];
   const ran = { ...run, params: paramsIn(run, own) };
   if (threadId !== undefined) rows.get(pairId)?.set(threadId, run.params.checkpoint);
-  if (own) noteRun(run, pairId, own);
+  if (own) noteRun(run, pairId, own, threadId);
   return ran;
 }
 
-function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
+function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings, rowId: string | undefined): void {
   const { checkpoint } = run.params;
   const model = recommendation(run);
   const { values, recommended } = modelSettings(run, own);
-  const follows = isExternalModelId(checkpoint)
-    ? recommended
-    : RECOMMENDED_SAMPLING_KEYS.filter((key) => recommended.includes(key) || values[key] === model[key]);
-  recommendedByModel.set(checkpoint, pick(model, RECOMMENDED_SAMPLING_KEYS));
+  // A custom preset's or edited value stays pinned, also where it equals the recommendation.
+  const unpinned =
+    !isExternalModelId(checkpoint) && (own.newChat || !(checkpoint in own.models))
+      ? settingsForNewModel(run, own).recommended
+      : [];
+  const follows = RECOMMENDED_SAMPLING_KEYS.filter(
+    (key) => recommended.includes(key) || (unpinned.includes(key) && values[key] === model[key]),
+  );
+  if (rowId !== undefined) recommendedByRow.set(rowId, pick(model, RECOMMENDED_SAMPLING_KEYS));
   put(pairId, {
     ...own,
     models: { ...own.models, [checkpoint]: { values: without(values, follows), recommended: follows } },
@@ -254,8 +259,13 @@ const SAVE_DELAY_MS = 400;
 const UNSAVED_KEY = "chat-draft-compare-settings";
 /** Per Compare, its rows and the model each ran last. Absent until they were read. */
 const rows = new Map<string, Map<string, string | undefined>>();
-const recommendedByModel = new Map<string, Values>();
+const recommendedByRow = new Map<string, Values>();
 const savedRows = new Map<string, string>();
+/** Not acknowledged yet, so sent again when the page goes. */
+const sending = new Map<string, CompareRow>();
+/** Per Compare, the latest read that was applied. */
+const appliedReads = new Map<string, number>();
+let reads = 0;
 const unsaved = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let edits = 0;
@@ -266,14 +276,14 @@ function modelByRow(pairId: string): Map<string, string | undefined> {
   return found;
 }
 
-function toRow(own: CompareSettings, model: string | undefined): CompareRow {
+function toRow(own: CompareSettings, model?: string, rowId?: string): CompareRow {
   const ran = model === undefined ? undefined : own.models[model];
   const recommended = RECOMMENDED_SAMPLING_KEYS.filter(
     (key) => !(key in own.values) && (own.recommended.includes(key) || ran?.recommended.includes(key)),
   );
   const values: Values = {
     ...ran?.values,
-    ...pick((model !== undefined && recommendedByModel.get(model)) || {}, recommended),
+    ...pick((rowId !== undefined && recommendedByRow.get(rowId)) || {}, recommended),
     ...own.values,
   };
   const row: Record<string, unknown> = {};
@@ -342,15 +352,22 @@ function saveNow(leaving = false): void {
     const own = useCompareSettingsStore.getState().byPair[pairId];
     if (!own) continue;
     for (const [id, model] of modelByRow(pairId)) {
-      const row = toRow(own, model);
+      const row = toRow(own, model, id);
       const json = JSON.stringify(row);
       if (savedRows.get(id) === json) continue;
       savedRows.set(id, json);
-      if (leaving) sendThreadScopedSettingsBeacon(id, row, true);
-      else mergeThreadScopedSettingsIntoRow(id, row).catch(() => savedRows.delete(id));
+      sending.set(id, row);
+      if (leaving) continue;
+      mergeThreadScopedSettingsIntoRow(id, row).then(
+        () => sending.get(id) === row && sending.delete(id),
+        () => savedRows.delete(id),
+      );
     }
   }
   unsaved.clear();
+  if (!leaving) return;
+  for (const [id, row] of sending) sendThreadScopedSettingsBeacon(id, row, true);
+  sending.clear();
 }
 
 if (typeof window !== "undefined") {
@@ -414,7 +431,7 @@ export function compareSettingsForRow(pairId: string, rowId: string): ThreadScop
   adoptCompareSettings(pairId, [{ id: rowId }]);
   writeSlot({ pairId });
   const own = useCompareSettingsStore.getState().byPair[pairId];
-  return own && toRow(own, undefined);
+  return own && toRow(own);
 }
 
 /** It may have been changed in another tab. */
@@ -425,10 +442,15 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
   await Promise.all(ids.map(awaitThreadScopedSettingsWrite));
   forgetThreadReads(ids);
   const { getStoredChatThread } = await import("../utils/chat-history-storage");
+  const turn = ++reads;
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((row) => row?.settings));
-  if (!own || edits !== before) return;
-  for (const id of ids) savedRows.delete(id);
+  if (!own || edits !== before || turn < (appliedReads.get(pairId) ?? 0)) return;
+  appliedReads.set(pairId, turn);
+  for (const id of ids) {
+    savedRows.delete(id);
+    sending.delete(id);
+  }
   const here = useCompareSettingsStore.getState().byPair[pairId];
   put(pairId, { ...own, newChat: here?.newChat, models: { ...here?.models, ...own.models } });
 }

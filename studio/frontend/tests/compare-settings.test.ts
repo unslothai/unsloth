@@ -513,6 +513,114 @@ test("after Reset the panel shows what the pane that ran last was sent, with tha
   }
 });
 
+const QWEN = "unsloth/Qwen3-4B-GGUF";
+const think = (page: Page, reasoningEnabled: boolean) =>
+  page.chat.useChatRuntimeStore.setState({ supportsReasoning: true, reasoningEnabled });
+
+RECOMMENDED[QWEN] = 0.6;
+for (const how of ["preset", "slider"]) {
+  test(`a value pinned by a ${how} stays when Think is switched, also where it was the recommendation`, async () => {
+    const page = await start(`compare-pinned-${how}`);
+    page.load(QWEN);
+    think(page, true);
+    if (how === "preset") {
+      page.panel().setCustomPresets([{ name: "Exact", params: toPresetParams({ ...page.panel().params, temperature: 0.6 }) }]);
+      page.pick("Exact");
+    } else {
+      page.heat(0.9);
+      page.newChat().setActivePresetSource("modified", "temperature");
+      page.newChat().setParams({ ...page.newChat().params, temperature: 0.6 });
+    }
+    page.openCompare("pair");
+    page.type(FRENCH);
+    page.makeRows("pair");
+    assert.equal(page.sent("pair")[1], 0.6, how);
+    think(page, false);
+    assert.equal(page.sent("pair")[1], 0.6, how);
+    await settle();
+    page.closeCompare();
+    page.pick("Default");
+    await settle();
+
+    const reloaded = await open(`compare-pinned-${how}-reloaded`);
+    reloaded.load(QWEN);
+    reloaded.compare.adoptCompareSettings("pair", [
+      { id: PANES[0], modelId: QWEN, settings: threadRows.rows.get(PANES[0]) },
+    ]);
+    for (const on of [true, false]) {
+      think(reloaded, on);
+      assert.equal(reloaded.sent("pair")[1], 0.6, `${how} after a reload`);
+    }
+  });
+}
+
+test("two panes on one model save the sampling each ran with", async () => {
+  const page = await start("compare-one-model-think");
+  page.load(QWEN);
+  think(page, true);
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  PANES.forEach((row, index) => {
+    think(page, index === 0);
+    page.compare.withCompareSettings(page.newChat(), "pair", index ? "model2" : "model1", row);
+  });
+  await settle();
+  assert.deepEqual(PANES.map((row) => threadRows.rows.get(row)?.temperature), [0.6, 0.7]);
+});
+
+const turns = async () => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+for (const how of ["still on its way", "that failed"]) {
+  test(`a save ${how} is sent again when the page goes`, async () => {
+    const page = await start(`compare-unload-${how}`);
+    page.openCompare("pair");
+    page.makeRows("pair");
+    page.type(`typed last, ${how}`);
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const failing = how === "that failed";
+    if (failing) threadRows.failNext = true;
+    else threadRows.afterWrite = () => answered;
+    const saving = page.compare.settleThreadScopedSettingsForCopy(PANES[0]).catch(() => undefined);
+    while (failing ? threadRows.failNext : threadRows.afterWrite) await turns();
+    await turns();
+    const resent = () => [...browser.store.values()].some((value) => value.includes(`typed last, ${how}`));
+    const before = resent();
+    browser.fireWindowEvent("pagehide", {});
+    const after = resent();
+    answer();
+    await saving;
+    assert.deepEqual([before, after], [false, true]);
+  });
+}
+
+test("a slower, older read does not replace what a newer one brought", async () => {
+  const page = await start("compare-overlapping-reads");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  await settle();
+  const read = async (systemPrompt: string) => {
+    for (const pane of PANES) threadRows.rows.set(pane, { ...threadRows.rows.get(pane), systemPrompt });
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let started = 0;
+    threadRows.duringRead = () => ((started += 1), answered);
+    const done = page.compare.refreshCompareSettings("pair");
+    while (started < PANES.length) await turns();
+    return () => (answer(), done);
+  };
+  const older = await read("older");
+  const newer = await read("newer");
+  await newer();
+  assert.equal(page.shown()[0], "newer");
+  await older();
+  assert.equal(page.shown()[0], "newer");
+});
+
 test("what is set before the first question survives a reload, for that Compare only", async () => {
   const page = await start("compare-unsent");
   page.openCompare("pair");
