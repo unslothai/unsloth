@@ -76,7 +76,7 @@ const EDITS: Record<string, { temperature: number; systemPrompt: string }> = {
 
 function qwenTable(thinkingOn: boolean, checkpoint: string) {
   const base = thinkingOn
-    ? { temperature: 0.6, topP: 0.95, topK: 20, minP: 0 }
+    ? { temperature: 1.0, topP: 0.95, topK: 20, minP: 0 }
     : { temperature: 0.7, topP: 0.8, topK: 20, minP: 0 };
   const lower = checkpoint.toLowerCase();
   return lower.includes("qwen3.5") || lower.includes("qwen3.6")

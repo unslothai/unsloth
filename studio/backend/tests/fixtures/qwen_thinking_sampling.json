@@ -1,0 +1,22 @@
+[
+  {"model": "unsloth/Qwen3.5-0.8B-GGUF", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.5-4B-GGUF", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.5-122B-A10B-GGUF", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "qwen3.5:397b", "thinking": [0.6, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.5-397B-A17B-GGUF", "thinking": [0.6, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.6-27B-GGUF", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.6-27B-MTP-GGUF", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "qwen3.6:27b", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "/data/Qwen3.6-27B-GGUF/model.gguf", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "C:\\models\\Qwen3.6-27B-GGUF\\model.gguf", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "ollama-manifest:%2Fmodels%2Fmanifests%2Flibrary%2Fqwen3.6%2F27b", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "ollama-manifest:%2Fmodels%2Fmanifests%2Flibrary%2Fqwen3.5%2F397b", "thinking": [0.6, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "/data/Qwen3.6-27B/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "qwen3.6", "thinking": [1, 0.95, 20, 0, 1.5], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.8-27B-GGUF", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.8-Flash-Next-GGUF", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3.8-27B-qwen3.6-distill", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
+  {"model": "unsloth/Qwen3-8B-GGUF", "thinking": [0.6, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 0]},
+  {"model": "/data/qwen3.5/Qwen3-8B-Q4_K_M.gguf", "thinking": [0.6, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 0]}
+]
