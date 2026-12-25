@@ -25,6 +25,16 @@ _cpu_kernels(torch, int8_lora)
 real_enable = f8t.enable_fp8_lora
 f8t.enable_fp8_lora = lambda m, recipe = None: real_enable(m, recipe, allow_cpu = True)
 rank = int(os.environ.get("RANK", "0"))
+if cfg.get("four"):  # the kernels of a 4-bit base need a GPU: what each stage would convert
+    int8_lora.nf4_eligible_base = lambda module: None
+    f8t._int8_revert_reserve_bytes, f8t._nf4_int8_fits = lambda *a: 1, lambda *a: (True, None)
+    def convert(m, recipe = None):
+        on = f8t._model_attr(m, "_unsloth_int8_lora_nf4", str) == f8t.INT8_LORA_NF4_ON
+        bases = f8t._nf4_int8_candidates(m) if on else []
+        if on:
+            print("CONVERTS", len(bases), recipe, flush = True)
+        return bases
+    f8t.enable_fp8_lora = convert
 f8t.int8_lora_auto_reason = lambda m, stage = False, **k: (
     "1 MiB free GPU memory" if rank in cfg.get("no_room", ()) else None if stage else "decided below"
 )
@@ -133,3 +143,15 @@ def test_a_resumed_run_keeps_the_decision(model, tmp_path):
         **kw,
     )
     assert _layers(again) == _layers(first) and min(_layers(first)) > 0
+
+
+@pytest.mark.parametrize("trainer", ["sft", "dpo"])
+def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
+    pytest.importorskip("bitsandbytes")
+    script.train(
+        str(tmp_path), "two", model, "pp=2", 2, env = ENV, trainer = trainer, dtype = "auto", four = True
+    )
+    logs = [(tmp_path / f"two.{rank}.log").read_text() for rank in (0, 1)]
+    found = [log.split("CONVERTS ")[1].split()[0] for log in logs]
+    # Every target layer of a stage, minus the one MLP output with the huge activation on the first stage.
+    assert found == [str(LAYERS // 2 * 7 - 1), str(LAYERS // 2 * 7)]
