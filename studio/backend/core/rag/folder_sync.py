@@ -1493,19 +1493,20 @@ class _ScopeRowids:
     """Where a scope's documents sit in the index, read once per sync: a delete that has to look for
     its rows scans the whole index under the write lock."""
 
-    def __init__(self, scope: str) -> None:
+    def __init__(self, scope: str, deletes: int) -> None:
         self._scope = scope
-        self._asked = False
+        # The read costs about two scans, and ``deletes`` is only an upper bound.
+        self._scans = 1 if deletes > 2 else 2
         self._fts: dict[str, list[int]] = {}
         self._vec: dict[str, list[int]] | None = None
 
     def load(self, conn) -> None:
-        """Before each delete's write transaction, so the read blocks no other writer. It costs more
-        than one delete's scan, so a lone delete goes without."""
-        if self._asked and self._vec is None:
+        """Before each delete's write transaction, so the read blocks no other writer."""
+        if self._scans:
+            self._scans -= 1
+        elif self._vec is None:
             self._fts = store.fts_rowids_by_document(conn, self._scope)
             self._vec = store.vec_rowids_by_document(conn, self._scope)
-        self._asked = True
 
     def delete_document(self, conn, document_id: str) -> None:
         store.delete_document_by_rowids(
@@ -1891,7 +1892,7 @@ def _reconcile_folder(job_id: str) -> None:
         else workers
     )
     stage_slots = threading.Semaphore(workers)
-    rowids = _ScopeRowids(folder["scope"])
+    rowids = _ScopeRowids(folder["scope"], len(changed) + len(missing))
     in_flight: dict[Future["_IngestionResult"], _PendingIngestion] = {}
 
     def update_progress() -> None:

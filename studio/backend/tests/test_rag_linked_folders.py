@@ -265,7 +265,7 @@ def _mapping(folder: dict) -> dict | None:
 
 
 def _rowids(folder: dict):
-    return folder_sync._ScopeRowids(folder["scope"])
+    return folder_sync._ScopeRowids(folder["scope"], 1)
 
 
 def _identity_mismatch(loaded: tuple, expected: tuple, stored: tuple) -> str:
@@ -3725,6 +3725,30 @@ def test_a_sync_scans_the_index_once_for_all_its_replaced_and_removed_files(
         "shared text number11",
     ]
     assert len(os.listdir(os.path.dirname(_stored_path(folder, "10.txt")))) == len(left)
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize(("files", "reads"), [(2, 0), (3, 1)])
+def test_a_sync_reads_the_rowids_only_where_that_is_cheaper(
+    rag_home, stub_embeddings, monkeypatch, files, reads
+):
+    source, folder = _folder(rag_home)
+    for n in range(4):
+        (source / f"{n}.txt").write_text(f"shared text number{n}", encoding = "utf-8")
+    assert _run(folder["id"])["added"] == 4
+    (source / "0.txt").write_text("shared words, edited", encoding = "utf-8")
+    for n in range(1, files):
+        (source / f"{n}.txt").unlink()
+    read = []
+    real = store.vec_rowids_by_document
+    monkeypatch.setattr(
+        store, "vec_rowids_by_document", lambda *args: read.append(1) or real(*args)
+    )
+    scans = _count_document_scans(monkeypatch)
+    job = _run(folder["id"])
+    assert (job["status"], job["changed"], job["deleted"]) == ("completed", 1, files - 1)
+    assert (len(read), len(scans)) == (reads, files if not reads else 1)
+    assert _index_rows(folder)["documents"] == ["0.txt", *(f"{n}.txt" for n in range(files, 4))]
 
 
 def _stored_path(folder: dict, rel: str) -> str:
