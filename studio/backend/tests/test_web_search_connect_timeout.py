@@ -175,6 +175,7 @@ def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
 
 
 def test_the_installed_primp_leaves_the_lookup_to_the_system(monkeypatch):
+    """primp accepts any string as dns_resolver, so only a real lookup shows which one runs."""
     primp = pytest.importorskip("primp")
     try:
         primp.Client(dns_resolver = "system")
