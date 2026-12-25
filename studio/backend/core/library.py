@@ -1611,12 +1611,33 @@ def open_item(item_id: str) -> ItemFile:
     raise ValueError("This item cannot be added to a project.")
 
 
+def _given_name(item_id: str) -> Optional[str]:
+    entry = library_db.list_entries().get(item_id)
+    # A file made anew at the path is not the one that was renamed.
+    if entry is None or entry["fingerprint"] not in (None, fingerprint(item_id)):
+        return None
+    return entry["name"]
+
+
+def _project_name(given: str, own: str, item_id: str) -> str:
+    suffix = os.path.splitext(own)[1]
+    if not given.lower().endswith(suffix.lower()):
+        given += suffix
+    # A typed slash is not a folder: safe_file_name keeps only what follows one.
+    return safe_file_name(re.sub(r"[\\/]", " ", given), item_id = item_id)
+
+
 def project_item(item_id: str) -> ItemFile:
-    """Like open_item, plus a chat attachment's image or clip, copied to a temp file; LookupError if
-    gone."""
+    """Like open_item, but named as in the Library, plus a chat attachment's image or clip, copied to
+    a temp file; LookupError if gone."""
     kind, _, ref = item_id.partition(":")
+    given = _given_name(item_id)
     if kind != "attachment":
-        return open_item(item_id)
+        item = open_item(item_id)
+        # The gallery pages find their copy in a project by its stored name.
+        if given and kind not in _GALLERIES:
+            item.project_name = _project_name(given, item.name, item_id)
+        return item
     from storage.studio_db import get_chat_attachment
 
     mime_type, data = _attachment_media(ref)
@@ -1631,7 +1652,10 @@ def project_item(item_id: str) -> ItemFile:
         handle.close()
         raise
     folder = "images" if mime_type.startswith("image/") else "videos"
-    return ItemFile(handle, safe_file_name(name), folder, safe_file_name(name, item_id = item_id))
+    project_name = safe_file_name(name, item_id = item_id)
+    if given:
+        project_name = _project_name(given, name, item_id)
+    return ItemFile(handle, safe_file_name(name), folder, project_name)
 
 
 def _foreign_share(path: str) -> bool:
