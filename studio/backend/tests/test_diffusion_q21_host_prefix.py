@@ -807,6 +807,105 @@ def test_one_token_more_than_a_chunk_holds(tokens, mib):
 
 
 @pytest.fixture
+def lock_limit(monkeypatch):
+    """A computer that page-locks at most ``limit`` MiB; notes every chunk as ``(MiB, page-locked)``."""
+    from core.inference import host_pinning
+
+    taken, limit, empty = [], [0], torch.empty
+
+    def limited(
+        size,
+        *,
+        dtype,
+        pin_memory = False,
+    ):
+        mib = size >> 20
+        if pin_memory and mib + sum(m for m, locked in taken if locked) > limit[0]:
+            raise RuntimeError("CUDA error: out of memory")
+        taken.append((mib, pin_memory))
+        return empty(size, dtype = dtype, device = "meta")
+
+    monkeypatch.setattr(torch, "empty", limited)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device: True)
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: None)
+
+    def render(store, limit_mib):
+        limit[0] = limit_mib
+        taken.clear()
+        share = empty(store.tensor_bytes, dtype = torch.uint8, device = "meta")
+        for _ in range(2 * store.entries):
+            store.copy(share)
+        store.end_render()
+        return list(taken)
+
+    return render
+
+
+def test_a_refused_large_chunk_is_locked_in_smaller_ones(lock_limit):
+    """Windows page-locks about half of the RAM: what 512 MiB chunks could still lock is not given up."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    store = hp.Store(0, 32, 65 << 20)
+    assert lock_limit(store, 1 << 20) == [(4096, True), (512, True)]
+    assert lock_limit(store, 3_600) == [
+        (2048, True),
+        (1024, True),
+        (512, True),
+        (512, False),
+        (512, False),
+    ]
+    chunks = lock_limit(store, 100)
+    assert chunks and not any(locked for _, locked in chunks)
+    assert lock_limit(store, 1 << 20) == [(4096, True), (512, True)]
+
+
+def test_smaller_chunks_do_not_take_more_memory_than_is_free(lock_limit):
+    """257 MiB per tensor: 512 MiB chunks would take twice the memory that was checked."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    store = hp.Store(0, 32, 257 << 20)
+    priced = sum(store.chunks()) >> 20
+    store.budget = priced << 20
+    assert sum(mib for mib, _ in lock_limit(store, 10_000)) <= priced
+    store.budget = float("inf")
+    assert sum(mib for mib, locked in lock_limit(store, 10_000) if locked) >= 10_000 - 512
+
+
+def test_locked_memory_of_a_failed_attempt_goes_back_before_the_next(lock_limit, monkeypatch):
+    """Its chunks have other sizes than those of the whole store, so torch would hold both."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    released = []
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: released.append(1))
+    store = hp.Store(2_000 << 20, 32, 257 << 20)
+    pipe = types.SimpleNamespace(transformer = types.SimpleNamespace(**{hp._ACTIVE_ATTR: store}))
+    store.kept = True
+    assert hp.give_up_room(pipe) and not released
+    assert lock_limit(store, 1 << 20) and released == [1]
+    assert lock_limit(store, 1 << 20) and released == [1]
+
+
+@pytest.mark.parametrize("broken", ["template", "tokenizer", "dropped"])
+def test_an_unreadable_template_is_priced_as_before(broken):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    def refuse(text):
+        raise TypeError("not this tokenizer")
+
+    pipe = _as_published(types.SimpleNamespace())
+    if broken == "template":
+        pipe.prompt_template_ti2i += "{name}"
+    elif broken == "tokenizer":
+        pipe.processor = types.SimpleNamespace(tokenizer = refuse)
+    else:
+        pipe._drop_idx = None
+    assert hp.prefix_tokens(pipe, ["a"], [(1024, 1024)], 1024) is None
+    sizes = dict(width = 1024, height = 1024, reference_pixels = REF, branches = 1)
+    assert hp.need_mib(_real_sizes(), **sizes).host > 0
+
+
+@pytest.fixture
 def stores(monkeypatch):
     """The store of each edit that was let in with one."""
     from core.inference import diffusion_q21_host_prefix as hp
@@ -825,7 +924,7 @@ def stores(monkeypatch):
 def _locked_mib(store, tokens):
     """What torch locks for a render of ``store``: a power of two per chunk."""
     sizes, held = [], []
-    store._new_chunk = lambda size, device: (
+    store._new_chunk = lambda size, device, needed: (
         sizes.append(1 << (size - 1).bit_length()),
         torch.empty(size, dtype = torch.uint8, device = "meta"),
     )[1]

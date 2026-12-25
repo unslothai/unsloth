@@ -63,7 +63,10 @@ class Store:
         self.used = 0
         self.tensor_bytes = tensor_bytes
         self.plan: Optional[list] = None  # sizes of this render's chunks still to come
-        self.all_fits = True  # whether system memory has room for the kept part too
+        self.copied = self.taken = 0  # tensors and chunk bytes of this render
+        self.budget: float = math.inf  # bytes of system memory all chunks of a render may take
+        self.stale = False  # chunks of a failed attempt go back before the next one takes its own
+        self.released = False
         self.keep_bytes = keep_bytes
         self.entries = entries
         self.stored = 0
@@ -83,17 +86,17 @@ class Store:
 
     def chunks(self) -> list:
         """Sizes of the chunks one render takes."""
-        if not self.tensor_bytes:
-            return []
+        return _chunks(self.tensor_bytes, self._tensors()) if self.tensor_bytes else []
+
+    def _tensors(self) -> int:
         kept = min(self.keep_bytes // (2 * self.tensor_bytes), self.entries)
-        return _chunks(self.tensor_bytes, 2 * (self.entries - kept))
+        return 2 * (self.entries - kept)
 
     def end_render(self) -> None:
         self.stored, self.kept = 0, False
-        self.chunk, self.plan = (
-            None,
-            None,
-        )  # the next render takes the same sizes, which torch has kept
+        self.copied = self.taken = 0
+        # the next render takes the same sizes, which torch has kept
+        self.chunk = self.plan = None
         self.ahead.close()
 
     def copy(self, tensor: Any) -> Any:
@@ -101,24 +104,53 @@ class Store:
         if self.chunk is None or self.used + size > self.chunk.numel():
             if self.plan is None:
                 self.plan = self.chunks()
+                if self.stale:
+                    self._release()
             planned = self.plan.pop(0) if self.plan else _CHUNK_BYTES
-            self.chunk, self.used = self._new_chunk(max(size, planned), tensor.device), 0
+            self.chunk, self.used = self._new_chunk(max(size, planned), tensor.device, size), 0
+            self.taken += self.chunk.numel()
         out = self.chunk[self.used : self.used + size].view(tensor.dtype).view(tensor.shape)
         self.used += -(-size // 64) * 64
+        self.copied += 1
         return out.copy_(tensor)
 
-    @staticmethod
-    def _new_chunk(size: int, device: Any) -> Any:
+    def _release(self) -> None:
+        """Give back the page-locked memory torch keeps from earlier renders."""
+        from .diffusion_cuda_graph import release_when_capture_idle
+        from .diffusion_memory import release_pinned_host_memory
+
+        self.stale = False
+        release_when_capture_idle(release_pinned_host_memory)
+
+    def _new_chunk(self, size: int, device: Any, needed: int) -> Any:
+        """``size`` bytes, page-locked. Where that much is refused (Windows locks about half of the RAM), smaller chunks
+        down to ``_CHUNK_BYTES`` come first and ordinary memory, slower but not wrong, last."""
         import torch
 
         from .host_pinning import host_pinning_allowed
 
-        if torch.cuda.is_available() and host_pinning_allowed(device):
+        if not (torch.cuda.is_available() and host_pinning_allowed(device)):
+            return torch.empty(size, dtype = torch.uint8)
+        while True:
             try:
                 return torch.empty(size, dtype = torch.uint8, pin_memory = True)
-            except Exception:  # noqa: BLE001 - pinned allocation refused: the pageable copy is slower, not wrong
+            except Exception:  # noqa: BLE001 - refused
                 pass
-        return torch.empty(size, dtype = torch.uint8)
+            if not self.released:  # once per edit: later renders reuse what this one locked
+                self.released = True
+                self._release()
+                continue
+            smaller = self._smaller_plan(size // 2, needed)
+            if not smaller:
+                return torch.empty(size, dtype = torch.uint8)
+            size, *self.plan = smaller
+
+    def _smaller_plan(self, largest: int, needed: int) -> list:
+        """The rest of this render in chunks of at most ``largest``; empty if a tensor or the budget does not allow it."""
+        if largest < max(needed, self.tensor_bytes, _CHUNK_BYTES) or not self.tensor_bytes:
+            return []
+        plan = _chunks(self.tensor_bytes, self._tensors() - self.copied, largest)
+        return plan if self.taken + sum(plan) <= self.budget else []
 
 
 class _Slot:
@@ -264,11 +296,15 @@ class Ahead:
         self.misses, self.off = 0, False
 
 
-def _chunks(tensor_bytes: int, count: int) -> list:
+def _chunks(
+    tensor_bytes: int,
+    count: int,
+    largest: float = math.inf,
+) -> list:
     """Chunk sizes for ``count`` tensors, each a power of two: the least memory per tensor first."""
     size, out = -(-int(tensor_bytes) // 64) * 64, []
     sizes = [_CHUNK_BYTES << i for i in range(_CHUNK_DOUBLINGS + 1)]
-    sizes = [s for s in sizes if s >= size] or [1 << (size - 1).bit_length()]
+    sizes = [s for s in sizes if size <= s <= largest] or [1 << (size - 1).bit_length()]
     while count > 0:
         chunk = min(sizes, key = lambda s: (s / min(count, s // size), s))
         out.append(chunk)
@@ -286,6 +322,13 @@ def _picture_tokens(size: tuple, resolution: int) -> int:
 def prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
     """Tokens whose keys and values the longest of ``prompts`` stores: the text as the pipeline words it, and the
     pictures. None if this pipeline's template or tokenizer cannot be read."""
+    try:
+        return _prefix_tokens(pipe, prompts, pictures, resolution)
+    except Exception:  # noqa: BLE001 - not the published tokenizer or template
+        return None
+
+
+def _prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
     marks = "<image{}><|vision_start|><|image_pad|><|vision_end|>"
     template = getattr(pipe, "prompt_template_ti2i", None)
     tokenizer = getattr(getattr(pipe, "processor", None), "tokenizer", None)
@@ -348,10 +391,13 @@ def give_up_room(pipe: Any) -> bool:
     """After an out-of-memory error: True if part of the store is on the card and system memory has room for it; from
     now on all of it goes there."""
     store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
-    if store is None or not store.kept or not store.all_fits:
+    if store is None or not store.kept:
+        return False
+    if sum(_chunks(store.tensor_bytes, 2 * store.entries)) > store.budget:
         return False
     store.keep_bytes = 0
     store.end_render()
+    store.stale = True  # its chunks may have other sizes than those of the whole store
     return True
 
 
@@ -481,7 +527,7 @@ def admit(
             f"{verdict.message} It would also run with {(host_mib + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
-    store.all_fits = need.host + _HOST_RESERVE_MIB <= free_host
+    store.budget = (free_host - _HOST_RESERVE_MIB) << 20
     logger.info(
         "diffusion.host_prefix: the input pictures' keys and values take ~%d MiB of system memory for this edit, up "
         "to %d MiB of them stay on the card; ~%d MiB needed on the card, %d MiB usable",
