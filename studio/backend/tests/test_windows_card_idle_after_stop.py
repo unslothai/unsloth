@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import run  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
-from utils import gpu_stop  # noqa: E402
+from utils import gpu_stop, process_lifetime  # noqa: E402
 
 
 @pytest.fixture(autouse = True)
@@ -28,6 +28,7 @@ def _windows_nvidia(monkeypatch):
     monkeypatch.setattr(gpu_stop, "wake_card", lambda: calls.append(time.monotonic()) or True)
     monkeypatch.setattr(gpu_stop, "_working", Counter())
     monkeypatch.setattr(gpu_stop, "_closing_until", None)
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: False)
     return calls
 
 
@@ -151,11 +152,12 @@ def test_a_loading_server_is_not_waited_for(server, _windows_nvidia):
     assert s.asked == 0 and not _windows_nvidia
 
 
-def test_servers_ended_by_one_close_share_the_wait(server, _windows_nvidia):
+def test_servers_ended_by_one_close_share_the_wait(server, monkeypatch, _windows_nvidia):
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: True)
     servers = [server(busy_s = 60) for _ in range(3)]
     start = time.monotonic()
-    for s in servers:
-        s.llama._kill_process(teardown = True)
+    for i, s in enumerate(servers):
+        s.llama._kill_process(teardown = i == 0)  # the extra models are only unloaded
     assert servers[-1].ended_at - start < 2 * gpu_stop.IDLE_BUDGET_S
     assert len(_windows_nvidia) == 3
 

@@ -65099,7 +65099,10 @@ class LlamaCppBackend:
 
     def _let_the_card_finish(self, *, teardown: bool) -> bool:
         from utils import gpu_stop
+        from utils.process_lifetime import is_process_shutting_down
 
+        # A closing Studio unloads its extra models without teardown.
+        teardown = teardown or is_process_shutting_down()
         proc = self._process
         poll = getattr(proc, "poll", None)
         if not gpu_stop.card_can_stay_busy() or not callable(poll) or poll() is not None:
