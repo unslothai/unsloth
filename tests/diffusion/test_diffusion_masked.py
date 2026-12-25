@@ -3,6 +3,7 @@
 
 """Masked-diffusion recipes reproduce each family's published loss code on the same batch and seed."""
 
+import copy
 import os
 import re
 from types import SimpleNamespace
@@ -824,7 +825,7 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
     def make_trainer(**evaluation):
         torch.manual_seed(0)
         return DiffusionTrainer(
-            model = Qwen3ForCausalLM(config),
+            model = Qwen3ForCausalLM(copy.deepcopy(config)),  # the trainer sets its pad token
             processing_class = tokenizer,
             train_dataset = rows,
             eval_dataset = rows,
@@ -851,8 +852,9 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
     trainer.predict(rows)
     assert torch.equal(torch.get_rng_state(), training_noise)
 
-    noise_after = []
+    trained = []
     for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
-        make_trainer(**evaluation).train()
-        noise_after.append(torch.get_rng_state())
-    assert torch.equal(*noise_after)  # evaluating draws nothing from the training's noise
+        trainer = make_trainer(**evaluation)
+        trainer.train()
+        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
+    assert torch.equal(*trained)  # evaluating does not change the training
