@@ -15,6 +15,10 @@ const BOLD = {
   "**「A」**と**「B」**の2点": "<strong>「A」</strong>と<strong>「B」</strong>の2点",
   "これは*「斜体」*です": "これは<em>「斜体」</em>です",
   "NHK**「ニュース」**is on": "NHK<strong>「ニュース」</strong>is on",
+  "_注意_：**「重要」**です": "<em>注意</em>：<strong>「重要」</strong>です",
+  "**_「注」_**は": "<strong><em>「注」</em></strong>は",
+  "*見る`「*」`*です": "<em>見る<code>「*」</code></em>です",
+  "*「漢」\\*字*です": "<em>「漢」*字</em>です",
   "_**日本語**_": "<em><strong>日本語</strong></em>",
   "*「**(重要)**」*": "<em>「<strong>(重要)</strong>」</em>",
 };

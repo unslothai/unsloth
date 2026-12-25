@@ -57,29 +57,41 @@ export const cjk: CjkPlugin = {
   remarkPlugins: [remarkCjkEmphasis],
 };
 
-const MARK = "(?![*_])[\\p{P}\\p{S}]";
+const MARK = "(?!\\*)[\\p{P}\\p{S}]";
 const CLOSING = `${MARK}(?=\\*+[${CJK}])|(?=[${CJK}])${MARK}(?=\\*)`;
 const OPENING = `(?<=[${CJK}]\\*+)${MARK}|(?<=\\*)(?=[${CJK}])${MARK}`;
 const BESIDE_EMPHASIS = new RegExp(`${CLOSING}|${OPENING}`, "gu");
 const OPENS_ON_MARK = new RegExp(`^\\*+${MARK}`, "u");
 const OPENS_ON_CJK = new RegExp(`^\\*+[${CJK}]`, "u");
-const asLetters = (mark: string) => "a".repeat(mark.length);
+
+// Marked passes the same paragraph for every `*` in it, with nested text in between.
+const lettersByMask = new Map<string, string>();
+function marksAsLetters(mask: string): string {
+  let letters = lettersByMask.get(mask);
+  if (letters === undefined) {
+    letters = CJK_CHARACTER.test(mask)
+      ? mask.replace(BESIDE_EMPHASIS, (mark) => "a".repeat(mark.length))
+      : mask;
+    if (lettersByMask.size >= 32) lettersByMask.clear();
+    lettersByMask.set(mask, letters);
+  }
+  return letters;
+}
 
 export const cjkEmphasisForMarked: MarkedExtension = {
-  hooks: {
-    emStrongMask: (text) =>
-      text.includes("*") && CJK_CHARACTER.test(text)
-        ? text.replace(BESIDE_EMPHASIS, asLetters)
-        : text,
-  },
   tokenizer: {
-    emStrong(src, masked, previous = "") {
+    // Not the emStrongMask hook: its text is also searched for `_`, which keeps the usual rule.
+    emStrong(src, mask, previous = "") {
+      if (!src.startsWith("*")) return false;
       const opens =
         OPENS_ON_MARK.test(src) &&
         (CJK_CHARACTER.test(previous) || OPENS_ON_CJK.test(src));
-      return opens
-        ? Tokenizer.prototype.emStrong.call(this, src, masked)
-        : false;
+      return Tokenizer.prototype.emStrong.call(
+        this,
+        src,
+        marksAsLetters(mask),
+        opens ? "" : previous,
+      );
     },
   },
 };
