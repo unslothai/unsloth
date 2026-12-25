@@ -5,6 +5,7 @@
 over two pipeline stages (UNSLOTH_PARALLEL=pp=2) with gradient checkpointing on: losses, every gradient and the
 updated weights equal one process, with torch.compile and without. CPU gloo, fp32, tiny random checkpoints."""
 
+import json
 import os
 import sys
 
@@ -160,3 +161,41 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
             _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
         assert not set(two[0]["weights"]) & set(two[1]["weights"])
         _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
+
+
+@pytest.mark.parametrize("mode", ["padding_free", "packing"])
+@pytest.mark.parametrize("family", [f for f in FAMILIES if f != "nemochonk"])
+def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
+    """Several documents in one row: one process keeps them apart (as with padding), and so do the stages."""
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip(f"transformers.models.{family}")
+    trl = pytest.importorskip("trl")
+    if "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
+        pytest.skip("this TRL's SFTConfig has no router_aux_loss_coef")
+    path = str(tmp_path / "model")
+    _save(family, path)
+    args = {
+        "padding_free": dict(padding_free = True, packing = False, per_device_train_batch_size = 12),
+        "packing": dict(packing = True, per_device_train_batch_size = 2, max_length = 48),
+    }[mode]
+    extra = dict(TEST_WRAPPER = "1", TEST_ROWS = "80", TEST_ARGS = json.dumps(args))
+    aux = family != "gemma4" and mode == "padding_free"
+    case = CASES["lora_experts"]
+    [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
+    assert any("position_ids" in keys for keys in one["seen"]), one["seen"][:1]
+    if (
+        mode == "padding_free"
+    ):  # state of a recurrent layer must not run into the next document in one process either
+        extra["TEST_ARGS"] = json.dumps(dict(args, padding_free = False))
+        [padded] = _train(str(tmp_path), "padded", 1, path, case, aux, **extra)
+        assert not any("position_ids" in keys for keys in padded["seen"]), padded["seen"][:1]
+        assert padded["loss"] == pytest.approx(one["loss"], abs = 5e-5)
+        _close(padded["grads"][0], one["grads"][0], 5e-5)
+        extra["TEST_ARGS"] = json.dumps(args)
+    two = _train(str(tmp_path), "two", 2, path, case, aux, **extra)
+    for rank, res in enumerate(two):
+        assert f"stage {rank}" in res["stage"] and res["fold"].get("packed", 0) >= 1, res["fold"]
+        assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
+    for step, want in one["grads"].items():
+        _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, 5e-3 if step else 1e-5)
+    _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)

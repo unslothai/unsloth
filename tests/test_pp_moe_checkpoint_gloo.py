@@ -96,13 +96,15 @@ class Record(TrainerCallback):
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
 first = os.environ.get("TEST_LONGEST_FIRST") == "1"  # the run starts with a micro-batch that has no padding, so no mask
-rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(14)]
+rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(int(os.environ.get("TEST_ROWS", "14")))]
+chosen = dict(per_device_train_batch_size = 4, max_length = 128)
+chosen.update(json.loads(os.environ.get("TEST_ARGS", "{}")))
 args = SFTConfig(
-    output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
+    output_dir = out + "_run", gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
     gradient_checkpointing = bool(gc.get("use_gradient_checkpointing", True)),
-    optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False,
+    optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, report_to = "none",
+    save_strategy = "no", fp16 = False, bf16 = False, **chosen,
     **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
 )
 if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(model.config, "output_router_logits"):
@@ -112,6 +114,13 @@ trainer = SFTTrainer(
 )
 if first:
     trainer._get_train_sampler = lambda *_: torch.utils.data.SequentialSampler(trainer.train_dataset)
+seen, collate = [], trainer.data_collator
+def record(examples):
+    batch = collate(examples)
+    seen.append(sorted(batch.keys()))
+    return batch
+if "TEST_ARGS" in os.environ:
+    trainer.data_collator = record
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
@@ -133,7 +142,8 @@ log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
         cp_size = max(cp_sizes), gc_stats = gc_stats, loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
-        calls = len(calls), packed = packed, memory = memory, compiled = compiled,
+        fold = dict(getattr(getattr(trainer, "_unsloth_pipeline_parallel", None), "__dict__", {}).get("_unsloth_fold_stats") or {}),
+        seen = seen, calls = len(calls), packed = packed, memory = memory, compiled = compiled,
         blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
     out + "." + os.environ.get("RANK", "0"),
