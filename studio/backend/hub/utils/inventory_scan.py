@@ -246,7 +246,7 @@ def _hf_repo_identity(repo_dir_name: str) -> Optional[tuple[str, str]]:
 
 
 def _ref_files(entries: list[Path]) -> list[Path]:
-    """Not a branch: exFAT's ``._main`` metadata (decoding it would lose the repo), nor a refused ``main.<8 hex>.tmp``."""
+    """Drops what is no branch: exFAT's ``._main`` metadata (decoding it would lose the repo), refused ``main.<8 hex>.tmp``."""
     return [
         entry
         for entry in drop_appledouble_metadata(entries)
