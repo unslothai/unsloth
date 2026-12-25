@@ -168,3 +168,53 @@ def test_a_replaced_runtime_is_probed_again(monkeypatch, tmp_path, linux_host):
     env = LlamaCppBackend._llama_server_env_for_binary(str(binary))
     assert sysrocm not in _ld(env)
     assert _probe_count(calls) == 3
+
+
+_WAIT = b"\x9e\xff\x88\xbf"
+_OTHER = b"\x00\x00\x80\xbf"
+
+
+def _hipblaslt(lib_dir, code, *, per_arch_dir):
+    library = Path(lib_dir) / "hipblaslt" / "library"
+    (Path(lib_dir) / "libhipblaslt.so.1").write_bytes(b"")
+    for arch in ("gfx1200", "gfx1201"):
+        folder = library / arch if per_arch_dir else library
+        folder.mkdir(parents = True, exist_ok = True)
+        (folder / f"extop_{arch}.co").write_bytes(code)
+
+
+@pytest.mark.parametrize(
+    "system, bundle, bundled_list, uses_bundle",
+    [
+        (_OTHER, _WAIT + _OTHER, _GPU, True),  # ROCm 7.13 in /opt/rocm, our fixed package
+        (_WAIT, _WAIT, _GPU, False),  # the system copy is fixed too
+        (_OTHER, _OTHER, _GPU, False),  # ours is no better
+        (_OTHER, _WAIT, _NONE, False),  # the bundle cannot reach the card on this driver (#7233)
+        (_OTHER, None, _GPU, False),  # a package for another card
+        (None, _WAIT, _GPU, False),  # the system has no hipBLASLt, so ours loads anyway
+        (b"\x00\x88\xbf\x00", _WAIT, _GPU, True),  # the bytes of a wait, but not on an instruction
+    ],
+)
+def test_older_system_hipblaslt_gives_way_to_the_bundle(
+    monkeypatch, tmp_path, linux_host, system, bundle, bundled_list, uses_bundle
+):
+    binary, sysrocm, calls = _make_server(tmp_path, mixed = _GPU, bundled = bundled_list)
+    _use_system_rocm(monkeypatch, sysrocm)
+    if system is not None:
+        _hipblaslt(sysrocm, system, per_arch_dir = False)
+    if bundle is not None:
+        _hipblaslt(binary.parent, bundle, per_arch_dir = True)
+    for _ in range(2):
+        env = LlamaCppBackend._llama_server_env_for_binary(str(binary))
+        assert (sysrocm not in _ld(env)) is uses_bundle
+    assert LlamaCppBackend._prefers_bundle_only_rocm(str(binary)) is uses_bundle
+    assert _probe_count(calls) <= 2
+
+
+def test_a_bundle_that_lists_fewer_cards_keeps_the_system_rocm(monkeypatch, tmp_path, linux_host):
+    two = _GPU + "  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 16000 MiB free)\n"
+    binary, sysrocm, _calls = _make_server(tmp_path, mixed = two, bundled = _GPU)
+    _use_system_rocm(monkeypatch, sysrocm)
+    _hipblaslt(sysrocm, _OTHER, per_arch_dir = False)
+    _hipblaslt(binary.parent, _WAIT, per_arch_dir = True)
+    assert _ld(LlamaCppBackend._llama_server_env_for_binary(str(binary)))[0] == sysrocm

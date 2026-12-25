@@ -41,7 +41,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
-from utils.rocm_blas_env import strip_torch_blas_env
+from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
 from utils.rocm_pal_env import strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
@@ -41449,7 +41449,8 @@ class LlamaCppBackend:
         """True when system ROCm hides GPUs the bundle sees; the prepend crash-proofs bundled
         ROCR/amdkfd mismatches (#7208), but HIP init fails silently on a mismatched system copy
         (#14906); with no crash there is no load_model retry, so the binary is probed once per
-        build; else the prepend stays."""
+        build. Also true when the system hipBLASLt is the older one with wrong 16-bit products on
+        RX 9000 and the bundle lists as many GPUs; else the prepend stays."""
         resolved = _resolve_llama_binary(binary)
         key = str(resolved.parent)
         revision = LlamaCppBackend._binary_stamp(resolved)
@@ -41461,15 +41462,26 @@ class LlamaCppBackend:
                 binary,
                 LlamaCppBackend._llama_server_env_for_binary(binary, verify_system_rocm = False),
             )
+            older_blas = bool(mixed) and system_hipblaslt_is_older(
+                system_dirs, str(_llama_lib_dir(binary))
+            )
             bundled = None
-            if mixed == []:
+            if mixed == [] or older_blas:
                 bundled = LlamaCppBackend._list_devices_under(
                     binary,
                     LlamaCppBackend._llama_server_env_for_binary(binary, use_system_rocm = False),
                 )
             LlamaCppBackend._system_rocm_probed[key] = revision
-            if not bundled:
+            if not bundled or len(bundled) < len(mixed):
                 return False
+            if older_blas:
+                logger.warning(
+                    "The system ROCm (%s) has an older hipBLASLt that can return wrong 16-bit matrix "
+                    "products on RX 9000 cards; using the bundled ROCm runtime.",
+                    ":".join(system_dirs),
+                )
+                LlamaCppBackend._remember_bundle_only_rocm(binary)
+                return True
             logger.warning(
                 "llama-server lists no GPU with the system ROCm libraries (%s) ahead of its "
                 "bundled runtime, but lists %s without them; using the bundled ROCm runtime.",
