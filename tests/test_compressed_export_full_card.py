@@ -151,7 +151,7 @@ def test_the_cpu_run_does_not_see_the_card(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def parent(monkeypatch):
+def parent(monkeypatch, tmp_path):
     """The two functions of save.py, without the rest of the package."""
     names = ("_enough_ram_to_quantize", "_run_compressed_quantize")
     tree = ast.parse((ROOT / "save.py").read_text(encoding = "utf-8"))
@@ -176,6 +176,7 @@ def parent(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth", types.ModuleType("unsloth"))
     monkeypatch.setitem(sys.modules, "unsloth._compressed_quantize", child)
     exec(compile(ast.Module(body, []), "save.py", "exec"), scope)
+    (tmp_path / "model.safetensors").write_bytes(b"x")
     calls.run = lambda *a: scope["_run_compressed_quantize"](["python"], {}, *a)
     return calls
 
@@ -199,10 +200,12 @@ def test_only_once_and_only_for_a_full_card(parent, tmp_path):
         assert len(parent.ran) == runs
 
 
-def test_samples_or_little_ram_keep_the_card(parent, tmp_path):
+@pytest.mark.parametrize("name", ["model.safetensors", "pytorch_model-00001-of-00001.bin"])
+def test_samples_or_little_ram_keep_the_card(parent, tmp_path, name):
     parent.run(str(tmp_path), str(tmp_path / "o"), True)
+    (tmp_path / "model.safetensors").unlink()
     # 100 MB of weights, 2.15 GB of RAM needed.
-    with open(tmp_path / "model.safetensors", "wb") as file:
+    with open(tmp_path / name, "wb") as file:
         file.truncate(10**8)
     parent.ram = 21 * GB // 10
     parent.run(str(tmp_path), str(tmp_path / "o"), False)
@@ -210,3 +213,7 @@ def test_samples_or_little_ram_keep_the_card(parent, tmp_path):
     parent.ram = 22 * GB // 10
     parent.run(str(tmp_path), str(tmp_path / "o"), False)
     assert parent.ran[2:] == [["--or-cpu"]]
+    # The size is not known.
+    (tmp_path / name).unlink()
+    parent.run(str(tmp_path), str(tmp_path / "o"), False)
+    assert parent.ran[3:] == [[]]

@@ -11142,10 +11142,12 @@ def _enough_ram_to_quantize(folder):
     """True if the 16-bit checkpoint in `folder` can be quantized on the CPU: its weights, the result and some room."""
     import glob
     try:
-        size = sum(
-            os.path.getsize(path) for path in glob.glob(os.path.join(folder, "*.safetensors"))
+        # Pickles are there after `safe_serialization = False`.
+        files = glob.glob(os.path.join(folder, "*.safetensors")) or glob.glob(
+            os.path.join(folder, "pytorch_model*.bin")
         )
-        return _host_memory_bytes()[1] > 1.5 * size + 2e9
+        size = sum(os.path.getsize(path) for path in files)
+        return size > 0 and _host_memory_bytes()[1] > 1.5 * size + 2e9
     except Exception:
         return False
 
