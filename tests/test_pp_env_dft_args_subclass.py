@@ -23,6 +23,12 @@ if "loss_type" not in {f.name for f in dataclasses.fields(SFTConfig)}:
 _LAYOUT = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
 
 
+@pytest.fixture(autouse = True)
+def _keep_mixed_precision_here(monkeypatch):
+    # transformers 4.57 writes the config's bf16 there, and later tests' processes would train in it.
+    monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")
+
+
 @dataclasses.dataclass
 class RunConfig(SFTConfig):
     pass
