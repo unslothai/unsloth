@@ -41,6 +41,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.rocm_pal_env import strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
@@ -1883,7 +1884,7 @@ _HAS_ANSWER_ARTIFACT = re.compile(
 
 _FENCE_RUN_RE = re.compile(r"(?<!`)(?P<backticks>`{3,})(?!`)|(?<!~)(?P<tildes>~{3,})(?!~)")
 # One list marker may precede the quote: "- > ```py" is a quote in a list item.
-_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])?[ \t]*(?:>[ \t]?)+")
+_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?(?:>[ \t]?)+")
 # Language token that makes an inline run an opener; never ends in a dot so "here." is prose.
 _FENCE_INFO_STRING_RE = re.compile(r"[A-Za-z][\w+#-]*(?:\.[\w+#-]+)*")
 # A fence on a list-marker line is block level, so the prose rules below do not apply.
@@ -16871,6 +16872,23 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (_extra_args_n_parallel(cmd, env) or 1) > 1
 
 
+def _linux_not_wsl() -> bool:
+    return sys.platform.startswith("linux") and not _is_wsl()
+
+
+def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Qwen3.5 4B/9B, fully GPU-resident, no drafter (33 blocks: an MTP file)."""
+    if not _argv_fully_gpu_resident(cmd, env) or _args_run_a_draft_context(cmd, env):
+        return False
+    return any(
+        _argv_gguf_ints_match(
+            cmd, env, {"qwen35.embedding_length": n_embd, "qwen35.block_count": n_layer}
+        )
+        for n_embd in (2560, 4096)
+        for n_layer in (32, 33)
+    )
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17035,6 +17053,17 @@ _PIN_OPT_INS = (
         "UNSLOTH_Q35_ORDER",
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
+    ),
+    # unslothai/llama.cpp#941. Not with a drafter (Gemma 4 MTP: -0.4%) or on ROCm (+0.4%).
+    # Without it, b13683-mix-ca6b126 misreads every image after a server's first.
+    _PinOptIn(
+        "GGML_ALLOC_PLANS",
+        "UNSLOTH_ALLOC_PLANS",
+        _GGML_BASE_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        when = _qwen35_4b_9b_on_gpu,
+        host = _linux_not_wsl,
+        gpu_only = True,
     ),
     # MTP drafts of a dense Qwen read the frequent tokens' rows in place. The copy takes 394 MiB (Qwen3.8-27B): beside a long
     # context on 24 GB cards b13559 leaves it out, every step reads the full head and takes 6% longer (RTX 3090, 4090).
@@ -33198,6 +33227,7 @@ class LlamaCppBackend:
         LlamaCppBackend._sanitize_p2p_env(env)
         # Studio's torch-only AMD_SERIALIZE_COPY=3 crashes llama-server on Windows ROCm (#20432).
         strip_copy_serialize_default(env)
+        strip_torch_blas_env(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
 
@@ -38258,6 +38288,7 @@ class LlamaCppBackend:
             )
 
         env = child_env_without_native_path_secret()
+        strip_torch_blas_env(env)
         # The shim imports unsloth_zoo, which refuses to load without UNSLOTH_IS_PRESENT; the shim never imports unsloth, so set it here.
         env["UNSLOTH_IS_PRESENT"] = "1"
         # unsloth_zoo import aborts with no accelerator; allow CPU since the shim does no torch GPU work.

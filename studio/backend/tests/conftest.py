@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Puts the backend root on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
+"""Puts the backend root and this folder on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
 
 # Must run before torch is imported; see tests/_shared/compile_cache_isolation.py.
 import importlib.util as _ilu  # noqa: E402
@@ -58,6 +58,9 @@ pytest.importorskip = _importorskip_no_stand_in
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
+# Last, so no helper here hides a real module.
+if str(_backend_root / "tests") not in sys.path:
+    sys.path.append(str(_backend_root / "tests"))
 
 # Import the real loggers package first: test stubs without __path__ break
 # 'from loggers.media_progress import' when pytest runs from the repo root.

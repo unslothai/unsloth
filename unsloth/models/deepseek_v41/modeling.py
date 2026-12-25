@@ -61,6 +61,7 @@ except Exception:
     use_experts_implementation = None
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 
 __all__ = [
@@ -2527,7 +2528,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
         # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
         # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
         min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
@@ -2537,6 +2538,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
+        report_relayout(self, lengths, groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
@@ -2697,6 +2699,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         past_key_values = cache if cache is not None else past_key_values
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         # Continue the cache only when it holds everything but the newest token; else start over.
         if not (
             isinstance(past_key_values, DeepseekV41Cache)
