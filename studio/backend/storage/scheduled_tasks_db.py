@@ -349,6 +349,9 @@ def poll(
             _stale, due = _state(conn, now, None)
         if due is None or due > now:
             return None, due
+        # On the disk before the run loads its model: a claim lost in a power cut would run again.
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA fullfsync=ON")
         conn.execute("BEGIN IMMEDIATE")
         return _claim(conn, now, worker_id, next_run_after), due
 

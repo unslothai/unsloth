@@ -1865,6 +1865,33 @@ class ScheduledTaskScheduler:
         ):
             await asyncio.sleep(_YIELD_POLL_SECONDS)
 
+    async def _wait_out_start(self, task: dict, cancel_event: threading.Event) -> None:
+        """Studio just started: see real idle time before a run may load its model, or the user come back."""
+        from core.inference.llama_keepwarm import (
+            STARTED_AT,
+            attended_stamp,
+            idle_for,
+            inference_in_flight,
+        )
+
+        def fresh() -> bool:
+            return (
+                attended_stamp() == STARTED_AT
+                and not idle_for(_AWAY_SECONDS)
+                and not inference_in_flight()
+                and not cancel_event.is_set()
+                and not self._stopping
+            )
+
+        if not fresh():
+            return
+        try:
+            loads = _model_fields(task.get("model"), bool(task.get("allowModelLoad")))[2]
+        except RunFailed:
+            return
+        while loads and fresh():
+            await asyncio.sleep(_YIELD_POLL_SECONDS)
+
     def _accounts(self) -> list[AccountContext]:
         accounts = job_accounts()
         for index, account in enumerate(accounts):
@@ -1922,6 +1949,8 @@ class ScheduledTaskScheduler:
                 return
             if run.get("source") == "schedule":
                 await self._yield_to_inference(cancel_event)
+                if not run.get("allowModelLoad"):
+                    await self._wait_out_start(task, cancel_event)
                 if cancel_event.is_set():
                     raise RunFailed("cancelled")
             answer = await generate_answer(self.app, task, run, cancel_event, self._swap)
