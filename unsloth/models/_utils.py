@@ -7995,6 +7995,37 @@ def _trains_shifted_causal_labels(trainer):
         return False
 
 
+def eval_rows_kept(trainer):
+    """How many rows of this rank's last evaluation batch evaluate() keeps: the sampler fills that batch with rows from the
+    start of the dataset, whose results are dropped. None for every other batch, and on one rank."""
+    accelerator = getattr(trainer, "accelerator", None)
+    state = getattr(accelerator, "gradient_state", None)
+    if (
+        not getattr(trainer.args, "average_tokens_across_devices", False)
+        or getattr(accelerator, "num_processes", 1) <= 1
+        or not getattr(state, "end_of_dataloader", False)
+        or getattr(state, "remainder", -1) <= 0
+    ):
+        return None
+    rank = torch.distributed.get_rank()
+    mine = torch.full((trainer.args.eval_batch_size,), rank, device = accelerator.device)
+    return int((accelerator.gather_for_metrics(mine) == rank).sum())
+
+
+def score_kept_eval_rows(trainer, inputs, kept):
+    """`inputs` without the targets of the rows evaluate() drops. Rows flattened into one (padding-free) cannot be told
+    apart, so those are dropped together or not at all."""
+    inputs = dict(inputs)
+    for key in ("labels", "shift_labels"):
+        targets = inputs.get(key)
+        if not isinstance(targets, torch.Tensor) or targets.dim() < 2:
+            continue
+        if kept == 0 or targets.shape[0] == trainer.args.eval_batch_size:
+            inputs[key] = targets.clone()
+            inputs[key][kept:] = -100
+    return inputs
+
+
 def eval_count_batch(trainer, inputs):
     """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
     transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
