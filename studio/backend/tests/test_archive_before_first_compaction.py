@@ -433,6 +433,29 @@ def test_a_cold_embedder_is_left_alone_when_it_is_not(cold_embedder, monkeypatch
     assert cold_embedder == []
 
 
+def test_every_part_of_a_split_gguf_counts(cold_embedder, monkeypatch, tmp_path):
+    from core.rag import config
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    from utils import host_memory
+
+    parts = [tmp_path / f"model-0000{index}-of-00002.gguf" for index in (1, 2)]
+    parts[0].write_bytes(b"x")
+    parts[1].write_bytes(bytes(4 << 20))
+    room = embeddings._CHEAP_LOAD_FREE_MIB + 4
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: room)
+    monkeypatch.setattr(config, "embed_device_preference", lambda: "cpu")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+    monkeypatch.setattr(
+        LlamaServerBackend, "cached_model_path", staticmethod(lambda m: str(parts[0]))
+    )
+    assert embeddings.warm_if_cheap() is False
+    parts[1].write_bytes(b"x")
+    assert embeddings.warm_if_cheap() is True
+    parts[1].unlink()
+    assert embeddings.warm_if_cheap() is False
+
+
 @pytest.mark.parametrize("llama", [False, True])
 def test_nothing_is_loaded_after_the_stop(cold_embedder, monkeypatch, llama):
     from core.rag import config

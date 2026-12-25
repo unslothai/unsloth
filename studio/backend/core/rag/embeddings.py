@@ -1651,6 +1651,7 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
     device = config.embed_device_preference()
     if not in_process:
         from utils.hardware import is_apple_silicon
+        from utils.models.model_config import colocated_split_shards
 
         from .embed_llama_server import LlamaServerBackend
 
@@ -1661,7 +1662,9 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
         if device != "cpu" and not is_apple_silicon():
             if device == "gpu" or LlamaServerBackend._gpu_available():
                 return False
-        files = [Path(weights)]
+        files, complete = colocated_split_shards(Path(weights))
+        if not complete:
+            return False
     else:
         if device == "gpu":
             return False
@@ -1697,10 +1700,12 @@ def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
             return False
         try:
             _install_torchao_stub_once()
-            for module in ("transformers.modeling_utils", "sentence_transformers"):
-                if cancelled():
-                    return False
-                import_module(module)
+            if cancelled():
+                return False
+            import_module("transformers.modeling_utils")
+            if cancelled():
+                return False
+            import_module("sentence_transformers")
         except Exception as exc:  # noqa: BLE001 - the embedder's own load reports it
             logger.debug("sentence-transformers warm-up import failed: %r", exc)
             return False
