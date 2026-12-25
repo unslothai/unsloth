@@ -31,6 +31,7 @@ SETTINGS = {
     "toolsEnabled": True,
     "codeToolsEnabled": False,
     "deepResearchEnabled": False,
+    "researchOverTools": True,
     "permissionMode": "auto",
     "fullAccess": True,
     "ragEnabled": True,

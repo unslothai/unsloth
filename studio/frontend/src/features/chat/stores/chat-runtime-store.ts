@@ -52,7 +52,7 @@ import {
 } from "@/hooks/use-gpu-info";
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { useCreateImageStore } from "./create-image-store";
 import { getChatSettings } from "../api/chat-settings-api";
 import {
@@ -159,7 +159,7 @@ import {
   type ThreadScopedSettings,
   hasThreadScopedSettings,
   isThreadOwnedSettingKey,
-  isThreadSamplingEditMarker,
+  isThreadEditMarker,
   isThreadScopedParamKey,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
@@ -1068,15 +1068,16 @@ function readThreadScopedValue(
   key: ThreadScopedSettingKey,
 ): unknown {
   if (isClampedPillKey(key)) {
-    if (!state.modelLoading && !isPillClampedOff(state, key)) return state[key];
+    if (!state.modelLoading && !isPillClampedOff(state, key)) return ownPill(state, key);
     return (
       pillOnRecord(key) ??
       (threadScopedSettingsThreadId === null
         ? loadOptionalBool(MIRRORED_SETTINGS[key].storageKey)
         : undefined) ??
-      state[key]
+      ownPill(state, key)
     );
   }
+  if (key === "mcpEnabledForChat") return ownPill(state, key);
   return isThreadScopedParamKey(key)
     ? state.params[key]
     : (state as Record<string, unknown>)[key];
@@ -1108,7 +1109,7 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
     const checkpoint = state.params.checkpoint;
     const remembered = loadModelPills()[checkpoint];
     cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
-    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+    cleared.deepResearchEnabled = state.permissionMode !== "full" &&
       !isPillClampedOff(state, "deepResearchEnabled") &&
       (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
   }
@@ -1368,6 +1369,67 @@ const MODEL_PILL_BY_STORAGE_KEY: ReadonlyMap<string, ModelPillKey> = new Map(
 );
 const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORAGE_KEY.keys());
 
+// Fetch only has a switch in Compare, where research never runs, so it is left alone.
+const PILLS_PAUSED_BY_RESEARCH = ["toolsEnabled", "codeToolsEnabled", "mcpEnabledForChat"] as const;
+
+type PillState = Pick<ChatRuntimeStore, ModelPillKey | "pillsUnderResearch" | "reasoningEnabled" | "params">;
+
+function ownPill(state: PillState, key: ModelPillKey): boolean {
+  return state.pillsUnderResearch?.[key] ?? state[key];
+}
+
+function thinkingExcludesSearch(state: PillState): boolean {
+  return state.reasoningEnabled && isKimiCheckpoint(state.params.checkpoint);
+}
+
+export function withDeepResearchSpent<T extends PillState>(run: T): T {
+  const spent = { ...run, ...run.pillsUnderResearch, deepResearchEnabled: false, pillsUnderResearch: null };
+  return run.pillsUnderResearch && thinkingExcludesSearch(run) ? { ...spent, toolsEnabled: false } : spent;
+}
+
+function pausePillsForResearch(
+  state: ChatRuntimeStore,
+  patch: Partial<ChatRuntimeStore>,
+): Partial<ChatRuntimeStore> {
+  if ("pillsUnderResearch" in patch || !MODEL_PILL_KEYS.some((key) => key in patch)) return patch;
+  const next = { ...state, ...patch };
+  if (!next.deepResearchEnabled && !state.pillsUnderResearch) return patch;
+  const own: ModelPills = {};
+  const shown: ModelPills = {};
+  // Only a Search given back yields to Thinking; one switched on here turns Thinking off instead.
+  const searchYields = !patch.toolsEnabled && thinkingExcludesSearch(next);
+  for (const key of PILLS_PAUSED_BY_RESEARCH) {
+    own[key] = patch[key] ?? ownPill(state, key);
+    shown[key] =
+      !next.deepResearchEnabled &&
+      own[key] &&
+      !(isClampedPillKey(key) && isPillClampedOff(next, key)) &&
+      !(key === "toolsEnabled" && searchYields);
+  }
+  // Saved once this chat's Research is saved off, or it reopens without Thinking. A chat switch saves neither.
+  if (!next.deepResearchEnabled && own.toolsEnabled && searchYields && chatEndedResearch()) {
+    captureThreadScopedEdit("toolsEnabled", null, false);
+  }
+  return { ...patch, ...shown, pillsUnderResearch: next.deepResearchEnabled ? own : null };
+}
+
+/** On every write, so each way out of Deep research gives the other pills back. */
+function withPillsPausedForResearch(
+  create: StateCreator<ChatRuntimeStore>,
+): StateCreator<ChatRuntimeStore> {
+  return (_set, get, api) => {
+    const write = api.setState;
+    api.setState = ((partial: Parameters<typeof write>[0], replace?: false) =>
+      write(
+        (state) =>
+          pausePillsForResearch(state, typeof partial === "function" ? partial(state) : partial),
+        replace,
+      )) as typeof write;
+    const initial = create(api.setState, get, api);
+    return { ...initial, ...pausePillsForResearch(initial, { deepResearchEnabled: initial.deepResearchEnabled }) };
+  };
+}
+
 let modelPillsAppliedFor: string | null = null;
 let modelPillsUnderneath: ModelPills = {};
 let pillsUnpairedOn: string | null = null;
@@ -1424,7 +1486,7 @@ function pillOverride(key: ClampedPillKey): boolean | undefined {
   const held = heldThreadScopedParamValue(key);
   if (typeof held === "boolean" || pendingSnapshotReadsLive(key)) {
     const live = useChatRuntimeStore.getState();
-    if (!live.modelLoading && !isPillClampedOff(live, key)) return live[key];
+    if (!live.modelLoading && !isPillClampedOff(live, key)) return ownPill(live, key);
   }
   if (typeof held === "boolean") return held;
   const stored = activeThreadScopedSettings?.[key];
@@ -1855,6 +1917,9 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
     for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
       const value = activeThreadScopedSettings?.[marker];
       if (value !== undefined) settings[marker] = value;
+    }
+    if (chatPicksResearchOverTools() || useChatRuntimeStore.getState().deepResearchEnabled) {
+      settings.researchOverTools = true;
     }
     activeThreadScopedSettings = settings;
   }
@@ -2541,7 +2606,7 @@ function heldThreadScopedChanges(
         edit.field === "mcpChatServerIds" ||
         edit.field === "mcpEnabledForChat" ||
         edit.field === "deepResearchEnabled" ||
-        isThreadSamplingEditMarker(edit.field) ||
+        isThreadEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -2628,7 +2693,7 @@ function captureThreadScopedEdit(
   if (threadId === null) return false;
   // Both ids: until the snapshot arrives the store still holds the old values.
   if (threadId === threadScopedSettingsThreadId) {
-    if (isThreadSamplingEditMarker(field) && typeof value === "boolean") {
+    if (isThreadEditMarker(field) && typeof value === "boolean") {
       activeThreadScopedSettings = { ...activeThreadScopedSettings, [field]: value };
     }
     if (field === "systemPrompt") inheritsSystemPrompt = false;
@@ -2843,6 +2908,7 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   if (threadScopedSettingsThreadId !== null) {
     restoreChatOwnedValues(threadScopedSettingsThreadId, owned);
   }
+  Object.assign(owned, pausePillsForResearch(state, owned as Partial<ChatRuntimeStore>));
   // Sampling the chat does not own is left unset: a new model's load supplies it (restoreThreadScopedParams).
   const params: Record<string, unknown> = { ...state.params };
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
@@ -2855,6 +2921,9 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
 
 /** `run`, which carries the model `live` just loaded, with what that load sets: pill clamps, its effort pin, Think, unowned sampling. */
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
+  if (run.deepResearchEnabled && isPillClampedOff(run, "deepResearchEnabled")) {
+    run = withDeepResearchSpent(run);
+  }
   const next: Record<string, unknown> = { ...run };
   for (const key of CLAMPED_PILL_KEYS) {
     next[key] = run[key] === true && !isPillClampedOff(run, key);
@@ -3364,6 +3433,8 @@ type ChatRuntimeStore = {
   /** session-only Code opt-out under Full access; cleared on level changes. */
   codeToolsDeclinedUnderFullAccess: boolean;
   deepResearchEnabled: boolean;
+  /** What the pills Deep research keeps off go back to; null while it is off. */
+  pillsUnderResearch: ModelPills | null;
   researchWebsitePolicy: ResearchWebsitePolicy;
   researchModelTimeoutSeconds: number;
   researchMcpSources: ResearchMcpSource[];
@@ -5601,7 +5672,7 @@ function unloadedModelState() {
   } satisfies Partial<ChatRuntimeStore>;
 }
 
-export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
+export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForResearch((set, get) => ({
   settingsHydrated: false,
   threadScopedSettingsPending: false,
   // Only external checkpoints persist; local ids are re-derived from the backend.
@@ -5648,6 +5719,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
   deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
+  pillsUnderResearch: null,
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
   researchMcpSources: loadResearchMcpSources(),
@@ -6612,6 +6684,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      const heldMarkers: ThreadScopedSettings = {};
       const opening = threadId === state.activeThreadId || threadId === UNSENT_TEMPORARY_CHAT;
       if (threadId !== null && threadScopedSettingsThreadId === null &&
           opening && state.codexFastMode && !settings?.codexFastMode) {
@@ -6621,14 +6694,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           opening && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
         heldFields.add("mcpChatServerIds");
         heldFields.add("mcpEnabledForChat");
+        if (state.deepResearchEnabled) heldMarkers.researchOverTools = true;
       }
-      const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
         for (const edit of heldThreadScopedEdits) {
           heldFields.add(edit.field);
-          if (isThreadSamplingEditMarker(edit.field) && typeof edit.value === "boolean") {
+          if (isThreadEditMarker(edit.field) && typeof edit.value === "boolean") {
             heldMarkers[edit.field] = edit.value;
           }
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
@@ -6710,14 +6783,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             const value =
               state.modelLoading || isPillClampedOff(state, key)
                 ? heldPills[key]
-                : state[key];
+                : ownPill(state, key);
             applied[key] = value;
             activeThreadScopedSettings = {
               ...activeThreadScopedSettings,
               [key]: value,
             };
             const enabled = value && !isPillClampedOff(state, key);
-            if (state[key] !== enabled) {
+            if (ownPill(state, key) !== enabled) {
               target[key] = enabled;
             }
           } else if (key === "reasoningEffort" && heldEffort !== undefined) {
@@ -6760,7 +6833,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         applied[key] = value;
         if (isClampedPillKey(key)) {
           const enabled = value === true && !isPillClampedOff(state, key);
-          if (state[key] !== enabled) {
+          if (ownPill(state, key) !== enabled) {
             target[key] = enabled;
           }
           continue;
@@ -6781,31 +6854,42 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           target[key] = value;
         }
       }
+      const pausedByResearch =
+        (nextState.deepResearchEnabled ?? state.deepResearchEnabled) && chatPicksResearchOverTools();
       // Full Access and explicitly pinned tools take priority over inherited Research.
       if (
         (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
         (state.permissionMode === "full" ||
-          MODEL_PILL_KEYS.some(
-            (key) =>
-              key !== "deepResearchEnabled" &&
-              applied[key] === true &&
-              (heldFields.has(key) || stored?.[key] === true),
-          ))
+          (!chatPicksResearchOverTools() &&
+            MODEL_PILL_KEYS.some(
+              (key) =>
+                key !== "deepResearchEnabled" &&
+                applied[key] === true &&
+                (heldFields.has(key) || stored?.[key] === true),
+            )))
       ) {
         nextState.deepResearchEnabled = false;
         applied.deepResearchEnabled = false;
       }
+      const researching = nextState.deepResearchEnabled ?? state.deepResearchEnabled;
+      if (researching) applied.researchOverTools = true;
       if (hasKeys(paramsPatch)) {
         nextState.params = { ...state.params, ...paramsPatch };
       }
       // Kimi: the enforcing effect does not rerun on a thread switch, so drop thinking here.
       if (
+        !researching &&
         isKimiCheckpoint(state.params.checkpoint) &&
-        (target.toolsEnabled ?? state.toolsEnabled) === true &&
+        (target.toolsEnabled ?? ownPill(state, "toolsEnabled")) === true &&
         (applied.reasoningEnabled ?? state.reasoningEnabled) === true
       ) {
-        applied.reasoningEnabled = false;
-        if (state.reasoningEnabled !== false) target.reasoningEnabled = false;
+        if (pausedByResearch) {
+          // Full access ended this chat's Research, so Search yields as it does live.
+          target.toolsEnabled = false;
+        } else {
+          applied.reasoningEnabled = false;
+          if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
+        }
       }
       if (threadId !== null && (stored === null || heldFields.size > 0)) {
         scheduleThreadScopedSettingsWrite(
@@ -7139,12 +7223,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         CHAT_DEEP_RESEARCH_ENABLED_KEY,
         deepResearchEnabled,
       );
-      if (deepResearchEnabled) {
-        saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
-        saveBool(CHAT_MCP_ENABLED_KEY, false);
-        saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);
-      }
+      if (deepResearchEnabled) captureThreadScopedEdit("researchOverTools", null, true);
       return pillChange(state, "deepResearchEnabled", deepResearchEnabled);
     }),
   setResearchWebsitePolicy: (researchWebsitePolicy) =>
@@ -8013,21 +8092,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         },
       };
     }),
-}));
+})));
 
 function changedPills(field: ModelPillKey, enabled: boolean): ModelPills {
-  if (field === "deepResearchEnabled" && enabled) {
-    return {
-      deepResearchEnabled: true,
-      toolsEnabled: false,
-      codeToolsEnabled: false,
-      mcpEnabledForChat: false,
-      webFetchToolsEnabled: false,
-    };
-  }
   return {
     [field]: enabled,
-    ...(enabled && field !== "webFetchToolsEnabled" ? { deepResearchEnabled: false } : {}),
+    ...(enabled && field !== "webFetchToolsEnabled" && field !== "deepResearchEnabled"
+      ? { deepResearchEnabled: false }
+      : {}),
   };
 }
 
@@ -8201,6 +8273,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       const patch = pillChange(state, field, value === true);
       for (const key of protectedPills) delete patch[key];
+      Object.assign(patch, pausePillsForResearch(state, patch));
       if (field === "toolsEnabled" && isKimiCheckpoint(state.params.checkpoint)) {
         // Kimi Search and Think are mutually exclusive. A chat's saved Think
         // choice takes precedence over Search inherited from another tab.
@@ -8229,8 +8302,19 @@ function openChatHolds(key: ThreadScopedSettingKey): boolean {
   return isHeldThreadScopedField(key) || threadScopedOverride(key) !== undefined;
 }
 
+function chatEndedResearch(): boolean {
+  return (heldThreadScopedParamValue("deepResearchEnabled") ??
+    activeThreadScopedSettings?.deepResearchEnabled) === false;
+}
+
+function chatPicksResearchOverTools(): boolean {
+  return activeThreadScopedSettings?.researchOverTools === true ||
+    heldThreadScopedParamValue("researchOverTools") === true;
+}
+
 function hasPinnedResearchConflict(): boolean {
   if (appSelectionOwnsPill(useChatRuntimeStore.getState(), "deepResearchEnabled")) return true;
+  if (chatPicksResearchOverTools()) return false;
   return MODEL_PILL_KEYS.some(
     (key) =>
       key !== "deepResearchEnabled" &&
@@ -8468,18 +8552,24 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
-    if (typeof value === "boolean" && state[key] !== value) {
+    if (typeof value === "boolean" && ownPill(state, key) !== value) {
       patch[key] = value;
       if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {
-        modelPillsUnderneath[key] = state[key];
+        modelPillsUnderneath[key] = ownPill(state, key);
       }
     }
   }
   modelPillsAppliedFor = remembered ? checkpoint : null;
   if (!remembered) modelPillsUnderneath = {};
+  // Search wins over a default Thinking on Kimi, as when a chat is opened.
+  const searchReplaces =
+    patch.toolsEnabled &&
+    !(patch.deepResearchEnabled ?? state.deepResearchEnabled) &&
+    thinkingExcludesSearch(state);
   if (hasKeys(patch)) {
     useChatRuntimeStore.setState({
       ...patch,
+      ...(searchReplaces ? { reasoningEnabled: false } : {}),
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
     });
   }

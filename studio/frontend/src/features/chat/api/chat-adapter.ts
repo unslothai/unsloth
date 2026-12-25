@@ -380,6 +380,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  withDeepResearchSpent,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
@@ -5273,7 +5274,8 @@ export function createOpenAIStreamAdapter(
       );
       if (runtime.deepResearchEnabled && threadAlreadyResearched) {
         if (queuedRunSettings) {
-          runtime = { ...runtime, deepResearchEnabled: false };
+          Object.assign(queuedRunSettings, withDeepResearchSpent(queuedRunSettings));
+          runtime = { ...runtime, ...queuedRunSettings };
         } else {
           runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
@@ -5915,6 +5917,7 @@ export function createOpenAIStreamAdapter(
       const webFetchEnabledForThisTurn = Boolean(
         externalProvider &&
           webFetchToolsEnabled &&
+          !deepResearchArmed &&
           providerSupportsBuiltinWebFetch(externalProvider.providerType),
       );
       const providerShipsWebFetch = Boolean(
