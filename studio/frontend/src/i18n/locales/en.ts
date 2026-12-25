@@ -9188,6 +9188,7 @@ export const en = {
         group: "Checked background tasks {count} times",
       },
       tool: { done: "Used {subject}", running: "Using {subject}…", group: "Used {subject} {count} times" },
+      denied: "Not allowed: {subject}",
       stopped: "stopped",
       side: "Answering in the side chat…",
       failed: {

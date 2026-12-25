@@ -9574,6 +9574,7 @@ export const ptBR = {
         group: "Verificou tarefas em segundo plano {count} vezes",
       },
       tool: { done: "Usou {subject}", running: "Usando {subject}…", group: "Usou {subject} {count} vezes" },
+      denied: "Não permitido: {subject}",
       stopped: "interrompido",
       side: "Respondendo no chat lateral…",
       failed: {

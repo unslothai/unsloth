@@ -9994,6 +9994,7 @@ export const pl = {
         group: "Sprawdzono zadania w tle {count} razy",
       },
       tool: { done: "Użyto {subject}", running: "Używanie {subject}…", group: "Użyto {subject} {count} razy" },
+      denied: "Nie zezwolono: {subject}",
       stopped: "zatrzymano",
       side: "Odpowiadanie w czacie bocznym…",
       failed: {

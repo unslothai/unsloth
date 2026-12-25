@@ -39106,6 +39106,11 @@ async def produce_openai_chat_completions(
             payload._scheduled_reasoning_effort, False, _flags
         ).items():
             setattr(payload, _field, _value)
+    if payload._scheduled_pictures:
+        from core.scheduled_tasks.scheduler import serving_model_reads_pictures, show_pictures
+        if serving_model_reads_pictures():
+            show_pictures(payload)
+            _pre_parsed = None
 
     from core.inference.npu_backend import peek_npu_backend
 

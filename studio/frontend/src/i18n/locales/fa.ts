@@ -9903,6 +9903,7 @@ export const fa = {
         group: "کارهای پس‌زمینه {count} بار بررسی شد",
       },
       tool: { done: "از {subject} استفاده شد", running: "در حال استفاده از {subject}…", group: "{count} بار از {subject} استفاده شد" },
+      denied: "اجازه داده نشد: {subject}",
       stopped: "متوقف شد",
       side: "در حال پاسخ در گفتگوی کناری…",
       failed: {

@@ -9604,6 +9604,7 @@ export const he = {
         group: "בדק משימות רקע {count} פעמים",
       },
       tool: { done: "השתמש ב-{subject}", running: "משתמש ב-{subject}…", group: "השתמש ב-{subject} {count} פעמים" },
+      denied: "לא אושר: {subject}",
       stopped: "נעצר",
       side: "עונה בצ'אט הצדדי…",
       failed: {

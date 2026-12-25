@@ -9467,6 +9467,7 @@ export const ko = {
         group: "백그라운드 작업 {count}번 확인함",
       },
       tool: { done: "{subject} 사용함", running: "{subject} 사용 중…", group: "{subject} {count}번 사용함" },
+      denied: "허용되지 않음: {subject}",
       stopped: "중지됨",
       side: "사이드 채팅에서 답변 중…",
       failed: {

@@ -64,6 +64,7 @@ import {
   attachmentFileKind,
   isPastedTextFile,
   isThreadIncognito,
+  setChatUploads,
   subscribeChatHistoryUpdated,
 } from "@/features/chat";
 import {
@@ -1205,6 +1206,9 @@ export function ThreadDocumentsBar({
     uploading || projectUploading,
     `${threadItemId}:${projectId ?? ""}`,
   );
+  const uploads = queued > 0 ? "queued" : uploading || projectUploading ? "uploading" : null;
+  useEffect(() => setChatUploads(threadItemId, uploads), [threadItemId, uploads]);
+  useEffect(() => () => setChatUploads(threadItemId, null), [threadItemId]);
 
   // Only files added or dropped here are indexed; composer attachments stay with the message.
   const attachIndexable = useCallback(
