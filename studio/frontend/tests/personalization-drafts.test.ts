@@ -13,6 +13,7 @@ const SESSION_MARK = "unsloth_auth_session_mark";
 
 let listeners: Record<string, (event: Props) => void>;
 let saved: { text: string; prompt: string; memories: Record<string, Record<string, string>> };
+let profile: string;
 let writes: unknown[];
 let inFlight: Promise<void> | undefined;
 let projects: Array<{ id: string; name: string }>;
@@ -34,11 +35,12 @@ async function reopen(section: (props: Props) => Element) {
 const memoryState = (query: string) => {
   const scope = new URLSearchParams(query).get("project_id") ?? "";
   const entries = Object.entries(saved.memories[scope] ?? {}).map(([key, value]) => [key, { value }]);
-  return { scope, body: { enabled: true, thread_enabled: true, revision: 1, used_bytes: 0, max_bytes: 100, entries: Object.fromEntries(entries) } };
+  return { scope, body: { profile, enabled: true, thread_enabled: true, revision: 1, used_bytes: 0, max_bytes: 100, entries: Object.fromEntries(entries) } };
 };
 
 beforeEach(() => {
   saved = { text: "saved text", prompt: "saved prompt", memories: { "": { a: "memory a", b: "memory b" }, p1: {} } };
+  profile = "default";
   writes = [];
   listeners = {};
   inFlight = undefined;
@@ -80,7 +82,7 @@ beforeEach(() => {
     "@/lib/toast": { toast: { success: () => {} } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => String(Math.random()) },
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
-    "@/features/chat": chat,
+    "@/features/chat": { ...chat, listChatProjects: async () => projects },
     "@/features/chat/api/chat-api": { listChatProjects: async () => projects },
     "./learned-memory-section": { LearnedMemorySection: "LearnedMemorySection" },
     "../lib/chat-memory-size": { chatMemoryBytes: (s: string) => s.length, normaliseChatMemory: (s: string) => s.trim() },
@@ -241,6 +243,20 @@ test("each memory scope keeps its own text and Settings reopens on the one being
   projects = [];
   view = await reopen(sections.memory);
   assert.equal(view.scope(), "personal");
+  assert.equal(view.text(), "personal note");
+});
+
+test("unsaved memories stay with the displayed profile", async () => {
+  let view = await reopen(sections.memory);
+  await view.type("personal note");
+  view.close();
+  profile = "work";
+  view = await reopen(sections.memory);
+  assert.equal(view.text(), "");
+  await view.type("work note");
+  view.close();
+  profile = "default";
+  view = await reopen(sections.memory);
   assert.equal(view.text(), "personal note");
 });
 

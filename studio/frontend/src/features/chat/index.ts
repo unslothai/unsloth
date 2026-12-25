@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export { listChatProjects } from "./api/chat-api";
 export type { RenderContextUsage } from "./components/context-usage-bar";
 export { attachmentFailure, firstFailedFile } from "./attachment-failure";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
@@ -500,7 +501,7 @@ export { ChatSearchDialog } from "./components/chat-search-dialog";
 export { NewProjectDialog } from "./components/lazy-project-dialogs";
 export { StopRunningChatsDialog } from "./components/stop-running-chats-dialog";
 export { setTrainingCompareHandoff } from "./lib/training-compare-handoff";
-export type { ProjectRecord } from "./types";
+export type { ProjectMemoryMode, ProjectRecord } from "./types";
 export {
   canForkChatRow,
   chatExportOptions,

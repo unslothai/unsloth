@@ -939,7 +939,11 @@ def test_a_worktree_keeps_the_skill_choices_and_memories_of_its_project(project)
 
     studio_db.update_chat_project(made.id, {"skillChoices": {"review": None}})
     chat_memory.update(made.id, "rounding", None, chat_memory.read(made.id)["revision"])
-    chat_memory.update(made.id, "tax", "Tax is 21%.", chat_memory.read(made.id)["revision"])
+    revision = chat_memory.read(made.id)["revision"]
+    # A tool without a new source cannot write after forgetting. A user edit can.
+    with pytest.raises(ValueError, match = "forgotten"):
+        chat_memory.update(made.id, "tax", "Tax is 21%.", revision)
+    chat_memory.update(made.id, "tax", "Tax is 21%.", revision, user_edit = True)
     again = routes.open_worktree(made.id, routes.WorktreeRequest(branch = "deeper"))
     assert again.skillChoices == {"house-style": False}
     assert known(again.id) == {"tax": "Tax is 21%."}

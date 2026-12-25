@@ -13,7 +13,7 @@ interface PersonalizationDrafts {
   instructions: string | null;
   systemPrompt: string | null;
   systemPromptEditor: Partial<SystemPromptEditorValue> | null;
-  // By project id ("" is Personal); the last draft is the one on screen.
+  // By [project id, account, profile]; the last draft is the one on screen.
   memories: Record<string, MemoryDraft[]>;
 }
 

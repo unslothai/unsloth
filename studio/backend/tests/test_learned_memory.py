@@ -66,6 +66,65 @@ def test_store_saves_corrects_forgets_and_refuses_unsafe_writes(db):
     assert memory.read()["entries"] == {}
 
 
+def test_simultaneous_memory_edits_commit_one_revision(db):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    memory.read()
+    ready = Barrier(2)
+
+    def write(key):
+        ready.wait(timeout = 10)
+        try:
+            memory.update(None, key, key, 0, user_edit = True)
+        except ValueError as exc:
+            assert "Memory changed" in str(exc)
+            return None
+        return key
+
+    with ThreadPoolExecutor(max_workers = 2) as pool:
+        results = list(pool.map(write, ["one", "two"]))
+    assert results.count(None) == 1
+    winner = next(key for key in results if key)
+    assert list(memory.read()["entries"]) == [winner]
+    assert [fact["key"] for fact in memory.context("chat", 16384)["facts"]] == [winner]
+
+
+def test_failed_legacy_write_rolls_back_structured_change(db):
+    memory.update(None, "style", "Use decimals", 0, user_edit = True)
+    conn = db[1]()
+    conn.execute(
+        "CREATE TRIGGER reject_edit BEFORE UPDATE ON learned_memory "
+        "BEGIN SELECT RAISE(ABORT, 'failed mirror'); END"
+    )
+    conn.close()
+    with pytest.raises(sqlite3.IntegrityError, match = "failed mirror"):
+        memory.update(None, "style", "Use fractions", 1, user_edit = True)
+    assert memory.read()["revision"] == 1
+    assert memory.read()["entries"]["style"]["value"] == "Use decimals"
+    assert [fact["value"] for fact in memory.context("chat", 16384)["facts"]] == ["Use decimals"]
+
+
+def test_project_copy_can_recall_the_copied_memory(db):
+    settings, connect, modes = db
+    conn = connect()
+    conn.execute("INSERT INTO chat_projects(id) VALUES ('source')")
+    conn.commit()
+    conn.close()
+    modes["source"] = "default"
+    memory.update("source", "style", "Use decimals", 0, user_edit = True)
+    memory.update("source", "old", "Expired", 1)
+    conn = connect()
+    conn.execute("UPDATE memory_records SET expires_at=1 WHERE key='old'")
+    conn.commit()
+    conn.close()
+    memory.copy_project("source", "p")
+    assert set(memory.read("p")["entries"]) == {"style"}
+    for retrieval in (False, True):
+        settings["memory_retrieval_enabled"] = retrieval
+        assert "Use decimals" in memory.context("project-chat", 16384)["text"]
+
+
 def test_cap_is_configurable_and_an_oversized_store_can_still_shrink(db, monkeypatch):
     env = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
     revision = 0
@@ -220,6 +279,14 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
         model = "test", thread_id = "chat", messages = [ChatMessage(role = "user", content = "hi")]
     )
     memory.apply_to_request(payload)
+    # Small talk with no search terms gets guidance only, no ordinary facts (X6).
+    assert payload.messages[0].role == "system" and "語" not in payload.messages[0].content
+    payload = ChatCompletionRequest(
+        model = "test",
+        thread_id = "chat",
+        messages = [ChatMessage(role = "user", content = "What do you remember about me?")],
+    )
+    memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
 
 
@@ -371,7 +438,11 @@ def test_client_contracts_keep_the_memory_tool_out(db, contract):
 
 @pytest.mark.parametrize(
     "fields",
-    [{}, {"messages": _history("update_memory"), "studio_tool_history": True}],
+    [
+        {},
+        {"enable_tools": False},
+        {"messages": _history("update_memory"), "studio_tool_history": True},
+    ],
 )
 def test_saved_chats_get_the_memory_tool(db, fields):
     assert _routed(**fields)
@@ -534,7 +605,11 @@ def test_connection_memory_is_sized_without_a_request_window(
             inf.produce_openai_chat_completions(payload, request, "t", cancel_on_disconnect = False)
         )
     expected = memory.context("chat", expected_window)
-    assert str(sent.value) == expected["text"]
+    # Guidance travels outside the facts block; the facts must match the preview exactly.
+    guidance = memory.MEMORY_GUIDANCE
+    assert str(sent.value) == (
+        guidance + "\n\n" + expected["text"] if expected["text"] else guidance
+    )
     from routes.chat_history import get_memory_context
 
     preview = asyncio.run(
