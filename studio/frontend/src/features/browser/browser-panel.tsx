@@ -155,7 +155,7 @@ import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
-import { SurfaceContextItem } from "./surface-tab";
+import { RunningDot, SurfaceContextItem } from "./surface-tab";
 import { FLOATING_SCALE_VAR } from "./floating-events";
 import { announceGrab, lastPressDragged, nudgeFloating, startFloatingGesture } from "./floating-preview";
 import { CONTEXT_TAB_MENU, TabMenuItems, focusRenameField, renameTabTo, setTabMuted } from "./tab-menu";
@@ -414,7 +414,12 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
 
 function SurfaceTabIcon({ surface }: { surface: SurfaceId }) {
   const icon = useSurfaceViews((state) => state.views[surface]?.icon);
-  return <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="mx-px size-3.5 shrink-0" />;
+  return (
+    <span className="relative mx-px flex shrink-0">
+      <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="size-3.5" />
+      <RunningDot surface={surface} className="absolute -end-1 -top-0.5" />
+    </span>
+  );
 }
 
 function useTabTitle() {

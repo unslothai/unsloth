@@ -843,10 +843,11 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
-_nf4_lora_linear = None
+_nf4_lora_linear = _gguf_lora_linear = None
 if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
     except Exception:
         pass
 _INT8_DECODE = False
@@ -2509,6 +2510,51 @@ def _refresh_lora_cast(cache, lora_A, lora_B, dtype):
     return True
 
 
+# =0 turns it off; =all also takes Radeon, where only the layers without a one-launch kernel would use it: not measured.
+_DECODE_LORA_FIRST = os.environ.get("UNSLOTH_DECODE_LORA_FIRST", "1")
+_DECODE_LORA_FIRST = _DECODE_LORA_FIRST == "all" or (
+    _DECODE_LORA_FIRST != "0" and not _is_rocm_torch(torch)
+)
+
+
+def _add_product(update, a, b, scale):
+    """update = out.addmv_ or out.addmm_: out = scale * out + a @ b, one rounding. PyTorch lets cuBLAS add partial sums in
+    bf16: on an RTX 5090 the error is then 1.4 times as large for some layers, at one row as well as at many, and a small
+    LoRA already in `out` counts up to 2.5 times. So that is off for this product."""
+    if torch.version.cuda is None:
+        return update(a, b, beta = scale)
+    before = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
+    if type(before) is not tuple:
+        before = (before,)  # newer torch adds a second value: whether split K is allowed at all
+    if not before[0]:
+        return update(a, b, beta = scale)
+    set_reduction = torch._C._set_cublas_allow_bf16_reduced_precision_reduction
+    set_reduction(False, *before[1:])
+    try:
+        return update(a, b, beta = scale)
+    finally:
+        set_reduction(*before)
+
+
+def _decode_lora_first_ok(X, W, A, B, out):
+    """One token of a plain bf16 layer, no gradient: the LoRA may be written before the base product. Asked for every
+    layer of every token, so it holds only what can differ here."""
+    return (
+        _DECODE_LORA_FIRST
+        and X.dtype is torch.bfloat16
+        and W.dtype is torch.bfloat16
+        and LORA_FUSED_PASSES
+        and not (
+            torch.is_grad_enabled() and (X.requires_grad or A.requires_grad or B.requires_grad)
+        )
+        and not _is_compiling()
+        and not _functorch_active()
+        and not _lora_subclass(X, W, A, B)
+        and (out is None or (type(out) is torch_Tensor and out.dtype is torch.bfloat16))
+        and W.layout is torch.strided
+    )
+
+
 def fast_linear_forward(
     proj,
     X,
@@ -2576,6 +2622,28 @@ def fast_linear_forward(
         fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if fused is not None:
             return fused
+    if (
+        _gguf_lora_linear is not None
+        and temp_lora is None
+        and bsz <= 16
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and (lora_A is None) == (lora_B is None)
+        and not _is_compiling()
+        and not (
+            torch.is_grad_enabled()
+            and (
+                X.requires_grad
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
+        )
+    ):
+        # Radeon: the same for a weight that stays packed as GGUF blocks, with or without LoRA.
+        A = B = None
+        if lora_A is not None:
+            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _gguf_lora_linear(X, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
+            return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow
         # there). Decided before the LoRA cast: other devices cast once below, and trainable adapters under grad
@@ -2596,8 +2664,46 @@ def fast_linear_forward(
                 fused += bias
             return fused
 
+    lora_added = False
     if W_quant is None:
-        out = torch_matmul(X, W.t(), out = out)
+        if (
+            lora_A is not None
+            and lora_B is not None
+            and _decode_lora_first_ok(X, W, lora_A, lora_B, out)
+            # Training and prefill keep the old order for these adapters: decode must sample from the same model.
+            and not _has_lora_dropout_module(proj)
+        ):
+            # The LoRA first, the base GEMM adds onto it: one rounding. Added to a rounded base product, most of a young
+            # adapter is lost, and GRPO samples from nearly the base model.
+            if lora_cast is None:
+                lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+            A, B = lora_cast
+            # The scale goes into the last step, and nothing is written twice: every torch call here costs CPU time per
+            # layer and token.
+            one = bsz == 1
+            rows = X.view(in_dim) if one else X.view(bsz, in_dim)
+            flat = None if out is None else out.view(-1) if one else out.view(bsz, -1)
+            if one:
+                temp_lora = torch_mv(A, rows, out = temp_lora)
+            else:
+                temp_lora = torch_mm(rows, A.t(), out = temp_lora)
+            if temp_lora.dtype is not X.dtype:  # another autocast
+                temp_lora = temp_lora.to(X.dtype)
+            if one:
+                flat = torch_mv(B, temp_lora, out = flat)
+            else:
+                flat = torch_mm(temp_lora, B.t(), out = flat)
+            if flat.dtype is not X.dtype:
+                flat = flat.to(X.dtype)
+            if one:
+                _add_product(flat.addmv_, W, rows, lora_S)
+            else:
+                _add_product(flat.addmm_, rows, W.t(), lora_S)
+            if out is None:
+                out = flat.view(bsz, 1, -1)
+            lora_added = True
+        else:
+            out = torch_matmul(X, W.t(), out = out)
     elif type(W_quant) is NVFP4QuantState:
         # Bias is added once below.
         out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
@@ -2659,7 +2765,7 @@ def fast_linear_forward(
         # Matmul under another autocast returns that dtype; LoRA and buffers need X.dtype.
         out = out.to(X.dtype)
 
-    if lora_A is not None:
+    if lora_A is not None and not lora_added:
         out_dim = out.shape[2]
         dtype = X.dtype
 

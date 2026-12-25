@@ -896,7 +896,7 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
 
 
-def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatch):
+def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
     mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
     rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (mapped, head, rows)})
@@ -934,6 +934,9 @@ def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatc
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run()[0] == [mapped]
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+    assert run()[0] == [mapped]
+    assert run(pinned) == ([head], {share: "1", head: "1", rows: "512"})
 
 
 STRIDE, LM_BATCH = "LLAMA_MOE_LAYER_MAJOR_STRIDE", "LLAMA_MOE_LAYER_MAJOR_BATCH"
@@ -969,7 +972,12 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
         assert _run(binary, plan, **card) == ([], {}), switch
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+    pinned = [*plan, "--load-mode", "none"]
     assert _run(binary, plan, **card) == ([], {})
+    assert _run(binary, pinned, **card) == ([STRIDE], on)
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: False)
+    assert _run(binary, pinned, **card) == ([], {})
 
 
 def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
