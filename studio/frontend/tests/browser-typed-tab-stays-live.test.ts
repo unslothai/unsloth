@@ -63,12 +63,16 @@ function visit(ids: string[]): readonly string[] {
   return mounted;
 }
 
+const nothing: unknown = new Proxy(() => {}, {
+  get: (_, name) => (name === Symbol.toPrimitive ? () => "" : nothing),
+  apply: () => nothing,
+});
+const useStore = Object.assign((select: (state: unknown) => unknown) => select(useBrowserStore.getState()), useBrowserStore);
+const idleImports = (file: string) =>
+  Object.fromEntries([...readSrc(file).matchAll(/from "([^"]+)";/g)].map((match) => [match[1], nothing]));
+
 // Renders the panel over the real store; every other import does nothing.
 function browserPanel() {
-  const nothing: unknown = new Proxy(() => {}, {
-    get: (_, name) => (name === Symbol.toPrimitive ? () => "" : nothing),
-    apply: () => nothing,
-  });
   const opened: unknown[] = [];
   const cells: unknown[] = [];
   let at = 0;
@@ -82,21 +86,17 @@ function browserPanel() {
     };
     return [cells[cell], set];
   };
-  const specifiers = [...readSrc("features/browser/browser-panel.tsx").matchAll(/from "([^"]+)";/g)].map((match) => match[1]);
   const { BrowserPanel } = loadWithStubs<{ BrowserPanel: (props: object) => StubElement }>(
     new URL("../src/features/browser/browser-panel.tsx", import.meta.url),
     {
-      ...Object.fromEntries(specifiers.map((name) => [name, nothing])),
+      ...idleImports("features/browser/browser-panel.tsx"),
       react: { ...(nothing as object), createContext: () => ({}), memo: (component: unknown) => component, useEffect() {}, useRef: () => ({}), useState },
       "react/jsx-runtime": stubJsxRuntime(),
       "zustand/shallow": { useShallow: (selector: unknown) => selector },
       "@tanstack/react-router": { useNavigate: () => (to: unknown) => opened.push(to) },
       "@/components/ui/alert-dialog": { AlertDialog: "question" },
       "./editor-preview-tab": { isEditorPreviewTab, threadOfChatKey },
-      "./store": {
-        ...browserStore,
-        useBrowserStore: Object.assign((select: (state: unknown) => unknown) => select(useBrowserStore.getState()), useBrowserStore),
-      },
+      "./store": { ...browserStore, useBrowserStore: useStore },
       "./tab-view": { TabView: "page" },
     },
   );
@@ -112,7 +112,7 @@ function browserPanel() {
       if (Array.isArray(node)) node.forEach(walk);
       else if (node && typeof node === "object") {
         const { type: of, props: own } = node as StubElement;
-        if (of === type) found.push(own);
+        if (of === type || (typeof of === "function" && of.name === type)) found.push(own);
         walk(own?.children);
       }
     };
@@ -122,6 +122,7 @@ function browserPanel() {
   return {
     opened,
     pages: (props?: object) => render("page", props).map((page) => `${(page.tab as Tab).id}${page.active ? " front" : ""}`),
+    shows: (component: string, props?: object) => render(component, props).length > 0,
     question: () => render("question")[0] as { open: boolean; onOpenChange: (open: boolean) => void },
   };
 }
@@ -142,6 +143,72 @@ test("a page typed into keeps running while another chat is shown, and is back w
   assert.deepEqual(panel.pages(), [`${form} front`]);
   store.closePanel();
   assert.deepEqual(panel.pages({ open: false }), []);
+});
+
+test("a panel that only keeps pages running has no toolbar to answer another panel's shortcuts", () => {
+  const store = useBrowserStore.getState();
+  store.showChat("single:a");
+  const [form] = openTabs(["https://a.example/"]);
+  const panel = browserPanel();
+  panel.pages();
+  type(form);
+  store.showChat("compare:pair");
+  const chrome = ["TabStrip", "WebToolbar"];
+  assert.deepEqual(chrome.map((part) => panel.shows(part)), [true, true]);
+  assert.deepEqual(chrome.map((part) => panel.shows(part, { open: false })), [false, false]);
+  assert.deepEqual(panel.pages({ open: false }), [form]);
+});
+
+test("pages typed into inside a Compare don't use up the other chats' limit", () => {
+  const store = useBrowserStore.getState();
+  store.showChat("single:a");
+  const forms = openTabs(["https://a.example/", "https://b.example/"]);
+  const panel = browserPanel();
+  for (const id of forms) {
+    store.activateTab(id);
+    store.updateTab(id, { loading: false });
+    panel.pages();
+    type(id);
+  }
+  store.showChat("compare:pair");
+  const compared = ["1", "2", "3"].map((name) => store.openTabIn("compare:pair", `https://${name}.example/`) as string);
+  for (const id of compared) type(id);
+  store.showChat("single:b");
+  assert.equal(panel.question().open, false);
+  const kept = panel.pages();
+  assert.deepEqual(forms.filter((id) => kept.includes(id)), forms);
+  for (const id of compared) store.closeTab(id, true);
+});
+
+test("a page that stops running no longer counts as having entered text", () => {
+  const store = useBrowserStore.getState();
+  store.showChat("single:a");
+  const [form] = openTabs(["https://a.example/"]);
+  const tabOf = () => tabs().find((tab) => tab.id === form) as Tab;
+  const cleanups: (() => void)[] = [];
+  const { TabView } = loadWithStubs<{ TabView: (props: object) => StubElement }>(new URL("../src/features/browser/tab-view.tsx", import.meta.url), {
+    ...idleImports("features/browser/tab-view.tsx"),
+    react: {
+      ...(nothing as object),
+      createContext: () => ({}),
+      memo: (component: unknown) => component,
+      useCallback: (callback: unknown) => callback,
+      useEffect: (effect: () => unknown) => {
+        const cleanup = effect();
+        if (typeof cleanup === "function") cleanups.push(cleanup as () => void);
+      },
+      useState: () => [{ status: "loading" }, () => {}],
+    },
+    "react/jsx-runtime": stubJsxRuntime(),
+    "./native-view": { ...(nothing as object), useNativeBrowser: () => false },
+    "./store": { ...browserStore, useBrowserStore: useStore },
+  });
+  const page = TabView({ tab: tabOf(), active: true }).props.children as StubElement;
+  (page.type as (props: object) => unknown)(page.props);
+  type(form);
+  assert.notEqual(tabOf().typedAt, undefined);
+  for (const cleanup of cleanups) cleanup();
+  assert.equal(tabOf().typedAt, undefined);
 });
 
 test("Cancel goes back to the chat whose page would be unloaded", () => {

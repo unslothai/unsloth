@@ -2832,7 +2832,8 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
-  const typed = typedTabIds(tabs, activeTabId);
+  // Another panel's pages don't count here: a Compare runs its own.
+  const typed = typedTabIds(tabs.filter((tab) => mounted.includes(tab.id)), activeTabId);
   const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
@@ -3007,40 +3008,43 @@ export const BrowserPanel = memo(function BrowserPanel({
         </AlertDialogContent>
       </AlertDialog>
       <FloatableContext.Provider value={floatable}>
-      {floating ? (
+      {/* Not rendered while hidden: it would answer the shown panel's address and bookmark shortcuts. */}
+      {!open ? null : floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
         <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
-        <div
-          className={cn(
-            "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
-            // Kept mounted, so its shortcuts still reach the page.
-            (floating || surfaceShown) && "!hidden",
-            (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
-            floatingFileControls
-              ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-              : // 1px less at the bottom for the page's top border.
-                "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
-          )}
-        >
-          {activeTab && activeEntry?.kind === "file" ? (
-            floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+        {open ? (
+          <div
+            className={cn(
+              "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
+              // Kept mounted, so its shortcuts still reach the page.
+              (floating || surfaceShown) && "!hidden",
+              (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
+              floatingFileControls
+                ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
+                : // 1px less at the bottom for the page's top border.
+                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+            )}
+          >
+            {activeTab && activeEntry?.kind === "file" ? (
+              floatingFileControls ? (
+                <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              ) : (
+                <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              )
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
-            )
-          ) : (
-            <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
-          )}
-        </div>
-        {floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
+              <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
+            )}
+          </div>
+        ) : null}
+        {!open || floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
           <BookmarksBar tab={activeTab} />
         )}
         {deviceWidth && !floating ? <DeviceBar /> : null}
-        <AgentBar activeTabId={activeTabId} />
+        {open ? <AgentBar activeTabId={activeTabId} /> : null}
         <div
           ref={setPageElement}
           data-browser-page=""
