@@ -31648,6 +31648,7 @@ async def transcribe_audio_source(
             stream_transcript(
                 lambda _on_progress: _external_source_transcript(body, source, request),
                 body.title or source.name,
+                body.persist,
             ),
             media_type = "application/x-ndjson",
             headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -31704,7 +31705,7 @@ async def transcribe_audio_source(
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
-        stream_transcript(_run, body.title or source.name),
+        stream_transcript(_run, body.title or source.name, body.persist),
         media_type = "application/x-ndjson",
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -38865,6 +38866,7 @@ async def produce_openai_chat_completions(
         stopped = stopped,
     )
     from core.inference.chat_media_swap import request_image_model
+    from core.inference.temporary_media import temporary_chat
 
     if payload.image_generator and (
         current_account().via_api_key
@@ -38877,6 +38879,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -60695,7 +60698,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery
+    from core.inference import finished_images, image_gallery, temporary_media
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -61019,7 +61022,13 @@ async def _generate_diffusion_image_run(
                         if request.controlnet
                         else None
                     ),
-                    **_live_preview_kwarg(backend.generate, request.live_preview),
+                    **_live_preview_kwarg(
+                        backend.generate,
+                        # The Images page would show it.
+                        False
+                        if temporary_media.temporary_chat.get() is not None
+                        else request.live_preview,
+                    ),
                     **_sampler_kwargs(backend.generate, request.sampler, request.schedule_type),
                     **_sd_controls_kwargs(backend.generate, request),
                     **_shift_kwargs(backend.generate, request),

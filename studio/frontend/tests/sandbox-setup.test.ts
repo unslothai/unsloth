@@ -104,6 +104,7 @@ test("the capability maps to camelCase and is cached between picker opens", asyn
     canRunSetup: true,
     setupBlocked: null,
     needsConsent: false,
+    windowsUpdate: null,
   });
   await api.loadSandboxCapability();
   assert.equal(calls.length, 1);
@@ -391,6 +392,7 @@ const capability = (
   canRunSetup: true,
   setupBlocked: null,
   needsConsent: false,
+  windowsUpdate: null,
   ...overrides,
 });
 
@@ -889,6 +891,29 @@ test("the High popup keeps the text short and folds the admin steps behind a tog
   for (const gone of ["sandboxSetup.windowsNote", "sandboxSetup.consentNote", "settings.sandbox.optInLabel", "settings.sandbox.disclosure"]) {
     assert.ok(!windows.texts.includes(gone), `popup still shows ${gone}`);
   }
+});
+
+test("the High popup says first that a Windows update brings the sandbox", () => {
+  const api = loadCapabilityApi(() => json({})).api;
+  const windowsUpdate = api.capabilityFromApi({
+    windows_build: "26200.9168",
+    builtin_container_build: "26200.9278",
+  }).windowsUpdate;
+  assert.deepEqual(windowsUpdate, { current: "26200.9168", required: "26200.9278" });
+  const windows = {
+    platform: "win32",
+    backend: "mxc-processcontainer",
+    setupAction: "windows-setup" as const,
+    needsConsent: true,
+    windowsUpdate,
+  };
+  const key = "settings.sandbox.builtinNeedsUpdate";
+  const { texts } = sandboxPopup(capability(windows)).render();
+  assert.ok(texts.includes(key));
+  assert.ok(texts.indexOf(key) < texts.indexOf("sandboxSetup.limitsNote"));
+  const ready = capability({ ...windows, pythonOsIsolated: true, terminalOsIsolated: true });
+  assert.ok(!sandboxPopup(ready).render().texts.includes(key));
+  assert.ok(!sandboxPopup(capability()).render().texts.includes(key));
 });
 
 test("with nothing to install, the High popup says why instead of showing nothing", () => {

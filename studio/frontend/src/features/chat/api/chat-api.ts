@@ -416,9 +416,21 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
+function isApiMonitorEntry(
+  entry: ApiMonitorEntry | null | undefined,
+): entry is ApiMonitorEntry {
+  return typeof entry?.id === "string" && typeof entry.endpoint === "string";
+}
+
+// `parseJsonOrThrow` turns a truncated 2xx body into null. Both monitor reads reject it here:
+// callers merge the result in a React state updater, where a throw replaces the page.
 export async function getApiMonitor(): Promise<ApiMonitorResponse> {
   const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+  const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
+  if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
+    throw new Error("Invalid API monitor response");
+  }
+  return snapshot;
 }
 
 export async function getApiMonitorEntry(
@@ -428,7 +440,11 @@ export async function getApiMonitorEntry(
   const response = await authFetch(
     `/api/inference/monitor/${encodeURIComponent(id)}${includePrompt ? "" : "?include_prompt=false"}`,
   );
-  return parseJsonOrThrow<ApiMonitorEntry>(response);
+  const entry = await parseJsonOrThrow<ApiMonitorEntry | null>(response);
+  if (!isApiMonitorEntry(entry)) {
+    throw new Error("Invalid API monitor entry");
+  }
+  return entry;
 }
 
 export async function clearApiMonitor(): Promise<void> {

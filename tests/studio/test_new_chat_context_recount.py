@@ -18,6 +18,7 @@ from _node_harness import (
     run_harness,
     slice_between,
     source_path,
+    store_defaults,
 )
 
 REFRESH = source_path("studio/frontend/src/features/chat/utils/refresh-context-usage.ts")
@@ -182,6 +183,7 @@ const NO_NEW_CHAT_MODEL = {
   nativePathExpiresAtMs: null,
 };
 const state: any = {
+__STORE_DEFAULTS__
   activeThreadId: null,
   contextUsage: null,
   contextUsageByThreadId: {},
@@ -720,7 +722,10 @@ __RESTORE__
 
 
 def _harness_source() -> str:
-    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", _store_reducers())
+    reducers = _store_reducers()
+    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", reducers).replace(
+        "__STORE_DEFAULTS__", store_defaults(read(STORE), reducers)
+    )
     render = (
         HARNESS_RENDER.replace("__EFFECTS__", _rendered_effects(_new_chat_effects()))
         .replace("__RECOUNT_EFFECTS__", _rendered_effects(_thread_recount_effects()))
