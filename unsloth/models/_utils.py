@@ -8533,13 +8533,17 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
+            if _inside_layer_major_window(self):
+                return _training_step_before_host_promotion(self, *args, **kwargs)
             _dequant_cache.KEEPING[0] = _kept_outputs_step(
                 self, args[1] if len(args) > 1 else kwargs.get("inputs")
             )
             try:
-                return _training_step_before_host_promotion(self, *args, **kwargs)
+                loss = _training_step_before_host_promotion(self, *args, **kwargs)
             finally:
                 _dequant_cache.KEEPING[0] = False
+            _kept_outputs_step_ran(self)
+            return loss
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
@@ -8604,6 +8608,47 @@ def _read_tables_ahead(loader, model):
 
 
 _KEPT_OUTPUTS_SWAP = [lambda: None]
+# What the trial of kept outputs times: whole layer-major windows (True) or single micro-batches, and the optimizer steps
+# in a row that ran the other way.
+_KEPT_OUTPUTS_KIND = {"windows": False, "others": []}
+_KEPT_OUTPUTS_NEW_KIND = 3
+
+
+def _inside_layer_major_window(trainer):
+    """A micro-batch a layer-major window runs, or one whose loss it stored: training_step's first call began that step."""
+    from ._layer_major_ga import _TLS
+
+    if getattr(_TLS, "passthrough", False):
+        return True
+    return trainer.__dict__.get("_unsloth_layer_major_window") is not None
+
+
+def _kept_outputs_step_ran(trainer):
+    """The trial compares steps of one kind. A step that ran the other way is not timed, and after a few of them in a row
+    (windows start after two probe steps) the trial starts again for the new kind."""
+    kept, kind = _dequant_cache._KEPT, _KEPT_OUTPUTS_KIND
+    if kept is None or _KEPT_OUTPUTS_SWAP[0]() is None:
+        return
+    windows = trainer.__dict__.get("_unsloth_layer_major_window") is not None
+    if windows == kind["windows"]:
+        kind["others"].clear()
+        return
+    kept._STATE.last = None
+    step = getattr(getattr(trainer, "state", None), "global_step", None)
+    if step not in kind["others"]:
+        kind["others"].append(step)
+    if len(kind["others"]) >= _KEPT_OUTPUTS_NEW_KIND:
+        kind["windows"] = windows
+        kind["others"].clear()
+        kept.reset_kept_outputs()
+
+
+def _kept_outputs_tokens(trainer, inputs):
+    batch = [inputs]
+    if _KEPT_OUTPUTS_KIND["windows"]:
+        batch = (trainer.__dict__.get("_unsloth_layer_major_batch") or (batch,))[0]
+    ids = [x.get("input_ids") if hasattr(x, "get") else None for x in batch]
+    return sum(i.numel() for i in ids) if all(isinstance(i, torch.Tensor) for i in ids) else None
 
 
 def _kept_outputs_step(trainer, inputs):
@@ -8617,11 +8662,11 @@ def _kept_outputs_step(trainer, inputs):
         swap = swap if getattr(swap, "blocks", None) else None
         if swap is not _KEPT_OUTPUTS_SWAP[0]():
             kept.reset_kept_outputs()
+            _KEPT_OUTPUTS_KIND.update(windows = False, others = [])
             _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
         if swap is None:
             return False
-        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
-        kept.step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+        kept.step_begin(_kept_outputs_tokens(trainer, inputs))
         return kept.LINEARS[0]
     except Exception:
         return False
