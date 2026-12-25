@@ -37,6 +37,11 @@ export function withProjectPlace(file: File, place: ProjectPlace | undefined): F
   return file;
 }
 
+/** Whether the file is in the folder *session* names. An older draft names none, so it goes with the one in use. */
+export function isPlacedIn(place: ProjectPlace | undefined, session: string | undefined): boolean {
+  return place !== undefined && (place.sessionId === session || place.sessionId === session?.replace(/@\d+$/, ""));
+}
+
 export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
   if (held?.name !== file?.name || held?.size !== file?.size) return false;
   // A file opened from its own card carries no place.

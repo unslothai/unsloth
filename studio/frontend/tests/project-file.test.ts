@@ -16,6 +16,7 @@ test("a project file holds Send until it is attached, and a failure is counted",
     "./chat-api": { readProjectFile: async () => (read.fails ? Promise.reject(new Error("gone")) : new Blob(["x"])) },
     "@/features/library/file-name": { libraryFileType: () => "" },
     "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
+    "../hooks/use-chat-projects": { projectFolder: () => ({ sessionId: "project-p@0" }) },
     "../utils/project-files": projectFiles,
   });
   const of = (chat: string) => projectFilesOf(useProjectFilesLoading.getState(), chat);

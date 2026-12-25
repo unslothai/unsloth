@@ -124,6 +124,7 @@ import {
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  folderSession,
   isSandboxFileList,
   isSandboxToolResult,
   type SandboxFile,
@@ -6020,7 +6021,10 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
+          ? withSandboxAttachmentPaths(
+              survivingMessages,
+              sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
+            )
           : { messages: survivingMessages, sandboxAttachments: [] };
       let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {

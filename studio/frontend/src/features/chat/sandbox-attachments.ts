@@ -4,7 +4,7 @@
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
 import { isTextAttachmentName } from "./text-attachment-accept";
-import type { ProjectPlace } from "./utils/project-files";
+import { isPlacedIn, type ProjectPlace } from "./utils/project-files";
 
 const NAME_BYTES = 80;
 const encoder = new TextEncoder();
@@ -100,7 +100,7 @@ export function withSandboxAttachmentPaths<
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
       const { name = "", content = [], projectPlace } = attachment as Attachment;
-      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace : null;
+      const own = projectPlace && isPlacedIn(projectPlace, sessionId) ? projectPlace : null;
       const edit = own ? editHint(own) : "";
       // The sandbox copy misses the last change, so read the file being changed.
       const file = own?.file ?? copy.path;

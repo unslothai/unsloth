@@ -5,7 +5,7 @@ import Dexie, { type EntityTable } from "dexie";
 import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
 import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
-import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
+import { type ProjectPlace, isPlacedIn, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 
 type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
 type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
@@ -98,7 +98,7 @@ export async function addDraftFiles(key: string, files: readonly File[]): Promis
 }
 
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
-  const moved = files.filter((file) => projectPlaceOf(file)?.sessionId === from);
+  const moved = files.filter((file) => isPlacedIn(projectPlaceOf(file), from));
   for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });
   for (const [key, saved] of [...kept]) {
     if (!saved.some((file) => moved.includes(file))) continue;

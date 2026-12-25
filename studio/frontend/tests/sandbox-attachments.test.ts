@@ -39,6 +39,7 @@ const { sandboxAttachmentPath, sandboxReader, withSandboxAttachmentPaths } =
       "./attachment-originals": originals,
       "./open-document-accept": accept,
       "./text-attachment-accept": textAccept,
+      "./utils/project-files": projectFiles,
     },
   );
 
@@ -190,7 +191,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages, sandboxSessionId\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(\s*survivingMessages,\s*sandboxSessionId && folderSession\(\{ sessionId: sandboxSessionId, folder: projectFolder \}\),\s*\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {
@@ -209,6 +210,7 @@ async function sentFromProject(path: string, extra = {}) {
     {
       zustand: { create },
       "@/components/assistant-ui/sandbox-files": await import("../src/components/assistant-ui/sandbox-files.ts"),
+      "../hooks/use-chat-projects": { projectFolder: (id: string) => ({ sessionId: `project-${id}@1` }) },
       "@/features/library/file-name": { libraryFileType: () => "text/plain" },
       "./chat-api": { readProjectFile: async () => new Blob(["x"]) },
       "../utils/project-files": projectFiles,
@@ -231,32 +233,42 @@ const noteOf = (attachment: { content: Part[] }, sessionId?: string) =>
 
 test("a file picked from the project is read and changed at its place there", async () => {
   assert.equal(
-    noteOf(await sentFromProject("website/menu/index.html"), "project-shop"),
+    noteOf(await sentFromProject("website/menu/index.html"), "project-shop@1"),
     `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "website/menu/index.html"; only when the user asks to change this file, edit "website/menu/index.html" in the project; a new version gets its own file]`,
   );
-  assert.match(noteOf(await sentFromProject("notes.md"), "project-shop"), /; only when the user asks to change this file, edit "notes\.md" in the project; a new version gets its own file\]$/);
+  assert.match(noteOf(await sentFromProject("notes.md"), "project-shop@1"), /; only when the user asks to change this file, edit "notes\.md" in the project; a new version gets its own file\]$/);
   const uploaded = { original: { sha256: SHA, sizeBytes: 3 }, content: [{ type: "text", text: "[t.parquet: only the python tool can read this file]" }] };
   assert.match(
-    noteOf(await sentFromProject("data/t.parquet", uploaded), "project-shop"),
+    noteOf(await sentFromProject("data/t.parquet", uploaded), "project-shop@1"),
     /^\[t\.parquet is saved at data\/t\.parquet in .*where path = "data\/t\.parquet"; only when the user asks to change this file, save your change to "data\/t\.parquet" in the project; a new version gets its own file\]$/,
   );
-  assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop"), /; only when the user asks to change this file, save your change to "letters\/offer\.docx" in the project; a new version gets its own file\]$/);
+  assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop@1"), /; only when the user asks to change this file, save your change to "letters\/offer\.docx" in the project; a new version gets its own file\]$/);
+});
+
+test("a project file is named only while the folder it was picked in is in use, wherever it was picked", async () => {
+  const picked = await sentFromProject("letters/offer.md");
+  // As openProjectFile opens it in the side panel, and as a draft saved before places named the folder.
+  const opened = { ...picked, projectPlace: { sessionId: "project-shop@1", file: "letters/offer.md" } };
+  const saved = { ...picked, projectPlace: { sessionId: "project-shop", file: "letters/offer.md" } };
+  const named = (sent: typeof picked, session: string) => noteOf(sent, session).includes('path = "letters/offer.md"; only when');
+  assert.deepEqual([picked, opened, saved].map((sent) => named(sent, "project-shop@1")), [true, true, true]);
+  assert.deepEqual([picked, opened].map((sent) => named(sent, "project-shop@2")), [false, false]);
 });
 
 test("a file attached by Request edits is changed only when the user says so", async () => {
   const picked = await sentFromProject("letters/offer.md");
-  const edited = { ...picked, projectPlace: { sessionId: "project-shop", file: "letters/offer.md", edits: "letters/offer.md bearbeiten: " } };
+  const edited = { ...picked, projectPlace: { sessionId: "project-shop@1", file: "letters/offer.md", edits: "letters/offer.md bearbeiten: " } };
   assert.ok(
-    noteOf(edited, "project-shop").endsWith(
+    noteOf(edited, "project-shop@1").endsWith(
       'path = "letters/offer.md"; "letters/offer.md bearbeiten:" only says which file is meant' + answers("a question or a wish for ideas", "the user tells you to change this file", 'edit "letters/offer.md" in the project'),
     ),
   );
-  assert.equal(noteOf(edited, "project-other"), noteOf(picked, "project-other"));
+  assert.equal(noteOf(edited, "project-shop@2"), noteOf(picked, "project-shop@2"));
 });
 
 test("a chat that left the project is not sent to the project's file", async () => {
   const sent = await sentFromProject("letters/offer.md");
-  for (const session of ["project-other", "thread-1", undefined]) {
+  for (const session of ["project-other@1", "thread-1", undefined]) {
     assert.match(noteOf(sent, session), /at path = "\.unsloth_attachments\/[0-9a-f]{12}\/offer\.md"\]$/);
   }
 });
