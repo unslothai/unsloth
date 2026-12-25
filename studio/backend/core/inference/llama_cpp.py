@@ -13089,43 +13089,6 @@ _QSA_POOL_PAD_RESUME_ENV = "LLAMA_QSA_POOL_PAD_RESUME"
 _QWEN4_QSA_POOL_INPLACE_ENV = "UNSLOTH_QWEN4_QSA_POOL_INPLACE"
 # llama.cpp keeps the pair above this block size (qwen4exp load_arch_hparams).
 _QSA_POOL_INPLACE_MAX_RATIO = 8
-# NVIDIA on Linux only, Windows not measured. RX 9060 XT 16 GB: the longer context takes 245 MiB from the expert cache and decode after a 32K
-# prompt falls 1.5%. Other Radeon cards, Vulkan and Metal: free memory with the longer context not measured.
-_QSA_INDEX_SAVING_BACKENDS = frozenset({"cuda"})
-
-
-def _f16_enough_ctx(floor: int, pool_inplace: bool) -> int:
-    """The f16 keep floor for a launch that prices one indexer key per cell. An f16 plan then holds up to
-    10% more tokens for the same memory; the floor moves with it, so the saving never turns a q8_0 plan
-    into an f16 plan with less context."""
-    return floor * 11 // 10 if pool_inplace else floor
-
-
-def _qsa_pool_inplace(
-    binary: Optional[str],
-    backends: Iterable[str],
-    env: Optional[Mapping[str, str]] = None,
-) -> bool:
-    """Whether a Qwen4 launch on ``binary`` keeps one indexer key per cell. A build that does not read
-    the switch keeps two whatever the environment says, so it is always priced at two. Studio turns it on
-    only with a build that no longer slows down as the chat grows."""
-    env = os.environ if env is None else env
-    try:
-        if not binary:
-            return False
-        libs = _llama_lib_dir(binary)
-        if not _lib_reads_env(libs, _LLAMA_LIB_GLOBS, _QSA_POOL_INPLACE_ENV):
-            return False
-        if _QSA_POOL_INPLACE_ENV in env:
-            return env.get(_QSA_POOL_INPLACE_ENV) == "1"
-        return (
-            _moe_switch(_QWEN4_QSA_POOL_INPLACE_ENV, env) != "off"
-            and _x86_64_linux()
-            and not _QSA_INDEX_SAVING_BACKENDS.isdisjoint(backends)
-            and _lib_reads_env(libs, _LLAMA_LIB_GLOBS, _QSA_POOL_PAD_RESUME_ENV)
-        )
-    except Exception:
-        return False
 
 
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
@@ -15869,9 +15832,10 @@ _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
 
 
-# With one index key per token and the compact indexer the context may be 9% longer. Prompt groups then need a lower floor:
-# RTX 3090 at 167K, 320 left 321 MiB free and refused no group, 352 refused 10 and 29.
+# The launch with one index key per token and the compact indexer. RTX 3090 at 167K: 320 left 321 MiB free and refused no
+# prompt group, 352 refused 10 and 29. More than two slots, Windows, Radeon and Vulkan are not measured.
 _CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
+_CARD24_ONE_KEY_MAX_SLOTS = 2
 
 
 def _card24_one_key(
@@ -15881,22 +15845,29 @@ def _card24_one_key(
     gpus: Sequence[tuple[int, int]],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether an Auto context for Qwen4 UD-Q4_K_XL with DFlash on one 24 GB card is planned with one index key per token."""
+    """Whether Qwen4 UD-Q4_K_XL on this card and build may keep one index key per token; a switch the user set keeps today's plan."""
     env = os.environ if env is None else env
-    return bool(
-        len(gpus) == 1
-        and _KV_LEND_FREE_MIB_24[0] < gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
-        and os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        and _qsa_pool_inplace(binary, backends, env)
-        # What keeps memory free at the longer context; whoever changes one of them keeps today's context.
-        and _QSA_COMPACT_INDEXER_ENV not in env
-        and _qsa_compact_indexer(binary, env)
-        and _LM_GROW_FLOOR_ENV not in env
-        and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
-        and _moe_switch(_MEASURED_RESERVE_SWITCH, env) != "off"
-        and not env.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
-        and fit_target_margin_in((), env) is None
-    )
+    reads = (_QSA_POOL_INPLACE_ENV, _QSA_POOL_PAD_RESUME_ENV, _LM_GROW_FLOOR_ENV)
+    if (
+        not binary
+        or not _x86_64_linux()
+        or "cuda" not in backends
+        or len(gpus) != 1
+        or not _KV_LEND_FREE_MIB_24[0] < gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or any(name in env for name in (*reads, _QSA_COMPACT_INDEXER_ENV))
+        or _moe_switch(_QWEN4_QSA_POOL_INPLACE_ENV, env) == "off"
+        or _moe_switch(_MEASURED_RESERVE_SWITCH, env) == "off"
+        or env.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        or fit_target_margin_in((), env) is not None
+        or not _qsa_compact_indexer(binary, env)
+    ):
+        return False
+    try:
+        libs = _llama_lib_dir(binary)
+        return all(_lib_reads_env(libs, _LLAMA_LIB_GLOBS, name) for name in reads)
+    except Exception:  # noqa: BLE001 -- an unread build keeps today's plan
+        return False
 
 
 def _card24_fit_target_argv(
@@ -43456,6 +43427,8 @@ class LlamaCppBackend:
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
+            # The spilled Auto context at today's price, and with one index key per token (_card24_one_key).
+            _one_key_ctx: tuple[int, int] = (0, 0)
             _spill_mtp_share: Optional[float] = None
             # Set when Auto context stopped early to keep the expert cache share (_QWEN4_SPILL_MIN_CACHE_SHARE).
             _spill_cache_cap: dict[str, Any] = {}
@@ -48799,6 +48772,7 @@ class LlamaCppBackend:
                         _experts_spill
                         and not explicit_ctx
                         and not extra_args
+                        and not _user_named_batch
                         and _auto_studio_mtp
                         and _mtp_effective == "dflash"
                         and self._architecture == "qwen4exp"
@@ -49079,11 +49053,11 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
-                            nonlocal _moe_edge_spilled
+                            nonlocal _moe_edge_spilled, _one_key_ctx
                             _moe_edge_spilled = False
+                            _one_key_ctx = (0, 0)
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
-                            self._qsa_pool_inplace = False
                             pin_fraction = _pin_fraction
                             self._inkling2_dense_margins = _inkling2_dense_margins
                             ranked, _auto_min_gpus = _auto_ranked()
@@ -49387,13 +49361,6 @@ class LlamaCppBackend:
                                                     [g[0] for g in ranked]
                                                 )
                                             )
-                                            # Measured only where the experts have their RAM and the card a full PCIe link.
-                                            self._qsa_pool_inplace = (
-                                                _one_key_ok
-                                                and (cache_type_kv or "f16") == "f16"
-                                                and _cache_share
-                                                <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
-                                            )
                                             _cache_cap_of = functools.partial(
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
@@ -49511,6 +49478,20 @@ class LlamaCppBackend:
                                                 return _got
 
                                             _spilled_moe_ctx_at = _cache_capped
+                                            if (
+                                                _one_key_ok
+                                                and not quiet
+                                                and (cache_type_kv or "f16") == "f16"
+                                                # A slow PCIe link was not measured.
+                                                and _cache_share
+                                                <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+                                            ):
+                                                self._qsa_pool_inplace = True
+                                                try:
+                                                    _more_ctx = _cache_capped()
+                                                finally:
+                                                    self._qsa_pool_inplace = False
+                                                _one_key_ctx = (_cache_capped(), _more_ctx)
                                         _moe_ctx = _spilled_moe_ctx_at()
                                         if _spill_cache_cap and not quiet:
                                             logger.info(
@@ -49756,7 +49737,6 @@ class LlamaCppBackend:
                                     binary, _kv_step_gpu_ids.get(None)
                                 )
 
-                            _f16_floor = _f16_enough_ctx(_QWEN4_KV_F16_ENOUGH_CTX, _one_key_ok)
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -49768,7 +49748,7 @@ class LlamaCppBackend:
                                     else 0
                                 ),
                                 f16_enough = (
-                                    _f16_floor
+                                    _QWEN4_KV_F16_ENOUGH_CTX
                                     if _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
@@ -49870,11 +49850,11 @@ class LlamaCppBackend:
                             if (
                                 _kv_step_cuda_q8
                                 and _kv_step_chosen is not None
-                                and _kv_step_reaches[0][1] >= _f16_floor
+                                and _kv_step_reaches[0][1] >= _QWEN4_KV_F16_ENOUGH_CTX
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
-                                    f"{_f16_floor:,} f16 floor, but "
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but "
                                     f"{_QWEN4_KV_CUDA_STEP_ENV}=on, so the step aims at "
                                     f"{_kv_step_target:,} (unset it to keep the faster f16 cache)."
                                 )
@@ -52662,6 +52642,23 @@ class LlamaCppBackend:
                         )
                         if _host_ram_slots_asked is None:
                             _host_ram_slots_asked = _floor_slots_asked
+
+                    # KV type, slots and micro-batch are chosen at today's price; only the measured launch turns the saving into context.
+                    if (
+                        0 < _one_key_ctx[0] == effective_ctx < _one_key_ctx[1]
+                        and _mtp_will_engage
+                        and n_parallel <= _CARD24_ONE_KEY_MAX_SLOTS
+                        and str(n_ubatch) == _CARD24_DFLASH_UBATCH
+                    ):
+                        self._qsa_pool_inplace = True
+                        effective_ctx = _one_key_ctx[1]
+                        max_available_ctx = max(max_available_ctx or 0, effective_ctx)
+                        logger.info(
+                            "Auto context %d -> %d tokens: Qwen4's index keeps one key per token (%s=off keeps two).",
+                            _one_key_ctx[0],
+                            effective_ctx,
+                            _QWEN4_QSA_POOL_INPLACE_ENV,
+                        )
 
                     # A MoE in _RESIDENT_MOE_UBATCH fully on GPU raises its micro-batch (Inkling 2 1024, Qwen4 2048)
                     # after the spill raise (wins when experts sit in host RAM); only pinned --fit
@@ -56521,7 +56518,8 @@ class LlamaCppBackend:
                         self._arch_gate_dropped_tensor_parallel = True
                     _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
                     _this_plan = _one_card.Plan(
-                        int(effective_ctx or 0),
+                        # Compared with the plan without the drafter, which has no such saving.
+                        _one_key_ctx[0] if self._qsa_pool_inplace else int(effective_ctx or 0),
                         int(n_parallel or 1),
                         bool(_mtp_will_engage or _draft_beside),
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
@@ -60336,16 +60334,8 @@ class LlamaCppBackend:
                                 _QSA_COMPACT_INDEXER_ENV,
                                 _QWEN4_QSA_COMPACT_ENV,
                             )
-                        if (
-                            getattr(self, "_qsa_pool_inplace", False)
-                            and _QSA_POOL_INPLACE_ENV not in _attempt_env
-                        ):
+                        if getattr(self, "_qsa_pool_inplace", False):
                             _attempt_env = {**_attempt_env, _QSA_POOL_INPLACE_ENV: "1"}
-                            logger.info(
-                                "Qwen4: one indexer key per KV cell (%s=1; %s=off keeps two).",
-                                _QSA_POOL_INPLACE_ENV,
-                                _QWEN4_QSA_POOL_INPLACE_ENV,
-                            )
                         # Unpriced: 2048 headroom at the 512 price; resident plans only (MoE-cache path not measured).
                         if (
                             getattr(self, "_moe_reduce_inplace", False)
