@@ -35,6 +35,7 @@ MISSING_ENGINE_MESSAGE = (
 )
 
 _PRELUDE_MAX_TOKENS = 4000
+_MAX_THOUGHT_BLOCKS = 4
 
 _THINK_MARKERS = ("<think>", "</think>")
 
@@ -63,8 +64,10 @@ class ConstraintSpec:
         tokenizer,
         *,
         in_reasoning: bool = False,
+        reply_header: Optional[str] = None,
         strips_special_tokens: bool = False,
     ) -> "GrammarConstraint":
+        prelude = reply_header
         if in_reasoning:
             if self.reasoning_close is None:
                 raise ResponseFormatError(
@@ -75,16 +78,18 @@ class ConstraintSpec:
                     "document. Send the request with thinking disabled, or load a GGUF "
                     "build of this model."
                 )
-            if self.gbnf is not None:
-                grammar = _cached_gbnf_grammar(self.gbnf, prelude_close = self.reasoning_close)
-            else:
-                grammar = _cached_grammar(self.schema_json, prelude_close = self.reasoning_close)
-        else:
+            prelude = _prelude_lark(self.reasoning_close)
+        if prelude is None:
             grammar = self.grammar
+        elif self.gbnf is not None:
+            grammar = _cached_gbnf_grammar(self.gbnf, prelude = prelude)
+        else:
+            grammar = _cached_grammar(self.schema_json, prelude = prelude)
         return GrammarConstraint(
             grammar,
             tokenizer,
-            allows_reasoning = in_reasoning,
+            # A header needs the reasoning normalizer too, even with no thought before the reply.
+            allows_reasoning = prelude is not None,
             strips_special_tokens = strips_special_tokens,
             json_document = self.gbnf is None,
         )
@@ -115,6 +120,13 @@ def build_constraint(
     return spec.build(
         tokenizer,
         in_reasoning = (reasoning_is_extracted and prompt_opens_reasoning_channel(prompt, markers)),
+        reply_header = _reply_header_lark(
+            tokenizer,
+            prompt,
+            markers,
+            allows_thought = reasoning_is_extracted,
+            reply_keeps_special_tokens = reply_keeps_special_tokens,
+        ),
         strips_special_tokens = not reply_keeps_special_tokens,
     )
 
@@ -167,7 +179,7 @@ def constraint_spec_from_response_format(
     else:
         schema_json = _canonical_schema_json(_json_schema_from_response_format(response_format))
     if schema_json is not None:
-        grammar = _cached_grammar(schema_json, prelude_close = None)
+        grammar = _cached_grammar(schema_json, prelude = None)
 
     markers = tuple(reasoning_markers) if reasoning_markers else None
     return ConstraintSpec(
@@ -207,7 +219,7 @@ def _require_schema_object(schema, message: str) -> dict:
 def grammar_from_json_schema(schema: dict) -> str:
     if not LLGUIDANCE_AVAILABLE:
         raise ResponseFormatError(MISSING_ENGINE_MESSAGE)
-    return _cached_grammar(_canonical_schema_json(schema), prelude_close = None)
+    return _cached_grammar(_canonical_schema_json(schema), prelude = None)
 
 
 def grammar_from_gbnf(gbnf: str) -> str:
@@ -580,7 +592,7 @@ def _canonical_schema_json(schema: dict) -> str:
     except (TypeError, ValueError) as exc:
         raise ResponseFormatError(f"response_format schema is not JSON-serializable: {exc}")
     try:
-        _cached_grammar(shaped_json, prelude_close = None)
+        _cached_grammar(shaped_json, prelude = None)
     except ResponseFormatError:
         # The llama.cpp shape can make a composed schema unsatisfiable: serve it as sent.
         return sent_json
@@ -798,10 +810,10 @@ def _subschemas(node: dict):
                 yield from _subschemas(child)
 
 
-def _cached_grammar(schema_json: str, *, prelude_close: Optional[str]) -> str:
+def _cached_grammar(schema_json: str, *, prelude: Optional[str]) -> str:
     digest = hashlib.sha256(schema_json.encode("utf-8")).hexdigest()
-    key = f"{LLGUIDANCE_VERSION}:{prelude_close or ''}:" f"{_PRELUDE_MAX_TOKENS}:{digest}"
-    return _memoized(key, lambda: _compile_grammar(schema_json, prelude_close))
+    key = f"{LLGUIDANCE_VERSION}:{prelude or ''}:{digest}"
+    return _memoized(key, lambda: _compile_grammar(schema_json, prelude))
 
 
 def _memoized(key: str, build) -> str:
@@ -822,12 +834,12 @@ def _memoized(key: str, build) -> str:
     return grammar
 
 
-def _compile_grammar(schema_json: str, prelude_close: Optional[str]) -> str:
+def _compile_grammar(schema_json: str, prelude: Optional[str]) -> str:
     try:
-        if prelude_close is None:
+        if prelude is None:
             grammar = _llg.LLMatcher.grammar_from_json_schema(schema_json)
         else:
-            grammar = _prelude_lark(prelude_close) + f"doc: %json {schema_json}\n"
+            grammar = prelude + f"doc: %json {schema_json}\n"
     except Exception as exc:
         raise ResponseFormatError(f"unsupported JSON Schema: {exc}") from exc
     error = _llg.LLMatcher.validate_grammar(grammar)
@@ -848,17 +860,43 @@ def _prelude_lark(prelude_close: str) -> str:
     )
 
 
-def _cached_gbnf_grammar(gbnf: str, *, prelude_close: str) -> str:
+def _reply_header_lark(
+    tokenizer, prompt, markers, *, allows_thought: bool, reply_keeps_special_tokens: bool
+) -> Optional[str]:
+    """Muse Glimmer's prompt stops at ``<|start|>assistant``: the model writes each block's recipient."""
+    from core.inference.chat_template_helpers import _ATEM_REASONING_RECIPIENT
+
+    if not markers or markers[0] != _ATEM_REASONING_RECIPIENT:
+        return None
+    if not (prompt or "").endswith("<|start|>assistant") or not all(
+        _marker_reference(tokenizer, t, reply_keeps_special_tokens = reply_keeps_special_tokens)
+        for t in ("<|start|>", "<|message|>", "<|eom|>")
+    ):
+        return None
+    reply = ' " to=user" <|message|> doc\n'
+    if not allows_thought:
+        return "%llguidance {}\nstart:" + reply
+    # Later code finds these in the decoded text, so a thought must not spell one out.
+    return (
+        "%llguidance {}\n"
+        f"start: thought{{0,{_MAX_THOUGHT_BLOCKS}}}{reply}"
+        'thought: " to=self" <|message|> thought_text <|eom|> <|start|> "assistant"\n'
+        f"thought_text[max_tokens={_PRELUDE_MAX_TOKENS}]: "
+        "/(.|\\n)*/ & ~/(.|\\n)*(<\\|(eom|eot|message)\\|>|<\\/think>)(.|\\n)*/\n"
+    )
+
+
+def _cached_gbnf_grammar(gbnf: str, *, prelude: str) -> str:
     digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
-    key = f"{LLGUIDANCE_VERSION}:gbnf:{prelude_close}:{_PRELUDE_MAX_TOKENS}:{digest}"
-    return _memoized(key, lambda: _compile_gbnf_after_prelude(gbnf, prelude_close))
+    key = f"{LLGUIDANCE_VERSION}:gbnf:{prelude}:{digest}"
+    return _memoized(key, lambda: _compile_gbnf_after_prelude(gbnf, prelude))
 
 
-def _compile_gbnf_after_prelude(gbnf: str, prelude_close: str) -> str:
+def _compile_gbnf_after_prelude(gbnf: str, prelude: str) -> str:
     grammar = json.dumps(
         {
             "grammars": [
-                {"lark_grammar": _prelude_lark(prelude_close) + "doc: @gbnf\n"},
+                {"lark_grammar": prelude + "doc: @gbnf\n"},
                 {"name": "gbnf", "lark_grammar": grammar_from_gbnf(gbnf)},
             ]
         }

@@ -11641,6 +11641,121 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
     assert first <= legal and brace not in legal
 
 
+_MUSE_THOUGHT = " to=self<|message|>why {}\n<|eom|><|start|>assistant"
+
+
+@pytest.mark.parametrize(
+    "text, extracted, accepted",
+    [
+        ("{reply}", True, True),
+        ("{reply}", False, True),
+        ("{thought}{reply}", True, True),
+        ("{thought}" * 4 + "{reply}", True, True),
+        ("{thought}" * 5 + "{reply}", True, False),
+        ("{thought}{reply}", False, False),
+        ("{thought}{document}", True, False),
+        ("{document}", True, False),
+        (" to=web<|message|>{document}", True, False),
+        (" to=user<|message|>why", True, False),
+    ],
+)
+@pytest.mark.parametrize("raw_grammar", [False, True])
+def test_a_reply_whose_header_the_model_writes_keeps_it_before_the_document(
+    text, extracted, accepted, raw_grammar
+):
+    from core.inference.chat_template_helpers import make_reasoning_normalizer
+    from core.inference.native_tool_tokens import NativeToolTokenDecoder, reasoning_control_tokens
+
+    tokenizer = _char_tokenizer(
+        "<|start|>",
+        "<|message|>",
+        "<|eom|>",
+        "<|eot|>",
+        markers_are_special = True,
+        extra_chars = "=<|>\u0120\u010a",
+    )
+    fmt = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": 'root ::= "{" "}"'}
+    document = "{}" if raw_grammar else '{"a":1}'
+    constraint = build_constraint(
+        fmt if raw_grammar else JSON_SCHEMA_FORMAT,
+        tokenizer,
+        "<|start|>user<|message|>q<|eot|><|start|>assistant",
+        reasoning_markers = ("self", "user"),
+        reasoning_is_extracted = extracted,
+        reply_keeps_special_tokens = True,
+    )
+    assert constraint.allows_reasoning
+    kept = reasoning_control_tokens(("self", "user"))
+    constraint.decoded_dropping(
+        NativeToolTokenDecoder(tokenizer, preserved_tokens = kept).dropped_ids()
+    )
+    text = text.replace("{reply}", " to=user<|message|>{document}")
+    text = text.replace("{thought}", _MUSE_THOUGHT).replace("{document}", document)
+
+    def _accepts():
+        for token_id in tokenizer.encode(text, add_special_tokens = False):
+            if token_id not in _allowed(constraint, len(tokenizer)):
+                return False
+            constraint.advance(token_id)
+        return tokenizer.eos_token_id in _allowed(constraint, len(tokenizer))
+
+    assert _accepts() is accepted
+    if accepted:
+        parser = make_reasoning_normalizer(("self", "user"))
+        thoughts = "<think>why {}\n</think>" * text.count("to=self")
+        assert parser.feed(text) + parser.finish() == thoughts + document
+
+
+def test_a_thought_before_a_written_header_is_bounded_and_cannot_spell_its_own_end(monkeypatch):
+    monkeypatch.setattr(gc, "_PRELUDE_MAX_TOKENS", 20)
+    framing = ("<|start|>", "<|message|>", "<|eom|>")
+    tokenizer = _char_tokenizer(*framing, markers_are_special = True, extra_chars = "=<|/>?\u0120")
+    width, close = len(tokenizer), tokenizer.convert_tokens_to_ids("<|eom|>")
+
+    def _allowed_after(thought):
+        constraint = build_constraint(
+            JSON_SCHEMA_FORMAT,
+            tokenizer,
+            "<|start|>assistant",
+            reasoning_markers = ("self", "user"),
+            reasoning_is_extracted = True,
+            reply_keeps_special_tokens = True,
+        )
+        header = tokenizer.encode(" to=self<|message|>", add_special_tokens = False)
+        for token_id in [*header, *tokenizer.convert_tokens_to_ids(list(thought))]:
+            assert token_id in _allowed(constraint, width)
+            constraint.advance(token_id)
+        return _allowed(constraint, width)
+
+    assert _allowed_after("why?" * 5) == {close}
+    for spelled in ("<|eom|", "<|eot|", "to=user<|message|", "</think"):
+        legal = _allowed_after(spelled)
+        assert close in legal and tokenizer.convert_tokens_to_ids(">") not in legal
+
+
+@pytest.mark.parametrize(
+    "prompt, markers, keeps",
+    [
+        ("<|start|>assistant to=user<|message|>", ("self", "user"), True),
+        ("<|start|>assistant", ("<think>", "</think>"), True),
+        ("<|start|>assistant", ("self", "user"), False),
+    ],
+    ids = ["header-in-prompt", "other-protocol", "framing-dropped"],
+)
+def test_only_a_reply_that_writes_its_own_header_gets_one(prompt, markers, keeps):
+    tokenizer = _char_tokenizer("<|start|>", "<|message|>", "<|eom|>", markers_are_special = True)
+    constraint = build_constraint(
+        JSON_SCHEMA_FORMAT,
+        tokenizer,
+        prompt,
+        reasoning_markers = markers,
+        reasoning_is_extracted = True,
+        reply_keeps_special_tokens = keeps,
+    )
+    assert not constraint.allows_reasoning
+    assert constraint._grammar == constraint_spec_from_response_format(JSON_SCHEMA_FORMAT).grammar
+
+
 def _constraint_accepts(response_format, text, partial):
     tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")
     constraint = build_constraint(response_format, tokenizer, "chat\n")
@@ -11782,6 +11897,8 @@ def test_a_document_only_reply_matches_its_stops_in_any_text_it_spells():
     assert thought(SimpleNamespace(allows_reasoning = False), "<think>") is None
     assert thought(SimpleNamespace(allows_reasoning = True), "<think>")[2]
     assert thought(None, "<think>")[2]
+    # An unguided reply may never write the reply header, so only its thought is skipped.
+    assert thought(None, "", ("self", "user")) == ("to=self<|message|>", "<|eom|>", False)
 
 
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():
@@ -14544,6 +14661,8 @@ def _constrained_vlm_reply(
     allows_reasoning,
     markers,
     specials = (),
+    prompt = "user: hi\nassistant: <think>\n",
+    stop = None,
 ):
     """Snapshots ``_generate_vlm`` yields for scripted text under a stand-in grammar."""
     from core.inference import mlx_inference
@@ -14557,7 +14676,7 @@ def _constrained_vlm_reply(
     monkeypatch.setitem(sys.modules, "mlx_vlm", mlx_vlm)
     monkeypatch.setattr(
         "core.inference.chat_template_helpers.apply_chat_template_for_generation",
-        lambda *_a, **_k: "user: hi\nassistant: <think>\n",
+        lambda *_a, **_k: prompt,
     )
     monkeypatch.setattr(
         mlx_inference, "_temporary_mlx_adapter_state", lambda *_a, **_k: contextlib.nullcontext()
@@ -14583,7 +14702,8 @@ def _constrained_vlm_reply(
     backend._is_vlm = True
     backend._reads_vision = True
     args = ([{"role": "user", "content": "hi"}], [], 0.7, 0.9, 40, 0.01, 64, 1.0, None)
-    return list(backend._generate_vlm(*args, response_format = {"type": "json_object"}))
+    options = {"response_format": {"type": "json_object"}, "stop": stop}
+    return list(backend._generate_vlm(*args, **options))
 
 
 def test_a_document_only_vlm_reply_is_not_rewritten_by_the_reasoning_normalizer(monkeypatch):
@@ -14606,6 +14726,20 @@ def test_an_allowed_vlm_reasoning_block_keeps_its_opener_when_the_closer_is_spec
         specials = ("</think>",),
     )
     assert snapshots[-1] == '<think>\nx</think>{"a":1}'
+
+
+@pytest.mark.parametrize("thoughts", [0, 1, 2])
+def test_stops_match_only_the_document_after_a_written_header(monkeypatch, thoughts):
+    thought = [" to=self", "<|message|>", "a\n\nb", "<|eom|>", "<|start|>", "assistant"]
+    snapshots = _constrained_vlm_reply(
+        monkeypatch,
+        [*thought * thoughts, " to=user", "<|message|>", '{"a":', '"user"}'],
+        allows_reasoning = True,
+        markers = ("self", "user"),
+        prompt = "<|start|>assistant",
+        stop = ["\n\n", "assistant", "user"],
+    )
+    assert snapshots[-1] == "<think>a\n\nb</think>" * thoughts + '{"a":"'
 
 
 def test_the_text_grammar_is_told_a_closer_survives_whenever_the_prefill_is(monkeypatch):
