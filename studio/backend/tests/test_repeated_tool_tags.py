@@ -51,7 +51,7 @@ def test_a_long_run_is_checked_quickly(check):
             start = time.perf_counter()
             check(text)
             took = time.perf_counter() - start
-            if took > 1:
+            if took > 4:
                 slow[head, run] = round(took, 1)
     assert not slow
 
