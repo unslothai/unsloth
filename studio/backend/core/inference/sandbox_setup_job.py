@@ -111,7 +111,12 @@ def _invalidate() -> None:
 
 
 def pkexec_script(steps) -> str:
-    return "set -e\n" + "\n".join(shlex.join(list(step)) for step in steps) + "\n"
+    lines = [
+        shlex.join(list(step))
+        + (" || true" if sandbox_setup_plan.refreshes_package_lists(step) else "")
+        for step in steps
+    ]
+    return "set -e\n" + "\n".join(lines) + "\n"
 
 
 def _commands(
@@ -207,6 +212,12 @@ def _run(
         if "--prepare-host" in argv:
             job.steps = _prepared_steps(lines)
         state = _outcome(job, argv, code, lines)
+        if (
+            state != "succeeded"
+            and not job.note
+            and sandbox_setup_plan.refreshes_package_lists(argv)
+        ):
+            state = "succeeded"
         if state != "succeeded":
             break
     job.output_tail = list(tail)

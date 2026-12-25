@@ -37,6 +37,7 @@ import {
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
+import { cjk } from "@/lib/cjk-emphasis";
 import {
   type SettledEscapedMath,
   normalizeEscapedInlineMath,
@@ -180,10 +181,10 @@ const math = {
 const code = createCodePlugin({
   themes: [unslothLightTheme, unslothDarkTheme],
 });
-const STREAMDOWN_PLUGINS = { code, math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLUGINS = { cjk, code, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
-const STREAMDOWN_PLAIN_CODE_PLUGINS = { math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLAIN_CODE_PLUGINS = { cjk, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
 const STREAMDOWN_CONTROLS = {

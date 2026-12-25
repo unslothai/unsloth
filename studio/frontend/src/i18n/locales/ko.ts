@@ -6034,6 +6034,7 @@ export const ko = {
     dropFile: "파일을 끌어다 놓아 텍스트를 번역하세요",
     fileNotText: "이 파일에는 번역할 텍스트가 없습니다.",
     truncated: "처음 {max}자만 유지되었습니다.",
+    textReplaced: "입력한 텍스트가 바뀌었습니다.",
     copy: "번역 복사",
     copied: "복사됨",
     useAsSource: "이 텍스트 번역",
@@ -8162,6 +8163,7 @@ export const ko = {
       clear: "지우기",
       changed: "채팅 또는 프롬프트가 변경되었습니다. 저장하기 전에 편집기를 다시 여세요.",
       characterChat: "캐릭터 답변은 이 프롬프트를 사용하지 않습니다. 실제로 쓰는 내용은 '프롬프트 보기'에서 볼 수 있습니다. 심층 리서치는 계속 이 프롬프트를 읽습니다.",
+      assistantChat: "여기서는 답변과 심층 리서치가 이 프롬프트가 아니라 어시스턴트의 지침을 따릅니다. 실제로 쓰는 내용은 '프롬프트 보기'에서 볼 수 있습니다.",
     },
     sampling: {
       temperature: "온도",
@@ -9467,6 +9469,7 @@ export const ko = {
         group: "백그라운드 작업 {count}번 확인함",
       },
       tool: { done: "{subject} 사용함", running: "{subject} 사용 중…", group: "{subject} {count}번 사용함" },
+      denied: "허용되지 않음: {subject}",
       stopped: "중지됨",
       side: "사이드 채팅에서 답변 중…",
       failed: {

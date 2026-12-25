@@ -496,7 +496,7 @@ def save_inkling2_merged_16bit(
     if push_to_hub:
         from huggingface_hub import HfApi
 
-        from unsloth.save import _refuse_private_push_to_public_repo
+        from unsloth.save import _refuse_private_push_to_public_repo, _temporary_merge_parent
 
         # create_repo(private = True) leaves an existing public repo public: refuse before merging or uploading.
         api = HfApi(token = token)
@@ -506,7 +506,13 @@ def save_inkling2_merged_16bit(
             final_directory,
         )
         _refuse_private_push_to_public_repo(final_directory, private, api = api)
-        save_directory = tempfile.mkdtemp(prefix = "unsloth_inkling2_merge_")
+        # Also removed when the merge or the upload fails.
+        merge_folder = tempfile.TemporaryDirectory(
+            prefix = ".unsloth_inkling2_merge_",
+            dir = _temporary_merge_parent(),
+            ignore_cleanup_errors = True,
+        )
+        save_directory = merge_folder.name
     os.makedirs(save_directory, exist_ok = True)
     if os.path.samefile(save_directory, source):
         raise RuntimeError(
@@ -735,7 +741,7 @@ def save_inkling2_merged_16bit(
             repo_id = final_directory,
             delete_patterns = stale or None,
         )
-        shutil.rmtree(save_directory, ignore_errors = True)
+        merge_folder.cleanup()
         print(f"Unsloth: Uploaded the merged model to https://huggingface.co/{final_directory}")
 
 

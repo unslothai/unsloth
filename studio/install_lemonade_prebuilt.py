@@ -17,7 +17,6 @@ import os
 import platform
 import shutil
 import sys
-import tempfile
 import threading
 import urllib.request
 from functools import lru_cache
@@ -252,8 +251,7 @@ def install(
         if existing is not None:
             return existing
         root.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".lemonade-install-", dir = root) as scratch:
-            scratch_dir = Path(scratch)
+        with core.staging_dir(root, ".lemonade-install-") as scratch_dir:
             archive = scratch_dir / asset["name"]
             if source is None:
                 url = core.release_asset_download_url(
@@ -348,12 +346,12 @@ def _install_flm_direct(
         asset = flm["assets"][key]
         url = core.release_asset_download_url(flm["repo"], flm["version"], asset["name"])
         target.parent.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".flm-install-", dir = target.parent) as scratch:
-            archive = Path(scratch) / asset["name"]
+        with core.staging_dir(target.parent, ".flm-install-") as scratch:
+            archive = scratch / asset["name"]
             _download(
                 url, archive, expected_sha256 = asset["sha256"], progress = progress, cancel = cancel
             )
-            payload = Path(scratch) / "payload"
+            payload = scratch / "payload"
             payload.mkdir()
             core.extract_archive(archive, payload)
             core.restore_tar_exec_bits(archive, payload)

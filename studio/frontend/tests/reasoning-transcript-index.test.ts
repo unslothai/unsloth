@@ -20,6 +20,8 @@ test("reading anchors resolve rendered Markdown, not formatting delimiters", () 
   ]);
   assert.equal(findReasoningAnchor(fragments, "A bold thought."), 1);
   assert.equal(findReasoningAnchor(fragments, "Missing"), -1);
+  const japanese = new ReasoningTranscriptIndex().update(["前\n\n次は**「休息」**が大切\n\n後"]);
+  assert.equal(findReasoningAnchor(japanese, "次は「休息」が大切"), 1);
 });
 
 test("long prose remains lossless and completed fragments keep their identity", () => {

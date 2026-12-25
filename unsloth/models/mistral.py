@@ -42,6 +42,7 @@ from .llama import (
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
     output_head_ce_not_fusable,
+    one_token_logits,
     output_head_weight,
     output_head_device,
     lm_head_needs_forward,
@@ -402,8 +403,7 @@ def MistralForCausalLM_fast_forward(
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head_meta.dtype))
-        logits = logits.unsqueeze(0).unsqueeze(0)
+        logits = one_token_logits(lm_head, hidden_states.to(lm_head_meta.dtype))
     elif num_logits_to_keep != 0:
         logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head_meta.dtype))
     else:

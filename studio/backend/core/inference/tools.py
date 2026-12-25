@@ -18560,6 +18560,32 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
+_STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+_WIKIMEDIA_DOMAINS = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "wikifunctions.org",
+    "mediawiki.org",
+    "w.wiki",
+)
+
+
+def _user_agent_for(host: str, browser_ua: str) -> str:
+    from .web_access_policy import _matches_domain
+
+    host = host.rstrip(".").lower()
+    wikimedia = any(_matches_domain(host, domain) for domain in _WIKIMEDIA_DOMAINS)
+    return _STUDIO_USER_AGENT if wikimedia else browser_ua
+
 
 _tls_ctx = ssl.create_default_context()
 
@@ -19627,6 +19653,7 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
+            headers["User-Agent"] = _user_agent_for(current_host, headers["User-Agent"])
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
@@ -21167,7 +21194,6 @@ def _wikipedia_search(query, max_results, timeout, deadline, cancel_event, websi
         cancel_event = cancel_event,
         website_policy = website_policy,
         raw_bytes_max = 1024 * 1024,
-        extra_headers = {"User-Agent": "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"},
     )
     if error:
         raise RuntimeError(error)
@@ -25925,6 +25951,86 @@ def _is_attachment_copy(sandbox: str, parent: str, name: str) -> bool:
         return False
     digest = _file_digest(path)
     return digest is not None and digest.startswith(prefix)
+
+
+def drop_attachment_copies(
+    files: "Iterable[tuple[str, str]]",
+    thread_ids: "Iterable[str]" = (),
+    deleted_project: "dict | None" = None,
+) -> None:
+    """Delete the unedited copies of these (sha256, name) attachments from the folders of these chats
+    and of every project, except where a chat using the folder still holds the file. Never raises."""
+    from storage.studio_db import available_project_working_folder, list_chat_projects
+
+    copies = {sandbox_attachment_path(sha256, name): sha256 for sha256, name in files}
+    if not copies:
+        return
+    try:
+        folders: "dict[str, set[str]]" = {}
+        for thread_id in thread_ids:
+            folder = os.path.realpath(resolve_sandbox_workdir(thread_id))
+            folders.setdefault(folder, set()).add(thread_id)
+        projects = list_chat_projects(include_archived = True)
+        for project in [*projects, deleted_project] if deleted_project else projects:
+            session = project_session_id(project["id"])
+            if is_owner_context():
+                # The one in use and Studio's own, which an earlier chat may have used.
+                paths = (available_project_working_folder(project), project.get("sandboxPath"))
+            else:
+                paths = (resolve_sandbox_workdir(session),)
+            for path in paths:
+                if path and not os.path.islink(path):
+                    folders.setdefault(os.path.realpath(path), set()).add(session)
+        for folder, sessions in folders.items():
+            if not os.path.isdir(os.path.join(folder, _ATTACHMENTS_DIR)) or not any(
+                os.path.lexists(os.path.join(folder, path)) for path in copies
+            ):
+                continue
+            if not _drop_attachment_copies(folder, sessions, copies, wait = False):
+                account_thread(
+                    target = _drop_attachment_copies,
+                    args = (folder, sessions, copies, True),
+                    name = "attachment-copies",
+                    daemon = True,
+                ).start()
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not delete the copies of deleted attachments", exc_info = True)
+
+
+def _drop_attachment_copies(
+    folder: str, sessions: "set[str]", copies: "dict[str, str]", wait: bool
+) -> bool:
+    from storage.studio_db import chat_attachment_files
+
+    keys = {_session_key(session) for session in sessions}
+    with _sessions_free:
+        while any(key in _active_sessions or key in _removing_sessions for key in keys):
+            if not wait:
+                return False
+            _sessions_free.wait(0.5)
+        _removing_sessions.update(keys)
+    try:
+        held = {
+            sandbox_attachment_path(sha256, name).casefold()
+            for sha256, name in chat_attachment_files(sessions)
+        }
+        for path, sha256 in copies.items():
+            copy = os.path.join(folder, *path.split("/"))
+            parent = os.path.dirname(copy)
+            if (
+                path.casefold() in held
+                or os.path.realpath(parent) != parent
+                or _file_digest(copy) != sha256
+            ):
+                continue
+            _quiet_unlink(copy)
+            with contextlib.suppress(OSError):
+                os.rmdir(parent)
+    finally:
+        with _sessions_free:
+            _removing_sessions.difference_update(keys)
+            _sessions_free.notify_all()
+    return True
 
 
 def _forget_spill_record(path: str) -> None:
