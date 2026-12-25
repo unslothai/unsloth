@@ -44,7 +44,7 @@ _ST_DTYPES = {
 
 
 _FP8_ROW_SCALE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
-# What one model may hold; fp8_row alone is left to transformers where it can join the experts (_transformers_joins_experts).
+# What one model may hold; fp8_row alone goes to transformers where it can join the experts.
 _MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"}, {"fp8_row"})
 
 
@@ -613,7 +613,7 @@ def _offloads(device_map, names) -> bool:
     return False
 
 
-class _UnreadableExperts(RuntimeError):
+class _ExpertsWouldBeRandom(RuntimeError):
     pass
 
 
@@ -621,7 +621,7 @@ def _refuse_random_experts(formats):
     """transformers has no converter for ModelOpt's per-expert names: experts that are not read here would start from
     random numbers, with nothing but a warning."""
     if "nvfp4_modelopt" in formats:
-        raise _UnreadableExperts(
+        raise _ExpertsWouldBeRandom(
             "Unsloth: the routed experts of this ModelOpt NVFP4 checkpoint cannot be loaded into this model here; "
             "they would be random. Keep the whole model on the GPU, or load a 16-bit or bitsandbytes 4-bit version."
         )
@@ -635,8 +635,7 @@ def _checkpoint_formats(checkpoint_files):
 
 
 def _transformers_joins_experts(model, stack) -> bool:
-    """Whether transformers has a rule that joins this model's per-expert weights into its stacks. Gemma 4 has none:
-    its FP8 experts would find no place and start at random numbers."""
+    """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         found = _converter_order(get_model_conversion_mapping(model), stack)
@@ -667,13 +666,18 @@ def _before_loading(
         if _fused_experts(model):
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
         return
-    if {item["fmt"] for item in plan} == {"fp8_row"} and _transformers_joins_experts(
-        model, plan[0]["stacks"][0]
-    ):
+    joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
+    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
         return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
         _refuse_random_experts({item["fmt"] for item in plan})
+        if not joins:
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
+                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
+                "load the whole model on the CPU."
+            )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
             "keeping them packed."
@@ -748,7 +752,7 @@ def install_packed_expert_loading() -> bool:
         result = before(self, model, **kwargs)
         try:
             _before_loading(self, model, kwargs.get("checkpoint_files"), kwargs.get("device_map"))
-        except _UnreadableExperts:
+        except _ExpertsWouldBeRandom:
             raise
         except Exception as exc:
             plan = model.__dict__.pop(_PLAN_ATTR, None)

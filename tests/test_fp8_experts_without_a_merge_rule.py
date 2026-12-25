@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FP8 checkpoints with one tensor per expert, for a model whose experts transformers cannot join (Gemma 4 26B-A4B
-FP8-Dynamic): the experts found no place and started at random numbers, with a warning only."""
+"""FP8 checkpoints with one tensor per expert, for a model whose experts transformers cannot join (Gemma 4 26B-A4B)."""
 
 import json
 import os
@@ -60,7 +59,6 @@ def _qwen3():
 
 
 def _write(model, path):
-    """Every expert projection as FP8 with one scale per row; returns the values they stand for."""
     model = model.to(torch.bfloat16)
     state, want = {}, {}
     for name, value in model.state_dict().items():
@@ -101,9 +99,11 @@ def _write(model, path):
     return want
 
 
-def _load(model_class, path):
+def _load(model_class, path, **kwargs):
     loader.install_packed_expert_loading()
-    return model_class.from_pretrained(path, dtype = torch.bfloat16, output_loading_info = True)
+    return model_class.from_pretrained(
+        path, dtype = torch.bfloat16, output_loading_info = True, **kwargs
+    )
 
 
 @pytest.mark.parametrize("packed", ["1", "0"])
@@ -135,3 +135,11 @@ def test_a_model_transformers_can_join_is_left_to_it(tmp_path, monkeypatch):
     stacks = dict(model.named_parameters())
     for name, values in want.items():
         assert torch.allclose(stacks[name].float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
+def test_offloaded_experts_are_refused_instead_of_random(tmp_path):
+    source = _gemma4()
+    _write(source, str(tmp_path))
+    device_map = {"model.layers.1": "disk", "": "cpu"}
+    with pytest.raises(RuntimeError, match = "would be random"):
+        _load(type(source), str(tmp_path), device_map = device_map, offload_folder = str(tmp_path))
