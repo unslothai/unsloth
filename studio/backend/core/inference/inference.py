@@ -2765,7 +2765,6 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
-                        # Stopped while an earlier generation held the lock: skip the prefill too.
                         if cancel_event is not None and cancel_event.is_set():
                             return
                         # Started inside the lock so a queued request's wait is not billed as prefill.
@@ -2977,7 +2976,6 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(use_adapter):
                     try:
-                        # Stopped while an earlier generation held the lock: skip the prefill too.
                         if cancel_event is not None and cancel_event.is_set():
                             return
                         # Started after the adapter swap so only model.generate() is timed.
@@ -3533,7 +3531,6 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
-                        # Stopped while an earlier generation held the lock: skip the prefill too.
                         if cancel_event is not None and cancel_event.is_set():
                             return
                         # Started after the adapter swap so only model.generate() is timed.

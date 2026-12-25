@@ -1175,8 +1175,7 @@ class _Stops:
 
 
 class _RequestStop:
-    """The shared cancel event as one request sees it: once stopped, stopped for good. The next request
-    clears the shared event while this one's generate() thread may still be in its prefill."""
+    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill."""
 
     def __init__(self, cancel_event):
         self._cancel_event = cancel_event

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply stopped during a long prefill stays stopped while the messages after it are served."""
-
 import multiprocessing
 import threading
 from types import SimpleNamespace
@@ -19,8 +17,6 @@ _KINDS = ["text", "vision", "audio input"]
 
 
 class _SlowPrefill:
-    """generate() as transformers runs it: the stopping criteria are asked only after a token."""
-
     device = "cpu"
     generation_config = config = SimpleNamespace(eos_token_id = 1)
 
@@ -96,8 +92,7 @@ def _backend(inference, kind):
 
 
 def _serve(monkeypatch, kind, stopped, served):
-    """The real command loop: the first ``stopped`` messages are stopped and given up on, and the
-    prefill of the first ends only once the last message waits for the model."""
+    """Real command loop: the first ``stopped`` replies are stopped; the first prefill waits for all ``served`` to start."""
     pytest.importorskip("torch")
     inference = pytest.importorskip("core.inference.inference")
     from loggers.config import LogConfig
@@ -119,13 +114,10 @@ def _serve(monkeypatch, kind, stopped, served):
     real_thread = inference.generation_thread
 
     def _stop():
-        # Not before the first prefill has begun, or that reply would not run at all.
         assert model.reading.wait(60)
         cancel_event.set()
 
     class _Impatient:
-        """The generation thread, waited on for a moment instead of ten seconds."""
-
         def __init__(self, target):
             self.thread = real_thread(target)
             self.is_alive = self.thread.is_alive
@@ -150,7 +142,6 @@ def _serve(monkeypatch, kind, stopped, served):
         if reply["type"] == "status":
             return
         replies[reply["request_id"]].append(reply)
-        # As the app does: Stop reaches the worker once the reply has shown something.
         if reply["type"] == "token" and reply["request_id"] < stopped:
             _stop()
 
@@ -187,7 +178,6 @@ def _serve(monkeypatch, kind, stopped, served):
         for thread in threads:
             thread.join(timeout = 60)
     assert [reply[-1]["type"] for reply in replies.values()] == ["gen_done"] * served, replies
-    # Released once by every thread: free now, and never released while free.
     assert backend._generation_lock.acquire(blocking = False)
     return model.sent, replies
 
@@ -232,6 +222,5 @@ def test_a_stop_outlives_the_shared_event_and_does_not_reach_the_next_request():
     shared.clear()
     second = worker._RequestStop(shared)
     assert first.is_set() and not second.is_set()
-    # What a generator does as it gives up: its own request only.
     second.set()
     assert second.is_set() and not shared.is_set()
