@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An update removes what older versions installed, and nothing that anybody else needs or added."""
-
 import os
 import sys
 from pathlib import Path
@@ -21,7 +19,6 @@ STUDIO = ("fastapi", "uvicorn", "pydantic", "pandas", "jinja2", "httpx")
 
 @pytest.fixture
 def venv(tmp_path, monkeypatch):
-    """An environment of made-up packages; the requirement files are empty."""
     root = tmp_path / "venv"
     site = root / "site-packages"
     site.mkdir(parents = True)
@@ -199,9 +196,7 @@ def test_an_extra_that_only_an_unused_extra_asks_for_does_not_count(venv):
 
 
 def test_no_requirement_file_asks_for_an_extra():
-    """dropped_packages reads names from these files, not extras."""
     from packaging.requirements import Requirement
-
     root = REPO / "studio" / "backend" / "requirements"
     for file in im.TRACKED_REQUIREMENT_FILES:
         for line in (root / file).read_text(encoding = "utf-8").splitlines():
@@ -235,7 +230,6 @@ def test_an_update_of_an_update_changes_nothing(venv):
 
 @pytest.mark.parametrize("seconds", [-30, 30])
 def test_a_package_added_right_after_an_install_or_right_before_an_update_stays(venv, seconds):
-    """Every later pass ends after it, so only the packages around it tell whose it is."""
     venv.add("scipy", when = BEFORE + seconds)
     remove, settled = venv.ask()
     assert remove == [] and "scipy" in settled
@@ -261,7 +255,6 @@ def test_two_records_of_a_package_are_not_studios(venv, monkeypatch):
 
 
 def test_an_extra_that_the_user_asked_for_keeps_its_packages(venv):
-    """`uv pip install markitdown[docx]` finds Studio's mammoth and records nothing about the extra."""
     venv.add("mammoth", "cobble")
     venv.add("cobble")
     venv.add("jiwer")
@@ -283,8 +276,6 @@ def test_an_extra_that_is_not_all_there_or_of_a_package_of_studios_keeps_nothing
 
 
 def test_a_package_in_use_stays_whole_with_what_it_requires(venv, monkeypatch):
-    """Windows: uv would delete the metadata, fail at the loaded file, and leave a scikit-learn that cannot be
-    imported, removed or installed again."""
     venv.add("scikit-learn", "scipy", "joblib")
     venv.add("scipy")
     venv.add("joblib")
@@ -334,7 +325,6 @@ def test_a_package_comes_before_what_it_requires(venv):
 
 
 def test_an_installer_that_replaces_itself_hands_the_time_on(venv, stack, monkeypatch):
-    """`unsloth studio update` runs the old copy first, which drops the manifest before the new one starts."""
     started = []
 
     class Done:
