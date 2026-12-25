@@ -290,6 +290,10 @@ def _cuda_optimizer(name):
     if name == "torch":
         return torch.optim.AdamW, "_unsloth_sr_fused_steps"
     bnb = pytest.importorskip("bitsandbytes")
+    # Unsloth's multi-tensor launch steps and rounds every weight; the per-weight fused kernel below sm80 and on
+    # ROCm (as _multi_tensor_rounds in tests/test_bf16_stochastic_rounding_fused_gpu.py)
+    if torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8:
+        return bnb.optim.AdamW8bit, "_unsloth_sr_multi_tensor_steps"
     return bnb.optim.AdamW8bit, "_unsloth_sr_bnb_fused_steps"
 
 
@@ -298,7 +302,7 @@ def _cuda_optimizer(name):
 @pytest.mark.parametrize("name", ["torch", "AdamW8bit"])
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_keep_the_float32_update_cuda(sr, name, kind):
-    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW its fused kernel."""
+    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW Unsloth's multi-tensor launch."""
     optimizer, counter = _cuda_optimizer(name)
     kept, opt, trained = _kept(sr, kind, device = "cuda", optimizer = optimizer)
     assert getattr(opt, "_unsloth_bf16_stochastic_rounding", 0) == trained

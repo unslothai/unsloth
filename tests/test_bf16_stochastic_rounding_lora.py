@@ -157,17 +157,23 @@ def test_lora_modules_to_save_keep_the_float32_update(sr):
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
 @pytest.mark.parametrize("name", ["torch", "AdamW8bit"])
 def test_lora_modules_to_save_keep_the_float32_update_cuda(sr, name):
-    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW its fused kernel."""
+    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW Unsloth's multi-tensor launch
+    (the per-weight fused kernel below sm80 and on ROCm)."""
+    count = 2 * STEPS  # once per weight and step
     if name == "torch":
         optimizer, counter = torch.optim.AdamW, "_unsloth_sr_fused_steps"
     else:
         bnb = pytest.importorskip("bitsandbytes")
         optimizer, counter = bnb.optim.AdamW8bit, "_unsloth_sr_bnb_fused_steps"
+        # as _multi_tensor_rounds in tests/test_bf16_stochastic_rounding_fused_gpu.py; one launch rounds both
+        # weights, so it counts once per step
+        if torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8:
+            counter, count = "_unsloth_sr_multi_tensor_steps", STEPS
     kept, opt = _kept(sr, device = "cuda", optimizer = optimizer)
     assert all(abs(k - 1) < 0.15 for k in kept.values()), kept
     assert getattr(opt, "_unsloth_bf16_stochastic_rounding", 0) == 2
     if sr._triton_ok(torch.device("cuda")):
-        assert getattr(opt, counter, 0) == 2 * STEPS, vars(opt).get(counter)
+        assert getattr(opt, counter, 0) == count, vars(opt).get(counter)
 
 
 def test_lora_float32_adapters_only_is_untouched(sr):
