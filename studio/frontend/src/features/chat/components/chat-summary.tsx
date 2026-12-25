@@ -73,15 +73,22 @@ import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 const useSummaryStore = create<{
   sources: SummarySource[];
   hasMessages: boolean;
+  shownId: string | null;
   unsentId: string | null;
 }>(() => ({
   sources: [],
   hasMessages: false,
+  shownId: null,
   unsentId: null,
 }));
 
 export function chatHasMessages(): boolean {
   return useSummaryStore.getState().hasMessages;
+}
+
+/** The saved chat on screen. */
+export function shownChatId(): string | null {
+  return useSummaryStore.getState().shownId;
 }
 
 /** The chat on screen when it was saved before its first message, as adding documents does. */
@@ -96,6 +103,7 @@ export function useChatHasMessages(): boolean {
 export function SummaryBridge() {
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const shownId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
   const unsentId = useAuiState(({ thread, threadListItem }) =>
     thread.isEmpty && !thread.isLoading ? (threadListItem.remoteId ?? null) : null,
   );
@@ -105,7 +113,7 @@ export function SummaryBridge() {
   useEffect(() => {
     if (!shown) {
       sourcesOf.current = null;
-      useSummaryStore.setState({ sources: [], hasMessages: false, unsentId: null });
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null });
     } else if (settled) {
       sourcesOf.current = threadId;
       useSummaryStore.setState({ sources: threadSources(settled) });
@@ -115,10 +123,11 @@ export function SummaryBridge() {
     }
   }, [settled, shown, threadId]);
   useEffect(() => {
-    if (shown) useSummaryStore.setState({ hasMessages, unsentId });
-  }, [hasMessages, unsentId, shown]);
+    if (shown) useSummaryStore.setState({ hasMessages, shownId, unsentId });
+  }, [hasMessages, shownId, unsentId, shown]);
   useEffect(
-    () => () => useSummaryStore.setState({ sources: [], hasMessages: false, unsentId: null }),
+    () => () =>
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null }),
     [],
   );
   return null;

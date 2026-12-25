@@ -41,7 +41,7 @@ import type { ProjectRecord } from "../types";
 import { BranchMenu } from "./branch-menu";
 import { openProjectFolderFiles } from "./chat-files-menu";
 import { NewProjectDialog } from "./lazy-project-dialogs";
-import { projectForFolder, useStartInProject } from "./folder-chooser";
+import { chatOnScreen, projectForFolder, useStartInProject } from "./folder-chooser";
 import { useCanChooseFolder, useFolderChoice } from "./working-folder-picker";
 import {
   MenuSearch,
@@ -142,7 +142,9 @@ export function ComposerWorkspaceRow() {
   useAlignWithPlus(rowRef);
   const { picking, change, browser } = useFolderChoice({
     onChange: async (selection) => {
-      if (selection) void start((await projectForFolder(selection)).id);
+      if (!selection) return;
+      const chat = chatOnScreen();
+      void start((await projectForFolder(selection)).id, chat);
     },
   });
 

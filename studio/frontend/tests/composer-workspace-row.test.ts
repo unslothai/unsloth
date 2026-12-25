@@ -74,7 +74,7 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
       "../utils/composer-draft": { isQueryDraftId },
       "../utils/draft-project-pick": { carryDraftToProject() {} },
       "../stores/chat-runtime-store": { useChatRuntimeStore: store },
-      "./chat-summary": { chatHasMessages: () => false, savedUnsentChatId: () => null },
+      "./chat-summary": { chatHasMessages: () => false, savedUnsentChatId: () => null, shownChatId: () => null },
       "@tanstack/react-router": {
         useNavigate: () => async (to: { search: (from: Search) => Search }) => {
           search = to.search(search);

@@ -25,13 +25,15 @@ function chat(search: Search, detached = false) {
   let landings = 0;
   const projects: string[] = [];
   let request = async (_to: string) => {};
+  let folder = async () => {};
+  let activeProject: string | null = null;
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
   const store = Object.assign(() => undefined, {
     getState: () => ({
       activeThreadId: "local",
       setActiveThreadId() {},
-      setActiveProjectId() {},
+      setActiveProjectId: (id: string | null) => void (activeProject = id),
       resetDraftChatSettings() {},
     }),
   });
@@ -98,7 +100,10 @@ function chat(search: Search, detached = false) {
     "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
     "react/jsx-runtime": stubJsxRuntime(),
     "../hooks/use-chat-projects": {
-      createChatProject: async () => ({ id: "folder" }),
+      createChatProject: async () => {
+        await folder();
+        return { id: "folder" };
+      },
       moveChatItemToProject: async ({ id }: { id: string }, to: string) => {
         await request(to);
         projects.push(`${id}>${to}`);
@@ -118,6 +123,7 @@ function chat(search: Search, detached = false) {
     "./chat-summary": {
       chatHasMessages: () => hasMessages,
       useChatHasMessages: () => hasMessages,
+      shownChatId: () => savedId,
       savedUnsentChatId: () => (hasMessages ? null : savedId),
     },
     "../stores/chat-runtime-store": { useChatRuntimeStore: store },
@@ -148,7 +154,15 @@ function chat(search: Search, detached = false) {
     files: () => files,
     search: () => search,
     attach: () => void (files = 2),
-    addDocument: () => void (savedId = "saved"),
+    addDocument: (id = "saved") => void (savedId = id),
+    // Another chat on screen, or the same one at a new address.
+    show: (next: Search, id: string | null) => {
+      search = next;
+      savedId = id;
+      locate();
+    },
+    activeProject: () => activeProject,
+    onFolder: (next: typeof folder) => void (folder = next),
     projects,
     onMove: (next: typeof request) => void (request = next),
     send: () => void (hasMessages = true),
@@ -296,4 +310,48 @@ test("the last of two quick picks wins, whichever answers first", async () => {
     assert.deepEqual(c.search(), opened, `${JSON.stringify(unsent)} refused ${refused}`);
     assert.deepEqual(c.projects, ["saved>p1", "saved>p2"].filter((move) => move !== `saved>${refused}`));
   }
+});
+
+test("a slow folder pick moves the chat it was made in, or nothing", async () => {
+  for (const [saved, meanwhile, moved] of [
+    ["saved", (c) => c.show({ new: "other" }, "other"), []],
+    [null, (c) => c.show({ new: "other" }, "other"), []],
+    [null, (c) => c.addDocument(), ["saved>folder"]],
+    ["saved", (c) => c.send(), ["saved>folder"]],
+  ] satisfies [string | null, (c: ReturnType<typeof chat>) => void, string[]][]) {
+    const c = chat({ new: "draft" });
+    if (saved) c.addDocument(saved);
+    c.onFolder(async () => meanwhile(c));
+    await c.chooseFolder();
+    assert.deepEqual(c.projects, moved);
+    assert.deepEqual(c.search(), moved.length ? { new: "draft", project: "folder" } : { new: "other" });
+  }
+});
+
+test("a chat sent while it moves shows its new project", async () => {
+  for (const [unsent, sent, opened] of [
+    [{ thread: "saved" }, { thread: "saved" }, { thread: "saved" }],
+    [{ new: "draft" }, { thread: "saved" }, { thread: "saved" }],
+    [{ new: "draft" }, { new: "draft" }, { new: "draft", project: "p1" }],
+    [{ project: "p0" }, { project: "p0" }, { thread: "saved", project: "p1" }],
+  ] satisfies [Search, Search, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    c.onMove(async () => {
+      c.send();
+      c.show(sent, "saved");
+    });
+    await c.pick("p1");
+    assert.equal(c.activeProject(), "p1", JSON.stringify(unsent));
+    assert.deepEqual(c.search(), opened);
+  }
+});
+
+test("a chat left while it moves does not change the project on screen", async () => {
+  const c = chat({ new: "draft" });
+  c.addDocument();
+  c.onMove(async () => c.show({ new: "other" }, "other"));
+  await c.pick("p1");
+  assert.equal(c.activeProject(), null);
+  assert.deepEqual(c.search(), { new: "other" });
 });

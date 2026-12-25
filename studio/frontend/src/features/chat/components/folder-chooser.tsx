@@ -27,7 +27,12 @@ import type { ProjectRecord } from "../types";
 import { chatUploadsSettled } from "../utils/chat-uploads";
 import { isQueryDraftId } from "../utils/composer-draft";
 import { carryDraftToProject } from "../utils/draft-project-pick";
-import { chatHasMessages, savedUnsentChatId, useChatHasMessages } from "./chat-summary";
+import {
+  chatHasMessages,
+  savedUnsentChatId,
+  shownChatId,
+  useChatHasMessages,
+} from "./chat-summary";
 import {
   type WorkingFolderSelection,
   useCanChooseFolder,
@@ -138,25 +143,39 @@ function keepDraftForProject(id: string): void {
   carryDraftToProject(id);
 }
 
+/** The chat a project is picked for, so a slow pick cannot land on another chat. */
+export function chatOnScreen() {
+  const shownId = shownChatId();
+  const unsentId = savedUnsentChatId();
+  const route = () => window.location.pathname + window.location.search;
+  const from = route();
+  return {
+    onScreen: () => (shownId ? shownChatId() === shownId : route() === from),
+    unsentId: () => unsentId ?? savedUnsentChatId(),
+  };
+}
+
 // Moves of one chat run in turn, and only the latest pick opens its project.
 const unsentMoves = new Map<string, Promise<string | null>>();
 
 /** Moves the chat on screen when it was saved unsent, so its documents and question go with it. */
-function useMoveUnsentChat(): (projectId: string) => Promise<boolean> {
+function useMoveUnsentChat(): (projectId: string, threadId: string | null) => Promise<boolean> {
   const navigate = useNavigate();
   const detached = useInDetachedChat();
-  return async (projectId) => {
-    const threadId = savedUnsentChatId();
+  return async (projectId, threadId) => {
     const runtime = useChatRuntimeStore.getState();
     if (!threadId || detached || runtime.incognito) return false;
-    const here = new URLSearchParams(window.location.search);
-    const onProjectPage = here.has("project") && !here.has("new") && !here.has("thread");
+    const route = () => {
+      const here = new URLSearchParams(window.location.search);
+      const draft = here.get("new");
+      return { draft, onProjectPage: here.has("project") && !draft && !here.has("thread") };
+    };
     const earlier = unsentMoves.get(threadId);
     const latest = () => unsentMoves.get(threadId) === move;
     const move = (async () => {
-      await chatUploadsSettled(threadId, onProjectPage);
+      await chatUploadsSettled(threadId, route().onProjectPage);
       const movedTo = (await earlier) ?? null;
-      if (!latest() || savedUnsentChatId() !== threadId) return movedTo;
+      if (!latest() || shownChatId() !== threadId) return movedTo;
       try {
         await moveChatItemToProject({ type: "single", id: threadId }, projectId);
         return projectId;
@@ -173,9 +192,10 @@ function useMoveUnsentChat(): (projectId: string) => Promise<boolean> {
     const movedTo = await move;
     if (!latest()) return true;
     unsentMoves.delete(threadId);
-    if (!movedTo || savedUnsentChatId() !== threadId) return true;
+    if (!movedTo || shownChatId() !== threadId) return true;
     runtime.setActiveProjectId(movedTo);
-    const draft = here.get("new");
+    // Sending the first message can have changed the address.
+    const { draft, onProjectPage } = route();
     // Elsewhere the page follows the chat's project, and the message box stays mounted.
     if (draft || onProjectPage) {
       await navigate({
@@ -188,11 +208,15 @@ function useMoveUnsentChat(): (projectId: string) => Promise<boolean> {
   };
 }
 
-export function useStartInProject(): (id: string | null) => Promise<void> {
+export function useStartInProject(): (
+  id: string | null,
+  chat?: ReturnType<typeof chatOnScreen>,
+) => Promise<void> {
   const navigate = useNavigate();
   const moveUnsentChat = useMoveUnsentChat();
-  return async (id) => {
-    if (id && (await moveUnsentChat(id))) return;
+  return async (id, chat = chatOnScreen()) => {
+    if (!chat.onScreen()) return;
+    if (id && (await moveUnsentChat(id, chat.unsentId()))) return;
     // A link's prompt is filed under its nonce, so its unsent chat stays the same chat.
     const here = new URLSearchParams(window.location.search);
     const keepsNonce = isQueryDraftId(here.get("new")) && !chatHasMessages();
@@ -229,13 +253,13 @@ export function ChooseFolder({
   const { picking, change, browser } = useFolderChoice({
     onChange: async (selection) => {
       if (!selection) return;
-      const threadId = useChatRuntimeStore.getState().activeThreadId;
-      const menu = savedUnsentChatId() ? null : useActiveChatMenuStore.getState().menu;
+      const chat = chatOnScreen();
+      const menu = chat.unsentId() ? null : useActiveChatMenuStore.getState().menu;
       const { id } = await projectForFolder(selection);
-      if (useChatRuntimeStore.getState().activeThreadId !== threadId) return;
+      if (!chat.onScreen()) return;
       if (menu) {
         menu.moveToProject(id);
-      } else if (!(await moveUnsentChat(id))) {
+      } else if (!(await moveUnsentChat(id, chat.unsentId()))) {
         // Without `new` this opens the project's page.
         const nonce = createNavigationNonce();
         carryDraftToProject(id, nonce);
