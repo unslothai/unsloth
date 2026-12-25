@@ -61,7 +61,7 @@ def _applies(stage):
         and not stage.composed  # data and tensor parallel ranks would have to agree too
         and not _gpipe_needs_stage_count()
         # without it a stage keeps the activations of more layers
-        and _gradient_checkpointing_on(stage.module)
+        and _gradient_checkpointing_on(stage.model)
     )
 
 
