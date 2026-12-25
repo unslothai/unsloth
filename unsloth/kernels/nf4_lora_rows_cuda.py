@@ -399,8 +399,10 @@ class _Launch:
         with _LAUNCHING:
             if low is not None:
                 last = getattr(self.scratch, "_unsloth_stream", current)
-                if last.cuda_stream != stream:
-                    current.wait_stream(last)  # its launch may still read the scratch
+                # Its launch may still read the scratch. A recorded launch only runs at the replay, and a wait inside the
+                # recording can make it fail.
+                if last.cuda_stream != stream and not torch.cuda.is_current_stream_capturing():
+                    current.wait_stream(last)
                 self.scratch._unsloth_stream = current
                 low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
                 low.rows = blocks

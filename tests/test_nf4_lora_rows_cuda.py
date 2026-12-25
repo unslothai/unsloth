@@ -6,7 +6,9 @@ generation (needs only NVRTC), what it computes against float32 (needs a card), 
 import contextlib
 import copy
 import ctypes
+import os
 import pickle
+import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -270,6 +272,47 @@ def test_rows_that_lie_apart_and_an_output_buffer(everywhere):
     assert everywhere()["refused"] == 1
 
 
+_RECORD = """
+import sys
+import torch
+from bitsandbytes.nn import Params4bit
+from unsloth.kernels import nf4_lora_rows_cuda as L
+
+L._ENV = "all"
+L._layout = lambda *shape: ((1, 2, 0, 1, 1), 1)  # X @ A in a launch of its own
+dtype = torch.float16 if sys.argv[1] == "16" else torch.bfloat16
+torch.manual_seed(0)
+w = Params4bit(torch.randn(512, 2048), requires_grad = False, quant_type = "nf4").cuda()
+w.quant_state.dtype = dtype
+X, A, B = (torch.randn(*n, device = "cuda", dtype = dtype) for n in ((4, 2048), (16, 2048), (512, 16)))
+run = lambda: L.nf4_lora_linear(X, w, w.quant_state, A, B, 0.75)
+run()
+side, graph = torch.cuda.Stream(), torch.cuda.CUDAGraph()
+with torch.cuda.graph(graph, stream = side):
+    recorded = run()
+X.copy_(X.flip(0))
+torch.cuda.synchronize()
+with torch.cuda.stream(side):
+    graph.replay()
+torch.cuda.synchronize()
+assert torch.equal(recorded, run()) and not L._FAILED
+assert L.STATS["calls"] == 3, L.STATS
+print("recorded")
+"""
+
+
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+def test_the_first_recording_of_a_process_after_a_plain_launch(dtype):
+    bits = "16" if dtype == torch.float16 else "b16"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH = os.pathsep.join([root, os.environ.get("PYTHONPATH", "")]))
+    done = subprocess.run(
+        [sys.executable, "-c", _RECORD, bits], capture_output = True, text = True, env = env
+    )
+    assert "recorded" in done.stdout, done.stderr[-2000:]
+
+
 @needs_gpu
 def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
     import bitsandbytes as bnb, peft
@@ -383,6 +426,7 @@ def card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
     monkeypatch.setattr(L.C, "library", lambda kind: driver)
@@ -477,6 +521,14 @@ def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
         monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
         L.nf4_lora_linear(_on_card(8, 1, 128), w, state, *adapters, 0.5)
     assert waits == ([(8, 7, 4), (7, 8, 8)] if before else [])
+
+    # Nothing waits inside a recording; the launch after it waits for the stream that recorded.
+    waits.clear()
+    for number, recording in ((8, True), (7, False)):
+        stream = Stream(number)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: recording)
+        L.nf4_lora_linear(_on_card(8, 1, 128), w, state, A, B, 0.5)
+    assert [w[:2] for w in waits] == ([(7, 8)] if before else [])
 
 
 def test_two_threads_do_not_mix_their_launches(card, before):
