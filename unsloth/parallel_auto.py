@@ -17,8 +17,7 @@ when block swap can stream it: at most half of the weights over the GPU budget, 
 UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
 12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, which swaps whole layers.
 
-A MoE that fits neither DDP nor expert parallel, and that DDP cannot stream, takes expert parallel with
-offload_layers = N instead of FSDP2 (_ep_offload_plan).
+A MoE that does not fit DDP and that DDP cannot stream takes expert parallel instead of FSDP2, with offload_layers = N if memory is short (_ep_offload_plan).
 """
 
 from __future__ import annotations
@@ -47,8 +46,7 @@ FLAG = "UNSLOTH_PARALLEL"
 RESOLVED = "UNSLOTH_PARALLEL_AUTO_RESOLVED"
 BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
-# Exported beside RESOLVED when the parent streamed its load, so a child's first load streams too: "1" for ddp
-# (offload_layers = "auto"), the number of layers for ep.
+# Exported when the parent streamed its load, so a child's first load streams too: "1" for ddp, N layers for ep.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
 # "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
 OFFLOAD_CREDIT = (
@@ -65,11 +63,8 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
 _ACTIVATION_SHARE = 0.2
-# Expert parallel needs more: with Qwen4-35B in 4-bit on a 24 GB card weights + state + _ACTIVATION_SHARE is 20.7 GiB,
-# and 48 steps peaked at 20.9 GiB and reserved 22.2 GiB (every layer receives another number of tokens each step).
+# Qwen4-35B in 4-bit under ep=2 on a 24 GB card: weights + state + _ACTIVATION_SHARE gives 20.7 GiB, but 48 steps reserved 22.2 GiB.
 _EP_ACTIVATION_SHARE = 0.27
-# offload_layers = N keeps about three layers' worth of slots on the GPU: Qwen4-35B in 4-bit under ep=2 (0.27 GiB per
-# layer) peaked 1.6 GiB lower with N = 9 and 2.4 GiB lower with N = 12.
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3
@@ -775,7 +770,6 @@ def _checkpoint_block_swap_refusal(name, call, revision, tensors, model_types):
 
 
 def _host_want(streamed):
-    """Host RAM one local rank needs to stream this many bytes."""
     return int(_OFFLOAD_HOST_FACTOR * streamed) + _OFFLOAD_HOST_RESERVE
 
 
@@ -809,8 +803,7 @@ def _offload_plan(weights, need, capacity, refusal):
 
 
 def _ep_offload_plan(ep, need, capacity):
-    """(N, why, missing host RAM) when expert parallel with offload_layers = N fits this rank, else (None, why, ...).
-    The swap starts after the experts are cut, so the rank's whole part must fit while it loads."""
+    """The swap starts after the experts are cut, so the rank's whole part must fit while it loads."""
     if ep.get("refusal"):
         return None, ep["refusal"], 0
     if ep["weights"] + ep["state"] > capacity:
@@ -1040,7 +1033,6 @@ def _resolve_ep(
 
 
 def _ep_advice(entries):
-    """What the user can do when expert parallel, faster than FSDP2, misses only some memory. None when it is ruled out."""
     if not all("ep_need" in e for e in entries):
         return None
     short = max(e.get("ep_short", 0) for e in entries)
@@ -1683,7 +1675,6 @@ _LAYER = re.compile(r"\.layers\.(\d+)\.")
 
 
 def _ep_layers(tensors, routed, sizing, ep):
-    """The decoder layers that hold the routed experts: their number, and the mean frozen bytes one rank keeps."""
     stack = routed[0][0][: _LAYER.search(routed[0][0]).end(0)].rsplit(".layers.", 1)[0] + ".layers."
     mine = [t for t in tensors if t[0].startswith(stack)]
     layers = len({_LAYER.search(t[0]).group(1) for t in mine})
@@ -1772,7 +1763,6 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         state = ep_state,
     )
     probe["ep"].update(_ep_layers(tensors, routed, sizing, ep))
-    # The swap moves loaded weights here and rebuilds nothing, so another tensor in FP8 (Qwen4's n-gram table) is fine.
     probe["ep"]["refusal"] = _block_swap_refusal(call) or (
         "it is not measured with packed or FP8 experts" if kind is not None else None
     )

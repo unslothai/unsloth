@@ -175,7 +175,6 @@ REFUSED = {
 EXPERT_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
 _SEQ = (7, 5, 6, 4)
 
-# Hyper connections, an n-gram table and an attention indexer around the block (the indexer keeps 4 of 7 positions).
 _QWEN4 = dict(
     vocab_size = 128,
     hidden_size = 32,

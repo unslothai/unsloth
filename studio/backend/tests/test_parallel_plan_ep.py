@@ -131,7 +131,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(6.0), None),  # fits every GPU: DDP
         (_host(ep = False), _moe(20.0, shard = 11.0), None),  # no expert parallel in Core
         (_host(transformers = (4, 57)), _moe(20.0, shard = 11.0), None),  # per-expert modules
-        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),  # no parity run
+        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),
         (_host(), _moe(20.0, shard = 11.0, mode = "full"), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = None), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = 4.0), None),  # 18 GB per rank does not fit
@@ -263,7 +263,6 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
 
 @pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
 def test_automatic_reads_the_expert_count_of_a_multimodal_moe(monkeypatch, model_type):
-    """Studio reads config.json as a plain namespace, where only text_config names the experts."""
     from utils.hardware import hardware as hw
 
     text = types.SimpleNamespace(

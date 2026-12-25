@@ -1695,7 +1695,6 @@ def test_moe_without_an_ep_parity_run_keeps_todays_choice(clean, budget_gib):
 
 
 def test_every_auto_family_has_a_parity_run():
-    """The list Automatic picks from and the gloo runs that compare expert parallel with one process."""
     import ast
 
     from unsloth import parallel_auto, parallel_capabilities

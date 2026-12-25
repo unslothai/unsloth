@@ -275,7 +275,6 @@ def test_unquantized_and_bitsandbytes_pricing_is_unchanged(clean):
 
 
 def test_a_bitsandbytes_repo_may_keep_another_table_in_fp8():
-    """Qwen4's bitsandbytes repo keeps its n-gram table in FP8: only the routed experts decide."""
     from unsloth import parallel_auto as pa
 
     routed = [("model.layers.0.mlp.experts.gate_up_proj", "U8", (8, 64))]
@@ -287,7 +286,6 @@ def test_a_bitsandbytes_repo_may_keep_another_table_in_fp8():
     assert refuse("bitsandbytes", "x", {}, None, fp8, fp8, {})[0]
 
 
-# Qwen4-35B-A3B in 4-bit over two cards: the whole model, then one rank's half of the experts.
 _QWEN4 = (
     lambda: (int(23.48 * _GiB), int(1.24 * _GiB), 0),
     dict(size = 2, experts = 256, weights = int(14.95 * _GiB), state = int(1.03 * _GiB), layers = 40, layer = int(0.27 * _GiB)),
@@ -296,8 +294,6 @@ _QWEN4 = (
 
 @pytest.mark.parametrize("free, room", [(23.28, True), (22.0, False), (21.0, False)])
 def test_expert_parallel_leaves_room_for_what_it_reserves(clean, free, room):
-    """Qwen4-35B in 4-bit on two 24 GB cards: weights 14.95 + state 1.03 GiB a rank reserved 22.2 GiB over 48 steps.
-    With a desktop on the card auto takes another layout instead of running out of memory later."""
     monkeypatch, _, auto = clean
     monkeypatch.setenv("UNSLOTH_PARALLEL", "auto")
     monkeypatch.setenv("WORLD_SIZE", "2")
@@ -320,7 +316,6 @@ def _tight(
     host = 64,
     **ep,
 ):
-    """auto's choice on ranks with `free` GiB each; the ranks are played one after another, as _gather sees them."""
     mp.setenv("UNSLOTH_PARALLEL", "auto")
     mp.setenv("WORLD_SIZE", "2")
     mp.setattr(auto, "_local_world", lambda: 2)
@@ -356,8 +351,7 @@ def test_expert_parallel_streams_layers_when_the_card_has_less_free(clean, free,
     assert got == "ep" and f"with offload_layers = {layers} fits" in reason, reason
     assert os.environ["UNSLOTH_FSDP2"] == "0" and os.environ["UNSLOTH_EP_SIZE"] == "2"
     assert auto._STATE["offload"] == layers
-    # A child process loads the same way, once.
-    environ = {k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "WORLD_SIZE",
+    environ ={k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "WORLD_SIZE",
                "UNSLOTH_PARALLEL_AUTO_RESOLVED", "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED")}  # fmt: skip
     auto._STATE.update(choice = None, reason = None, offload = False)
     env.apply_parallel_env(environ)
@@ -392,7 +386,6 @@ def test_streaming_switched_off_or_ddp_that_streams_keeps_the_old_choice(clean):
 
 
 def test_a_load_that_picks_streamed_expert_parallel_asks_for_the_layers(clean):
-    """The whole path from a checkpoint's headers: the count reaches the loader, and one rank's layer is priced."""
     mp, _, auto = clean
     _ep_env(mp, auto, QWEN, budget_gib = 20)
     mp.setattr(auto, "_block_swap_refusal", lambda call: None)
@@ -415,7 +408,6 @@ def test_a_load_that_picks_streamed_expert_parallel_asks_for_the_layers(clean):
 
 
 def test_too_little_system_ram_keeps_fsdp2_and_says_what_to_free(clean, capsys):
-    """At 20 GiB free, 12 layers of 0.27 GiB per process need 8.9 GiB of system RAM each."""
     mp, _, auto = clean
     mp.setenv("RANK", "0")
     got, reason = _tight(mp, auto, 20.0, 20.0, host = 6)
