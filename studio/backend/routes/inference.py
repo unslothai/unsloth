@@ -34818,10 +34818,10 @@ def _fit_external_context(
         (_active_turn_anchors(messages, branch) or set()) if can_reset or replays_manual else set()
     ) | (keep_ids or set())
     turn = _active_turn_start(messages, branch) if tool_loop else None
+    messages = fit_oversized_attachments(
+        messages, context_length = context_length, max_tokens = max_tokens, count_tokens = _count
+    )
     if turn is not None:
-        messages = fit_oversized_attachments(
-            messages, context_length = context_length, max_tokens = max_tokens, count_tokens = _count
-        )
         # The request always stays; the rest of the turn too, unless clipping cannot fit it.
         if _clip_turn_tool_results(
             messages,
@@ -45549,7 +45549,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
-            catalog_gpu_ordinal,
+            catalog_gpu_ranker,
             is_edit_only,
             missing_download_bytes,
         )
@@ -45559,29 +45559,27 @@ def _validated_media_picks(catalog_at: float) -> dict:
         )
 
         picks: dict = {}
-        # One placement decision per refresh, never a live ranking per pick.
-        planned = _PLANNED_ORDINAL.set(catalog_gpu_ordinal())
-        try:
-            for task in _MEDIA_MODEL_TASKS:
-                rows = []
-                for model_id in available_media_model_ids(task):
-                    pick = resolve_local_media_model(model_id, task = task)
-                    if pick is None:
-                        continue
-                    # The local catalog tags an instruction-editing checkpoint text-to-image, but it
-                    # ships no txt2img workflow: the switch refuses it with a 400 and a resident one
-                    # is refused by /v1/images/generations too.
-                    if task == "text-to-image" and is_edit_only(pick):
-                        continue
-                    try:
-                        local = missing_download_bytes(_media_owner(task), pick) == 0
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("media locality unavailable for %s: %s", model_id, exc)
-                        local = False
-                    rows.append((model_id, pick, local))
-                picks[task] = rows
-        finally:
-            _PLANNED_ORDINAL.reset(planned)
+        planned_card = catalog_gpu_ranker()
+        for task in _MEDIA_MODEL_TASKS:
+            rows = []
+            for model_id in available_media_model_ids(task):
+                pick = resolve_local_media_model(model_id, task = task)
+                if pick is None:
+                    continue
+                # Edit-only checkpoints are tagged text-to-image, yet the switch and /v1/images/generations refuse them.
+                if task == "text-to-image" and is_edit_only(pick):
+                    continue
+                owner = _media_owner(task)
+                planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
+                try:
+                    local = missing_download_bytes(owner, pick) == 0
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("media locality unavailable for %s: %s", model_id, exc)
+                    local = False
+                finally:
+                    _PLANNED_ORDINAL.reset(planned)
+                rows.append((model_id, pick, local))
+            picks[task] = rows
         _MEDIA_PICK_CACHE.update(at = catalog_at, picks = picks)
         return picks
 
@@ -58850,7 +58848,13 @@ def _fallback_gate_kwarg(begin_load, gate) -> dict:
     return {}
 
 
-async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optional[int]:
+async def _selected_gpu_ordinal(
+    gpu_ids,
+    *,
+    allow_ranking: bool = True,
+    request: Any = None,
+    fam: Any = None,
+) -> Optional[int]:
     """The torch ordinal for a request's ``gpu_ids``, or None when there is nothing to honour.
 
     Physical ids have no applicator off CUDA / ROCm, which the contract says to ignore rather than
@@ -58889,7 +58893,8 @@ async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optio
             return None
         # Automatic ranks the visible cards too (#8235); the current device is PCI slot 0.
         # Pinned for this request, so begin_load's own fallback reuses it (None included).
-        ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal)
+        rule = diffusion_device.card_rule(request, fam) if fam is not None else {}
+        ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal, **rule)
         diffusion_device._PLANNED_ORDINAL.set(ordinal)
         return ordinal
     device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
@@ -59147,7 +59152,9 @@ async def diffusion_download_plan(
         gpu_ordinal = None
         training = fam is not None and await asyncio.to_thread(_training_is_active)
         if fam is not None:
-            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
+            gpu_ordinal = await _selected_gpu_ordinal(
+                request.gpu_ids, allow_ranking = not training, request = request, fam = fam
+            )
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
         outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
@@ -59538,7 +59545,7 @@ async def load_diffusion_model_gated(
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
         needs_gpu = device != "cpu"
         # Refuse bad picks before eviction or staging; begin_load re-checks only after the arbiter takes GPU
-        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
+        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, request = request, fam = fam)
 
         def _preflight(target):
             # Gated/unreadable-companion refusal, asked of ONE engine (they check different repos).

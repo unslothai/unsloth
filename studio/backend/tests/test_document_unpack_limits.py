@@ -9,6 +9,7 @@ import io
 import json
 import sys
 import zipfile
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -306,10 +307,12 @@ def test_connector_file_with_other_compression_is_refused(tmp_path):
 
 def test_connector_file_past_the_element_limit_is_refused(tmp_path, monkeypatch):
     pytest.importorskip("lxml")
-    from core.inference import mcp_provider_files
+    from core.inference import mcp_provider_files, tools
 
     data = Path(_xlsx(tmp_path, '<row><c r="A1"><v>1</v></c></row>' * 40)).read_bytes()
     assert mcp_provider_files._text(data).count("A1 1") == 40
+    # The text of a file that was read is kept, so without this the file is not parsed again.
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
     monkeypatch.setattr(office_formats, "_MAX_XML_ELEMENTS", 100)
     with pytest.raises(ValueError, match = "too large to index"):
         mcp_provider_files._text(data)
