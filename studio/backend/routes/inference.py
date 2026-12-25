@@ -59009,7 +59009,9 @@ async def _selected_gpu_ordinal(
             return None
         # Automatic ranks the visible cards too (#8235); the current device is PCI slot 0.
         # Pinned for this request, so begin_load's own fallback reuses it (None included).
-        rule = diffusion_device.card_rule(request, fam) if fam is not None else {}
+        rule = {}
+        if fam is not None:  # stats the model file: off the event loop
+            rule = await asyncio.to_thread(diffusion_device.card_rule, request, fam)
         ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal, **rule)
         diffusion_device._PLANNED_ORDINAL.set(ordinal)
         return ordinal
@@ -61053,7 +61055,7 @@ async def _generate_diffusion_image_run(
         load_lora_signature,
     )
 
-    from core.inference.diffusion_conditioning import LocalizedEdit, omitted_txt2img_size
+    from core.inference.diffusion_conditioning import LocalizedEdit, default_txt2img_size
     from core.inference.diffusion_memory import (
         IMAGE_REFUSAL_HEADER,
         IMAGE_REFUSAL_MEMORY_ESTIMATE,
@@ -61305,7 +61307,7 @@ async def _generate_diffusion_image_run(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
             size = (
-                omitted_txt2img_size(status.get("family"))
+                default_txt2img_size(status)
                 if status is not None and status.get("loaded")
                 else None
             )
