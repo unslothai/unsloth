@@ -201,8 +201,7 @@ class _Finder(importlib.abc.MetaPathFinder):
 def _pywin32_loads() -> bool:
     """An installed one may not: Smart App Control refuses its files on some PCs."""
     try:
-        for name in _NAMES:
-            importlib.import_module(name)
+        import pywintypes, win32api, win32con, win32job  # noqa: E401, F401
     except Exception:  # noqa: BLE001
         return False
     return True

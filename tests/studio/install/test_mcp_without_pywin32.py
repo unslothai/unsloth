@@ -63,7 +63,9 @@ def test_every_name_mcp_uses_is_there():
 
 def test_windows_requirements_leave_pywin32_out():
     files = BACKEND / "requirements" / "single-env"
-    assert 'pywin32; sys_platform == "never"' in (files / "overrides-win32.txt").read_text()
+    assert 'pywin32; sys_platform == "never"' in (files / "overrides-win32.txt").read_text(
+        encoding = "utf-8"
+    )
     for path in (BACKEND / "requirements").glob("*.txt"):
         assert not re.search(r"^pywin32", path.read_text(encoding = "utf-8"), re.MULTILINE)
 
