@@ -11,9 +11,24 @@ export const useActivitySidebar = create<{
   page: "summary" | "files";
 }>(() => ({ open: false, page: "summary" }));
 
+useChatRuntimeStore.subscribe((state, last) => {
+  if (state.settingsPanelOpen !== last.settingsPanelOpen && !useBrowserStore.getState().open)
+    useActivitySidebar.setState({ open: false });
+});
+
+export function showActivitySidebar(page: "summary" | "files"): void {
+  useChatRuntimeStore.getState().setSettingsPanelOpen(false);
+  useActivitySidebar.setState({ open: true, page });
+}
+
 export function useActivitySidebarFits(): boolean {
   const compact = useIsCompact();
-  const settings = useChatRuntimeStore((state) => state.settingsPanelOpen);
   const panel = useBrowserStore((state) => state.open);
-  return !(compact || settings || panel);
+  return !(compact || panel);
+}
+
+export function useActivitySidebarShown(): boolean {
+  const fits = useActivitySidebarFits();
+  const settings = useChatRuntimeStore((state) => state.settingsPanelOpen);
+  return useActivitySidebar((state) => state.open) && fits && !settings;
 }

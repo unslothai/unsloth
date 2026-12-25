@@ -495,11 +495,12 @@ def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypa
     assert [p["batch_count"] for p in server.payloads] == [4]
 
 
-def test_a_mac_that_keeps_the_weights_in_memory_gets_one_request_per_image(monkeypatch):
+@pytest.mark.parametrize("device", ["mps", "cuda", "vulkan"])
+def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeypatch, device):
     import dataclasses
 
     backend, server = _native_backend(monkeypatch)
-    backend._state = dataclasses.replace(backend._state, device = "mps")
+    backend._state = dataclasses.replace(backend._state, device = device)
     server.weights_on_device = True
     _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
@@ -531,7 +532,8 @@ def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monk
 
 
 @pytest.mark.parametrize(
-    "change", ["offload", "budget", "card", "small mac", "switch", "one image"]
+    "change",
+    ["offload", "budget", "small card", "small mac", "no plan", "switch", "one image"],
 )
 def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
     monkeypatch, change
@@ -541,11 +543,10 @@ def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothi
     backend, server = _native_backend(monkeypatch)
     if change == "offload":
         backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
-    elif change == "card":
-        backend._state = dataclasses.replace(backend._state, device = "cuda")
-    elif change == "small mac":
-        backend._state = dataclasses.replace(backend._state, device = "mps")
-        server.weights_on_device = False
+    elif change in ("small card", "small mac", "no plan"):
+        device = "mps" if change == "small mac" else "cuda"
+        backend._state = dataclasses.replace(backend._state, device = device)
+        server.weights_on_device = None if change == "no plan" else False
     elif change == "budget":
         backend._state = dataclasses.replace(backend._state, vram_budget = "4")
     elif change == "switch":
@@ -580,6 +581,29 @@ def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
     assert [p["batch_count"] for p in server.payloads] == requests
     assert result["seeds"] == [7, 8, 9, 10] and len(result["images"]) == 4
     assert [seed for _, seed, _ in saved] == early
+
+
+def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = "cuda")
+    server.weights_on_device = True
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("the card has no room for this picture")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert refused == [8]
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
 
 
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
