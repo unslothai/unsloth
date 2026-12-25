@@ -272,6 +272,15 @@ test("HTML between a price and a formula does not join them once sent", () => {
   }
 });
 
+test("a reference link with a tag-like label still finds its address once sent", () => {
+  for (const reference of ["[Vec<T>]", "[Vec<T>][]", "[Vec<T>][vec]"]) {
+    const key = reference.endsWith("[vec]") ? "vec" : "Vec<T>";
+    const html = SURFACES.sentMessage(`See ${reference}. It costs $5 or <b>$6</b>.\n\n[${key}]: https://example.com/`);
+    assert.match(html, /<a href="https:\/\/example\.com\/"[^>]*>Vec&lt;T&gt;<\/a>/, reference);
+    assert.match(html, /It costs \$5 or &lt;b&gt;\$6&lt;\/b&gt;/, reference);
+  }
+});
+
 test("a footnote in a sent message links both ways, inside that message", () => {
   for (const name of ["1", "caf\u00e9"]) {
     const html = SURFACES.sentMessage(`Claim[^${name}]\n\n[^${name}]: Source`);

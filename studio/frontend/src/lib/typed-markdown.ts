@@ -74,6 +74,8 @@ export function holdTypedHtml(markdown: string): string {
   const found: { node: Html; flow: boolean }[] = [];
   const visit = (node: Nodes): void => {
     if (!("children" in node)) return;
+    // `[Vec<T>]` finds its definition by this very text.
+    if (node.type === "linkReference" && node.referenceType !== "full") return;
     for (const child of node.children) {
       if (child.type === "html") found.push({ node: child, flow: FLOW_PARENTS.has(node.type) });
       else visit(child);
