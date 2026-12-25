@@ -4,9 +4,15 @@
 import {
   type ComponentRenderProps,
   type DefinedComponent,
+  FormValidationContext,
+  type FormValidationContextValue,
   createLibrary,
   defineComponent,
+  isReactiveAssign,
+  useFormValidation,
+  useGetFieldValue,
   useIsStreaming,
+  validate,
 } from "@openuidev/react-lang";
 import { Card as OpenUICard, openuiLibrary } from "@openuidev/react-ui";
 import * as React from "react";
@@ -138,12 +144,56 @@ function checkedChart(chart: DefinedComponent): DefinedComponent {
 picked.LineChart = checkedChart(picked.LineChart);
 picked.BarChart = checkedChart(picked.BarChart);
 
+// OpenUI falls back to the entire renderer state when a form has no edits.
+// Use a private store key per mounted form, even when two forms share a name.
+type Submission = { formName: string; formState: Record<string, unknown> };
+export type FormSubmissions = Map<string, () => Submission>;
+export const FormSubmissions = React.createContext<FormSubmissions | null>(null);
+
+function submittedValue(
+  input: { name: string; value?: unknown; defaultValue?: unknown },
+  id: string,
+  getValue: ReturnType<typeof useGetFieldValue>,
+): unknown {
+  return isReactiveAssign(input.value)
+    ? getValue(undefined, input.value.target)
+    : getValue(id, input.name) ?? input.value ?? input.defaultValue;
+}
+
+const upstreamForm = picked.Form;
+const OpenUIForm = upstreamForm.component as React.ComponentType<ComponentRenderProps>;
+picked.Form = {
+  ...upstreamForm,
+  component: function ScopedForm(args: ComponentRenderProps) {
+    const id = React.useId();
+    const submissions = React.useContext(FormSubmissions);
+    const getValue = useGetFieldValue();
+    const { name, fields } = args.props;
+    React.useLayoutEffect(() => {
+      if (typeof name !== "string" || !Array.isArray(fields)) return;
+      submissions?.set(id, () => {
+        const values: Record<string, unknown> = Object.create(null);
+        for (const field of fields) {
+          const input = field?.props?.input?.props;
+          if (typeof input?.name !== "string") continue;
+          const value = submittedValue(input, id, getValue);
+          if (value !== undefined) values[input.name] = { value };
+        }
+        return { formName: name, formState: { [name]: values } };
+      });
+      return () => { submissions?.delete(id); };
+    }, [fields, getValue, id, name, submissions]);
+    return React.createElement(OpenUIForm, { ...args, props: { ...args.props, name: id } });
+  },
+};
+
 const upstreamSlider = picked.Slider;
 const OpenUISlider = upstreamSlider.component as React.ComponentType<ComponentRenderProps>;
 picked.Slider = {
   ...upstreamSlider,
   component: function BoundedSlider(args: ComponentRenderProps) {
     const streaming = useIsStreaming();
+    const form = useFormValidation();
     const { min, max, step = 1, variant, defaultValue } = args.props;
     if (
       typeof min !== "number" || typeof max !== "number" ||
@@ -158,7 +208,21 @@ picked.Slider = {
         "This control has an invalid range or too many choices.",
       );
     }
-    return React.createElement(OpenUISlider, args);
+    const slider = React.createElement(OpenUISlider, args);
+    if (!form || !args.props.rules) return slider;
+    // OpenUI 0.20.2 passes a whole array to scalar rules on submit. Check
+    // both handles and surface the first failure through its normal form UI.
+    const validation: FormValidationContextValue = {
+      ...form,
+      registerField(name, rules, read) {
+        form.registerField(name, rules, () => {
+          const values = read() ?? defaultValue;
+          if (!Array.isArray(values)) return values;
+          return values.find((value) => validate(value, rules) !== undefined) ?? values[0];
+        });
+      },
+    };
+    return React.createElement(FormValidationContext.Provider, { value: validation }, slider);
   },
 };
 

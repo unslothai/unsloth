@@ -107,6 +107,53 @@ test("a form submits entered values as user data only on confirmation", async ({
   expect(JSON.stringify(messages.slice(0, -1))).not.toContain("Synthetic form value");
 });
 
+test("an untouched form and a plain button never send another form's fields", async ({ page }) => {
+  await openChat(page);
+  const requests = await replayTool(page, [
+    'root = Stack([one, two, Button("Plain")])',
+    'one = Form("billing", Buttons([Button("Pay")]), [FormControl("Code", Input("code", "Billing"))])',
+    'two = Form("notes", Buttons([Button("Send note")]), [FormControl("Note", Input("note", "Feedback", "text", null, "default-note"))])',
+  ].join("\n"), "Show two forms.");
+  const root = page.locator(rootSelector).first();
+  await root.getByPlaceholder("Billing").fill("other-form-value");
+  await expect(root.getByPlaceholder("Feedback")).toHaveValue("default-note");
+  expect(requests()).toBe(1);
+  for (const name of ["Send note", "Plain"]) {
+    const next = page.waitForRequest(completionUrl);
+    await root.getByRole("button", { name, exact: true }).click();
+    const { messages } = (await next).postDataJSON();
+    expect(JSON.stringify(messages)).not.toContain("other-form-value");
+    const turn = messages.at(-1);
+    expect(turn.role).toBe("user");
+    if (name === "Send note") {
+      expect(turn.content).toContain('"notes":{"note":{"value":"default-note"}}');
+    } else {
+      expect(turn.content).toBe("Plain");
+    }
+    await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
+  }
+});
+
+test("a range slider validates both numbers before submitting", async ({ page }) => {
+  await openChat(page);
+  const requests = await replayTool(page, [
+    'root = Stack([valid, invalid])',
+    '$range = [2, 8]',
+    'valid = Form("valid", Buttons([Button("Confirm")]), [numbers])',
+    'numbers = FormControl("Budget", Slider("budget", "continuous", 0, 10, 1, [2, 8], "", {numeric: true}, $range))',
+    'invalid = Form("invalid", Buttons([Button("Check")]), [bounded])',
+    'bounded = FormControl("Limit", Slider("limit", "continuous", 0, 10, 1, [2, 8], "", {max: 6}, $range))',
+  ].join("\n"), "Show price ranges.");
+  const root = page.locator(rootSelector);
+  await root.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(root.getByText('Must be no more than 6')).toBeVisible();
+  expect(requests()).toBe(1);
+  const next = page.waitForRequest(completionUrl);
+  await root.getByRole("button", { name: "Confirm", exact: true }).click();
+  const { messages } = (await next).postDataJSON();
+  expect(messages.at(-1).content).toContain('"budget":{"value":[2,8]}');
+});
+
 test("a wrapping row keeps cards and controls inside a narrow chat", async ({ page }) => {
   await openChat(page);
   await replayTool(page, [
