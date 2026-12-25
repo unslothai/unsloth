@@ -11007,7 +11007,6 @@ def _switch_blockers(
     cancel_pending: bool = False,
     account_id = None,
 ) -> int:
-    """Requests still running on the primary chat model, beyond queued switches and kept slots."""
     from core.inference.llama_keepwarm import other_inference_request_count
 
     queued_switches = _switch_waiter_count()
@@ -11026,7 +11025,6 @@ def _switch_blockers(
 
 
 def model_switch_busy(current_request_counted: bool) -> bool:
-    """Whether a switch's drain would still wait: the outgoing model's KV is then still in use."""
     return _switch_blockers(current_request_counted) > 0
 
 
@@ -22112,7 +22110,6 @@ async def load_model_gated(
                             ):
 
                                 def _still_wanted() -> None:
-                                    # Waits outlast cancels, sidecar installs and users' returns.
                                     _raise_if_sidecar_swap_in_progress()
                                     _raise_if_load_cancelled(attempt, impl_kwargs)
                                     _check_switch_precondition(fastapi_request)
@@ -22125,7 +22122,6 @@ async def load_model_gated(
                                     force = request.force_cancel_active,
                                     action = "Loading a model",
                                 ):
-                                    # Bounded like /load: the cancelled replies unwind before the save.
                                     await _wait_for_model_switch_idle(
                                         current_request_counted = current_request_counted,
                                         timeout_s = _POST_CANCEL_DRAIN_TIMEOUT_S,
@@ -22421,7 +22417,6 @@ async def _retire_kept_models(request: LoadRequest, cancelled = None) -> None:
     from core.inference.gpu_arbiter import note_evictions
 
     _gate_kept_models(request)
-    # A cancelled reply still running would cost its model the save.
     deadline = time.monotonic() + _POST_CANCEL_DRAIN_TIMEOUT_S
     while model_slots.all_generations() and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
@@ -24157,7 +24152,6 @@ async def _load_model_impl(
                     mlx = True, counted = current_request_counted, **save_scope
                 )
                 try:
-                    # Cancelled during the save: the MLX model stays loaded.
                     _raise_if_scoped_load_cancelled()
                     await asyncio.to_thread(
                         unsloth_backend.unload_model, unsloth_backend.active_model_name
@@ -24330,7 +24324,6 @@ async def _load_model_impl(
             await save_chat_kv_before_unload(counted = current_request_counted, **save_scope)
         # Off-loop: a 600 GB teardown takes ~160s.
         try:
-            # Cancelled during the save: the GGUF model stays loaded.
             _raise_if_scoped_load_cancelled()
             await _unload_llama_before_standard_load(llama_backend)
         except Exception:
@@ -24374,8 +24367,6 @@ async def _load_model_impl(
         teardown_kw = {}
         if replacing and backend.active_model_name:
             from core.inference.chat_swap_kv import save_chat_kv_before_unload, saved_on_loop
-
-            # Called by load_model: settings the prior MLX worker takes in place keep its cache.
             teardown_kw["before_prior_teardown"] = saved_on_loop(
                 lambda cancelled: save_chat_kv_before_unload(
                     mlx = True,

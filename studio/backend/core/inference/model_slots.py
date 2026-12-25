@@ -37,8 +37,7 @@ slots: list[ExtraSlot] = []
 lock = threading.Lock()
 # (slot, model_path) while a load fills a slot of its own.
 loading: Optional[tuple[ExtraSlot, str]] = None
-# Out of routing with a server not yet stopped (saving first, or failed to stop): still priced for
-# VRAM and retried by every drop.
+# Out of routing, server not yet stopped (saving or failed to stop): still priced, retried by drops.
 stuck: list[ExtraSlot] = []
 _claimed: list[ExtraSlot] = []
 primary_last_used = 0.0
@@ -228,8 +227,6 @@ def routed_generation_count() -> int:
 
 
 def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> None:
-    """``save_kv(slot)`` runs once the slot is out of routing, before its teardown. Meanwhile it
-    is stuck, so whatever counts resident models still sees it and a GPU handoff tears it down."""
     with suppress(ValueError):
         slots.remove(slot)
     with lock:
@@ -245,7 +242,6 @@ def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> None:
 
 
 def claim_to_save(victims) -> list[ExtraSlot]:
-    """``claim_victim`` each victim, listed as stuck (still priced) until its ``drop``."""
     claimed = [victim for victim in victims if claim_victim(victim)]
     with lock:
         stuck.extend(claimed)

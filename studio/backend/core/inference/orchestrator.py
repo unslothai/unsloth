@@ -2331,7 +2331,7 @@ class InferenceOrchestrator:
 
     # While a load still saves the outgoing model: cancelling it must not stop that model's worker.
     _prior_worker_serves: bool = False
-    _prior_save_lock = threading.Lock()  # The save's end and a cancel each see the other whole.
+    _prior_save_lock = threading.Lock()
     # The last load was an in-place retune: the worker's own cache is newer than any save.
     _worker_kept: bool = False
     # Bumped at publish, not load start, so a same-model reload mid-install is detected.
@@ -3778,7 +3778,6 @@ class InferenceOrchestrator:
         manifest: dict,
         timeout: float = 120.0,
     ) -> int:
-        # A reply already running has outrun the restore: do not hold the load for it.
         deadline = time.monotonic() + 5.0
         if self._worker_kept or not self._serves_mlx() or not self._gen_lock.acquire(timeout = 5.0):
             return 0

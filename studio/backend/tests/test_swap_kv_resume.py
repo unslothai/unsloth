@@ -997,11 +997,11 @@ def test_a_load_saves_nothing_of_another_accounts_model(env):
 @pytest.mark.parametrize(
     "counted, inflight, pending, unwaited, saved",
     [
-        (True, 1, 0, 0, 1),  # a /v1 auto-switch or a Studio chat run: the only request is itself
-        (True, 1, 1, 0, 1),  # a request queued behind the switch's lifecycle gate
-        (False, 0, 0, 1, 1),  # a generation the drain does not wait for (external, another slot)
-        (True, 2, 0, 1, 1),  # the other request is a kept slot's generation
-        (True, 2, 0, 0, 0),  # another request still running on the model
+        (True, 1, 0, 0, 1),
+        (True, 1, 1, 0, 1),
+        (False, 0, 0, 1, 1),
+        (True, 2, 0, 1, 1),
+        (True, 2, 0, 0, 0),
         (False, 1, 0, 0, 0),
     ],
 )
@@ -1202,7 +1202,7 @@ def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, mon
     _unload(monkeypatch, env)
     assert len(kw._unload_kv) == 2
 
-    _load_mlx(mlx, "/hub/models--unsloth--A-MLX/snapshots/1")  # as a /v1 switch names it
+    _load_mlx(mlx, "/hub/models--unsloth--A-MLX/snapshots/1")
     assert len(mlx.restores) == 1 and env.restores == []
     mlx.active_model_name = None
     env.reload()
@@ -1218,7 +1218,7 @@ def test_an_mlx_load_restores_the_newest_save_of_its_own_model(
 ):
     _unload_mlx(monkeypatch, env, mlx)
     unloaded = kw._unload_kv[0]
-    unloaded["kept"] = kept and cs._account_id()  # or its account's save kept beside the active one
+    unloaded["kept"] = kept and cs._account_id()
     swap = mlx.save_prompt_cache_for_resume(lambda: False)
     kw._set_kv_resume({"identity": (swapped, None, swapped, "mlx"), "origin": "swap", **swap})
 
@@ -1261,7 +1261,7 @@ def test_a_kept_model_saves_its_chat_context_for_its_own_next_load(
     assert kept.llama.restores == []
     kw.restore_unload_kv(kept.llama, kept.account)
     assert len(kept.llama.restores) == saved and env.restores == []
-    on = iter([True, False])  # idle unload turned off while its save runs
+    on = iter([True, False])
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: next(on))
     cs.kept_kv_saver(origin = "idle")(kept)
     assert kw._unload_kv == []

@@ -5196,9 +5196,9 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
     manifest = saved.save_prompt_cache_for_resume(str(out))
     assert [slot["store"] for slot in manifest["slots"]] == ["text", "vlm", "vlm"]
 
-    restored = backend(name = "org/m")  # /load's name for what a /v1 switch loads by path
+    restored = backend(name = "org/m")
     assert restored.restore_prompt_cache_for_resume(manifest) == 3
-    restored._vlm_snapshot_store.clear()  # still in use with its newest entry gone
+    restored._vlm_snapshot_store.clear()
     assert restored.restore_prompt_cache_for_resume(manifest) == 0
     restored._vlm_snapshot_store = VLMPromptSnapshotStore(1 << 30)
     assert restored.restore_prompt_cache_for_resume(manifest) == 2
@@ -5213,7 +5213,7 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         ("k|img", [9] * 5, True),
     ]
 
-    saved._vlm_snapshot_store = VLMPromptSnapshotStore(1)  # every snapshot is held
+    saved._vlm_snapshot_store = VLMPromptSnapshotStore(1)
     saved._vlm_snapshot_store.store("k|img", list(range(300)), kv(300, 5))
     for cap, stores in ((1 << 40, ["text", "vlm"]), (cache_entries_nbytes(newest), ["text"])):
         with pytest.MonkeyPatch.context() as patch:
@@ -5222,7 +5222,6 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         assert [slot["store"] for slot in slots] == stores
 
     assert backend(window = 64).restore_prompt_cache_for_resume(manifest) == 0
-    # Rows that fit both context lengths move to the new one; too many, or wrapped, do not.
     for was, rows, window, fits in ((64, 12, 32, 1), (8, 8, 99, 1), (64, 40, 32, 0), (8, 9, 99, 0)):
         ring = RotatingKVCache(max_size = was, keep = 4)
         fill = lambda x, n: [ring.update_and_fetch(r, r) for r in mx.full((n, 1, 2, 1, 4), x)]

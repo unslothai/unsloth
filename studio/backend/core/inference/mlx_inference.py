@@ -6943,7 +6943,6 @@ class MLXInferenceBackend:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
             fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
-            # Over the bounds: without replays, then without the held turn, then without both.
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [
                     (name, [] if store is None else store.resume_entries(include_held = held))
@@ -6973,7 +6972,6 @@ class MLXInferenceBackend:
             self._generation_lock.release()
 
     def _rewindow(self, entries):
-        """Moves entries saved under another context length to this load's; False if they do not fit it."""
         own = _make_kv_entries(self._model, self._is_vlm, max_kv_size = self._kv_cache_window)
         if [type(entry) for entry in entries] != [type(entry) for entry in own]:
             return False
@@ -6982,7 +6980,7 @@ class MLXInferenceBackend:
             if size == getattr(entry, "max_size", None):
                 continue
             rows = entry.offset
-            if rows > entry.max_size or rows >= size:  # wrapped, or too long for this load
+            if rows > entry.max_size or rows >= size:
                 return False
             # Without the spare rows, which a smaller window would keep instead of real ones.
             entry.keys, entry.values = entry.keys[..., :rows, :], entry.values[..., :rows, :]
@@ -7023,7 +7021,6 @@ class MLXInferenceBackend:
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
-                    # The lineage rules hold a replay over the budget beside its boundary, as when saved.
                     store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
         return restored

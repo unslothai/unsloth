@@ -561,7 +561,6 @@ def note_model_loaded(backend = None) -> None:
     resume = take_kv_resume()
     _set_last_unloaded(None)
     key = _loaded_key(backend)
-    # Else the save its account kept of it beside the active model.
     kept = _take_unload_kv(key) or _take_unload_kv(key and (*key[:2], current_account_id()))
     # The same model's newer swap snapshot outranks its account's older kept save.
     if kept is not None and (_unload_key(resume or {}) or ())[:2] != _unload_key(kept)[:2]:
@@ -585,7 +584,6 @@ def _loaded_key(backend, kept = None):
 
 
 def restore_unload_kv(backend, account) -> None:
-    """A model loaded beside the primary restores only the save ``account`` kept of it."""
     kept = _take_unload_kv(_loaded_key(backend, account))
     if kept:
         restore_kv_resume(backend, kept)
@@ -693,8 +691,6 @@ def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
 
 
 def _unload_key(manifest):
-    """Which model a save belongs to, ("gguf", path) or ("mlx", model name), and for a kept
-    model's save the account that kept it."""
     if manifest.get("engine") == "mlx":
         identity = manifest.get("identity")
         key = ("mlx", hf_cache_repo_id(identity[0]) or identity[0]) if identity else None
@@ -725,7 +721,6 @@ def _take_unload_kv(key):
 
 
 def purge_kv_resume(*, origin: Optional[str] = None) -> None:
-    """Drop the stash; with ``origin``, only one of that origin (an untagged reload stash is "idle")."""
     global _kv_resume
     with _lock:
         resume = _kv_resume

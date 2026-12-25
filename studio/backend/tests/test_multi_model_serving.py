@@ -286,7 +286,7 @@ def test_a_chat_load_saves_and_drops_the_kept_models_it_claimed(backends, kept_s
         raise RuntimeError(f"failed; priced until its teardown: {model_slots.holds_vram()}")
 
     monkeypatch.setattr("core.inference.gpu_residency.free_for", free_for)
-    with pytest.raises(RuntimeError, match = "teardown: True"):  # claimed models go even so
+    with pytest.raises(RuntimeError, match = "teardown: True"):
         asyncio.run(inf._free_for_chat(GpuMemoryShortError("short", gpu_indices = (0,)), []))
     assert kept_saves == [(extra, inf.current_account_id(), True)] and not extra.llama.is_loaded
     assert model_slots.stuck == model_slots._claimed == []
@@ -1965,7 +1965,7 @@ def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends, ke
 
     def reply():
         generating.wait(10)
-        time.sleep(0.1)  # still unwinding after its cancel
+        time.sleep(0.1)
         extra.generations.discard(generating)
 
     threading.Thread(target = reply, daemon = True).start()

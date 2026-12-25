@@ -28,7 +28,6 @@ logger = get_logger(__name__)
 # Keeps the load POST far below the ~100 s a quick tunnel allows a silent request.
 SWAP_KV_SAVE_BUDGET_S = 45.0
 SAVING_CHAT_CONTEXT = "saving_chat_context"
-# Whether the /load this context runs was called off, which ends the saves it makes of kept models.
 load_cancelled = contextvars.ContextVar("load_cancelled", default = lambda: False)
 
 _lock = threading.Lock()
@@ -320,7 +319,6 @@ def mlx_chat_identity(orchestrator):
     if not callable(serves_mlx) or not serves_mlx():
         return None
     name = orchestrator.active_model_name
-    # Speech models are never restored (see llama_keepwarm._resident_mlx).
     if ((getattr(orchestrator, "models", None) or {}).get(name) or {}).get("is_audio"):
         return None
     return (name, None, getattr(orchestrator, "_openai_advertised_id", None) or name, "mlx")
@@ -384,11 +382,6 @@ async def save_chat_kv_before_unload(
     cancelled: Callable[[], bool] = lambda: False,
     owner: Optional[Callable[[], Optional[str]]] = None,
 ) -> None:
-    """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's.
-
-    ``counted``: the calling request is itself tracked inference (a /v1 auto-switch).
-    ``cancelled``: the switch was called off; read before, during and after the save.
-    ``owner``: the outgoing model's account, for a load that has already taken the chat claim."""
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -438,14 +431,13 @@ def saved_on_loop(save: Callable) -> Callable[..., None]:
     def run(*args) -> None:
         try:
             asyncio.run_coroutine_threadsafe(save(*args), loop).result(SWAP_KV_SAVE_BUDGET_S + 5)
-        except Exception as exc:  # noqa: BLE001 - the load goes ahead without it
+        except Exception as exc:  # noqa: BLE001
             logger.debug("chat KV save before a load's teardown failed: %s", exc)
 
     return run
 
 
 def saving_claimed_kept(free: Callable, *args, **kwargs):
-    """Run ``free`` for a chat load, then save and drop the kept models it claimed."""
     from core.inference import gpu_residency, model_slots
 
     claimed: list = []
@@ -464,8 +456,6 @@ def kept_kv_saver(
     cancelled: Optional[Callable[[], bool]] = None,
     origin: Optional[str] = None,
 ):
-    """``model_slots.drop``'s ``save_kv`` for one teardown of kept models: they share one budget.
-    A request's ``account`` must own each model it saves, as for the active one."""
     deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
     cancelled = cancelled or load_cancelled.get()
     return lambda slot: _save_kept_kv(slot, deadline, account, cancelled, origin)
@@ -515,7 +505,7 @@ def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled, orig
             stash_unload_kv({**mlx, **manifest, "kept": slot.account, "origin": origin})
         else:
             _delete(manifest)
-    except Exception as exc:  # noqa: BLE001 - the teardown goes ahead without it
+    except Exception as exc:  # noqa: BLE001
         logger.debug("chat KV save before a kept model's unload failed: %s", exc)
 
 
