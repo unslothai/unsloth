@@ -208,5 +208,25 @@ def test_a_hub_hiccup_hides_no_new_file(seen):
     assert seen["commit"] == seen["main"]
 
 
+def test_gguf_helpers_do_without_the_gpu_loader(monkeypatch, tmp_path):
+    import huggingface_hub
+
+    from unsloth import _gguf_load
+
+    config = tmp_path / "adapter_config.json"
+    config.write_text('{"base_model_name_or_path": "org/base"}', encoding = "utf-8")
+    monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", None)  # an import raises
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *args, **options: str(config))
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "list_repo_files",
+        lambda *args, **options: ["tokenizer.json", "m.gguf"],
+    )
+    assert _gguf_load.adapter_base("org/lora") == "org/base"
+    assert _gguf_load.has_tokenizer_files("org/base")
+    assert "m.gguf" in str(_gguf_load.gguf_only_base_hint("org/base"))
+
+
 if __name__ == "__main__":
     print("RESULT " + json.dumps(worker()))
