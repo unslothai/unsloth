@@ -340,6 +340,25 @@ test("a temporary chat starts with the default apps but never changes them", asy
   assert.deepEqual(apps(runtime), [true, ["telegram"]]);
 });
 
+test("MCP turned on while settings load keeps the saved app list", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, mcpChatServerIds: ["telegram"], rememberParamsPerModel: false };
+  settingsHttp.puts.length = 0;
+  settingsHttp.hold();
+  const runtime = (await import(`${runtimeUrl}?scenario=on-while-loading`)) as RuntimeModule;
+  const hydration = runtime.useChatRuntimeStore.getState().hydratePersistedSettings();
+  runtime.useChatRuntimeStore.getState().setMcpEnabledForChat(true);
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+  await runtime.flushPendingChatSettings();
+  const sent = Object.assign({}, ...settingsHttp.puts);
+  assert.equal(sent.mcpEnabledForChat, true);
+  assert.equal(sent.mcpChatServerIds, undefined);
+});
+
 test("MCP switched off in a temporary chat stays off when settings finish loading", async (t) => {
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");

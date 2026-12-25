@@ -7385,7 +7385,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => {
       captureThreadScopedEdit("mcpEnabledForChat", null, mcpEnabledForChat);
       if (mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);
-      saveDefaultChatApps(mcpEnabledForChat, mcpEnabledForChat ? state.mcpChatServerIds ?? [] : undefined);
+      // While settings load, a missing list may only mean the saved one is not here yet.
+      const ids = state.mcpChatServerIds ?? (state.settingsHydrated ? [] : undefined);
+      saveDefaultChatApps(mcpEnabledForChat, mcpEnabledForChat ? ids : undefined);
       if (mcpEnabledForChat && !state.mcpEnabledForChat) {
         saveCapPickedWithMcp(false);
       }
