@@ -185,7 +185,7 @@ def test_both_spellings_of_a_symlinked_workdir_get_a_mount_point(bwrap, tmp_path
 def test_the_private_tmpfs_replaces_the_shared_directories(prepared):
     argv = prepared.argv
     remount = argv.index("--remount-ro")
-    # A container that cannot mount a new /proc gets an empty one first, before the remount.
+    # A container that cannot mount /proc gets an empty tmpfs there before the remount; skip it.
     tmpfs = [i for i, token in enumerate(argv) if token == "--tmpfs" and argv[i + 1] != "/proc"]
     assert [argv[i + 1] for i in tmpfs[:2]] == ["/dev/shm", "/tmp"]
     assert tmpfs[0] > remount

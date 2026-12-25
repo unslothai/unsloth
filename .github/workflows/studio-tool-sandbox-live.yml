@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-slim is a container whose /proc cannot be mounted again: the layout for containers.
+        # ubuntu-slim is a container that cannot remount /proc, so it covers the container layout.
         os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-slim]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -631,7 +631,7 @@ def test_windows_names_the_update_that_adds_the_builtin_container(
         raising = False,
     )
     monkeypatch.setitem(sys.modules, "winreg", winreg)
-    # The real answer of a Windows 11 this test runs on would win over the build table.
+    # Pin the API probe off: a real Windows 11 host's answer would override the build table.
     monkeypatch.setattr(mxc_runtime, "builtin_container_api_present", lambda: False)
     assert plan_mod.windows_builtin_container_update() == expected
 
