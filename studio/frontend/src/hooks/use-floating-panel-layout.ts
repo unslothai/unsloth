@@ -7,6 +7,7 @@ import {
   type PanelIntent,
   type PanelResizeOptions,
   type ResizeEdges,
+  desiredPanelHeight,
   readPanelWidth,
   resizedWidth,
   clearPanelIntent,
@@ -65,19 +66,6 @@ function sameLayout(a: MonitorLayout, b: MonitorLayout): boolean {
     a.maxWidth === b.maxWidth &&
     a.maxHeight === b.maxHeight
   );
-}
-
-// Content height, not the rendered box: maxHeight would hide growth.
-function desiredPanelHeight(
-  renderedHeight: number,
-  scroll: HTMLDivElement | null,
-  content: HTMLDivElement | null,
-): number {
-  if (!(scroll && content)) {
-    return renderedHeight;
-  }
-  const chrome = renderedHeight - scroll.getBoundingClientRect().height;
-  return chrome + content.getBoundingClientRect().height;
 }
 
 // Lift the maxWidth cap for one measurement so an anchored panel can widen again.
@@ -272,18 +260,34 @@ export function useFloatingPanelLayout(
         });
       }
 
+      if (!session) {
+        const clampedMaxHeight = Math.max(0, constraintsBox.height - top);
+        const clampedMinHeight = Math.min(
+          preferredHeightRef.current ?? monitorBox.height,
+          clampedMaxHeight,
+        );
+        const inlineMinHeight = Number.parseFloat(monitor.style.minHeight);
+        if (Number.isFinite(inlineMinHeight) && inlineMinHeight > clampedMaxHeight + 0.5) {
+          monitor.style.minHeight = `${clampedMinHeight}px`;
+        }
+      }
+
       setLayout((current) => {
         // Mid-drag the measured box includes the transform; finishDrag commits instead.
         const held = session && current ? current : null;
         const restLeft = held?.left ?? left;
         const restTop = held?.top ?? top;
+        const nextMaxHeight = Math.max(0, constraintsBox.height - restTop);
         const next = {
           left: restLeft,
           top: restTop,
           minWidth: preferredWidthRef.current ?? monitorBox.width,
-          minHeight: preferredHeightRef.current ?? monitorBox.height,
+          minHeight: Math.min(
+            preferredHeightRef.current ?? monitorBox.height,
+            nextMaxHeight,
+          ),
           maxWidth: constraintsBox.width - restLeft,
-          maxHeight: constraintsBox.height - restTop,
+          maxHeight: nextMaxHeight,
         };
         return current && sameLayout(current, next) ? current : next;
       });
@@ -606,36 +610,71 @@ export function useFloatingPanelLayout(
       return;
     }
     session.moved = true;
-    const left = session.hx === -1 ? right - next : session.left;
+    let width = next;
+    let left = session.hx === -1 ? right - width : session.left;
     // Write the node first: motion.div style lands a frame late, and text rewraps at the new width.
     monitor.style.maxWidth = `${session.constraintsWidth - left}px`;
-    monitor.style.width = `${next}px`;
+    monitor.style.width = `${width}px`;
     monitor.style.left = `${left}px`;
-    const height = desiredPanelHeight(
+    let height = desiredPanelHeight(
       monitor.offsetHeight,
       scrollRef.current,
       contentRef.current,
     );
-    const top = clamp(
+    let top = clamp(
       session.vy === -1 ? bottom - height : session.top,
       0,
       Math.max(0, session.constraintsHeight - height),
     );
+    let maxHeight = Math.max(0, session.constraintsHeight - top);
+    if (options.constrainWidthForHeight) {
+      const horizontalMax = Math.min(options.maxWidth, room);
+      for (let pass = 0; pass < 2 && height > maxHeight && width > session.width; pass += 1) {
+        const constrained = options.constrainWidthForHeight({
+          width,
+          startWidth: session.width,
+          naturalHeight: height,
+          availableHeight: maxHeight,
+          minWidth: options.minWidth,
+          maxWidth: horizontalMax,
+        });
+        if (!(constrained < width)) {
+          break;
+        }
+        width = constrained;
+        left = session.hx === -1 ? right - width : session.left;
+        monitor.style.maxWidth = `${session.constraintsWidth - left}px`;
+        monitor.style.width = `${width}px`;
+        monitor.style.left = `${left}px`;
+        height = desiredPanelHeight(
+          monitor.offsetHeight,
+          scrollRef.current,
+          contentRef.current,
+        );
+        top = clamp(
+          session.vy === -1 ? bottom - height : session.top,
+          0,
+          Math.max(0, session.constraintsHeight - height),
+        );
+        maxHeight = Math.max(0, session.constraintsHeight - top);
+      }
+    }
+    const minHeight = Math.min(height, maxHeight);
     monitor.style.top = `${top}px`;
-    monitor.style.minHeight = `${height}px`;
-    monitor.style.maxHeight = `${session.constraintsHeight - top}px`;
-    session.last = { width: next, left, top };
-    widthRef.current = next;
-    setWidth(next);
+    monitor.style.minHeight = `${minHeight}px`;
+    monitor.style.maxHeight = `${maxHeight}px`;
+    session.last = { width, left, top };
+    widthRef.current = width;
+    setWidth(width);
     setLayout((current) =>
       current
         ? {
             ...current,
             left,
             top,
-            minHeight: height,
+            minHeight,
             maxWidth: session.constraintsWidth - left,
-            maxHeight: session.constraintsHeight - top,
+            maxHeight,
           }
         : current,
     );
