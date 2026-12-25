@@ -9871,6 +9871,7 @@ export const cs = {
         branchName: "Git tento název větve nepovoluje",
         tooLarge: "Tyto soubory jsou příliš velké, aby je šlo později obnovit. Zahazujte jich méně najednou.",
         worktreeDirty: "Tento worktree obsahuje necommitované soubory. Nejprve je commitněte nebo zahoďte.",
+        edits: "Zde upravenou přílohu se nepodařilo uložit jinam, proto worktree zůstal zachován",
       },
     },
     projectFiles: {
