@@ -2251,10 +2251,20 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
     assert M._segment_mask(layer, hidden, padded) is padded
 
 
+@pytest.mark.parametrize("checkpoint", ["plain", "unsloth", "offload_hooks"])
 @pytest.mark.parametrize("sliding", [True, False])
 @pytest.mark.parametrize("seen", [True, False])
-def test_a_recompute_rebuilds_the_bounds_of_its_own_forward(sliding, seen, monkeypatch):
-    """Pipeline stages run a padded micro-batch forward between an unpadded one's forward and its recompute."""
+def test_a_recompute_rebuilds_the_bounds_of_its_own_forward(sliding, seen, checkpoint, monkeypatch):
+    """Pipeline stages run a padded micro-batch forward between an unpadded one's forward and its recompute. With the
+    offload hooks of the default checkpointing, the recompute gets new tensor objects."""
+    run = torch.utils.checkpoint.checkpoint
+    run = getattr(run, "_unsloth_original", run)
+    if checkpoint != "plain":
+        from unsloth.models.non_reentrant_checkpoint import non_reentrant_checkpoint
+        def hooks(function):
+            return torch.autograd.graph.saved_tensors_hooks(lambda x: x.detach(), lambda x: x)
+
+        run = non_reentrant_checkpoint(run, hooks if checkpoint == "offload_hooks" else None)
     M = _load()
     if sliding:
         layer, attn = _segment_layer(M, monkeypatch)
@@ -2287,7 +2297,7 @@ def test_a_recompute_rebuilds_the_bounds_of_its_own_forward(sliding, seen, monke
 
     layer.__dict__[record] = seen
     hidden = torch.ones(2, 6, 4, dtype = torch.bfloat16, requires_grad = True)
-    out = torch.utils.checkpoint.checkpoint(block, hidden, use_reentrant = False)
+    out = run(block, hidden, use_reentrant = False)
     layer.__dict__[record] = not seen
     out.sum().backward()
     assert bounds == [seen, seen]

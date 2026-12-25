@@ -5626,14 +5626,40 @@ _MASK_REPLAY = "_unsloth_block_mask_replay"
 _SEEN_RECORDS = (_INTERVALS_SEEN, _SEGMENTS_SEEN)
 
 
-def _mask_replay(hidden_states):
+def _checkpoint_frame():
+    """torch's own record of the non-reentrant checkpoint being run or recomputed: one object for both, which its
+    saved-tensor hooks hold. None outside one."""
+    try:
+        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = getattr(pack, "__wrapped__", pack)
+        if pack.__module__ != "torch.utils.checkpoint":
+            return None
+        held = dict(zip(pack.__code__.co_freevars, pack.__closure__))
+        if "frame" in held:
+            return held["frame"].cell_contents
+        return held["target_frame_ref"].cell_contents()
+    except Exception:
+        return None
+
+
+def _forward_record(layer, hidden_states):
+    """Where a layer keeps what its forward decided for the recompute. Not on the input: with offload hooks (the
+    default checkpointing) the recompute gets new tensor objects. What the layer itself remembers may be of a later
+    micro-batch by then (pipeline stages run several forwards before the first backward)."""
+    frame = _checkpoint_frame()
+    if frame is None:
+        return hidden_states.__dict__
+    return frame.__dict__.setdefault(_MASK_REPLAY, {}).setdefault(id(layer), {})
+
+
+def _mask_replay(layer, hidden_states):
     if torch._C._current_graph_task_id() == -1:
         return None
-    return hidden_states.__dict__.get(_MASK_REPLAY)
+    return _forward_record(layer, hidden_states).get(_MASK_REPLAY)
 
 
 def _seen_by_forward(layer, hidden_states, name):
-    replay = _mask_replay(hidden_states)
+    replay = _mask_replay(layer, hidden_states)
     if replay is not None:
         return replay[2 + _SEEN_RECORDS.index(name)]
     return layer.__dict__.get(name, False)
@@ -5652,12 +5678,12 @@ def _normalise_mask(layer, hidden_states, kwargs):
                 layer.__dict__.pop(_MASK_SPEC, None)
         return kwargs
     layout = layer.__dict__.get(_MASK_SPEC)
-    replay = _mask_replay(hidden_states)
+    replay = _mask_replay(layer, hidden_states)
     if replay is not None:
         layout = replay[0]
     elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
         seen = (layer.__dict__.get(name, False) for name in _SEEN_RECORDS)
-        hidden_states.__dict__[_MASK_REPLAY] = (layout, None, *seen)
+        _forward_record(layer, hidden_states)[_MASK_REPLAY] = (layout, None, *seen)
     if layout is None or kwargs.get("is_causal") is not None:
         return kwargs
     causal = _layer_is_causal(layer) if layout[0] == 4 else None
@@ -5677,7 +5703,7 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     if not getattr(mask, _MATERIALISED_ATTR, False):
         layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
         return
-    replay = _mask_replay(hidden_states)
+    replay = _mask_replay(layer, hidden_states)
     if replay is not None and replay[1] is not None:
         for name, value in zip(_MASK_FLAG_ATTRS, replay[1]):
             if value is not None:
@@ -5688,10 +5714,11 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
         if hasattr(mask, name):
             prior = flags[i] if flags is not None else None
             setattr(mask, name, bool(getattr(mask, name)) and prior is True)
-    noted = hidden_states.__dict__.get(_MASK_REPLAY)
+    record = _forward_record(layer, hidden_states)
+    noted = record.get(_MASK_REPLAY)
     if noted is not None and replay is None and not _IN_TRIAL[0]:
         settled = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
-        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled, *noted[2:])
+        record[_MASK_REPLAY] = (noted[0], settled, *noted[2:])
 
 
 # Mode of the block being traced (_SPLIT: flex_attention outside); dynamo guards on it.

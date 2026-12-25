@@ -102,7 +102,11 @@ from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
 from unsloth.utils import compile_counters
 before = compile_counters.snapshot()
-trainer.train()
+if os.environ.get("TEST_OFFLOAD_HOOKS") == "1":  # what the default checkpointing does on a GPU: a recompute gets new tensors
+    with torch.autograd.graph.saved_tensors_hooks(lambda x: x.detach(), lambda x: x):
+        trainer.train()
+else:
+    trainer.train()
 from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
@@ -347,7 +351,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
         extra = {"TEST_LONGEST_FIRST": "1"}
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, **extra)
-        extra["TEST_BLOCK_COMPILE"] = "1"
+        extra.update(TEST_BLOCK_COMPILE = "1", TEST_OFFLOAD_HOOKS = "1")
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, **extra)
         for res in two:
             assert res["memory"] == "gc" and res["compiled"] == "block"
