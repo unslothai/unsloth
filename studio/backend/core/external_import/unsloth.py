@@ -39,6 +39,8 @@ _RESTORABLE_SETTING_KEYS = frozenset(
         "repetitionPenalty",
         "presencePenalty",
         "seed",
+        "maxTokens",
+        "compare",
         "reasoningEnabled",
         "reasoningEffort",
     }
