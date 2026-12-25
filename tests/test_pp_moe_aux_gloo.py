@@ -13,6 +13,7 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
+import contextlib  # noqa: E402
 import importlib.machinery  # noqa: E402
 import re  # noqa: E402
 import importlib.util  # noqa: E402
@@ -195,7 +196,33 @@ def _chunks(t, n):
     return [None] * n if t is None else list(t.chunk(n))
 
 
+@contextlib.contextmanager
+def _float64_balancing_loss(model):
+    """transformers' own load-balancing loss on float64 router logits: float32 rounds its router gradients by up to 6e-4
+    of the smallest tensors, and AdamW turns that into 1.2e-5 of the next step's loss (flex_olmo)."""
+    inner = model.get_base_model() if hasattr(model, "get_base_model") else model
+    module = sys.modules[type(inner).__module__]
+    original = module.load_balancing_loss_func
+
+    def loss(gate_logits, *args, **kwargs):
+        if isinstance(gate_logits, tuple):
+            gate_logits = tuple(g.double() for g in gate_logits)
+        out = original(gate_logits, *args, **kwargs)
+        return out.float() if torch.is_tensor(out) else out
+
+    module.load_balancing_loss_func = loss
+    try:
+        yield
+    finally:
+        module.load_balancing_loss_func = original
+
+
 def _reference(model, ids, labels, attention_mask, n_mb, steps):
+    with _float64_balancing_loss(model):
+        return _accumulate(model, ids, labels, attention_mask, n_mb, steps)
+
+
+def _accumulate(model, ids, labels, attention_mask, n_mb, steps):
     """Gradient accumulation over the pipeline's micro-batches in one process: each forward adds
     router_aux_loss_coef x its own load-balancing loss (transformers), the CE loss is normalised by the token
     count of the whole batch."""
