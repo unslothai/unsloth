@@ -2,8 +2,8 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 """Triton steps for SGD (momentum), RMSprop, Adagrad, LARS and LAMB: one launch per dtype and state kind.
-SGD, RMSprop and Adagrad match bitsandbytes' CUDA kernels bit for bit on NVIDIA, except 8-bit RMSprop / Adagrad, which
-step with the decayed gradient (bitsandbytes uses the undecayed one).
+SGD, RMSprop and Adagrad match bitsandbytes' CUDA kernels bit for bit on NVIDIA, except 8-bit RMSprop / Adagrad with
+weight decay: they step with the decayed gradient, as the 32-bit kernels (bitsandbytes uses the undecayed one).
 LARS / LAMB sum norms in a fixed order, so a step repeats bit for bit; bitsandbytes' atomics do not."""
 
 import torch
