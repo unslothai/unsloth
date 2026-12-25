@@ -4976,6 +4976,8 @@ def _small_dflash_beside(path: str) -> Optional[str]:
             if (
                 other.name.lower() == f"{stem}-q4_k_m.gguf".lower()
                 and other.is_file()
+                # Only the given file was authorized: no link that leads out of its folder (Hub links share blobs/).
+                and other.resolve().parent == whole.resolve().parent
                 and is_dflash_architecture(str(other))
             ):
                 return str(other)
@@ -52930,7 +52932,9 @@ class LlamaCppBackend:
                             effective_ctx,
                             n_parallel = n_parallel,
                             n_ubatch = _effective_ubatch,
-                            n_batch = _beside_batch,
+                            n_batch = _layer_input_batch(
+                                extra_args, os.environ, effective_ctx, _beside_batch, n_ubatch
+                            ),
                             n_max = _mtp_eff_n_max,
                             kv_unified = planned_kv_unified,
                             flash_attn = planned_flash_attn,

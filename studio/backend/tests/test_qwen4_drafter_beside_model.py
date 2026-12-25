@@ -44,6 +44,7 @@ PROFILES = {
     "d20_large": _card(20475, 18225, cuda_card = RTX_4000, hide = ("dflash-*Q4_K_M*",)),
     "d24_large": _card(24564, 18225, cuda_card = RTX_4090, hide = ("dflash-*Q4_K_M*",)),
     "d24_oom": _card(24564, 19249, cuda_card = RTX_4090, oom_headroom_mib = 1024.0),
+    "d24_batch": _card(24564, 18225, cuda_card = RTX_4090, extra_args = ["--batch-size", "16384"]),
     "d24_win": _card(24564, 19800, cuda_card = RTX_4090),
     "d24_win_large": _card(24564, 19800, cuda_card = RTX_4090, hide = ("dflash-*Q4_K_M*",)),
 }
@@ -54,6 +55,7 @@ CELLS = {
     "20_large": f"cuda-linux|{MODEL}|v20|g4|r64|d20_large",
     "24_large": f"cuda-linux|{MODEL}|v24|g4|r64|d24_large",
     "24_oom": f"cuda-linux|{MODEL}|v24|g4|r64|d24_oom",
+    "24_batch": f"cuda-linux|{MODEL}|v24|g4|r64|d24_batch",
     "24_win": f"cuda-win|{MODEL}|v24|g4|r64|d24_win",
     "24_win_large": f"cuda-win|{MODEL}|v24|g4|r64|d24_win_large",
 }
@@ -103,6 +105,13 @@ def test_a_reload_after_out_of_memory_adds_no_drafter(plans):
     # 1,024 MiB more free than "24" and as much held back: the same plan, without the drafter.
     assert plans("24_oom") == plans("24_oom", True)
     assert _shape(plans("24_oom")) == _shape(plans("24"))
+
+
+@linux_only
+def test_a_typed_batch_too_large_for_the_free_memory_keeps_the_drafter_off(plans):
+    argv = plans("24_batch")
+    assert H.flag(argv, "--batch-size") == "16384"
+    assert H.flag(argv, "--spec-type") == "ngram-mod"
 
 
 @linux_only
@@ -177,6 +186,25 @@ def test_a_folder_with_both_files_gives_the_small_one(tmp_path):
     small = _write_gguf(tmp_path / SMALL, "dflash")
     assert _small_dflash_beside(str(large)) == str(small)
     assert _small_dflash_beside(str(small)) is None
+
+
+def test_a_small_file_linked_from_elsewhere_is_not_taken(tmp_path):
+    from core.inference.llama_cpp import _small_dflash_beside
+    from test_dflash_mtp_folder_sidecar import _write_gguf
+
+    granted, blobs, hub = (tmp_path / name for name in ("granted", "blobs", "hub"))
+    large = _write_gguf(granted / LARGE, "dflash")
+    outside = _write_gguf(blobs / "small", "dflash")
+    _write_gguf(blobs / "large", "dflash")
+    hub.mkdir()
+    try:
+        (granted / SMALL).symlink_to(outside)
+        (hub / SMALL).symlink_to(outside)
+        (hub / LARGE).symlink_to(blobs / "large")
+    except OSError:
+        pytest.skip("no symlinks here")
+    assert _small_dflash_beside(str(large)) is None
+    assert _small_dflash_beside(str(hub / LARGE)) == str(hub / SMALL)
 
 
 @pytest.mark.parametrize("swapped, reused", [(True, True), (False, False)])
