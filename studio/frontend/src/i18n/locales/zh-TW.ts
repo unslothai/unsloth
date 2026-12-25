@@ -5060,6 +5060,7 @@ export const zhTW = {
       modelLabel: "模型",
       modelTooltip: "您要微調的基礎模型。",
       methodLabel: "方法",
+      methodNeedsTextDataset: "需要不含圖片或音訊的文字資料集",
       methodTooltip:
         "模型的訓練方式。LoRA 和 QLoRA 只會更新小型配接器，而非所有權重。",
       trainAsLabel: "訓練為",
@@ -5744,8 +5745,8 @@ export const zhTW = {
         grpoGroupSize: "批次大小乘以梯度累積必須是 GRPO 每個提示生成數的倍數。",
         grpoPatternRequired: "每個正規表示式獎勵都需要有效的模式。",
         grpoCompletionLength: "GRPO 最大回答長度必須小於上下文長度。",
-        grpoTextOnly: "GRPO 在 GPU 上以文字資料集訓練文字模型；請選擇文字模型（Mac 不支援）。",
-        preferenceTextOnly: "DPO、ORPO 和 KTO 在 GPU 上以文字資料集訓練文字模型；請選擇文字模型（不支援 Mac）。",
+        grpoTextOnly: "GRPO 在 GPU 上以不含圖片、音訊且未啟用串流的文字資料集訓練文字模型和視覺模型（不支援 Mac）。",
+        preferenceTextOnly: "DPO、ORPO 和 KTO 在 GPU 上以不含圖片、音訊且未啟用串流的文字資料集訓練文字模型和視覺模型（不支援 Mac）。",
         preferenceBeta: "Beta 必須大於 0 且不超過 10。",
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",

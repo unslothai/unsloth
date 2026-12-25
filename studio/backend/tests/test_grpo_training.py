@@ -1107,7 +1107,7 @@ def test_grpo_model_error_refuses_non_text_models():
     exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
     check = namespace["_grpo_model_error"]
     assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
-    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "images or audio" in check(SimpleNamespace(is_vlm = True))
     assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
     assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
 

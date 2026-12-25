@@ -5037,6 +5037,7 @@ export const it = {
       modelLabel: "Modello",
       modelTooltip: "Il modello di base che vuoi sottoporre a fine-tuning.",
       methodLabel: "Metodo",
+      methodNeedsTextDataset: "Richiede un dataset di testo, senza immagini o audio",
       methodTooltip:
         "Il modo in cui viene addestrato il modello. LoRA e QLoRA aggiornano piccoli adattatori anziché tutti i pesi.",
       trainAsLabel: "Addestra come",
@@ -5755,8 +5756,8 @@ export const it = {
         grpoGroupSize: "Dimensione del batch per accumulo del gradiente deve essere un multiplo delle generazioni GRPO per prompt.",
         grpoPatternRequired: "Ogni ricompensa regex richiede un pattern valido.",
         grpoCompletionLength: "La lunghezza massima della risposta GRPO deve essere inferiore alla lunghezza del contesto.",
-        grpoTextOnly: "GRPO addestra modelli di testo su GPU con un dataset di testo; scegli un modello di testo (non su Mac).",
-        preferenceTextOnly: "DPO, ORPO e KTO addestrano modelli di testo su GPU da un dataset di testo; scegli un modello di testo (non su Mac).",
+        grpoTextOnly: "GRPO addestra modelli di testo e di visione su GPU con un dataset di testo, senza immagini, audio o streaming (non su Mac).",
+        preferenceTextOnly: "DPO, ORPO e KTO addestrano modelli di testo e di visione su GPU con un dataset di testo, senza immagini, audio o streaming (non su Mac).",
         preferenceBeta: "Beta deve essere maggiore di 0 e al massimo 10.",
         preferenceKtoBatchSize: "KTO richiede una dimensione del batch di almeno 2.",
         preferencePromptLength: "La lunghezza massima del prompt deve essere inferiore alla lunghezza del contesto.",

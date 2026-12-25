@@ -5328,6 +5328,7 @@ export const nl = {
       modelLabel: "Model",
       modelTooltip: "Het basismodel dat je wilt finetunen.",
       methodLabel: "Methode",
+      methodNeedsTextDataset: "Heeft een tekstdataset nodig, zonder afbeeldingen of audio",
       methodTooltip:
         "Hoe het model wordt getraind. LoRA en QLoRA werken kleine adapters bij in plaats van elk gewicht.",
       trainAsLabel: "Trainen als",
@@ -6066,8 +6067,8 @@ export const nl = {
         grpoGroupSize: "Batchgrootte maal gradiëntaccumulatie moet een veelvoud zijn van de GRPO-generaties per prompt.",
         grpoPatternRequired: "Elke regex-beloning heeft een geldig patroon nodig.",
         grpoCompletionLength: "De maximale GRPO-antwoordlengte moet korter zijn dan de contextlengte.",
-        grpoTextOnly: "GRPO traint tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
-        preferenceTextOnly: "DPO, ORPO en KTO trainen tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
+        grpoTextOnly: "GRPO traint tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
+        preferenceTextOnly: "DPO, ORPO en KTO trainen tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
         preferenceBeta: "Beta moet groter dan 0 en hoogstens 10 zijn.",
         preferenceKtoBatchSize: "KTO heeft een batchgrootte van minstens 2 nodig.",
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
