@@ -60,6 +60,7 @@ try:
 except Exception:
     use_experts_implementation = None
 
+from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 
 __all__ = [
@@ -2554,6 +2555,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     ):
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         return {
             "input_ids": input_ids,
             "attention_mask": attention_mask,

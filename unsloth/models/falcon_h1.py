@@ -12,6 +12,7 @@
 from .loader_utils import DEFAULT_DEVICE_MAP
 from .llama import *
 from ._cache_kwarg import pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 import os
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
@@ -26,7 +27,6 @@ from ..utils.attention_dispatch import (
     SDPA,
 )
 from .llama import (
-    _inputs_to_model_card,
     _decode_rotary_seq_len,
     LlamaRotaryEmbedding,
     LlamaLinearScalingRotaryEmbedding,

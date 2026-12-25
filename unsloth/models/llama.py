@@ -31,6 +31,7 @@ from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
@@ -617,20 +618,6 @@ def _slice_position_ids(position_ids, seq_length):
     if position_ids is not None and 0 < seq_length < position_ids.shape[-1]:
         position_ids = position_ids[..., -seq_length:]
     return position_ids
-
-
-def _inputs_to_model_card(model, *inputs):
-    """Inputs in host RAM, as the tokenizer returns them, go to the card the model runs on; transformers' own
-    prepare_inputs_for_generation does the same. Anything else stays where it is."""
-    if not any(isinstance(x, torch.Tensor) and x.device.type == "cpu" for x in inputs):
-        return inputs
-    device = getattr(model, "device", None)
-    if not isinstance(device, torch.device) or device.type in ("cpu", "meta"):
-        return inputs
-    return tuple(
-        x.to(device) if isinstance(x, torch.Tensor) and x.device.type == "cpu" else x
-        for x in inputs
-    )
 
 
 def _fast_prepare_inputs_for_generation(

@@ -13,7 +13,7 @@ import unsloth.models.falcon_h1 as falcon_h1
 import unsloth.models.llama as llama
 
 
-def _prepared(monkeypatch, module, device):
+def _record_moves(monkeypatch):
     moves, to = [], torch.Tensor.to
 
     def record(self, *args, **kwargs):
@@ -23,6 +23,11 @@ def _prepared(monkeypatch, module, device):
         return to(self, *args, **kwargs)
 
     monkeypatch.setattr(torch.Tensor, "to", record)
+    return moves
+
+
+def _prepared(monkeypatch, module, device):
+    moves = _record_moves(monkeypatch)
     model = SimpleNamespace(device = device, config = SimpleNamespace(num_logits_to_keep = 1))
     ids = torch.tensor([[5, 6, 7], [8, 9, 3]])
     out = module._fast_prepare_inputs_for_generation(
@@ -49,8 +54,28 @@ def test_inputs_stay_when_the_model_names_no_card(monkeypatch, module, device):
     assert _prepared(monkeypatch, module, torch.device(device)) == []
 
 
+def _native_prepare(name):
+    if name == "nemochonk":
+        from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM as cls
+    else:
+        from unsloth.models.deepseek_v41.modeling import DeepseekV41ForCausalLM as cls
+    return cls.prepare_inputs_for_generation
+
+
+@pytest.mark.parametrize("name", ("nemochonk", "deepseek_v41"))
+@pytest.mark.parametrize("device, count", (("cuda", 2), ("cpu", 0)))
+def test_native_models_move_inputs_in_host_ram(monkeypatch, name, device, count):
+    prepare, moves = _native_prepare(name), _record_moves(monkeypatch)
+    ids = torch.tensor([[5, 6, 7]])
+    out = prepare(
+        SimpleNamespace(device = torch.device(device)), ids, attention_mask = torch.ones_like(ids)
+    )
+    assert out["input_ids"][0, -1] == 7
+    assert len(moves) == count
+
+
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize(
     "name, offload_embedding",
     (
