@@ -224,17 +224,38 @@ STEPS_HTML = (
 )
 
 
-def check_steps(engine: str, page, candidate: str) -> list[str]:
-    """Copied steps keep numbers and links, without styles, next to the browser's own plain text."""
-    page.set_content(PAGE.replace("__BODY__", STEPS))
+SELECT_STEPS = (
+    "const li = document.querySelectorAll('li');"
+    " getSelection().setBaseAndExtent(li[1], 0, li[3], li[3].childNodes.length);"
+)
+
+SPACED = (
+    '<p style="white-space:pre-wrap">x    y\tz</p><ul><li>a</li><li>b</li></ul>'
+    '<div class="aui-reasoning-code-first" data-language="python">'
+    '<div class="aui-reasoning-code-lines" style="white-space:pre-wrap">'
+    "<code><span>def f():\n    return 1</span><span>\n\tpass</span></code></div></div>"
+)
+
+SPACED_HTML = (
+    '<p>x&nbsp;&nbsp;&nbsp;&nbsp;y<span style="white-space: pre">\t</span>z</p>'
+    "<ul><li>a</li><li>b</li></ul>"
+    '<pre><code class="language-python">def f():\n    return 1\n\tpass</code></pre>'
+)
+
+FORMATTED = {
+    "steps": (STEPS, SELECT_STEPS, STEPS_HTML),
+    "spaces": (SPACED, SELECT_ALL, SPACED_HTML),
+}
+
+
+def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
+    """The formatted copy keeps its structure, without styles, next to the browser's own plain text."""
+    body, restore, expected = FORMATTED[name]
+    page.set_content(PAGE.replace("__BODY__", body))
     page.add_script_tag(content = candidate)
     if not page.evaluate("() => SBFastCopy.engineClipboardIsMapped(window)"):
         return []
-    restore = (
-        "const li = document.querySelectorAll('li');"
-        " getSelection().setBaseAndExtent(li[1], 0, li[3], li[3].childNodes.length);"
-    )
-    sentinel = "__steps__"
+    sentinel = f"__{name}__"
     prime_clipboard(page, sentinel)
     native = read_clipboard(page, sentinel, restore)
     page.evaluate("""() => {
@@ -248,9 +269,9 @@ def check_steps(engine: str, page, candidate: str) -> list[str]:
     html = page.evaluate("() => window.__html") or ""
     problems = []
     if plain != native:
-        problems.append(f"{engine}/steps: plain text {plain!r}, not the browser's {native!r}")
-    if not html.endswith(STEPS_HTML):
-        problems.append(f"{engine}/steps: formatted {html!r}, not {STEPS_HTML!r}")
+        problems.append(f"{engine}/{name}: plain text {plain!r}, not the browser's {native!r}")
+    if not html.replace("\u00a0", "&nbsp;").endswith(expected):
+        problems.append(f"{engine}/{name}: formatted {html!r}, not {expected!r}")
     return problems
 
 
@@ -389,7 +410,8 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             tally.record(engine, name, verdict, native)
 
-        problems += check_steps(engine, page, candidate)
+        for name in FORMATTED:
+            problems += check_formatted(engine, page, candidate, name)
 
         safe = "".join(
             body

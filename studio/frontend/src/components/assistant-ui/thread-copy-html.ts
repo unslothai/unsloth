@@ -17,6 +17,10 @@ const letters = (text: string) => text.replace(/\s+/g, "");
 
 const isCopied = (style: CSSStyleDeclaration) => style.visibility === "visible" && style.userSelect !== "none";
 
+// Reasoning draws its code without a <pre>.
+const isCodeBlock = (element: Element) =>
+  element.tagName === "PRE" || /\baui-reasoning-code-lines\b/.test(element.getAttribute("class") ?? "");
+
 /**
  * The selection as a small text/html without the styles that make the browser's own slow. Empty when
  * plain text loses nothing, or when the words are not those of `text`, the plain copy.
@@ -27,11 +31,12 @@ export function selectionHtml(range: Range, text: string): string {
   const top = ancestor.nodeType === 1 ? (ancestor as Element) : ancestor.parentElement;
   let around: Element | null = null;
   for (let element = top; element; element = element.parentElement) {
-    if (element.tagName === "PRE") return "";
+    if (isCodeBlock(element)) return "";
     if (element.tagName === "A") around = element;
   }
   if (!top) return "";
   let words = "";
+  let splitCode = false;
 
   const link = (element: Element, inner: string): string => {
     const href = element.getAttribute("href") ?? "";
@@ -39,6 +44,9 @@ export function selectionHtml(range: Range, text: string): string {
   };
 
   const codeBlock = (pre: Element, cut: boolean): string => {
+    const frame = pre.parentElement;
+    // Long reasoning code is drawn in several pieces, which would be pasted as separate blocks.
+    if (pre.tagName !== "PRE" && !/\baui-reasoning-code-first\b/.test(frame?.className ?? "")) splitCode = true;
     // Each line is drawn as its own block, with no line break in the page.
     const lines = Array.from(pre.querySelectorAll("code > .block"));
     let code = "";
@@ -54,7 +62,9 @@ export function selectionHtml(range: Range, text: string): string {
       code += data.endsWith("\n") ? data : `${data}\n`;
     }
     words += code;
-    const language = /(?:^|\s)(language-[\w+#-]+)/.exec(pre.className)?.[1];
+    const language = /(?:^|\s)(language-[\w+#-]+)/.exec(
+      `${pre.className} language-${frame?.getAttribute("data-language") ?? ""}`,
+    )?.[1];
     return `<pre><code${language ? ` class="${language}"` : ""}>${escape(code.replace(/\n$/, ""))}</code></pre>`;
   };
 
@@ -82,8 +92,14 @@ export function selectionHtml(range: Range, text: string): string {
       if (data.trim() && !isCopied(style)) return "";
       words += data;
       const html = escape(data);
-      if (!data.includes("\n") || !/^(?:pre|break)/.test(style.whiteSpace)) return html;
-      return html.replace(/ {2,}/g, (run) => "&nbsp;".repeat(run.length)).replaceAll("\n", "<br>");
+      if (!/^(?:pre|break)/.test(style.whiteSpace)) return html;
+      const spaced =
+        style.whiteSpace === "pre-line"
+          ? html
+          : html
+              .replace(/ {2,}|(?<=\n) /g, (run) => "&nbsp;".repeat(run.length))
+              .replace(/\t+/g, '<span style="white-space: pre">$&</span>');
+      return spaced.replaceAll("\n", "<br>");
     });
   };
 
@@ -93,7 +109,7 @@ export function selectionHtml(range: Range, text: string): string {
     // A diagram brings its own style sheet.
     if (display === "none" || tag === "style") return "";
     if (tag === "br" || tag === "hr") return `<${tag}>`;
-    if (tag === "pre") return codeBlock(element, cutStart || cutEnd);
+    if (isCodeBlock(element)) return codeBlock(element, cutStart || cutEnd);
     if (tag === "img") {
       const alt = isCopied(getComputedStyle(element)) ? (element.getAttribute("alt") ?? "") : "";
       words += alt;
@@ -136,6 +152,6 @@ export function selectionHtml(range: Range, text: string): string {
     html = html.replace(/<\/?t[a-z]+[^>]*>/g, "");
   }
   if (around) html = link(around, html);
-  const structured = /<(?!\/?(?:p|div|br)\b)/.test(html);
-  return structured && letters(words) === letters(text) ? html : "";
+  const structured = /<(?!\/?(?:p|div|br|span)\b)/.test(html);
+  return structured && !splitCode && letters(words) === letters(text) ? html : "";
 }

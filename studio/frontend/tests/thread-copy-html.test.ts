@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 
+import { richPasteMarkdown } from "../src/features/chat/utils/rich-paste.ts";
 import { attachThreadFastCopy } from "../src/components/assistant-ui/thread-fast-copy.ts";
 
 // A real browser and clipboard are driven by tests/studio/playwright_thread_fast_copy.py.
@@ -79,7 +80,7 @@ Object.assign(globalThis, {
       : BLOCKS.test(node.nodeName) || node.className === "block" ? "block" : "inline",
     visibility: "visible",
     userSelect: node.className === "select-none" ? "none" : "auto",
-    whiteSpace: node.className === "pre-wrap" ? "pre-wrap" : "normal",
+    whiteSpace: node.className.split(" ").includes("pre-wrap") ? "pre-wrap" : "normal",
     textTransform: "none",
   }),
 });
@@ -223,6 +224,49 @@ test("tables, headings, quotes, bold and code come without the page's styles and
 test("line breaks a message was typed with stay", () => {
   const written = copy('<p class="pre-wrap">one\n  two</p><ul><li>a</li><li>b</li></ul>');
   assert.equal(written["text/html"], "<p>one<br>&nbsp;&nbsp;two</p><ul><li>a</li><li>b</li></ul>");
+});
+
+// What Studio's own message box makes of the copy.
+const pasted = (written: Record<string, string>) =>
+  richPasteMarkdown(
+    { types: Object.keys(written), getData: (format) => written[format] ?? "" },
+    (html) => new FakeNode("body", {}, parseFragment(html).childNodes.map(build)),
+  );
+
+test("spaces and tabs a message was typed with stay, with or without a line break", () => {
+  const list = "<ul><li>a</li><li>b</li></ul>";
+  for (const [typed, html] of [
+    ["x    y", "x&nbsp;&nbsp;&nbsp;&nbsp;y"],
+    ["x\ty", 'x<span style="white-space: pre">\t</span>y'],
+    ["if ready:\n\twork()\n done", 'if ready:<br><span style="white-space: pre">\t</span>work()<br>&nbsp;done'],
+  ]) {
+    const written = copy(`<p class="pre-wrap">${typed}</p>${list}`);
+    assert.equal(written["text/html"], `<p>${html}</p>${list}`);
+    assert.equal(pasted(written), `${typed}\n\n- a\n- b`);
+    assert.deepEqual(Object.keys(copy(`<p class="pre-wrap">${typed}</p>`)), ["text/plain"]);
+  }
+  assert.equal(copy(`<p>x    y</p>${list}`)["text/html"], `<p>x    y</p>${list}`);
+});
+
+const reasoningCode = (rows: string, edge = "aui-reasoning-code-first") =>
+  `<div class="aui-reasoning-code-fragment ${edge}" data-language="python"><div class="aui-reasoning-code-lines pre-wrap"><code>${rows}</code></div></div>`;
+
+test("code in the reasoning is copied as a code block", () => {
+  const list = "<ul><li>a</li><li>b</li></ul>";
+  const code = reasoningCode('<span>def f():\n<span class="inline">    return 1</span></span><span>\n\tpass</span>');
+  const written = copy(list + code);
+  assert.equal(
+    written["text/html"],
+    `${list}<pre><code class="language-python">def f():\n    return 1\n\tpass</code></pre>`,
+  );
+  assert.equal(pasted(written), "- a\n- b\n\n```python\ndef f():\n    return 1\n\tpass\n```");
+  assert.equal(
+    copy(list + code, { to: "    return" })["text/html"],
+    `${list}<pre><code class="language-python">def f():\n    return</code></pre>`,
+  );
+  assert.deepEqual(Object.keys(copy(code, { from: "def", to: "pass" })), ["text/plain"]);
+  // The rest of a long block, drawn apart.
+  assert.deepEqual(Object.keys(copy(list + code + reasoningCode("<span>f()</span>", ""))), ["text/plain"]);
 });
 
 test("a selection plain text already holds is copied as plain text only", () => {
