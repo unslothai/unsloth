@@ -3,13 +3,14 @@
 """Packed MoE rows with the router loss: native FSDP2 trains the gradients of plain DDP, filler left out of the loss."""
 
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import torch
+
+from tests._rendezvous_port import free_port
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,15 +58,12 @@ os._exit(0)
 
 
 def _train(tmp_path, layout):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_PARALLEL")}
     env.update(
         PYTHONPATH = os.pathsep.join([str(_ROOT), os.environ.get("PYTHONPATH", "")]),
         CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1", UNSLOTH_CPU_THREADS = "1", OMP_NUM_THREADS = "1", HF_HUB_OFFLINE = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / f"cache_{layout}"), WORLD_SIZE = "2", LOCAL_WORLD_SIZE = "2",
-        MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), **({"UNSLOTH_PARALLEL": "fsdp=1"} if layout == "fsdp2" else {}),
+        MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(free_port()), **({"UNSLOTH_PARALLEL": "fsdp=1"} if layout == "fsdp2" else {}),
     )  # fmt: skip
     out, root = tmp_path / f"{layout}.pt", tmp_path / layout
     root.mkdir()
