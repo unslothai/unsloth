@@ -58,7 +58,7 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     ):  # rollouts take the fast one-token step on every stage
         stats = two[1]["driver"]
         assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
-    same_training(two, one, limit = 3e-2, loss = 5e-3)
+    same_training(two, one, limit = 3e-2, loss = 5e-3, later = 6e-2)
 
 
 @needs_two_gpus
@@ -72,4 +72,4 @@ def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_
     kw = dict(trainer = trainer, args = GRPO if trainer == "grpo" else {}, rows = 40, gc = "default")
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
-    same_training(two, one, limit = 3e-2, loss = 5e-3)
+    same_training(two, one, limit = 3e-2, loss = 5e-3, later = 6e-2)

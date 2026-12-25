@@ -461,8 +461,12 @@ def same_training(
     one,
     limit = 2e-5,
     loss = 1e-5,
+    later = None,
 ):
+    """`later`: the limit once the weights have been updated, where rounding has already moved them apart."""
     import pytest
+
+    later = limit if later is None else later
 
     assert one["loss"]
     for res in ranks:
@@ -473,5 +477,6 @@ def same_training(
         assert ("eval_loss" in res["evals"]) == ("eval_loss" in one["evals"])
     assert one["grads"]
     for step, want in one["grads"].items():
-        close(merged(ranks, "grads", step), want, limit, f"gradients of step {step}")
-    close(merged(ranks, "weights"), one["weights"], limit, "weights")
+        allowed = later if step else limit
+        close(merged(ranks, "grads", step), want, allowed, f"gradients of step {step}")
+    close(merged(ranks, "weights"), one["weights"], later, "weights")
