@@ -7394,13 +7394,19 @@ def _live_base_config_dir(model):
 
 def _converter_base_config(base, temp_dir):
     """(base, temp_dir) for --base, in a temporary copy when llama.cpp's converters need another config: the published
-    class for a text-only one, and a placeholder MTP layer count on Qwen (they assert one; an adapter has none)."""
+    class for a text-only one, a placeholder MTP layer count on Qwen (they assert one; an adapter has none), and no
+    indexer on Hy4."""
     import json
     import tempfile
 
     with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
         original = json.load(f)
     config = _converter_text_only_config(original) or original
+    if config.get("model_type") == "hy_v4":
+        # The converter demands the DSA indexer weights these keys announce. AutoConfig refills them, so it must not
+        # know the model_type: the converter then reads config.json itself.
+        config = {k: v for k, v in config.items() if k not in ("indexer_types", "layer_types")}
+        config["model_type"] = "hy_v4_lora_base"
     text = config.get("text_config")
     text = text if isinstance(text, dict) else config
     needs_mtp = str(text.get("model_type") or config.get("model_type")).startswith(
@@ -7895,7 +7901,8 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         for name, module in model.named_modules()
         if isinstance(module, ParamWrapper) and module.parameter_name in stacks
     }
-    if not wrappers:
+    minimax_m3 = getattr(text_config, "model_type", None) == "minimax_m3_vl_text"
+    if not wrappers and not minimax_m3:
         return None
     with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
         adapter_config = json.load(f)
@@ -8066,7 +8073,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
                     memory_format = torch.contiguous_format
                 )
-    if getattr(text_config, "model_type", None) == "minimax_m3_vl_text":
+    if minimax_m3:
         # Its dense and shared MLPs are fused Linears, gate rows first; the checkpoint has gate_proj and up_proj.
         for key in [key for key in out if ".gate_up_proj.lora_" in key]:
             factor = out.pop(key)
@@ -8229,7 +8236,9 @@ def _unsloth_save_lora_gguf(
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
                 model, converter_input, converted = converted, adapter_name = active_adapter
             )
-        elif expert_targets and not is_nemochonk:
+        elif not is_nemochonk and (
+            expert_targets or getattr(config, "model_type", None) == "minimax_m3_vl_text"
+        ):
             converter_input = (
                 _lora_gguf_per_expert_adapter(
                     model, converter_input, os.path.join(scratch_dir, "experts")

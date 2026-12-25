@@ -1316,8 +1316,12 @@ def test_stacked_experts_are_written_under_names_the_converter_maps(tmp_path, fa
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
 
 
-@pytest.mark.parametrize("ffn", [I, H // 2, H], ids = ["plain", "square_gate_up", "square_down"])
-def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ffn):
+@pytest.mark.parametrize(
+    "ffn, experts",
+    [(I, True), (H // 2, True), (H, True), (I, False)],
+    ids = ["plain", "square_gate_up", "square_down", "mlps_only"],
+)
+def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ffn, experts):
     import transformers
 
     if not hasattr(transformers, "MiniMaxM3VLConfig"):
@@ -1345,12 +1349,19 @@ def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ff
         ),
         projector_hidden_size = H,
     )
-    model, adapter = _expert_peft(
-        transformers.MiniMaxM3SparseForConditionalGeneration(config),
-        tmp_path,
-        ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
-        ["mlp.gate_up_proj", "shared_experts.gate_up_proj"],
-    )
+    base = transformers.MiniMaxM3SparseForConditionalGeneration(config)
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    targets = ["mlp.gate_up_proj", "shared_experts.gate_up_proj"]
+    if experts:
+        model, adapter = _expert_peft(base, tmp_path, stacks, targets)
+    else:
+        model = get_peft_model(base, LoraConfig(r = R, lora_alpha = ALPHA, target_modules = targets))
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if "lora_" in name:
+                    p.normal_(0, 0.5)
+        adapter = tmp_path / "adapter"
+        model.save_pretrained(adapter)
     tensors, adapter_config = _rewrite(model, adapter, tmp_path)
     assert not [key for key in tensors if "gate_up_proj" in key]
     stem = next(key for key in tensors if ".layers." in key).split(".layers.")[0]
@@ -1375,7 +1386,8 @@ def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ff
     }
     assert len(linears) == 2
     for name, want in linears.items():
-        name = name.replace(".mlp.shared", ".block_sparse_moe.shared")
+        if experts:
+            name = name.replace(".mlp.shared", ".block_sparse_moe.shared")
         got = torch.cat([delta(name.replace("gate_up", leaf)) for leaf in ("gate", "up")])
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
 
@@ -1404,4 +1416,36 @@ def test_a_saved_phi_moe_gets_the_class_name_llama_cpp_knows(tmp_path):
         assert json.loads(pathlib.Path(base, "config.json").read_text()) == wanted
     with namespace["_gguf_converter_text_only_config"](tmp_path):
         assert json.loads(path.read_text()) == wanted
+    assert json.loads(path.read_text()) == saved
+
+
+def test_hy4_base_config_reaches_the_converter_without_an_indexer(tmp_path):
+    import tempfile
+
+    from transformers import AutoConfig
+
+    names = {"_converter_text_only_config", "_converter_base_config"}
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    saved = {
+        "architectures": ["HYV4ForCausalLM"],
+        "model_type": "hy_v4",
+        "num_hidden_layers": LAYERS,
+        "indexer_types": ["full", "shared"],
+        "layer_types": ["deepseek_sparse_attention"] * LAYERS,
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(saved))
+    with tempfile.TemporaryDirectory() as scratch:
+        base, _ = namespace["_converter_base_config"](str(tmp_path), scratch)
+        # As the converter loads it: AutoConfig, else the plain file.
+        try:
+            config = AutoConfig.from_pretrained(base).to_dict()
+        except Exception:
+            config = json.loads(pathlib.Path(base, "config.json").read_text())
+    assert config["architectures"] == ["HYV4ForCausalLM"]
+    assert config["num_hidden_layers"] == LAYERS
+    assert not config.get("indexer_types") and not config.get("layer_types")
     assert json.loads(path.read_text()) == saved
