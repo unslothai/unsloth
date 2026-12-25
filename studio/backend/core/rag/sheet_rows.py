@@ -19,8 +19,8 @@ _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
 _NUMBER_CELL = re.compile(r"(?:^|[,;\t|]) *(?:[^\w\s]{1,2} *)?\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
-_STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
 _DATE = re.compile(r"\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b|\d{1,2}:\d\d\b")
+_CODE = re.compile(r"[\d()+/:.\s-]*\d")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
     "n/a na nan none null unknown tbd - -- – — ? #n/a #null! #num! #name? #ref! #div/0! #value!".split()
@@ -50,6 +50,11 @@ def _is_number(cell: str) -> bool:
 
 def _is_amount(cell: str) -> bool:
     return _is_number(_UNIT.sub("", cell))
+
+
+def _is_date(cell: str) -> bool:
+    """A date, a time, or digits written like a phone number."""
+    return bool(_DATE.match(cell) or _CODE.fullmatch(cell)) and not _is_count(cell)
 
 
 class _Table(NamedTuple):
@@ -83,7 +88,7 @@ def _heading(
     if end is None or any(_is_amount(cell) or cell.lower() in _MISSING for cell in rows[end - 1]):
         return None
     names, first = rows[end - 1], end - 1
-    if any(_DATE.match(c) and _DATE.match(v) for row in rows[end:] for c, v in zip(names, row)):
+    if any(_is_date(c) and _is_date(v) for row in rows[end:] for c, v in zip(names, row)):
         return None
     for row in rows[end:]:
         if any(map(_is_number, row)) or not any(
@@ -135,7 +140,7 @@ def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
     named = [
         cell
         for cell, value in zip(row, below)
-        if cell and (_is_amount(value) or (_DATE.match(value) and not _DATE.match(cell)))
+        if cell and (_is_amount(value) or (_is_date(value) and not _is_date(cell)))
     ]
     lowered = {cell.lower() for cell in named}
     if len(lowered) < len(named) or lowered & _MISSING:
@@ -349,7 +354,7 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         if any(
             i in table.numeric
             and cell.lower() not in _MISSING
-            and (_DATE.match(cell) or not _STARTS_WITH_NUMBER.match(cell))
+            and not _is_count(_UNIT.sub("", cell.strip("<>~≈≤≥*† ")))
             for i, (_, cell) in enumerate(named)
             if cell
         ):

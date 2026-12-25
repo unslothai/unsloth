@@ -448,6 +448,14 @@ def test_a_first_row_of_dates_is_no_heading(passage_with):
     assert passage_with("Ann90", "When did Ann90 start?", "s.xlsx", text) in text
 
 
+def test_a_later_table_of_phone_numbers_is_not_given_the_first_names(passage_with):
+    shops = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | 020-7123-1{i:03} | 020-7234-1{i:03}" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{shops}\nEmployee | Work | Home\n{staff}"
+    row = "Ann90 | 020-7123-1090 | 020-7234-1090"
+    assert passage_with("Ann90", "Phone of Ann90?", "s.xlsx", text) in text and row in text
+
+
 def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
     rows = "\n".join(f"shop{i} | 2026-03-{i % 28 + 1:02} | {i} | {i * 2}" for i in range(200))
     text = f"Sheet: S\nShop | Opened | 2026-01-01 | 2026-02-01\n{rows}"
@@ -488,3 +496,39 @@ def test_a_shortened_attachment_keeps_the_row_asked_for(rag_conn, monkeypatch):
     question = [{"role": "user", "content": "How many orders has shop150?"}]
     excerpt = tools.document_excerpt(document, question, {"thread_id": "t", "mode": "lexical"})
     assert "shop150 | 450 | 150 | 3" in excerpt
+
+
+@pytest.mark.parametrize("long", [True, False])
+def test_project_sheets_beside_an_attachment(rag_conn, monkeypatch, long):
+    from core.inference import tools
+    from core.rag import config, embeddings
+
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[1.0] for _ in texts])
+    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 1)
+    monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", 500 if long else 10**6)
+    files = {
+        "t": (store.thread_scope("t"), "notes.txt", "shop150 is a shop in Porto.\n" * 200),
+        "p": (store.project_scope("p"), "orders.xlsx", ORDERS),
+    }
+    for name, (scope, filename, text) in files.items():
+        chunks = chunking.chunk_pages(
+            [Page(text = text)], max_tokens = 200, overlap = 20, count = lambda t: len(t) // 4
+        )
+        store.create_document(
+            rag_conn, scope = scope, filename = filename, sha256 = name, document_id = name
+        )
+        store.add_chunks(rag_conn, scope, name, chunks, [[1.0] for _ in chunks])
+        store.set_document_status(rag_conn, name, "completed", num_chunks = len(chunks))
+    question = [{"role": "user", "content": "How many orders has shop150?"}]
+    scope = {"thread_id": "t", "project_id": "p", "mode": "lexical"}
+
+    def room(messages):
+        return 10**6 - sum(len(str(m.get("content") or "")) // 4 for m in messages)
+
+    built = tools.build_rag_autoinject(question, scope, prompt_room = room)
+    sent = built["messages"][1]["content"]
+    assert bool(built.get("long")) == long
+    assert ("Customer: shop150; Orders: 450" in sent) != long
+    if long:
+        excerpt = tools.document_excerpt(sent, question, scope)
+        assert "notes.txt" in excerpt and "orders.xlsx" in excerpt
