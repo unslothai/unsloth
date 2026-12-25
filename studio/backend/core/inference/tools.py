@@ -14,6 +14,7 @@ import fnmatch
 import functools
 import hashlib
 import io
+import itertools
 from html.parser import HTMLParser
 import json
 import math
@@ -1903,6 +1904,10 @@ def _is_start_title(token: str) -> bool:
     )
 
 
+# `\n[^\S\n]*`, not `\n\s*`: that would reread each blank-line run from every newline in it.
+_AT_CMD_START = r"(?:(?:^|[;&|(])\s*|\n[^\S\n]*)"
+
+
 # Built once: the set never mutates and rebuilding per call was a measurable cost.
 def _blocked_word_re(assignment_prefixes: bool):
     """Assignment prefixes are stepped over only when the lex raised; otherwise quoted text gets refused."""
@@ -1915,7 +1920,7 @@ def _blocked_word_re(assignment_prefixes: bool):
         return None
     return re.compile(
         # No `coproc` here: without command-position context it refused `grep coproc rm file`.
-        r"(?:^|[;&|`\n(]\s*|[$]\(\s*|<\(\s*)"
+        r"(?:^|[;&|`(]\s*|\n[^\S\n]*)"
         + (r"(?:[A-Za-z_]\w*=[^\s'\"]*\s+)*" if assignment_prefixes else r"")
         # Both prefixes end at a separator, so the name is a whole path segment.
         + r"(?:[\w./\\-]*/|[a-zA-Z]:[/\\](?:[\w./\\-]*[/\\])?)?"
@@ -2338,13 +2343,23 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
         laundered_in_body_pattern = (
             rf"\$(?:{laundered_refs}|\{{(?:{laundered_refs})\}})" if laundered_refs else None
         )
-        sites = [
-            site
-            for site in list(_SUBST_AT_CMD_SITE_RE.finditer(command))
-            + list(_SUBST_EXEC_DIRECTIVE_RE.finditer(command))
-            + _case_arm_sites(command, quote_states)
-            if _site_expands(site)
-        ]
+        # A case arm runs a laundered variable just as readily as a substitution.
+        case_arms = _case_arm_ends(command, quote_states)
+        sites = []
+        if _HAS_COMMAND_SUBST_RE.search(command):
+            # One walk per kind of start: a place that two of them lead to counts twice towards the limit.
+            found_sites = (
+                site
+                for starts in (
+                    _separator_ends(command, _SUBST_CMD_SEP_RE),
+                    _separator_ends(command, _SUBST_EXEC_DIRECTIVE_RE),
+                    case_arms,
+                )
+                for site in _words_run_as_command(
+                    command, starts, _SUBST_OPENER_RE, _SUBST_PREFIX, "any"
+                )
+            )
+            sites = list(itertools.islice(filter(_site_expands, found_sites), _MAX_SUBST_SITES + 1))
         if len(sites) > _MAX_SUBST_SITES:
             # Each site costs a walk to end of line (`";$(" * 10000` took 30s): refuse, fail closed.
             blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
@@ -2373,14 +2388,11 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                 + laundered_refs
                 + r")\})"
                 # A closing quote ends the word (`"$c"`); trailing word chars join it (`${x}m` runs rm).
-                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}])"
+                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}]|(?i:\besac\b))"
             )
-            var_hits = list(
-                re.finditer(_SUBST_CMD_SEP + r"\s*" + _SUBST_WRAPPER_RUN + var_word, command)
-            )
-            # A case arm runs a laundered variable just as readily as a substitution.
-            var_hits += _case_arm_sites(
-                command, quote_states, re.compile(r"\)\s*" + _SUBST_WRAPPER_RUN + var_word)
+            starts = itertools.chain(_separator_ends(command, _SUBST_VAR_SEP_RE), case_arms)
+            var_hits = _words_run_as_command(
+                command, starts, re.compile(var_word), _SUBST_VAR_PREFIX, "wrappers only"
             )
             for hit in var_hits:
                 if _is_wrapper_flag_operand(command, hit.start("var")):
@@ -3471,7 +3483,7 @@ def _studio_auth_dir_markers() -> tuple:
     # The root must end where it matched or continue into `auth`, and only at a command position.
     cd_re = (
         re.compile(
-            r"(?:^|[;&|({\n]\s*|\b(?:then|do|else|if|elif|while|until)\s+)(?:(?:builtin|command|exec)\s+)*"
+            r"(?:^|[;&|({]\s*|\n[^\S\n]*|\b(?:then|do|else|if|elif|while|until)\s+)(?:(?:builtin|command|exec)\s+)*"
             r"(?:cd|pushd)\s+(?:/d\s+)?[\"']?(?:"
             + "|".join(re.escape(m) for m in roots)
             + r")(?:[\"']|\s|[;&|]|$|[/\\]auth(?![\w-]))",
@@ -3951,7 +3963,7 @@ def _references_studio_credential(text: str) -> bool:
 _PATH_TOKEN_RE = re.compile(r"[^\s'\"()\[\]{},;|&<>]+")
 # `cd -` and `popd` return; matched in one pass so order is kept.
 _DIRECTORY_MOVE_RE = re.compile(
-    r"(?:^\s*|[;&|({\n]\s*|\b(?:then|do|else|if|elif|while|until)\s+)"
+    r"(?:(?:^|[;&|({])\s*|\n[^\S\n]*|\b(?:then|do|else|if|elif|while|until)\s+)"
     r"(?:(?:builtin|command|exec|nohup)\s+|time\s+(?:-p\s+)?|!\s*|[A-Za-z_]\w*=[^\s;&|()]*\s+)*"
     r"(?:(?P<back>cd\s+-(?![\w/\\-])|popd\b)"
     # A bare `cd` goes to HOME, which the sandbox envs set to the tool workdir.
@@ -4026,7 +4038,8 @@ def _subshell_end(text: str, start: int) -> int:
 
 # `name() {`, `name () {` and `function name {`, the three spellings a shell accepts.
 _SHELL_FUNCTION_RE = re.compile(
-    r"(?:^|[;&|(){}\n]\s*)(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\{",
+    r"(?:^|[;&|(){}]\s*|\n[^\S\n]*)"
+    r"(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\)\s*)?|([A-Za-z_][\w.:-]*)\s*\(\s*\)\s*)\{",
     re.MULTILINE,
 )
 # Bounds the scan on a command that is nothing but nested definitions.
@@ -5861,7 +5874,8 @@ def _command_references_sensitive(command: str) -> bool:
     for c in (command, stripped, _decode_ansi_c(command)):
         c_param = _expand_param_defaults(c)
         candidates.update((c, c_param, _expand_braces(c_param), _expand_shell_assignments(c_param)))
-    return any(_glob_hits_sensitive(c) or _references_sensitive_path(c) for c in candidates)
+    # Path check first: the glob check is quadratic in the text.
+    return any(_references_sensitive_path(c) or _glob_hits_sensitive(c) for c in candidates)
 
 
 _CMD_ECHO_OFF_RE = re.compile(r"(?<![^\s&|()])@+")
@@ -7531,7 +7545,7 @@ _LISTENER_PY_MODULES = (
     r"twisted|websockets|aiohttp\.web"
 )
 _LISTENER_PY_MODULE_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
     r"(?:python|pypy)[0-9.]*\s+(?:-\S+\s+)*-m\s+(?:" + _LISTENER_PY_MODULES + r")\b",
     re.IGNORECASE,
 )
@@ -7551,7 +7565,7 @@ _LISTENER_PY_MODULE_NAMES = frozenset(
 )
 _LISTENER_BINARIES = frozenset({"uvicorn", "gunicorn", "waitress-serve", "hypercorn", "daphne"})
 _LISTENER_BIN_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*"
     r"(?:uvicorn|gunicorn|waitress-serve|hypercorn|daphne)\b"
 )
 # Short forms may be attached (-d@f), so they match prefix-wise.
@@ -7587,7 +7601,7 @@ _DOWNLOADER_RC_ENV_RE = re.compile(r"\b(?:CURL_HOME|WGETRC|XDG_CONFIG_HOME|HOME)
 _PIPE_TO_INTERPRETER_RE = re.compile(
     r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|ruby|perl|php)\b"
 )
-_BARE_TRUNCATING_REDIRECT_RE = re.compile(r"(?:^|[;&|\n(]|&&|\|\|)\s*(?::|true)?\s*>(?!>)\s*\S")
+_BARE_TRUNCATING_REDIRECT_RE = re.compile(_AT_CMD_START + r"(?:(?::|true)\s*)?>(?!>)\s*\S")
 _HERESTRING_TO_INTERPRETER_RE = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|fish|ash|python[0-9.]*|node|ruby|perl|php)\b[^\n]*<<<"
 )
@@ -7963,11 +7977,11 @@ def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
 _PROC_SUBST_EXEC_RE = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|fish|ash|source|eval|python[0-9.]*|node|nodejs|bun|ruby|perl|php)\b"
     r"[^\n]*<\("
-    r"|(?:^|[;&|\n(]|&&|\|\|)\s*\.\s+<\("
+    r"|" + _AT_CMD_START + r"\.\s+<\("
 )
 # No network namespace; command position only, so filename arguments are not misread.
 _NETWORK_CLIENT_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*"
     r"(?:nc|ncat|netcat|telnet|socat|ssh|slogin|scp|sftp)\b"
 )
 # Plain openssl (dgst, enc) is local and stays out.
@@ -7975,7 +7989,7 @@ _OPENSSL_NETWORK_SUBCOMMANDS = frozenset({"s_client", "s_server"})
 # Returns password hashes via NSS without naming a path.
 _GETENT_CREDENTIAL_DATABASES = frozenset({"shadow", "gshadow"})
 _OPENSSL_NETWORK_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?openssl\s+s_(?:client|server)\b"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?openssl\s+s_(?:client|server)\b"
 )
 # Array expansion builds commands the scan cannot resolve; a shell -c or eval runs them unscreened.
 _ARRAY_EXPANSION_RE = re.compile(r"\$\{\w+\[[@*]\]\}")
@@ -8282,16 +8296,13 @@ _SCRIPT_LONG_VALUE_OPTS = (
     "--output-limit",
 )
 # Command-position substitutions ($(printf rm) -rf build) are unreadable; argument ones are not.
-_COMMAND_SUBST_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)"
-)
+_COMMAND_SUBST_AT_CMD_RE = re.compile(_AT_CMD_START + r"(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)")
 # `:` is absent: its arguments expand but never run; a coproc operand is a command position.
 _SUBST_CMD_SEP = (
-    r"(?:^|[;&|\n({]|&&|\|\||\b(?:then|do|else|elif|if|while|until)\b\s*"
-    r"|\bcoproc\b\s*(?:[A-Za-z_]\w*\s+)?|!\s*)"
+    r"(?:^|[;&|\n({!]|\b(?:then|do|else|elif|if|while|until)\b"
+    # `coproc NAME cmd`: the group ends where the command starts.
+    r"|\bcoproc\b(?:(?=\s*([A-Za-z_]\w*\s+))|))\s*"
 )
-# Bounded, flat repetitions (nesting backtracked catastrophically). A wrapper's first plain word
-# IS its command; option values are swallowed so `xargs -P $n` is not read as the command.
 _ALL_WRAPPER_VALUE_FLAGS = frozenset(
     flag for flags in _WRAPPER_VALUE_FLAGS_BY_CMD.values() for flag in flags
 ) | {
@@ -8303,43 +8314,50 @@ _ALL_WRAPPER_VALUE_FLAGS = frozenset(
 _WRAPPER_VALUE_FLAG_ALT = "|".join(
     re.escape(flag) for flag in sorted(_ALL_WRAPPER_VALUE_FLAGS, key = len, reverse = True)
 )
-# timeout accepts strtod durations, so scientific forms are valid too.
-_SUBST_WRAPPER_ARG = (
-    r"(?:(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+"
-    r"|-[^\s;&|()]*|[A-Za-z_]\w*=[^\s;&|()]*"
-    r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?)"
-)
-# Unbounded but cannot backtrack: wrapper words and args never overlap, and each repetition
-# consumes mandatory whitespace. Any cap is just a count an attacker exceeds.
-_SUBST_WRAPPER_RUN = (
-    r"(?:(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
-    r"|setpriv|sudo|doas|su|xargs)\s+(?:" + _SUBST_WRAPPER_ARG + r"\s+)*)*"
-)
-# Redirections may precede the command word. Target and trailing space are mandatory so a
-# substitution that IS the target (`>$(ls) cmd`) is not read as the command.
-_SUBST_REDIR_PREFIX = r"(?:\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+)*"
+
+
+def _command_prefix(flags: int) -> dict:
+    """Words allowed in front of a command word: per state, each kind of word and the state after it."""
+    assignment = r"[A-Za-z_]\w*=[^\s;&|()]*\s+"
+    redirection = re.compile(r"\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+")
+    # Errs on the safe side: the word after a lone `>>` is read as its target and as the command.
+    lone_operator = re.compile(r"\d*(?:>>|<<<?)\s+")
+    wrapper = re.compile(
+        r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
+        r"|setpriv|sudo|doas|su|xargs)\s+",
+        flags,
+    )
+    flag_value = re.compile(r"(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+\s+", flags)
+    # timeout accepts strtod durations, so scientific forms are valid too.
+    argument = re.compile(
+        r"(?:-[^\s;&|()]*\s+|"
+        + assignment
+        + r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?\s+)",
+        flags,
+    )
+    return {
+        "any": (
+            (redirection, "any"),
+            (lone_operator, "any"),
+            (re.compile(assignment, flags), "any"),
+            (wrapper, "wrapped"),
+        ),
+        "wrappers only": ((wrapper, "wrapped"),),
+        "wrapped": ((wrapper, "wrapped"), (flag_value, "wrapped"), (argument, "wrapped")),
+    }
+
+
+_SUBST_PREFIX = _command_prefix(re.IGNORECASE)
+_SUBST_VAR_PREFIX = _command_prefix(0)
+_SUBST_CMD_SEP_RE = re.compile(_SUBST_CMD_SEP, re.IGNORECASE)
+_SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
-_SUBST_OPENER = r"(?:\"\$\((?!\()|\$\((?!\()|\"`|`)"
-_SUBST_CMD_WORD_PREFIX = (
-    _SUBST_REDIR_PREFIX
-    + r"(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*"
-    + _SUBST_REDIR_PREFIX
-    + _SUBST_WRAPPER_RUN
-)
-_SUBST_AT_CMD_SITE_RE = re.compile(
-    _SUBST_CMD_SEP + r"\s*" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
-# A case arm's `)` is a command position, only inside case ... esac and not closing a substitution.
-_SUBST_CASE_ARM_RE = re.compile(
-    r"\)\s*" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
+_SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+_CASE_ARM_RE = re.compile(r"\)\s*")
 # The words after -exec are the executed argv.
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
-    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
+    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
 )
 # Lead on any separator or whitespace; widening only collects, reporting stays at command position.
 _ASSIGN_LEAD = (
@@ -8391,7 +8409,7 @@ def _blocked_body_word_pattern_for(words: "frozenset[str]") -> "re.Pattern":
         parts.append(rf"(?:^|[^\w./\\-])(?:[\w./\\-]*/)?({alt})(?:\.(?:exe|com|bat|cmd))?\b")
     if punctuation:
         alt = "|".join(re.escape(w) for w in punctuation)
-        parts.append(rf"(?:^|[;&|`\n(])\s*({alt})(?=\s)")
+        parts.append(rf"(?:(?:^|[;&|`(])\s*|\n[^\S\n]*)({alt})(?=\s)")
     return re.compile("|".join(parts) if parts else r"(?!)")
 
 
@@ -8407,14 +8425,43 @@ def _subst_is_word_fragment(command: str, opener: int) -> bool:
     return end < len(command) and (command[end].isalnum() or command[end] in "_.-/")
 
 
-def _case_arm_sites(
-    command: str,
-    quote_states: "list[str]",
-    pattern: "re.Pattern | None" = None,
-) -> "list[re.Match]":
+def _words_run_as_command(command: str, starts, word: "re.Pattern", prefix: dict, state: str):
+    """Yield matches of ``word`` at command positions, reading each (place, state) once so prefixes cannot blow up."""
+    seen: "set[tuple[int, str]]" = set()
+    found: "set[int]" = set()
+    for start in starts:
+        todo = [(start, state)]
+        while todo:
+            place = todo.pop()
+            if place in seen:
+                continue
+            seen.add(place)
+            at, reading = place
+            match = word.match(command, at)
+            if match and at not in found:
+                found.add(at)
+                yield match
+            for step, after in prefix[reading]:
+                taken = step.match(command, at)
+                if taken:
+                    todo.append((taken.end(), after))
+
+
+def _separator_ends(command: str, separator: "re.Pattern"):
+    for match in separator.finditer(command):
+        yield match.end()
+        if match.lastindex:
+            yield match.end(1)
+
+
+def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
-    pattern = pattern if pattern is not None else _SUBST_CASE_ARM_RE
-    if not _CASE_REGION_RE.search(command):
+    arms = [
+        arm
+        for region in _CASE_REGION_RE.finditer(command)
+        for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
+    ]
+    if not arms:
         return []
     # Every `)` that closes an unquoted `$(`: those belong to the substitution, not to an arm.
     closers: "set[int]" = set()
@@ -8425,13 +8472,7 @@ def _case_arm_sites(
         end = _substitution_span(command, at)
         if end <= len(command):
             closers.add(end - 1)
-    sites = []
-    for region in _CASE_REGION_RE.finditer(command):
-        start, stop = region.start(1), region.end(1)
-        for site in pattern.finditer(command, start, stop):
-            if site.start() not in closers:
-                sites.append(site)
-    return sites
+    return [arm.end() for arm in arms if arm.start() not in closers]
 
 
 def _is_wrapper_flag_operand(command: str, start: int) -> bool:
@@ -8453,12 +8494,10 @@ def _blocked_body_words(body: str) -> "set[str]":
 # Catches a substitution stashed in a variable that a later dynamic exec runs.
 _HAS_COMMAND_SUBST_RE = re.compile(r"\$\((?!\()|`")
 # Whole-word only: ${VENV}/bin/python still leaves a screenable basename.
-_BARE_VAR_AS_COMMAND_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w+\}?(?=\s|$)"
-)
+_BARE_VAR_AS_COMMAND_RE = re.compile(_AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w+\}?(?=\s|$)")
 # $VAR at command position, or shell -c/eval payload with $; with the command-subst regex it flags runtime-built commands that cannot be screened statically
 _VAR_EXECUTED_AS_COMMAND_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w"
     r"|\b(?:sh|bash|zsh|dash|ksh|ash)\b[^\n]*?\s-c\b[^\n]*\$"
     r"|\beval\b[^\n]*\$"
 )
@@ -8477,21 +8516,17 @@ _CLIENT_WRAPPER_PREFIX = (
 )
 # The sandbox shares the backend's env, so removing a package breaks the running process.
 _PKG_REMOVE_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
     r"(?:(?:python[0-9.]*\s+-m\s+)?pip[0-9]*|uv\s+pip|pipx|conda|mamba|micromamba)"
     r"\s+(?:uninstall|remove)\b",
     re.IGNORECASE,
 )
 _CURL_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-    + _CLIENT_WRAPPER_PREFIX
-    + r"(?:\S*/)?curl\b",
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*" + _CLIENT_WRAPPER_PREFIX + r"(?:\S*/)?curl\b",
     re.IGNORECASE,
 )
 _WGET_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-    + _CLIENT_WRAPPER_PREFIX
-    + r"(?:\S*/)?wget\b",
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*" + _CLIENT_WRAPPER_PREFIX + r"(?:\S*/)?wget\b",
     re.IGNORECASE,
 )
 
