@@ -1372,6 +1372,7 @@ def render_pdf_pages(
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
@@ -1437,12 +1438,15 @@ _DOCX_SYMBOL_FONTS = {
 }
 
 
+def _docx_on(flag, ns = _W) -> bool:
+    return flag is not None and flag.get(ns + "val", "true") not in ("0", "false", "off")
+
+
 def _docx_placeholder(element) -> bool:
     # An unfilled content control holds Word's prompt ("Click or tap here to enter text."), not a value.
     if element.tag != _W + "sdt":
         return False
-    flag = element.find(_W + "sdtPr/" + _W + "showingPlcHdr")
-    return flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
+    return _docx_on(element.find(_W + "sdtPr/" + _W + "showingPlcHdr"))
 
 
 def _docx_inside(element, stop, tags) -> bool:
@@ -1478,6 +1482,25 @@ def _docx_keep_written_prompts(body) -> None:
         stock = part is not None and part.get(_W + "val", "").startswith("DefaultPlaceholder")
         if flag is not None and not stock:
             props.remove(flag)
+
+
+def _docx_write_checkboxes(body) -> None:
+    """A checkbox control's state, in place of the glyph and symbol font its author chose to show it with."""
+    from docx.oxml import OxmlElement
+    for box in list(body.iter(_W14 + "checkbox")):
+        props = box.getparent()
+        runs = list(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"))
+        if not runs:
+            continue
+        for run in runs:
+            for child in [child for child in run if child.tag != _W + "rPr"]:
+                run.remove(child)
+        text = OxmlElement("w:t")
+        text.text = "☒" if _docx_on(box.find(_W14 + "checked"), _W14) else "☐"
+        runs[0].append(text)
+        prompt = props.find(_W + "showingPlcHdr")
+        if prompt is not None:
+            props.remove(prompt)
 
 
 def _docx_join_deleted_marks(body) -> None:
@@ -1613,8 +1636,7 @@ def _docx_checkbox(field) -> str:
     flag = box.find(_W + "checked")
     if flag is None:
         flag = box.find(_W + "default")
-    ticked = flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
-    return "☒" if ticked else "☐"
+    return "☒" if _docx_on(flag) else "☐"
 
 
 def _docx_symbol(sym) -> str:
@@ -2037,6 +2059,8 @@ _WORD_MAIN_TYPES = (
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
 )
 _WORD_LINKS = ("styles", "numbering", "footnotes", "endnotes")
+# Of the root element: a document's text may quote the namespace.
+_STRICT_WORD_ROOT = re.compile(rb"[^<]*(?:<[?!][^>]*>\s*)*<[^>]*http://purl\.oclc\.org/ooxml/")
 _STRICT_WORD_NS = re.compile(
     rb"""(=\s*["'])http://purl\.oclc\.org/ooxml/(wordprocessingml|officeDocument)/(main|math|relationships)\b"""
 )
@@ -2057,11 +2081,9 @@ def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
     followed = []
     with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
         types = parse_xml(source.markup("[Content_Types].xml"))
-        strict = False
         for kinds in (("officeDocument",), (*_WORD_LINKS, "comments") if comments else _WORD_LINKS):
             links = {}
             for link_id, kind, name in source.relationships(part):
-                strict = strict or kind.startswith("http://purl.oclc.org/ooxml/")
                 kind = kind.rpartition("/")[2]
                 if kind in kinds and source.has(name):
                     links.setdefault(kind, (link_id, name))
@@ -2077,7 +2099,7 @@ def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
             )
             for name in dict.fromkeys(name for _, name in links.values()):
                 data = source.markup(name)
-                if strict:
+                if _STRICT_WORD_ROOT.match(data):
                     data = _STRICT_WORD_NS.sub(
                         rb"\1http://schemas.openxmlformats.org/\2/2006/\3", data
                     )
@@ -2126,6 +2148,7 @@ def _docx(path: str, written_prompts: bool = False) -> list[Page]:
     lines: list[str] = []
     if written_prompts:
         _docx_keep_written_prompts(document.element.body)
+    _docx_write_checkboxes(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
     _docx_join_deleted_marks(document.element.body)
     try:

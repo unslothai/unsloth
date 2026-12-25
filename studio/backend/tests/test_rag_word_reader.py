@@ -22,6 +22,7 @@ _NS = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     f'xmlns:m="{_OFFICE}/math" '
     'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
     'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
 )
 
@@ -263,6 +264,19 @@ def test_chat_reads_the_prompts_a_template_author_wrote(tmp_path, building_block
     path = _word(tmp_path, f'<w:p>{_r("Dear ")}{field}{_r(",")}</w:p>')
     assert _chat(path) == chat
     assert _text(path) == "Dear ,"
+
+
+@pytest.mark.parametrize("checked, mark", [("1", "\u2612"), ("0", "\u2610")])
+@pytest.mark.parametrize("prompt", ["", "<w:showingPlcHdr/>"])
+def test_a_checkbox_control_reads_as_its_state_whatever_its_glyph(tmp_path, checked, mark, prompt):
+    # A private-use character of a symbol font, as Word stores a custom check mark.
+    box = (
+        f'<w:sdt><w:sdtPr>{prompt}<w14:checkbox><w14:checked w14:val="{checked}"/></w14:checkbox></w:sdtPr>'
+        '<w:sdtContent><w:r><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr>'
+        "<w:t>\uf0fe</w:t></w:r></w:sdtContent></w:sdt>"
+    )
+    path = _word(tmp_path, f'<w:p>{_r("Smoker ")}{box}{_r(" yes")}</w:p>')
+    assert _text(path) == _chat(path) == f"Smoker {mark} yes"
 
 
 _MERGED = "<w:vMerge/>"
