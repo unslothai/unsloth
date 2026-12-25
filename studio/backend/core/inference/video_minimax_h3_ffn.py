@@ -63,7 +63,7 @@ def _ready(ff: Any) -> bool:
             return False
         if gemm._hooked(drop):
             return False
-    down = gemm.lora_base(net[2], off = True)  # the Linear inside a LoRA that is switched off
+    down = gemm.lora_base(net[2], off = True)
     rec = None if down is None else gemm._swapped_rec(down)
     return rec is not None and bool(rec[2]) and rec[1] == 256
 

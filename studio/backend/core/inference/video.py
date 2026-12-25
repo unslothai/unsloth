@@ -17217,7 +17217,6 @@ class VideoBackend:
                     layers = video_lora.rescale_side_branch_(
                         denoiser, files, family = state.family.name
                     )
-                    # All at 0: the layers are skipped, so the clip runs the code of a load without a LoRA.
                     if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
                         denoiser, off = not any(w for _path, w in files)
                     ):

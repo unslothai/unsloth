@@ -1143,6 +1143,7 @@ def attach_side_branch_(
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
+    from .diffusion_int8_gemm import resolve_peft_forward
     from .diffusion_lora_files import _native_layers_as_linears
     from .diffusion_native_quant import is_native_linear
 
@@ -1187,6 +1188,8 @@ def attach_side_branch_(
                 )
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
             lb.weight = torch.nn.Parameter(b.to(target).contiguous(), requires_grad = False)
+    # Before any trace, which cannot import PEFT: unresolved, compiled code never looks through a LoRA that is off.
+    resolve_peft_forward()
     module.requires_grad_(False)
     setattr(module, SIDE_BRANCH_ATTR, len(factors))
     # Read by every cache writer keyed on the base's shards: an adapted denoiser must never be served as the base.
@@ -1247,8 +1250,7 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    """The LoRAs, in stacking order, that a load may leave out and bring back without a reload; the page asks. Empty when
-    one adapts the modulation (see ``strength_change_files``)."""
+    """The LoRAs, in stacking order, that a load may leave out and bring back without a reload."""
     if not (strength_in_place(pipe) and lora_off_in_place()):
         return []
     held = getattr(pipe, SWITCHABLE_ATTR, None)
@@ -1256,7 +1258,7 @@ def switchable_loras(pipe: Any) -> list[str]:
         marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
         pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
         held = [] if pinned else [m[0] for m in marks]
-        setattr(pipe, SWITCHABLE_ATTR, held)  # reads the files once, not on every status call
+        setattr(pipe, SWITCHABLE_ATTR, held)  # the files are read once, not per status call
     return list(held)
 
 
@@ -1338,9 +1340,8 @@ def rescale_side_branch_(
 
 
 def skip_side_branch_(module: Any, *, off: bool) -> bool:
-    """Skip the branch (PEFT's ``_disable_adapters``, as pictures do at strength 0) or compute it again; True when that
-    changed. Skipped, a layer is ``base_layer(x)``: the kernels and the compiled code of a load without a LoRA. Dynamo
-    guards on the flag, so each of the two is compiled once."""
+    """Skip the branch (PEFT's ``_disable_adapters``) or compute it again; True when that changed. Dynamo guards on the
+    flag, so each of the two is compiled once."""
     changed = False
     for layer in module.modules():
         # Its own flag: a padding wrapper (PadToMinM) hands out the attributes of the LoRA layer inside it.
