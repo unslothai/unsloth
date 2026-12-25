@@ -534,7 +534,7 @@ def render_grpo_prompts(
     num_proc: Optional[int] = None,
 ):
     """Render GRPO prompts to text: TRL templates with no kwargs, and Arrow pads messages with None keys."""
-    template = getattr(tokenizer, "chat_template", None) or ""
+    template = str(getattr(tokenizer, "chat_template", None) or "")  # can be a dict of named ones
     thinking = enable_thinking is not None and "enable_thinking" in template
     columns = getattr(dataset, "column_names", None) or []
     text_only = not {"image", "images"} & set(columns)
@@ -636,6 +636,12 @@ def _allows_null(schema: Any) -> bool:
     )
 
 
+def _extra_arguments(schema: dict) -> Optional[dict]:
+    """The schema of undeclared keys. A bare `true` says nothing about null, so padding is assumed."""
+    extra = schema.get("additionalProperties")
+    return extra if isinstance(extra, dict) and extra else None
+
+
 def _without_padding(value: Any, schema: Any) -> Any:
     """``value`` without the nulls its JSON schema does not allow, at any depth it describes."""
     if not isinstance(schema, dict):
@@ -644,18 +650,19 @@ def _without_padding(value: Any, schema: Any) -> Any:
     shapes = [
         s
         for s in (schema, *(schema.get("anyOf") or ()), *(schema.get("oneOf") or ()))
-        if isinstance(s, dict) and (s.get("properties") or s.get("items"))
+        if isinstance(s, dict) and (s.get("properties") or s.get("items") or _extra_arguments(s))
     ]
     if len(shapes) != 1:
         return value
-    props, items = shapes[0].get("properties"), shapes[0].get("items")
+    props, items = shapes[0].get("properties") or {}, shapes[0].get("items")
+    extra = _extra_arguments(shapes[0])
     if isinstance(value, list):
         return [_without_padding(v, items) for v in value]
-    if isinstance(value, dict) and props:
+    if isinstance(value, dict) and (props or extra):
         return {
-            k: _without_padding(v, props.get(k))
+            k: _without_padding(v, props.get(k, extra))
             for k, v in value.items()
-            if v is not None or _allows_null(props.get(k))
+            if v is not None or _allows_null(props.get(k, extra))
         }
     return value
 
@@ -677,7 +684,11 @@ def _without_padded_arguments(messages: Any, tools: Any) -> Any:
         if not isinstance(args, dict) or fn.get("name") not in declared:
             return call
         schema = declared[fn["name"]]
-        if schema.get("properties"):
+        own = schema.get("properties") or {}
+        if own or _extra_arguments(schema):
+            # A null another tool's argument left here is padding, even where any key is allowed.
+            others = {k for s in declared.values() for k in s.get("properties") or {}} - set(own)
+            args = {k: v for k, v in args.items() if v is not None or k not in others}
             args = _without_padding(args, schema)
         else:  # a tool declared without arguments: every null is padding
             args = {k: v for k, v in args.items() if v is not None}

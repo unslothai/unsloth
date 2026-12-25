@@ -485,6 +485,15 @@ def test_thinking_switch_renders_prompts_only_for_templates_that_have_one():
     assert not rendered and same[0]["prompt"] == [{"role": "user", "content": "2+2?"}]
 
 
+def test_the_thinking_switch_reaches_named_templates():
+    class Named(_ThinkingTokenizer):
+        chat_template = {"default": _ThinkingTokenizer.chat_template, "tool_use": "{{ messages }}"}
+
+    ds = Dataset.from_list([{"prompt": [{"role": "user", "content": "2+2?"}]}])
+    out, rendered = render_grpo_prompts(ds, Named(), False)
+    assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><think></think>"
+
+
 def test_grpo_rows_keep_their_own_template_kwargs():
     class Tok:
         chat_template = "{{ enable_thinking }}"
@@ -2458,3 +2467,33 @@ def test_nested_argument_padding_is_dropped_and_written_nulls_are_kept():
     assert arguments(given) == {"one": clean, "maybe": clean, "many": [clean], "free": {"x": None}}
     # A JSON string has no Arrow padding, so its null is the row's own.
     assert arguments(json.dumps(given)) == given
+
+
+@pytest.mark.parametrize(
+    "parameters, kept",
+    [
+        ({"additionalProperties": {"type": ["string", "null"]}}, {"nickname": None}),
+        (
+            {
+                "properties": {"id": {"type": "string"}},
+                "additionalProperties": {"type": ["string", "null"]},
+            },
+            {"nickname": None},
+        ),
+        ({"additionalProperties": {"type": "string"}}, {}),
+        ({"additionalProperties": True}, {}),
+        ({"additionalProperties": False}, {}),
+        ({}, {}),
+    ],
+)
+def test_an_open_tool_schema_that_allows_null_keeps_undeclared_nulls(parameters, kept):
+    from core.training.rl import _without_padded_arguments
+
+    tools = [
+        {"function": {"name": "set", "parameters": {"type": "object", **parameters}}},
+        {"function": {"name": "weather", "parameters": {"properties": {"city": {}}}}},
+    ]
+    # "city" is the other tool's argument, which Arrow adds to every call.
+    call = {"function": {"name": "set", "arguments": {"id": "7", "nickname": None, "city": None}}}
+    [out] = _without_padded_arguments([{"role": "assistant", "tool_calls": [call]}], tools)
+    assert out["tool_calls"][0]["function"]["arguments"] == {"id": "7", **kept}
