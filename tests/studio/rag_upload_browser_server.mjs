@@ -56,6 +56,8 @@ const fixture = async (req, res, next) => {
       streams: state.streams.filter((r) => !r.destroyed).length,
       waiting: state.waiting.length,
     });
+  // Answered before its body is in, a POST can reach the test as an aborted connection.
+  if (url.startsWith("/__release")) await read(req);
   if (url === "/__release-one") {
     state.waiting.shift()?.();
     return json(res, { ok: true });

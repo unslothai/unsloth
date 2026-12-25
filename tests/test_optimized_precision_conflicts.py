@@ -130,30 +130,39 @@ def _gguf_load_module(path):
     return module
 
 
+def _stdlib_sibling_names(node, models_dir):
+    """What `node` imports from a module or package beside loader.py that needs only the standard library, loaded for
+    real; nothing for any other import."""
+    if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+        return {}
+    base = models_dir / node.module.replace(".", "/")
+    source = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.exists()), None)
+    if source is None:
+        return {}
+    roots = set()
+    for top in ast.parse(source.read_text("utf-8")).body:
+        if isinstance(top, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in top.names)
+        elif isinstance(top, ast.ImportFrom):
+            roots.add(top.module.split(".")[0] if top.level == 0 and top.module else ".")
+    if not roots <= set(sys.stdlib_module_names):
+        return {}
+    spec = importlib.util.spec_from_file_location(f"_unsloth_{node.module}_for_tests", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {
+        alias.asname or alias.name: getattr(module, alias.name)
+        for alias in node.names
+        if hasattr(module, alias.name)
+    }
+
+
 def _stdlib_sibling_imports(tree, models_dir):
-    """What loader.py imports at module level from a sibling module needing only the standard library, loaded for
-    real: a helper moved out of loader.py into such a module (#23752 moved _fold_rope_parameters) keeps working."""
+    """loader.py's module-level imports of such siblings: a helper moved out of loader.py into one (#23752 moved
+    _fold_rope_parameters) keeps working."""
     found = {}
     for node in tree.body:
-        if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
-            continue
-        source = models_dir / f"{node.module.replace('.', '/')}.py"
-        if not source.exists():
-            continue
-        roots = set()
-        for top in ast.parse(source.read_text("utf-8")).body:
-            if isinstance(top, ast.Import):
-                roots.update(alias.name.split(".")[0] for alias in top.names)
-            elif isinstance(top, ast.ImportFrom):
-                roots.add(top.module.split(".")[0] if top.level == 0 and top.module else ".")
-        if not roots <= set(sys.stdlib_module_names):
-            continue
-        spec = importlib.util.spec_from_file_location(f"_unsloth_{node.module}_for_tests", source)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        for alias in node.names:
-            if hasattr(module, alias.name):
-                found[alias.asname or alias.name] = getattr(module, alias.name)
+        found.update(_stdlib_sibling_names(node, models_dir))
     return found
 
 
@@ -285,6 +294,7 @@ def loader():
         raise_if_fast_inference_under_fsdp2 = lambda fast_inference: None,
         _refuse_network_share_raw_adapter_base = lambda *args, **kwargs: None,
         _resolved_revision = lambda model_name, revision, *args, **kwargs: revision,
+        _probed_adapter_commit = lambda adapter_name, revision, *args: revision,
         # #19464: from_pretrained starts every load with a backend switch that needs a real torch.
         _unsloth_load_begins = lambda: None,
         # #19889: the real helper. No case passes gguf_file, so it returns the 4bit / 8bit flags unchanged.
@@ -341,19 +351,23 @@ def loader():
         if isinstance(node, ast.FunctionDef):
             node.decorator_list = []
     # Relative imports inside from_pretrained cannot run here (no package context): a stubbed name
-    # is read from env instead, and an unstubbed one fails by name if a test reaches it.
-    ast.fix_missing_locations(_RelativeImports(env).visit(method))
+    # is read from env instead, a sibling of standard library only is loaded for real, and any other one fails by
+    # name if a test reaches it.
+    ast.fix_missing_locations(_RelativeImports(env, path.parent).visit(method))
     exec(compile(ast.Module(body = [*helpers, method], type_ignores = []), str(path), "exec"), env)
     return env, captured
 
 
 class _RelativeImports(ast.NodeTransformer):
-    def __init__(self, env):
-        self.env = env
+    def __init__(self, env, models_dir):
+        self.env, self.models_dir = env, models_dir
 
     def visit_ImportFrom(self, node):
         if not node.level:
             return node
+        if any((a.asname or a.name) not in self.env for a in node.names):
+            for name, value in _stdlib_sibling_names(node, self.models_dir).items():
+                self.env.setdefault(name, value)
         missing = [a.name for a in node.names if (a.asname or a.name) not in self.env]
         if not missing:
             return ast.copy_location(ast.Pass(), node)

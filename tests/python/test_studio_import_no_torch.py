@@ -29,6 +29,16 @@ DATA_COLLATORS = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "data
 CHAT_TEMPLATES = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "chat_templates.py"
 FORMAT_CONVERSION = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "format_conversion.py"
 
+# Relative imports resolve under a fake 'shipped' package; stubs in sys.modules shadow the real files.
+_AS_PACKAGE = f"""
+__package__ = "shipped"
+sys.modules["shipped"] = types.ModuleType("shipped")
+sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
+for _name in ("format_detection", "model_mappings", "iterable"):
+    if _name in sys.modules:
+        sys.modules["shipped." + _name] = sys.modules[_name]
+"""
+
 
 def _has_uv() -> bool:
     return shutil.which("uv") is not None
@@ -242,16 +252,8 @@ class TestChatTemplatesNoTorchVenv:
             iterable.is_streaming_dataset = lambda *a, **k: False
             sys.modules['iterable'] = iterable
 
-            # Read and transform the source: replace relative imports with absolute
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            # cells.py is stdlib-only, so the exec sites import the real module
-            # rather than another stub: the suite checks what actually ships.
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
-            source = source.replace('from .remote_images import', 'from remote_images import')
+            exec({_AS_PACKAGE!r})
 
             exec(source)
 
@@ -291,12 +293,8 @@ class TestChatTemplatesNoTorchVenv:
 
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
-            source = source.replace('from .remote_images import', 'from remote_images import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
 
             assert 'DEFAULT_ALPACA_TEMPLATE' in ns, "DEFAULT_ALPACA_TEMPLATE not defined"
@@ -422,14 +420,9 @@ class TestFormatConversionNoTorchVenv:
             sys.modules['utils'] = utils_mod
             sys.modules['utils.hardware'] = hardware_mod
 
-            # Read and exec format_conversion.py
             source = open({str(FORMAT_CONVERSION)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(FORMAT_CONVERSION.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
-            source = source.replace('from .remote_images import', 'from remote_images import')
-            ns = {{'__name__': '__test__'}}
+            exec({_AS_PACKAGE!r})
+            ns = {{'__name__': '__test__', '__package__': __package__}}
             exec(source, ns)
 
             # Test convert_chatml_to_alpaca with a simple dataset
@@ -489,12 +482,8 @@ class TestFormatConversionNoTorchVenv:
             sys.modules['utils.hardware'] = hardware_mod
 
             source = open({str(FORMAT_CONVERSION)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(FORMAT_CONVERSION.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
-            source = source.replace('from .remote_images import', 'from remote_images import')
-            ns = {{'__name__': '__test__'}}
+            exec({_AS_PACKAGE!r})
+            ns = {{'__name__': '__test__', '__package__': __package__}}
             exec(source, ns)
 
             class FakeDataset:

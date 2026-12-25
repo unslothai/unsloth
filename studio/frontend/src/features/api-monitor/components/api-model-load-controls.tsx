@@ -373,6 +373,7 @@ export function ApiModelLoadControls({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels: NO_EXTERNAL_MODELS,
       onPick: (value, meta) => {
         handlePick(value, meta);

@@ -954,9 +954,10 @@ def _processor_takes_text_first(processor) -> bool:
 
 # LlamaModel_fast_forward cuts input_ids at max_seq_length, so decoding past it crashes; FastModel's stock forward does not.
 def _truncates_past_window(model) -> bool:
-    return any(
+    modules = getattr(model, "modules", None)
+    return callable(modules) and any(
         getattr(getattr(type(module), "forward", None), "__name__", "") == "LlamaModel_fast_forward"
-        for module in model.modules()
+        for module in modules()
     )
 
 
@@ -1650,6 +1651,11 @@ class InferenceBackend:
 
             self._resolve_chat_eos(model_name)
             self._load_chat_template_info(model_name)
+            loaded = self.models[model_name]
+            loaded["truncates_past_window"] = _truncates_past_window(loaded["model"])
+            loaded["counts_prompts"] = not (
+                loaded.get("diffusion_lm_profile") or is_deepseek_ocr(loaded["model"])
+            )
 
             self.active_model_name = model_name
             self.loading_models.discard(model_name)
@@ -1855,12 +1861,7 @@ class InferenceBackend:
             return
 
         if use_adapter is False:
-            if isinstance(model, (PeftModel, PeftModelForCausalLM)):
-                logger.info(
-                    f"Compare mode: disabling adapters on '{base}' for base model generation"
-                )
-                model.base_model.disable_adapter_layers()
-            else:
+            if not isinstance(model, (PeftModel, PeftModelForCausalLM)):
                 logger.info(f"Compare mode: model '{base}' is not a PeftModel, already base")
 
         elif use_adapter is True:
@@ -1881,13 +1882,15 @@ class InferenceBackend:
     @contextlib.contextmanager
     def _adapter_scope(self, use_adapter: Optional[Union[bool, str]]):
         """Must hold _generation_lock. A base-model (False) request re-enables the LoRA on exit: plain requests keep the adapter state."""
-        try:
-            self._apply_adapter_state(use_adapter)
+        self._apply_adapter_state(use_adapter)
+        model = (self.models.get(self.active_model_name) or {}).get("model")
+        if use_adapter is False and isinstance(model, PeftModel):
+            # Not disable_adapter_layers(): it leaves out the part of the base PiSSA and OLoRA keep in the adapter.
+            logger.info("Compare mode: disabling adapters for base model generation")
+            with model.disable_adapter():
+                yield
+        else:
             yield
-        finally:
-            model = (self.models.get(self.active_model_name) or {}).get("model")
-            if use_adapter is False and isinstance(model, PeftModel):
-                model.base_model.enable_adapter_layers()
 
     def image_tokens(self, width: int, height: int) -> Optional[int]:
         """Tokens a screenshot this size adds to the budget; None without an image processor."""
@@ -2190,7 +2193,81 @@ class InferenceBackend:
                 messages = _without_image_parts(messages)
 
         # Text path: messages are already in ChatML format from eval.py.
+        _, formatted_prompt, markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+            continue_final_message = continue_final_message,
+        )
+        reasoning_channel_markers, reasoning_channel_markers_resolved = markers
+        yield from self.generate_stream(
+            formatted_prompt,
+            temperature,
+            top_p,
+            top_k,
+            min_p,
+            max_new_tokens,
+            repetition_penalty,
+            cancel_event = cancel_event,
+            _adapter_state = _adapter_state,
+            presence_penalty = presence_penalty,
+            reasoning_channel_markers = reasoning_channel_markers,
+            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
+            continued = bool(continue_final_message and trailing_assistant_text(messages)),
+            preserve_tool_tokens = bool(tools)
+            if tool_protocol_active is None
+            else tool_protocol_active,
+            add_special_tokens = bos_probe is None,
+            stop = stop,
+            _bos_probe = bos_probe,
+        )
 
+    def count_chat_tokens(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        images: Optional[list] = None,
+        audios: Optional[list] = None,
+        **_unused,
+    ) -> int:
+        if not (self.models.get(self.active_model_name) or {}).get("counts_prompts"):
+            raise RuntimeError("The loaded model's prompts cannot be counted.")
+        if images or audios:
+            raise RuntimeError("Pictures and audio of this model cannot be counted.")
+        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+        )
+        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
+        return int(inputs["input_ids"].shape[1])
+
+    def _render_text_prompt(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        continue_final_message: bool = False,
+    ) -> tuple:
+        """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
+        model_info = self.models[self.active_model_name]
+        tokenizer = model_info.get("tokenizer") or model_info.get("processor")
+        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         try:
             from utils.datasets import (
                 MODEL_TO_TEMPLATE_MAPPER,
@@ -2305,28 +2382,11 @@ class InferenceBackend:
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
         bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-        add_special_tokens = bos_probe is None
-
-        yield from self.generate_stream(
+        return (
+            tokenizer,
             formatted_prompt,
-            temperature,
-            top_p,
-            top_k,
-            min_p,
-            max_new_tokens,
-            repetition_penalty,
-            cancel_event = cancel_event,
-            _adapter_state = _adapter_state,
-            presence_penalty = presence_penalty,
-            reasoning_channel_markers = reasoning_channel_markers,
-            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
-            continued = bool(continue_final_message and trailing_assistant_text(template_messages)),
-            preserve_tool_tokens = bool(tools)
-            if tool_protocol_active is None
-            else tool_protocol_active,
-            add_special_tokens = add_special_tokens,
-            stop = stop,
-            _bos_probe = bos_probe,
+            (reasoning_channel_markers, reasoning_channel_markers_resolved),
+            bos_probe,
         )
 
     def _generate_deepseek_ocr_response(
@@ -2702,6 +2762,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started inside the lock so a queued request's wait is not billed as prefill.
                         timer.start()
                         # Only the returned sequences carry an exact generated-token count; see generate_stream.
@@ -2911,6 +2973,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(use_adapter):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started after the adapter swap so only model.generate() is timed.
                         timer.start()
                         # Only the returned sequences carry an exact generated-token count; see generate_stream.
@@ -3464,6 +3528,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started after the adapter swap so only model.generate() is timed.
                         timer.start()
                         # Only the returned sequences carry an exact token count.
@@ -3534,7 +3600,7 @@ class InferenceBackend:
                         )
                         yield cleaned
             finally:
-                # Set only on early exit: it is a shared mp.Event and would cancel the next serialized request.
+                # Set only on early exit: the other replies of the same command share it.
                 if cancel_event is not None and not generation_complete:
                     cancel_event.set()
                 join_timeout = 10

@@ -127,14 +127,14 @@ def h3_int8_load_gate(
     speed_on: bool,
     hosted_int8: bool,
     comfy_checkpoint: bool,
-    adapters: bool,
     capability: Optional[tuple],
 ) -> H3Int8Gate:
     """Gate for off/auto/force (per-load On/Off over UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL); force
     (env 1 or explicit INT8 backend) runs INT8 every step, no arch check; auto only on evidenced
     config, off on H3_INT8_AUTO_OFF_ARCHS; h3_int8_exact_steps() only if auto engages."""
     forced = mode == "force" or (mode != "off" and _i8.requested(attention_backend))
-    # Auto only on the evidenced config: Studio attention, speed on, hosted INT8 ConvRot, diffusers, no adapters
+    # Auto only on the evidenced config: Studio attention, speed on, hosted INT8 ConvRot, diffusers. A side-branch LoRA
+    # is no exception: it changes q, k and v inside the projections, before the attention call the kernel replaces.
     auto_config = (
         not forced
         and mode == "auto"
@@ -142,7 +142,6 @@ def h3_int8_load_gate(
         and auto_attention
         and hosted_int8
         and not comfy_checkpoint
-        and not adapters
     )
     arch_off = h3_int8_auto_off_reason(capability) if auto_config else None
     auto = auto_config and arch_off is None
@@ -157,7 +156,7 @@ def h3_int8_load_gate(
     elif arch_off is not None:
         reason = arch_off
     elif not auto:
-        reason = "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser without adapters"
+        reason = "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser"
     else:
         reason = None
     exact = h3_int8_exact_steps() if auto else 0
@@ -568,6 +567,10 @@ GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
+# Cards where the reference model ("From references") was measured too: 864x480, 124 frames, one picture. The row limit of
+# the processor holds for it as well, so a reference video or a large picture keeps the clip on the 16-bit kernel.
+REFERENCE_VIDEO_ARCHS = frozenset({"gfx1151"})
+REFERENCE_VIDEO_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_REFERENCE"
 
 
 def _video_race_layout(index: int) -> tuple:
@@ -660,10 +663,12 @@ def install_gfx1151_video_auto(
     policy: Any,
     logger: Any,
     resident: bool = True,
+    component: str = "transformer",
 ) -> int:
     """INT8 attention for H3 video on the ROCm cards with a measured gain, raced on the video's own row count.
     gfx1151 takes it over a ``resident`` RDNA W8A8 denoiser; RDNA4 also over one that streams block by block (the
-    processors sit below the offload hooks and hold no weights)."""
+    processors sit below the offload hooks and hold no weights). ``component``: the denoiser of this load,
+    ``transformer_ref`` only on ``REFERENCE_VIDEO_ARCHS``."""
     import sys
     import torch
 
@@ -690,7 +695,12 @@ def install_gfx1151_video_auto(
         arch = _i8._gfx_arch(index)
         rdna4 = arch in RDNA4_VIDEO_ARCHS and not windows and _enabled(RDNA4_VIDEO_RACE_ENV)
         apu = arch == "gfx1151" and resident and _enabled(GFX1151_VIDEO_RACE_ENV)
-        if not (rdna4 or apu) or _i8._secondary_cards(index, transformer):
+        references = arch in REFERENCE_VIDEO_ARCHS and not windows and _enabled(REFERENCE_VIDEO_ENV)
+        if (
+            not (rdna4 or apu)
+            or (component != "transformer" and not references)
+            or _i8._secondary_cards(index, transformer)
+        ):
             return 0
         modules = [block.attn for block in transformer.transformer_blocks]
         if len(modules) != 50 or not all(
@@ -702,7 +712,8 @@ def install_gfx1151_video_auto(
                 rdna4
                 or all(
                     rdna_native_rotated(p) and p.weight_q.device.index == index
-                    for p in (m.to_q, m.to_k, m.to_v)
+                    # a side-branch LoRA wraps the projection it runs beside
+                    for p in (getattr(q, "base_layer", q) for q in (m.to_q, m.to_k, m.to_v))
                 )
             )
             for m in modules
@@ -759,11 +770,16 @@ def install_gfx1151_video_auto(
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
-        # The speed and accuracy checks cover only the attention kernel. Keep
-        # stock QKV, normalization, RoPE and the original dispatch on exact steps.
+        # The checks cover only the attention kernel: stock normalization, RoPE and, on exact steps, original dispatch.
+        # RDNA4's shared Q / K / V rotation + rounding gives the same bytes.
         saved = {m: m.processor for m in modules}
+        shared = (
+            rdna4
+            and _enabled(SHARED_QKV_ENV)
+            and all(rdna_native_rotated(p) for m in modules for p in (m.to_q, m.to_k, m.to_v))
+        )
         if install_strided_attention(
-            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = False, stock_dispatch = True
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = shared, stock_dispatch = True
         ) != len(modules):
             return 0
         count = _i8.install_int8_attention(

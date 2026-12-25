@@ -646,6 +646,9 @@ def _deepseek41_config(metadata, tensor_names):
         raise KeyError(
             "Unsloth: the DeepSeek-V4.1 GGUF has no vocabulary to size the embeddings from."
         )
+    from .deepseek_v41 import register_deepseek_v41
+
+    register_deepseek_v41()  # a tokenizer read before any model needs the config class
     config = {
         "model_type": "deepseek_v41_text",
         "architectures": ["DeepseekV41TextForCausalLM"],
@@ -993,6 +996,11 @@ def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
     table.bind(store)
     # A full save writes the decoded rows: the GGUF planes would not reload under the module's own name.
     table.export_decoded = "weight"
+    # Read-ahead (unsloth_zoo.frozen_table_store) calls ids_of_tokens, which must hash with these multipliers.
+    ids_of_tokens = getattr(old, "_unsloth_ids_of_tokens", None)
+    if ids_of_tokens is not None:
+        ids_of_tokens.multipliers = multipliers
+        table._unsloth_ids_of_tokens = ids_of_tokens
     module.ngram_embedding = table
     module._unsloth_gguf_layer_multipliers = multipliers
     return 1
@@ -2166,6 +2174,9 @@ def _nemochonk_config(metadata, tensor_names):
         raise NotImplementedError(
             "Unsloth: this NemoChonk GGUF does not use normalized sigmoid routing."
         )
+    from .nemochonk import register_nemochonk
+
+    register_nemochonk()  # a tokenizer read before any model needs the config class
     return {
         "model_type": "nemochonk",
         "architectures": ["NemoChonkForCausalLM"],

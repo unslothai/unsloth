@@ -213,6 +213,11 @@ needs_cuda = pytest.mark.skipif(
 )
 
 
+def _unlisted_card() -> bool:
+    """RTX 30, H100, B200, DGX Spark ...: no measured tile table, so the rules of the listed cards do not apply."""
+    return g8.unlisted_arch(torch.cuda.get_device_capability())
+
+
 @pytest.fixture
 def forced(monkeypatch):
     monkeypatch.setenv(g8.INT8_GEMM_ENV, "1")
@@ -379,6 +384,8 @@ def test_prequant_style_fp32_weight_scale(forced, bias):
 
 @needs_cuda
 def test_no_compiled_variant_spills_to_local_memory(forced):
+    if tuple(torch.cuda.get_device_capability()) in g8._UNLISTED_SKIP:
+        pytest.skip("Studio never runs the Triton GEMM on this card (B200 / B300)")
     g = torch.Generator().manual_seed(0)
     for m, k, n in ((4096, 3072, 3072), (300, 1040, 528), (300, 1040, 520), (300, 1000, 384)):
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).cuda()
@@ -815,6 +822,10 @@ def test_rotquant_kill_switch_keeps_the_stock_rotation(forced, monkeypatch):
     stock = _convrot(_int8_linear(1024, 768, False, 2))
     fused = _convrot(_int8_linear(1024, 768, False, 2))
     holder = torch.nn.Sequential(fused)
+    if _unlisted_card():
+        # without the fused rotation a rotated Linear keeps the stock path there
+        assert g8.install(holder) == 0 and g8._REC not in fused.__dict__
+        return
     assert g8.install(holder) == 1 and fused.__dict__[g8._REC][2] is False
     x = torch.randn(300, 1024, device = "cuda", dtype = torch.bfloat16)
     with torch.inference_mode():
@@ -826,6 +837,8 @@ def test_rotquant_kill_switch_keeps_the_stock_rotation(forced, monkeypatch):
 
 @needs_cuda
 def test_rotquant_probe_refusal_keeps_the_stock_rotation(forced, monkeypatch):
+    if _unlisted_card():
+        pytest.skip("an unlisted card checks the fused rotation with rotq_h16's own probe")
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     monkeypatch.setattr(cq, "_rotq_probe", lambda index, cfg: False)
     fused = _convrot(_int8_linear(1024, 768, False, 2))
@@ -877,6 +890,8 @@ def test_shape_tile_launch_failure_falls_back_to_the_default(monkeypatch):
 
 @needs_cuda
 def test_failed_shape_tile_probe_keeps_its_shapes_on_the_default(monkeypatch):
+    if _unlisted_card():
+        pytest.skip("only the cards of _ARCH_CONFIG have shape tiles")
     cap = torch.cuda.get_device_capability()
     bad, good = (64, 64, 64, 8, 4, 3), (128, 64, 64, 8, 4, 3)
     monkeypatch.setenv(g8.INT8_GEMM_ENV, "1")

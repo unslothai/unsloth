@@ -12,6 +12,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Optional
 
+from utils.checkpoint_config import mistral_release_config
 from utils.scan_memo import memoized
 
 
@@ -312,6 +313,11 @@ def _latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
         return None
 
 
+def is_leftover_ref_temp(name: str) -> bool:
+    """``main.<8 hex>.tmp`` in ``refs/``: a temp file of huggingface_hub (>= 1.18) whose move Windows refused."""
+    return re.search(r"\.[0-9a-f]{8}\.tmp$", name) is not None
+
+
 def ref_snapshot_dir(repo_dir: Path, ref: str = "main") -> Optional[Path]:
     if not ref or ref in {".", ".."} or Path(ref).name != ref or PureWindowsPath(ref).name != ref:
         return None
@@ -438,6 +444,13 @@ def _is_repo_boilerplate(path: Path) -> bool:
     return path.suffix.lower() in (".md", ".txt")
 
 
+def _holds_any(snapshot: Path, names: tuple[str, ...]) -> bool:
+    """A Mistral release has its config in params.json."""
+    return any((snapshot / name).is_file() for name in names) or (
+        "config.json" in names and bool(mistral_release_config(snapshot))
+    )
+
+
 def repo_cache_has_usable_snapshot(
     repo_type: str,
     repo_id: str,
@@ -465,7 +478,7 @@ def repo_cache_has_usable_snapshot(
                     return True
             continue
         for revision in revisions:
-            if any((revision / name).is_file() for name in metadata_filenames):
+            if _holds_any(revision, metadata_filenames):
                 return True
     return bool(scan_errors)
 
@@ -486,11 +499,11 @@ def latest_snapshot_from_cache_path(
         def has_metadata(path: Path) -> bool:
             # required_groups is an AND of ORs: "loadable" means metadata alone or weights alone is not enough.
             for group in required_groups:
-                if not any((path / name).is_file() for name in group):
+                if not _holds_any(path, group):
                     return False
             if not metadata_filenames:
                 return True
-            return any((path / name).is_file() for name in metadata_filenames)
+            return _holds_any(path, metadata_filenames)
 
         snapshots = (repo_dir / "snapshots").resolve(strict = True)
         if not same_existing_path(snapshots.parent, repo_dir) or not snapshots.is_dir():
