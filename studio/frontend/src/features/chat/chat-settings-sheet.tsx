@@ -721,6 +721,7 @@ export function ChatSettingsPanel({
 
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
+  const [includeLoadConfigInPreset, setIncludeLoadConfigInPreset] = useState(false);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
   const systemPromptInherited = useChatRuntimeStore(
     (s) =>
@@ -1043,7 +1044,9 @@ export function ChatSettingsPanel({
       ? getBuiltinVariantName(trimmed, usedNames)
       : trimmed;
     const next = customPresets.filter((p) => p.name !== saveName);
-    const loadConfig = capturePresetLoadConfig();
+    const loadConfig = includeLoadConfigInPreset
+      ? capturePresetLoadConfig()
+      : undefined;
     // Live, as set() does: a number box this click blurred is not in this render's `params` yet.
     const live = useChatRuntimeStore.getState().params;
     const saved = seedDraft === null ? live : { ...live, seed: committedSeed };
@@ -1426,6 +1429,15 @@ export function ChatSettingsPanel({
                 {t("common.delete")}
               </Button>
             </div>
+            <label className="flex items-center gap-2 text-ui-12 text-nav-fg/75 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeLoadConfigInPreset}
+                onChange={(e) => setIncludeLoadConfigInPreset(e.target.checked)}
+                className="size-3.5 rounded border-border accent-primary"
+              />
+              <span>Include model load settings</span>
+            </label>
           </div>
         </CollapsibleSection>
 
