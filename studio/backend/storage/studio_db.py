@@ -2678,7 +2678,6 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
 
 
 def _record_working_folders(conn: sqlite3.Connection) -> None:
-    """Results from now on can name the folder in use, also when an older Studio chose it."""
     for row in conn.execute("SELECT * FROM chat_projects").fetchall():
         project = _chat_project_from_row(row)
         folders, folder = _with_folder(project["folders"], project)
@@ -2698,7 +2697,6 @@ def _folder_entry(path: Optional[str], identity: Optional[str], stable: Optional
 
 
 def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
-    """*folders* with *folder* among them, and its place there."""
     folder = {key: folder.get(key) for key in _FOLDER_KEYS}
     path, identity, stable = folder.values()
     for at, known in enumerate(folders):
@@ -6621,7 +6619,6 @@ def referenced_chat_original_hashes() -> set[str]:
 
 
 def project_attachments(project_id: str) -> list[tuple[str, str]]:
-    """(sha256, name) of every file attached in the project's chats."""
     conn = get_connection()
     try:
         _ensure_chat_attachment_inventory_current(conn)

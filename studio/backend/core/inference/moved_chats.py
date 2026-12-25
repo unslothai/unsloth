@@ -154,11 +154,8 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
 
 
 def bring_edits(project_id: str, folder: Optional[str]) -> None:
-    """Just before a project works in *folder* (None: Studio's own), the attached files its chats edited are copied
-    there, where no copy is yet. Nothing there is touched."""
     from core.inference import tools
     from storage.studio_db import project_attachments
-
     try:
         session = tools.project_session_id(project_id)
         left = os.path.realpath(tools.resolve_sandbox_workdir(session))
@@ -185,7 +182,7 @@ def bring_edits(project_id: str, folder: Optional[str]) -> None:
                 _copy_in(path, target, rel, stamp)
                 if folder:
                     tools._git_ignore_dir(os.path.join(target, tools._ATTACHMENTS_DIR))
-    except Exception:  # noqa: BLE001 - without them, the next turn starts from the originals
+    except Exception:  # noqa: BLE001
         logger.warning("could not bring edited attachments along", exc_info = True)
 
 
@@ -199,7 +196,6 @@ def _tool_in(root: str) -> bool:
 
 
 def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
-    """SandboxUploadExists when the name is taken, or *path* is not the file it was at *stamp*."""
     from core import library
     from core.inference import tools
 
@@ -218,8 +214,6 @@ def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
 
 
 def edits_outlive(root: str, project_id: str) -> dict[str, str]:
-    """Before a worktree is deleted: every edited attachment in it that Studio's own folder of a project using it
-    does not hold is copied there. {its path: the one it got}. GitRefused when that is not possible."""
     from core.inference import tools
     from core.project_git import GitRefused
     from storage import studio_db

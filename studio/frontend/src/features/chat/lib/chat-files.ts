@@ -442,7 +442,6 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
   return found;
 }
 
-/** Where files of a result that does not name its folder are looked for: [the session it means, the one to use]. */
 export type UnmarkedSession = readonly [string, string];
 
 function sessionsByFilePath(

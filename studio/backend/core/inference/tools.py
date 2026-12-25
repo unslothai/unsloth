@@ -12407,8 +12407,7 @@ _FOLDER_SESSION = re.compile(r"(project-.+)@(managed|[0-9]{1,6})", re.DOTALL)
 
 
 def split_folder_session(session_id: str) -> "tuple[str, str | None]":
-    """``project-<id>@<n>`` asks for the files of a reply that ran in the project's n-th folder, ``@0`` also for
-    one without a mark; ``@managed`` is Studio's own. (session id, that folder)."""
+    """``project-<id>@<n>`` is the project's n-th folder, ``@managed`` Studio's own: (session id, that folder)."""
     from storage.studio_db import get_chat_project
 
     named = _FOLDER_SESSION.fullmatch(session_id)
@@ -12432,7 +12431,6 @@ def _project_of_session(session_id: str) -> "dict | None":
 
 
 def managed_workdir(session_id: str) -> str:
-    """Studio's own folder for a session, also while its project works in one of the user's."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
     project = _project_of_session(session_id)
@@ -12446,7 +12444,6 @@ def managed_workdir(session_id: str) -> str:
 
 
 def reply_workdir(session_id: str) -> str:
-    """The folder a reply ran in while it can be used, else the one its project works in now."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
     session, named = split_folder_session(session_id)
@@ -12462,7 +12459,6 @@ def reply_workdir(session_id: str) -> str:
 
 
 def reply_session(session_id: str, name: str) -> str:
-    """*session_id* while its folder has the file *name*, else the plain one, for the folder in use."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
     session, named = split_folder_session(session_id)
@@ -12474,7 +12470,6 @@ def reply_session(session_id: str, name: str) -> str:
 
 
 def _folder_sentinel(session_id: "str | None", workdir: str) -> str:
-    """Which of its folders a project's call ran in, once there has been more than one."""
     project = _project_of_session(session_id or "")
     folders = list(enumerate(project["folders"])) if project else []
     ran_in = os.path.normcase(os.path.realpath(workdir))
@@ -26810,7 +26805,7 @@ _HANDOFF_OPENINGS = (
 
 
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FOLDER__, __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
+    """Adds a space before printed sentinel and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:

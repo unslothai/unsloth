@@ -25,7 +25,6 @@ export type EditedFile = {
   added: number;
   removed: number;
   edits: FileEdit[];
-  /** Which of the project's folders it is in, when that is not the one in use now. */
   madeIn?: number;
 };
 

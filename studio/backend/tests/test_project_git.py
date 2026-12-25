@@ -762,7 +762,6 @@ def project(env, repo):  # noqa: F811
 
 @pytest.fixture
 def tree(env, project):  # noqa: F811
-    """A worktree project whose chat has a sheet, and where its copy is."""
     from core import chat_originals
 
     made = routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic"))

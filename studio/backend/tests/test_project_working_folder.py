@@ -1339,7 +1339,6 @@ def test_add_to_project_lands_where_the_tools_run(env, tmp_path):
 
 @pytest.fixture
 def folders(env, monkeypatch):
-    """Changes p1's folder as its settings do, and reads files as a reply's links do."""
     from core import chat_originals
     from routes import chat_history, inference
     from utils import native_path_leases

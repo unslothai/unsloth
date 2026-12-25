@@ -421,11 +421,10 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
-    # Which of the folders it has worked in is in use now.
     folder: int = 0
     # The one to look in for a result that does not say where it ran.
     unmarkedFolder: int = 0
-    # Of a removed worktree: what was edited there, and where it was saved.
+    # Of a removed worktree: its edited files, by path, and where each was saved.
     savedEdits: Optional[dict[str, str]] = None
     sandboxWorkingFolder: bool = False
     # Default: personal and project facts; project_only: this project's facts only; off: none.

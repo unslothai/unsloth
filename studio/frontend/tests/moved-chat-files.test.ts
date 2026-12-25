@@ -61,7 +61,6 @@ test("a reply shows the files of the folder its calls ran in, whatever the proje
   assert.equal(at(stamped(project, [ran("python", project, 2)], 1)), "project-p1@2");
   assert.equal(at(stamped(project, [], 1)), "project-p1@1");
   assert.equal(at(stamped("chat", [ran("python", "chat")])), "chat");
-  // The folder was changed while the second call waited to be allowed.
   const twice = stamped(project, [ran("python", project, 1), { type: "text" }, ran("terminal", project, 2), { type: "text" }], 1);
   assert.deepEqual([at(twice, 1), at(twice, 3)], ["project-p1@1", "project-p1@2"]);
   const firstChange = { parts: [ran("python", project), { type: "text" }, ran("python", project, 1), { type: "text" }] };

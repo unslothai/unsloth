@@ -5763,7 +5763,6 @@ export function createOpenAIStreamAdapter(
       const projectRagEnabled = ragProjectId
         ? await projectHasSources(ragProjectId)
         : false;
-      // For a reply that names a file without running a tool.
       const projectFolder = ragProjectId
         ? await getStoredChatProject(ragProjectId, { requireWorkspace: false }).then(
             (project) => project?.folder,

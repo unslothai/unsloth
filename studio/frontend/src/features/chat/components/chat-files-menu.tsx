@@ -1173,7 +1173,6 @@ function editSession(madeIn?: number): string {
   return folderSession({ sessionId: session, folder: madeIn ?? folder });
 }
 
-/** Also after the project moved on to another folder. */
 function readFileIn(sessionId: string, projectId: string, path: string): Promise<Blob> {
   return sessionId === projectSession(projectId) ? readProjectFile(projectId, path) : loadSandboxFile(sessionId, path);
 }

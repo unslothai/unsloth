@@ -92,13 +92,9 @@ export function isSandboxFileList(val: unknown): boolean {
   );
 }
 
-/** Which of the project's folders a call ran in, when it has had more than one. */
 type RanIn = { sessionId: string; folder?: number };
 
-/**
- * Where to look for a result's files. A project's session means the folder it uses now, so `@n` names the one
- * the call ran in: its first, or one from before the project kept them, unless the result says so.
- */
+/** A project's session at the folder a call ran in; with none named, the first folder (@0). */
 export function folderSession({ sessionId, folder = 0 }: RanIn): string {
   return sessionId.startsWith("project-") ? `${sessionId}@${folder}` : sessionId;
 }

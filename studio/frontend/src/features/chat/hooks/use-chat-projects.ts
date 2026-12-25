@@ -53,7 +53,6 @@ function getProjectsSnapshot(): ProjectRecord[] {
   return cachedProjects;
 }
 
-/** Where to look for a file in the folder the project uses now. */
 export function projectSession(projectId: string): string {
   return folderSession({
     sessionId: sandboxSessionIdFor(undefined, projectId) ?? "",
