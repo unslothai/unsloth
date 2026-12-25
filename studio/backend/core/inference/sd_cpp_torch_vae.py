@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SD_CPP_TORCH_VAE"
 _DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
-# Measured on x86-64 (oneDNN against ggml's F16 GEMM); aarch64 is unmeasured, so it needs the explicit switch.
+# oneDNN against ggml's F16 GEMM, 1024 px, 4 threads: Windows x64 31 s against 69 s, EPYC 9V45 25 s against 43 s,
+# but 58 s against 49 s on ARM (Neoverse N2), so aarch64 needs the explicit switch.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
 # Families whose sd.cpp VAE is the FLUX.2 AutoencoderKLFlux2 file and whose final latent is the
 # 128-channel patchified one diffusers' Flux2 pipelines decode.
