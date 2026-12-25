@@ -20326,6 +20326,7 @@ def _exact_prefix_chars(
     token_budget: float,
     ctx: int,
     floor: int | None = None,
+    passes: int = _EXACT_FIT_PASSES,
 ) -> int:
     """Shrinks chars until the prefix costs token_budget (tokenizer when one serves); never grows"""
     if floor is None:
@@ -20340,7 +20341,7 @@ def _exact_prefix_chars(
     # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
     goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
-    for _ in range(_EXACT_FIT_PASSES):
+    for _ in range(passes):
         # A count that already fits can skip pricing the baseline. See `_count`.
         spent = counter(text[:chars], token_budget)
         if spent is None:
@@ -20403,14 +20404,25 @@ def _dense_char_limit(
     reserve_tokens: float = 0.0,
 ) -> int:
     """Lowers the cap for dense text, since English-sized caps can cost most of the prompt budget."""
-    room = _request_result_room(0)
-    limit = _char_limit(text, max_chars, reserve_tokens, room)
-    if limit >= min(max_chars, len(text)) or room == (more := _request_result_room()):
-        return limit
-    return _char_limit(text, max_chars, reserve_tokens, more)
+    whole = min(max_chars, len(text))
+    room = _REQUEST_RESULT_BUDGET.get()
+    # Tried with the sure room only if the estimate allows it, and with one count: where to cut is not asked yet.
+    if (
+        isinstance(room, LaterRoom)
+        and _charged_quarters(text[:whole]) / 4 + reserve_tokens <= room
+        and _char_limit(text, max_chars, reserve_tokens, room, 1) >= whole
+    ):
+        return whole
+    return _char_limit(text, max_chars, reserve_tokens, _request_result_room())
 
 
-def _char_limit(text: str, max_chars: int, reserve_tokens: float, room: int | None) -> int:
+def _char_limit(
+    text: str,
+    max_chars: int,
+    reserve_tokens: float,
+    room: int | None,
+    passes: int = _EXACT_FIT_PASSES,
+) -> int:
     ctx = _window_context_tokens()
     if room is None and (not ctx or len(text) <= _MIN_PAGE_CHARS):
         # Nothing measured, so the cap is the only budget; the reserve uses the usual 4 chars/token.
@@ -20435,10 +20447,10 @@ def _char_limit(text: str, max_chars: int, reserve_tokens: float, room: int | No
             # No window to measure against, so the estimate above stands, already halved for being unmeasurable.
             return min(max_chars, room_chars)
         # Bottomed at zero so a full thread gets the cheap stub, not the ~90-token notice.
-        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0))
+        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0, passes))
     fitted = _dense_prefix_chars(text, share)
     # Measured when possible; the floor goes with it or a nearly full thread gets 2,000 chars.
-    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor)
+    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor, passes)
     # An explicit cap smaller than the floor still wins.
     return min(max_chars, max(floor, fitted))
 

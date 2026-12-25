@@ -2179,3 +2179,20 @@ def test_the_whole_room_is_only_worked_out_for_a_result_that_needs_it(monkeypatc
             _room(all_of_it)
             assert told == (tools._fit_result_to_room(text, name), tools._model_text_fits(text))
             assert len(asked) == (small != (text, True))
+
+
+@pytest.mark.parametrize("name", ["terminal", "web_search"])
+def test_a_text_that_is_cut_anyway_is_not_counted_more_often(monkeypatch, name):
+    _window(monkeypatch, 32768)
+    counted = []
+    monkeypatch.setattr(
+        tools,
+        "_loaded_token_counter",
+        lambda ctx: lambda text, budget = 0.0: counted.append(text) or len(text) // 3,
+    )
+    results = []
+    for room in (6000, tools.LaterRoom(1024, lambda: 6000)):
+        counted.clear()
+        _room(room)
+        results.append((tools._fit_result_to_room("word " * 12_000, name), set(counted)))
+    assert results[0] == results[1]
