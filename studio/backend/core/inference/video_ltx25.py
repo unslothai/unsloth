@@ -2828,6 +2828,14 @@ class _ConnectorOutputs:
             logger.warning("video.ltx: text connector outputs not kept: %s", exc)
 
 
+def _offload_previous_module(module: Any) -> None:
+    """Whole-module offload takes the text encoder off the card in the connectors' own hook, which a skipped run never
+    reaches: without this it stays beside the denoiser."""
+    prev = getattr(getattr(module, "_hf_hook", None), "prev_module_hook", None)
+    if prev is not None and any(p.device.type != "cpu" for p in prev.model.parameters()):
+        prev.offload()
+
+
 def _same_rows(a: Any, b: Any) -> bool:
     """Bit-equal prompt tensors, compared a few rows at a time (whole, the mask is 184 MiB on the card)."""
     import torch
@@ -2944,6 +2952,8 @@ def reuse_connector_outputs(
         guided.clear()
         if name is not None:
             out = store.get(name, args[0].device)
+            if out is not None:
+                _offload_previous_module(connectors)
         if out is None:
             out = wrapped["inner"](*args, **kwargs)
             CONDITIONING_STATS["connector_runs"] += 1

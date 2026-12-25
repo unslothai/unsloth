@@ -429,6 +429,27 @@ def test_a_skipped_peak_nobody_measured_is_not_recorded(monkeypatch):
     assert pipe.connectors.calls == 1 and VR.record_request_peak(pipe) is None
 
 
+@pytest.mark.parametrize("guidance", [False, True])
+def test_a_clip_that_skips_the_connectors_still_offloads_the_text_encoder(guidance):
+    """Whole-module offload: the connectors' hook moves the encoder off the card before the denoiser comes."""
+    accelerate = pytest.importorskip("accelerate")
+    pipe = _installed(_connectors(streamed = False))
+    encoder = torch.nn.Linear(1, 1, device = "meta")  # "on the card": not on the CPU
+    offloaded = []
+    prev = accelerate.hooks.UserCpuOffloadHook(encoder, SimpleNamespace(init_hook = offloaded.append))
+    accelerate.cpu_offload_with_hook(pipe.connectors, torch.device("cpu"), prev_module_hook = prev)
+    # In a child: accelerate reads the first parameter's device as the module's.
+    waits = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    list(pipe.connectors.children())[-1].register_parameter("waits", waits)
+    for clip in (1, 2):
+        out = _render(pipe, stages = 1, guidance = guidance)[0]
+        assert _equal(out, _reference(guidance = guidance))
+        assert pipe.connectors.calls == 1 and offloaded == [encoder] * clip
+    encoder.to_empty(device = "cpu")
+    _render(pipe, stages = 1, guidance = guidance)
+    assert len(offloaded) == 2
+
+
 @pytest.mark.parametrize("kind", ["distilled", "dev"])
 def test_studios_ltx23_clips_run_the_connectors_once_per_prompt(monkeypatch, kind):
     """LTX-2.0 / 2.3 through ``VideoBackend``: another seed or a start frame skips them, frames and sound the same."""
