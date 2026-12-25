@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 _OWN_INPUT_SLACK_S = 0.5
 
@@ -52,6 +52,8 @@ class Backend:
     os_name = "this computer"
     last_synthetic_input_at: float = 0.0
     last_chat_input_at: float = 0.0
+    # Set for the length of a run: a long wait asks it a few times a second and ends once it is true.
+    cancelled: Optional[Callable[[], bool]] = None
     _user_input_at: Optional[float] = None
     _user_input_lock = threading.Lock()
 
@@ -73,6 +75,10 @@ class Backend:
             elif self._user_input_at is None:
                 self._user_input_at = last - _OWN_INPUT_SLACK_S
             return now - self._user_input_at
+
+    def _cancelled(self) -> bool:
+        cancelled = self.cancelled
+        return cancelled is not None and cancelled()
 
     def unavailable_reason(self) -> Optional[str]:
         return None

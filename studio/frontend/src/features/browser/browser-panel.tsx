@@ -50,7 +50,9 @@ import {
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
   useChatRuntimeStore,
+  withProjectPlace,
 } from "@/features/chat";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { startLibraryChat } from "@/features/library";
 import { libraryFileType } from "@/features/library/file-name";
 import {
@@ -133,7 +135,7 @@ import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage, saveShownFile } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -192,6 +194,7 @@ import {
   isWebStart,
   entryKey,
   pageDownload,
+  tabOnlyEdits,
   useBrowserStore,
 } from "./store";
 import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
@@ -1416,7 +1419,11 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
 }
 
 const fileOf = (download: BrowserDownload | undefined): File | undefined =>
-  download?.blob && new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") });
+  download?.blob &&
+  withProjectPlace(
+    new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") }),
+    tabOnlyEdits.has(download.blob) ? undefined : sandboxHtmlOrigins.get(download.blob),
+  );
 
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
@@ -2266,7 +2273,7 @@ function BrowserFileToolbar({
         <IconButton
           label={t("browser.download")}
           disabled={!download}
-          onClick={() => download && void saveBrowserDownload(download)}
+          onClick={() => download && void saveShownFile(download)}
           className={NAV_BUTTON}
         >
           <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4.5" />
@@ -2498,7 +2505,7 @@ function FloatingFileToolbar({
         label={t("browser.download")}
         icon={Download01Icon}
         disabled={!download}
-        onClick={() => download && void saveBrowserDownload(download)}
+        onClick={() => download && void saveShownFile(download)}
       />
       <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
