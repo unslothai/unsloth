@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 
 import pytest
@@ -13,8 +14,8 @@ from utils.datasets import audio_decode
 
 np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
-# The shim resamples through librosa; without it ensure_audio_decoding() returns False.
-pytest.importorskip("librosa")
+if not any(importlib.util.find_spec(name) for name in ("soxr", "torch", "av")):
+    pytest.skip("no resampler", allow_module_level = True)
 datasets = pytest.importorskip("datasets")
 
 
@@ -255,6 +256,7 @@ def test_ensure_audio_decoding_reports_failure_without_soundfile(monkeypatch, br
 
 
 def test_a_working_torchcodec_is_left_alone(monkeypatch):
+    monkeypatch.setattr(audio_decode, "smart_app_control_is_on", lambda: False)
     import sys
     import types
 
@@ -311,6 +313,8 @@ def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
     monkeypatch.setitem(sys.modules, "winreg", winreg)
     monkeypatch.setattr(audio_decode, "_ffmpeg_on_path", lambda: ffmpeg)
     monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    with contextlib.suppress(ImportError):
+        import torch  # noqa: F401  its first import would look for Windows' libraries below
     with monkeypatch.context() as windows:
         windows.setattr(sys, "platform", "win32")
         assert audio_decode.ensure_audio_decoding() is True
@@ -330,6 +334,7 @@ def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
     broken_torchcodec, monkeypatch, tmp_path, core
 ):
     """0.16 and later import without FFmpeg."""
+    monkeypatch.setattr(audio_decode, "smart_app_control_is_on", lambda: False)
     import sys
 
     from datasets import config
@@ -386,12 +391,12 @@ def test_a_decoder_that_cannot_resample_reports_unusable(monkeypatch, broken_tor
 
     real_import = builtins.__import__
 
-    def no_librosa(name, *args, **kwargs):
-        if name == "librosa":
-            raise ImportError("no librosa in no-torch mode")
+    def no_resampler(name, *args, **kwargs):
+        if name in ("soxr", "torch", "av"):
+            raise ImportError(f"no {name}")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", no_librosa)
+    monkeypatch.setattr(builtins, "__import__", no_resampler)
     assert audio_decode.ensure_audio_decoding() is False
 
 

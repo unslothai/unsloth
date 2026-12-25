@@ -20,9 +20,10 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows one program reads per step, and programs that share the rows of one K / V head.
+# Cache rows one program reads per step, programs that share the rows of one K / V head, warps of each.
 BLOCK = 32
 PARTS = 4
+WARPS = 2
 
 
 if triton is not None:
@@ -119,7 +120,7 @@ def decode_attention(Q, cache, keep, slot, scale):
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, num_warps = 2,
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, num_warps = WARPS,
         enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](

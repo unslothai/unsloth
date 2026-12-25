@@ -129,15 +129,15 @@ ZIMAGE_MAX_TOKENS = 1024  # what the authors of Z-Image advise for long prompts
 _ZIMAGE_TOKEN_STEP = 32  # the model pads its text to this multiple
 
 
+def zimage_long_prompts() -> bool:
+    switch = (os.environ.get(ZIMAGE_LONG_PROMPTS_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
 def zimage_sequence_length(tokenizer: Any, texts: list, positions: int) -> Optional[int]:
     """Text window for Z-Image prompts of which one is over 512 tokens, else None: the pipeline default drops the rest
     without a word. ``positions``: the model's first rotary axis, where the picture sits right behind the text."""
-    if (os.environ.get(ZIMAGE_LONG_PROMPTS_ENV) or "").strip().lower() in (
-        "0",
-        "off",
-        "false",
-        "no",
-    ):
+    if not zimage_long_prompts():
         return None
     try:
         longest = max(

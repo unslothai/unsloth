@@ -9,6 +9,7 @@ import contextlib
 import copy
 import json
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -522,7 +523,11 @@ def test_count_tokens_prices_client_tools_beside_studio_tools(monkeypatch):
     ]
 
 
-def test_client_only_catalogue_needs_no_approval_channel(monkeypatch):
+@pytest.mark.parametrize("validate_before_switch", [False, True])
+def test_client_only_catalogue_needs_no_approval_channel(monkeypatch, validate_before_switch):
+    monkeypatch.setattr(
+        inference_route, "_should_validate_before_switch", lambda: validate_before_switch
+    )
     backend = _RecordingToolBackend()
     client = _route_client(monkeypatch, backend)
 
@@ -539,6 +544,46 @@ def test_client_only_catalogue_needs_no_approval_channel(monkeypatch):
         "mcp_homeassistant__GetLiveContext"
     ]
     assert response.json()["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("validate_before_switch", [False, True])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"enabled_tools": ["terminal"]},
+        {"mcp_enabled": True},
+        {"deep_research_armed": True},
+        {"thread_id": "archived"},
+        {"thread_id": "may-archive"},
+    ],
+)
+def test_ask_with_an_unsloth_tool_still_needs_an_approval_channel(
+    monkeypatch, validate_before_switch, extra
+):
+    monkeypatch.setattr(
+        inference_route, "_should_validate_before_switch", lambda: validate_before_switch
+    )
+    monkeypatch.setattr(
+        inference_route, "_thread_has_conversation_archive", lambda thread: thread == "archived"
+    )
+    monkeypatch.setattr(
+        inference_route, "_thread_may_archive", lambda payload: payload.thread_id == "may-archive"
+    )
+    switches = []
+
+    async def record_switch(*_args, **_kwargs):
+        switches.append(True)
+
+    monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", record_switch)
+    backend = _RecordingToolBackend()
+    request = {**_request(stream = False), "enabled_tools": [], "permission_mode": "ask", **extra}
+
+    response = _route_client(monkeypatch, backend).post("/chat/completions", json = request)
+
+    assert response.status_code == 400, response.text
+    assert "requires stream=true" in response.text
+    assert backend.kwargs is None
+    assert bool(switches) is not validate_before_switch
 
 
 def test_a_client_owned_web_search_is_not_run_through_the_url_alias(monkeypatch):

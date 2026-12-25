@@ -445,7 +445,10 @@ def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monke
     work = tmp_path / "w"
     tool.run_generate_image({"prompt": "x", "width": 1030, "height": 100}, workdir = str(work))
     tool.run_generate_image({"prompt": "x", "negative_prompt": "blur"}, workdir = str(work))
-    first, second = seen
+    empty = {"width": 0, "height": 0, "seed": "", "loras": ""}
+    tool.run_generate_image({"prompt": "x", **empty}, workdir = str(work))
+    first, second, third = seen
+    assert third.model_fields_set == {"prompt"}
     assert "steps" not in first.model_fields_set and "guidance" not in first.model_fields_set
     assert (first.width, first.height) == (1024, 256)
     assert first.model_fields_set == {"prompt", "width", "height"}

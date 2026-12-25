@@ -60,7 +60,7 @@ def test_supports_lora_matrix():
         engine = "sd_cpp", family = "z-image", model_kind = "gguf", transformer_quant = None
     )
     assert not dl.supports_lora(
-        engine = "sd_cpp", family = "qwen-image", model_kind = "gguf", transformer_quant = None
+        engine = "sd_cpp", family = "qwen-image-layered", model_kind = "gguf", transformer_quant = None
     )
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = None
@@ -150,7 +150,8 @@ def test_lora_unavailable_reason_names_the_cause():
     gguf = dict(model_kind = "gguf", transformer_quant = None)
     assert dl.lora_unavailable_reason(engine = "mlx", family = "z-image", **gguf) is None
     assert "MLX" in dl.lora_unavailable_reason(engine = "mlx", family = "flux.1", **gguf)
-    assert "qwen-image" in dl.lora_unavailable_reason(engine = "sd_cpp", family = "qwen-image", **gguf)
+    layered = dl.lora_unavailable_reason(engine = "sd_cpp", family = "qwen-image-layered", **gguf)
+    assert "qwen-image-layered" in layered
     assert dl.lora_unavailable_reason(engine = "diffusers", family = "lumina-2", **gguf) is None
     sdxl = dl.lora_unavailable_reason(engine = "diffusers", family = "sdxl", **gguf)
     assert "whole-pipeline" in sdxl and ".safetensors" in sdxl
