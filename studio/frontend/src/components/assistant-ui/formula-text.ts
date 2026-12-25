@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// Layout that plain text cannot show: x² would read as x2.
+const SHAPED =
+  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom";
+
+export function formulaText(formula: Element, mark = ""): string {
+  const math = formula.querySelector("math")?.cloneNode(true) as Element | undefined;
+  if (!math) return "";
+  for (const power of math.querySelectorAll("msup")) {
+    if (power.lastElementChild?.textContent === "∘") {
+      power.replaceWith(power.firstElementChild?.textContent ?? "", "°");
+    }
+  }
+  if (math.querySelector(SHAPED)) {
+    const source = math.querySelector("annotation")?.textContent ?? "";
+    return source && `${mark}${source}${mark}`;
+  }
+  for (const gap of math.querySelectorAll("mspace")) {
+    gap.append(" ");
+  }
+  const shown = math.querySelector("semantics")?.firstElementChild;
+  // KaTeX draws a minus sign a calculator can't read, puts U+2061 between "log" and "n", and ends a
+  // negative space with U+2063.
+  return (shown?.textContent ?? "")
+    .replaceAll("\u2212", "-")
+    .replace(/\s{1,2}\u2063|\u2061(?=\()/g, "")
+    .replace(/[\s\u2061]+/g, " ");
+}

@@ -39,6 +39,7 @@ import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings
 import { useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
 import { cn } from "@/lib/utils";
+import { swapFormulas } from "./thread-fast-copy";
 
 const REPLY_SELECTOR = ".aui-assistant-message-content";
 const EDITABLE_SELECTOR =
@@ -48,6 +49,13 @@ const GAP = 8;
 const PAD = 5;
 
 type Picked = { text: string; range: Range };
+
+function sameEnds(a: Range, b: Range): boolean {
+  return (
+    a.compareBoundaryPoints(Range.START_TO_START, b) === 0 &&
+    a.compareBoundaryPoints(Range.END_TO_END, b) === 0
+  );
+}
 
 export function pickReplySelection(
   viewport: Element,
@@ -82,15 +90,32 @@ export function pickReplySelection(
     last,
     last === selected.endContainer ? selected.endOffset : last.length,
   );
-  if (
-    range.compareBoundaryPoints(Range.START_TO_START, selected) !== 0 ||
-    range.compareBoundaryPoints(Range.END_TO_END, selected) !== 0
-  ) {
+  if (!sameEnds(range, selected)) {
     selection.removeAllRanges();
     selection.addRange(range);
   }
   const text = normalizeQuoteText(selection.toString());
   return text ? { text, range: range.cloneRange() } : null;
+}
+
+// Only when a button is pressed: swapping formulas moves the selection for a moment.
+function quoteText({ text, range }: Picked): string {
+  const selection = document.getSelection();
+  if (!selection || range.collapsed) {
+    return text;
+  }
+  // A tap on the toolbar can clear it.
+  if (selection.isCollapsed) {
+    selection.removeAllRanges();
+    selection.addRange(range.cloneRange());
+  }
+  const putFormulasBack = swapFormulas(selection);
+  if (!putFormulasBack) {
+    return text;
+  }
+  const once = normalizeQuoteText(selection.toString());
+  putFormulasBack();
+  return once || text;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -250,11 +275,14 @@ export const SelectionQuoteLayer: FC<{
   useEffect(() => {
     let pointerActive = false;
     let timer = 0;
+    let seen: Range | null = null;
     const evaluate = () => {
       const viewport = viewportRef.current;
-      setPicked(
-        viewport ? pickReplySelection(viewport, document.getSelection()) : null,
-      );
+      const selection = document.getSelection();
+      setPicked(viewport ? pickReplySelection(viewport, selection) : null);
+      seen = selection?.rangeCount
+        ? selection.getRangeAt(0).cloneRange()
+        : null;
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -291,6 +319,16 @@ export const SelectionQuoteLayer: FC<{
         active instanceof HTMLInputElement
       ) {
         setPicked(null);
+        return;
+      }
+      const selection = document.getSelection();
+      // A formula swap puts the selection back: a closed toolbar stays closed.
+      if (
+        seen &&
+        selection?.rangeCount === 1 &&
+        !selection.isCollapsed &&
+        sameEnds(seen, selection.getRangeAt(0))
+      ) {
         return;
       }
       window.clearTimeout(timer);
@@ -415,7 +453,7 @@ export const SelectionQuoteLayer: FC<{
     if (!id) {
       return;
     }
-    readSelectionNext(picked.text);
+    readSelectionNext(quoteText(picked));
     try {
       aui.thread().message({ id }).speak();
     } catch {
@@ -429,7 +467,7 @@ export const SelectionQuoteLayer: FC<{
     if (!picked) {
       return;
     }
-    askInSideChat(picked.text);
+    askInSideChat(quoteText(picked));
     document.getSelection()?.removeAllRanges();
     setPicked(null);
   }, [picked]);
@@ -439,7 +477,7 @@ export const SelectionQuoteLayer: FC<{
       return;
     }
     const store = useSelectionQuotes.getState();
-    const id = store.add(threadKey, picked.text, picked.range);
+    const id = store.add(threadKey, quoteText(picked), picked.range);
     store.openEditor({ threadKey, id });
     document.getSelection()?.removeAllRanges();
     setPicked(null);

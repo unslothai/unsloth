@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { formulaText } from "./formula-text.ts";
+
 /**
  * Copy handler that writes text/plain itself, skipping the costly styled text/html flavour.
  * `Selection.toString()` differs from the clipboard's text/plain, so the known deltas (img alt,
  * U+00A0, text-transform) are patched into the live DOM for one synchronous turn, the engine's own
  * `toString()` is read, and everything is restored. Only engines whose `toString()` is proven to
  * match (Chromium) take this path; form controls are refused, since a password could leak.
+ * Formulas depart from the browser's clipboard on purpose, in every engine: see swapFormulas.
  */
 
 /** Why a copy was left to the browser. Named so a test can assert the reason, not just the miss. */
@@ -252,6 +255,124 @@ function restoreSelection(
   for (const range of saved) selection.addRange(range);
 }
 
+const FORMULA = ".katex";
+
+function formulaAt(node: Node): Element | null {
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  return element?.closest(FORMULA) ?? null;
+}
+
+/** The formulas the range touches, not one it lies in. */
+function formulasIn(range: Range): HTMLElement[] {
+  const container = range.commonAncestorContainer as Element;
+  if (container.nodeType !== 1) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FORMULA)).filter(
+    (formula) => range.intersectsNode(formula),
+  );
+}
+
+const hasText = (part: Range | string) => /[^\s\u200b]/.test(part.toString());
+
+/** Takes in a formula the range ends in, or leaves it out when none of its drawn part is selected. */
+function snapToFormulas(range: Range): boolean {
+  const first = formulaAt(range.startContainer);
+  const last = formulaAt(range.endContainer);
+  const rest = range.cloneRange();
+  if (first && first === last) {
+    const drawn = first.querySelector(".katex-html") ?? first;
+    rest.selectNodeContents(drawn);
+    rest.setEnd(range.startContainer, range.startOffset);
+    if (hasText(rest)) return false;
+    rest.selectNodeContents(drawn);
+    rest.setStart(range.endContainer, range.endOffset);
+    if (hasText(rest)) return false;
+    range.selectNode(first);
+    return true;
+  }
+  if (first) {
+    rest.setEndAfter(first);
+    if (hasText(rest)) range.setStartBefore(first);
+    else range.setStartAfter(first);
+  }
+  if (last) {
+    rest.setEnd(range.endContainer, range.endOffset);
+    rest.setStartBefore(last.querySelector(".katex-html") ?? last);
+    if (hasText(rest)) range.setEndAfter(last);
+    else range.setEndBefore(last);
+  }
+  return first !== null || last !== null;
+}
+
+/**
+ * KaTeX draws a formula twice, once for screen readers, so "10" is copied as "1010". Puts one text in
+ * the place of each selected formula until the returned function is called.
+ */
+export function swapFormulas(selection: Selection): (() => void) | null {
+  const saved: Range[] = [];
+  const whole: Range[] = [];
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index);
+    saved.push(range.cloneRange());
+    const formula = formulaAt(range.startContainer);
+    const before = whole.at(-1);
+    // Firefox cannot select a root sign, so it splits the selection there.
+    if (before && formula && formula === formulaAt(before.endContainer)) {
+      before.setEnd(range.endContainer, range.endOffset);
+    } else {
+      whole.push(range.cloneRange());
+    }
+  }
+
+  const formulas = new Set<HTMLElement>();
+  let snapped = false;
+  for (const range of whole) {
+    if (snapToFormulas(range)) snapped = true;
+    for (const formula of formulasIn(range)) formulas.add(formula);
+  }
+  if (!snapped && formulas.size === 0) return null;
+
+  // The text is smaller than the formula, so a scrolled box could lose its place.
+  const scrolled = new Map<Element, [number, number]>();
+  for (const formula of formulas) {
+    let box = formula.parentElement;
+    for (; box && !scrolled.has(box); box = box.parentElement) {
+      scrolled.set(box, [box.scrollLeft, box.scrollTop]);
+    }
+  }
+
+  const direction = captureDirection(selection);
+  const undo: Array<() => void> = [];
+  const putBack = () => {
+    for (const step of undo) step();
+    for (const [box, [left, top]] of scrolled) {
+      if (box.scrollLeft !== left) box.scrollLeft = left;
+      if (box.scrollTop !== top) box.scrollTop = top;
+    }
+    restoreSelection(selection, saved, direction);
+  };
+  try {
+    for (const formula of formulas) {
+      const mark = formula.closest(".katex-display") ? "$$" : "$";
+      const text = formulaText(formula, mark);
+      if (!text) continue;
+      const had = formula.getAttribute("style");
+      const holder = formula.ownerDocument.createElement("span");
+      holder.textContent = text;
+      undo.push(() => {
+        holder.remove();
+        restoreStyleAttribute(formula, had);
+      });
+      formula.before(holder);
+      formula.style.setProperty("display", "none", "important");
+    }
+    restoreSelection(selection, whole, direction);
+  } catch (error) {
+    putBack();
+    throw error;
+  }
+  return putBack;
+}
+
 /** The string the browser would have copied. The selection is restored whatever happens. */
 export function faithfulSelectionText(
   selection: Selection,
@@ -337,8 +458,10 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
     if (decision.kind !== "fast") return;
     if (!engineClipboardIsMapped(view as Window & typeof globalThis)) return;
 
+    let putFormulasBack: ReturnType<typeof swapFormulas> = null;
     let text: string;
     try {
+      putFormulasBack = swapFormulas(selection as Selection);
       text = faithfulSelectionText(
         selection as Selection,
         scopeElement(selection as Selection, viewport),
@@ -346,6 +469,8 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
     } catch {
       // The patch failed; let the browser copy (slow and right beats fast and wrong).
       return;
+    } finally {
+      putFormulasBack?.();
     }
     // A non-collapsed selection can serialise to ""; writing it would clear the clipboard.
     if (text === "") return;
@@ -356,6 +481,90 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
 
   viewport.addEventListener("copy", onCopy);
   return () => viewport.removeEventListener("copy", onCopy);
+}
+
+/** The browser fills a drag of selected text before it starts, so the formulas in it are replaced. */
+function dragFormulasOnce(event: DragEvent, selection: Selection): void {
+  const data = event.dataTransfer;
+  // A link or an image has a uri-list, and what the page drags itself has no html.
+  if (
+    !data?.types.includes("text/html") ||
+    data.types.some((type) => !/^text\/(?:plain|html|_moz_html\w+)$/.test(type))
+  ) {
+    return;
+  }
+
+  const parts: HTMLElement[] = [];
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index);
+    const around = formulaAt(range.commonAncestorContainer) as HTMLElement | null;
+    for (const formula of around ? [around] : formulasIn(range)) {
+      const part = range.cloneRange();
+      if (!formula.contains(range.startContainer)) part.setStart(formula, 0);
+      if (!formula.contains(range.endContainer)) part.setEndAfter(formula);
+      if (hasText(part)) parts.push(formula);
+    }
+  }
+
+  const putFormulasBack = swapFormulas(selection);
+  if (!putFormulasBack) return;
+  let text: string;
+  let texts: string[];
+  try {
+    const root = scopeElement(selection, document.body);
+    text = faithfulSelectionText(selection, root).replace(/\n+$/, "");
+    texts = parts.map((formula, index) =>
+      formula.style.display === "none" && parts.indexOf(formula) === index
+        ? (formula.previousSibling?.textContent ?? "")
+        : "",
+    );
+  } finally {
+    putFormulasBack();
+  }
+
+  const page = new DOMParser().parseFromString(data.getData("text/html"), "text/html");
+  const drawn = Array.from(page.querySelectorAll(FORMULA));
+  const filled = drawn.filter((formula) => hasText(formula.textContent ?? ""));
+  const aligned = filled.length === parts.length;
+  if (!aligned) data.clearData();
+  data.setData("text/plain", text);
+  if (!aligned) return;
+  for (const formula of drawn) formula.replaceWith(texts[filled.indexOf(formula)] ?? "");
+  // Safari drops what has it from html a page writes.
+  for (const block of page.querySelectorAll<HTMLElement>(`[style*="content-visibility"]`)) {
+    block.style.removeProperty("content-visibility");
+  }
+  data.setData("text/html", page.body.innerHTML);
+}
+
+/** For the copies the browser makes itself, in other engines and outside a thread, and for drags. */
+export function watchFormulaCopy(document: Document): void {
+  let putFormulasBack: ReturnType<typeof swapFormulas> = null;
+  const settle = () => {
+    putFormulasBack?.();
+    putFormulasBack = null;
+  };
+  const selectionOf = (event: Event): Selection | null => {
+    const target = event.target as Node | null;
+    const from = target?.nodeType === 3 ? target.parentElement : target;
+    return event.defaultPrevented || matchesAncestor(from, EDITABLE_ORIGIN)
+      ? null
+      : document.getSelection();
+  };
+  document.addEventListener("copy", (event) => {
+    settle();
+    const selection = selectionOf(event);
+    putFormulasBack = selection && swapFormulas(selection);
+    if (!putFormulasBack) return;
+    // The browser reads the page after this event. A frame callback still beats the paint, and a
+    // hidden page has no frames.
+    requestAnimationFrame(settle);
+    setTimeout(settle, 0);
+  });
+  document.addEventListener("dragstart", (event) => {
+    const selection = selectionOf(event);
+    if (selection) dragFormulasOnce(event, selection);
+  });
 }
 
 function scopeElement(selection: Selection, viewport: HTMLElement): Element {

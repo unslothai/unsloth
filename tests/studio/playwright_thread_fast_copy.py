@@ -10,13 +10,14 @@ show that: the unit tests run against a hand-rolled DOM stub, so they check the 
 bookkeeping and cannot see how a real engine serialises anything. This file is the part that
 needs a real browser and a real clipboard.
 
-Two claims are under test and they are different claims:
+Three claims are under test and they are different claims:
 
   1. where the serialiser ANSWERS, the string is identical to what the engine puts on the
      clipboard for the same selection;
   2. where the gate REFUSES, the refusal is not gratuitous -- a form control is refused because
      the engine really does emit its value, and an unmapped engine is refused because its own
-     `toString()` really does disagree with its clipboard.
+     `toString()` really does disagree with its clipboard;
+  3. a formula is the one exception: it is copied once, although the engine would copy it twice.
 
 A refusal that happens to be right by accident is not a pass, so the refusals are checked
 separately rather than counted as successes.
@@ -233,6 +234,77 @@ class Tally:
         self.problems += compare(engine, label, verdict, native)
 
 
+FORMULAS = (
+    r'<p id="f">Take <i>10</i> mg in <i>\frac{3}{4}</i> cup at <i>350^\circ\text{F}</i> now.</p>'
+)
+
+# KaTeX's own drawing, copied through the listeners the app attaches.
+DRAW_FORMULAS = """() => {
+  for (const at of document.querySelectorAll('i')) katex.render(at.textContent, at);
+  SBFastCopy.attachThreadFastCopy(document.getElementById('v'));
+  SBFastCopy.watchFormulaCopy(document);
+  window.__drawn = (n) => document.createTreeWalker(
+    document.querySelectorAll('.katex-html')[n], NodeFilter.SHOW_TEXT).nextNode();
+}"""
+
+SENTENCE = r"Take 10 mg in $\frac{3}{4}$ cup at 350°F now."
+
+FORMULA_COPIES = {
+    "whole sentence": ("p, 0, p, p.childNodes.length", SENTENCE),
+    "upwards": ("p, p.childNodes.length, p, 0", SENTENCE),
+    "from inside a formula": ("__drawn(2), 1, p, p.childNodes.length", "350°F now."),
+    "into a formula": ("p, 0, __drawn(0), 1", "Take 10"),
+    "up to a formula": ("p, 0, __drawn(1), 0", "Take 10 mg in"),
+    "past a formula": ("__drawn(0), 2, __drawn(1), 0", "mg in"),
+    "part of a formula": ("__drawn(2), 0, __drawn(2), 1", "3"),
+}
+
+
+def check_formulas(engine: str, page, candidate: str) -> list[str]:
+    """Each formula lands on the clipboard once, and the page and the selection stay as they were."""
+    problems: list[str] = []
+    katex = FRONTEND / "node_modules" / "katex" / "dist"
+    page.set_content(PAGE.replace("__BODY__", FORMULAS))
+    page.add_style_tag(path = katex / "katex.min.css")
+    page.add_script_tag(path = katex / "katex.min.js")
+    page.add_script_tag(content = candidate)
+    page.evaluate(DRAW_FORMULAS)
+    state = "() => [document.getElementById('v').outerHTML, getSelection().toString()]"
+    for name, (ends, expected) in FORMULA_COPIES.items():
+        restore = f"const p = document.getElementById('f'); getSelection().setBaseAndExtent({ends});"
+        page.evaluate(f"() => {{ {restore} }}")
+        before = page.evaluate(state)
+        page.evaluate("() => document.execCommand('copy')")
+        page.wait_for_timeout(50)
+        if page.evaluate(state) != before:
+            problems.append(f"{engine}/{name}: the page or the selection changed")
+        sentinel = f"__f_{name}__"
+        prime_clipboard(page, sentinel)
+        got = read_clipboard(page, sentinel, restore)
+        if (got or "").strip() != expected:
+            problems.append(f"{engine}/{name}: copied {got!r}, not {expected!r}")
+
+    # Headless WebKit starts no drag of text.
+    if engine != "chromium":
+        return problems
+    page.evaluate("""() => {
+      const p = document.getElementById('f');
+      getSelection().selectAllChildren(p);
+      window.addEventListener('dragstart', ({ dataTransfer }) => {
+        window.__drag = [dataTransfer.getData('text/plain'), dataTransfer.getData('text/html')];
+      });
+    }""")
+    box = page.locator("#f").bounding_box()
+    page.mouse.move(box["x"] + 12, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 60, box["y"] + 90, steps = 8)
+    page.mouse.up()
+    plain, html = page.evaluate("() => window.__drag") or ("", "")
+    if plain != SENTENCE or "katex" in html or html.count("10") != 1:
+        problems.append(f"{engine}/drag: carried {plain!r} and {html!r}")
+    return problems
+
+
 def check(engine: str, candidate: str) -> Tally:
     """Every claim in the module docstring, driven against one real engine."""
     tally = Tally()
@@ -369,6 +441,7 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             tally.record(engine, f"partial{index}", verdict, native)
 
+        problems += check_formulas(engine, page, candidate)
         browser.close()
 
     if tally.refused and not tally.diverged:

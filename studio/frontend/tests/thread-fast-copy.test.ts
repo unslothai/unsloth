@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import katex from "katex";
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
+
 import {
   type CopyEventLike,
   type SelectionLike,
@@ -416,6 +419,7 @@ type FakeText = {
   readonly nodeType: 3;
   readonly data: string;
   parentNode: FakeElement | null;
+  readonly parentElement: FakeElement | null;
   readonly ownerDocument: typeof fakeDocument;
 };
 
@@ -432,6 +436,7 @@ type FakeElement = {
   readonly ruleVisibility: string | null;
   readonly styleEntries: Map<string, StyleEntry>;
   readonly style: {
+    readonly display: string;
     getPropertyValue(name: string): string;
     getPropertyPriority(name: string): string;
     setProperty(name: string, value: string, priority?: string): void;
@@ -445,7 +450,16 @@ type FakeElement = {
   readonly attributes: { removeNamedItem(name: string): void };
   querySelector(selectors: string): FakeElement | null;
   querySelectorAll(selectors: string): FakeElement[];
+  closest(selectors: string): FakeElement | null;
+  contains(other: FakeNode | null): boolean;
+  readonly previousSibling: FakeNode | null;
+  readonly firstElementChild: FakeElement | null;
+  readonly lastElementChild: FakeElement | null;
   insertBefore(node: FakeNode, ref: FakeNode | null): FakeNode;
+  before(node: FakeNode): void;
+  append(data: string): void;
+  replaceWith(...data: string[]): void;
+  cloneNode(): FakeElement;
   remove(): void;
 };
 
@@ -459,7 +473,16 @@ Object.defineProperty(globalThis, "HTMLElement", {
 });
 
 function text(data: string): FakeText {
-  return { nodeType: 3, data, parentNode: null, ownerDocument: fakeDocument };
+  const node: FakeText = {
+    nodeType: 3,
+    data,
+    parentNode: null,
+    get parentElement() {
+      return node.parentNode;
+    },
+    ownerDocument: fakeDocument,
+  };
+  return node;
 }
 
 /** Only the selectors this module uses; anything else is a hole in the fake, not a pass. */
@@ -470,8 +493,14 @@ function matchesSelector(node: FakeElement, selectors: string): boolean {
     if (one === "img[alt]") {
       return node.tagName === "img" && node.attrs.has("alt");
     }
-    if (one === "input" || one === "textarea" || one === "select") {
-      return node.tagName === one;
+    if (/^[a-z]+$/.test(one)) return node.tagName === one;
+    const editable = /^\[contenteditable="(.*)"\]$/.exec(one);
+    if (editable) return node.attrs.get("contenteditable") === editable[1];
+    if (one === '[style*="content-visibility"]') {
+      return node.styleEntries.has("content-visibility");
+    }
+    if (/^\.[a-z-]+$/.test(one)) {
+      return node.attrs.get("class")?.split(" ").includes(one.slice(1)) ?? false;
     }
     throw new Error(`the fake DOM does not implement the selector ${one}`);
   });
@@ -507,6 +536,7 @@ function el(
   tagName: string,
   options: {
     alt?: string;
+    class?: string;
     ruleVisibility?: string;
     inline?: ReadonlyArray<readonly [string, string, string?]>;
     rule?: string;
@@ -515,6 +545,7 @@ function el(
 ): FakeElement {
   const attrs = new Map<string, string>();
   if (options.alt !== undefined) attrs.set("alt", options.alt);
+  if (options.class !== undefined) attrs.set("class", options.class);
   const styleEntries = new Map<string, StyleEntry>();
   for (const [name, value, priority] of options.inline ?? []) {
     styleEntries.set(name, { value, priority: priority ?? "" });
@@ -565,6 +596,9 @@ function el(
     ruleVisibility: options.ruleVisibility ?? null,
     styleEntries,
     style: {
+      get display() {
+        return styleEntries.get("display")?.value ?? "";
+      },
       getPropertyValue: (name) => styleEntries.get(name)?.value ?? "",
       getPropertyPriority: (name) => styleEntries.get(name)?.priority ?? "",
       setProperty: (name, value, priority = "") => {
@@ -609,6 +643,37 @@ function el(
       null,
     querySelectorAll: (selectors) =>
       descendants(node).filter((child) => matchesSelector(child, selectors)),
+    closest(selectors) {
+      for (let at: FakeElement | null = node; at !== null; at = at.parentNode) {
+        if (matchesSelector(at, selectors)) return at;
+      }
+      return null;
+    },
+    contains: (other) =>
+      other === node || isWithin(other?.parentNode ?? null, node),
+    get previousSibling() {
+      const siblings = node.parentNode?.childNodes ?? [];
+      return siblings[siblings.indexOf(node) - 1] ?? null;
+    },
+    get firstElementChild() {
+      return childNodes.find((child) => child.nodeType === 1) ?? null;
+    },
+    get lastElementChild() {
+      return childNodes.filter((child) => child.nodeType === 1).at(-1) ?? null;
+    },
+    before: (child) => void node.parentNode?.insertBefore(child, node),
+    append: (data) => void node.insertBefore(text(data), null),
+    replaceWith(...data) {
+      for (const one of data) node.before(text(one));
+      node.remove();
+    },
+    cloneNode: () =>
+      el(tagName, {
+        ...options,
+        children: childNodes.map((child) =>
+          child.nodeType === 3 ? child.data : child.cloneNode(),
+        ),
+      }),
     insertBefore(child, ref) {
       const at = ref === null ? -1 : childNodes.indexOf(ref);
       childNodes.splice(at < 0 ? childNodes.length : at, 0, child);
@@ -696,6 +761,10 @@ type FakeRange = {
   readonly startOffset: number;
   readonly endContainer: FakeNode | null;
   readonly endOffset: number;
+  intersectsNode(node: FakeElement): boolean;
+  setStart(node: FakeNode): void;
+  setEndAfter(node: FakeNode): void;
+  toString(): string;
   cloneRange(): FakeRange;
 };
 
@@ -709,6 +778,7 @@ function fakeRange(
     endOffset?: number;
   } = {},
 ): FakeRange {
+  let part: FakeNode | null = container;
   // A real Range is live, so the restore reads its boundaries, not pre-patch offsets.
   return {
     id,
@@ -717,6 +787,12 @@ function fakeRange(
     startOffset: bounds.startOffset ?? 0,
     endContainer: bounds.endContainer ?? container,
     endOffset: bounds.endOffset ?? 0,
+    intersectsNode: (node) => container !== null && isWithin(node, container),
+    setStart(node) {
+      part = node;
+    },
+    setEndAfter() {},
+    toString: () => (part ? renderSource(part) : ""),
     cloneRange: () => fakeRange(id, container, bounds),
   };
 }
@@ -1389,6 +1465,227 @@ test("the listener writes text/plain and takes the event away from the browser",
   assert.deepEqual(copy.written, [
     ["text/plain", "first message\n\nsecond message"],
   ]);
+});
+
+async function formulaListener(type: string, selection: unknown) {
+  const { watchFormulaCopy } = await import(
+    "../src/components/assistant-ui/thread-fast-copy.ts"
+  );
+  const listeners = new Map<string, FakeListener>();
+  watchFormulaCopy({
+    getSelection: () => selection,
+    addEventListener: (at: string, listener: FakeListener) => listeners.set(at, listener),
+  } as unknown as Document);
+  return listeners.get(type) as FakeListener;
+}
+
+function fromMarkup(node: DefaultTreeAdapterMap["childNode"]): FakeNode | string {
+  if ("value" in node) return node.value;
+  if (!("tagName" in node)) return "";
+  return el(node.tagName, {
+    class: node.attrs.find(({ name }) => name === "class")?.value,
+    inline: [
+      ...(node.tagName === "annotation" ? ([["display", "none"]] as const) : []),
+      ...(node.attrs.find(({ name }) => name === "style")?.value ?? "")
+        .split(";")
+        .filter((one) => one.includes(":"))
+        .map((one) => one.split(":").map((side) => side.trim()) as [string, string]),
+    ],
+    children: node.childNodes.map(fromMarkup),
+  });
+}
+
+const formula = (source: string) =>
+  fromMarkup(parseFragment(katex.renderToString(source)).childNodes[0]);
+
+const dose = () =>
+  el("p", {
+    children: [
+      "Take ",
+      formula("10"),
+      " mg in ",
+      formula("\\frac{3}{4}"),
+      " cup at ",
+      formula("350^\\circ\\text{F}"),
+    ],
+  });
+
+test("a copied formula appears once, as shown or as its source", () => {
+  const root = dose();
+  const { viewport, dispatch, world } = fakeViewport({ root });
+  attachThreadFastCopy(viewport as unknown as HTMLElement);
+  const copy = fakeCopyEvent();
+  const before = snapshot(root);
+
+  dispatch("copy", copy.event);
+
+  assert.deepEqual(copy.written, [
+    ["text/plain", "Take 10 mg in $\\frac{3}{4}$ cup at 350°F"],
+  ]);
+  assert.deepEqual(snapshot(root), before);
+  assert.deepEqual(world.currentIds(), [1]);
+});
+
+test("a simple formula is copied as shown, any other as its source", () => {
+  for (const [source, copied] of [
+    ["-12.5", "-12.5"],
+    ["1{,}500", "1,500"],
+    ["5\\,\\text{kg}", "5 kg"],
+    ["5\\!\\times\\!3", "5×3"],
+    ["\\max(1, 2) + \\log n", "max(1,2)+log n"],
+    ["x^2", "$x^2$"],
+    ["\\sqrt{64}", "$\\sqrt{64}$"],
+    ["\\phantom{0}5", "$\\phantom{0}5$"],
+  ]) {
+    const { viewport, dispatch } = fakeViewport({
+      root: el("p", { children: [formula(source)] }),
+    });
+    attachThreadFastCopy(viewport as unknown as HTMLElement);
+    const copy = fakeCopyEvent();
+
+    dispatch("copy", copy.event);
+
+    assert.deepEqual(copy.written, [["text/plain", copied]]);
+  }
+});
+
+test("a browser that copies by itself finds each formula once, until the next frame", async (t) => {
+  const frames: Array<() => void> = [];
+  t.mock.method(globalThis, "setTimeout", () => 0);
+  Object.assign(globalThis, {
+    requestAnimationFrame: (run: () => void) => frames.push(run),
+  });
+  const root = dose();
+  const { selection } = fakeSelection(root);
+  const onCopy = await formulaListener("copy", selection);
+  const before = snapshot(root);
+  const copy = fakeCopyEvent();
+
+  onCopy(copy.event);
+
+  assert.equal(copy.prevented(), 0);
+  assert.equal(selection.toString(), "Take 10 mg in $\\frac{3}{4}$ cup at 350°F");
+  frames[0]();
+  assert.deepEqual(snapshot(root), before);
+});
+
+test("an error halfway through puts back the formulas already replaced", () => {
+  const root = dose();
+  const last = root.querySelectorAll("math")[2];
+  last.cloneNode = () => {
+    throw new Error("no more memory");
+  };
+  const { viewport, dispatch, world } = fakeViewport({ root });
+  attachThreadFastCopy(viewport as unknown as HTMLElement);
+  const copy = fakeCopyEvent();
+  const before = snapshot(root);
+
+  dispatch("copy", copy.event);
+
+  assert.deepEqual(copy.written, []);
+  assert.equal(copy.prevented(), 0);
+  assert.deepEqual(snapshot(root), before);
+  assert.deepEqual(world.currentIds(), [1]);
+});
+
+const markup = (node: FakeNode): string =>
+  node.nodeType === 3
+    ? node.data
+    : isDisplayNone(node)
+      ? ""
+      : `<${node.tagName}${[...node.attrs].map(([name, value]) => ` ${name}="${value}"`).join("")}>${node.childNodes.map(markup).join("")}</${node.tagName}>`;
+
+/** A drag that already carries what the browser put in it, and what the page then does to it. */
+async function drag(root: FakeElement, carried: Record<string, string>, overrides: object = {}) {
+  Object.assign(globalThis, {
+    document: { body: root },
+    DOMParser: class {
+      parseFromString(html: string) {
+        const body = el("body", { children: parseFragment(html).childNodes.map(fromMarkup) });
+        return {
+          body: {
+            get innerHTML() {
+              return body.childNodes.map(markup).join("");
+            },
+          },
+          querySelectorAll: body.querySelectorAll,
+        };
+      }
+    },
+  });
+  const { selection, currentIds } = fakeSelection(root);
+  const onDrag = await formulaListener("dragstart", selection);
+  const before = snapshot(root);
+  onDrag({
+    defaultPrevented: false,
+    target: root.childNodes[0],
+    dataTransfer: {
+      types: Object.keys(carried),
+      getData: (type: string) => carried[type],
+      setData: (type: string, data: string) => {
+        carried[type] = data;
+      },
+      clearData: () => {
+        for (const type of Object.keys(carried)) delete carried[type];
+      },
+    },
+    ...overrides,
+  });
+  assert.deepEqual(snapshot(root), before);
+  assert.deepEqual(currentIds(), [1]);
+  return carried;
+}
+
+const DOUBLED = "Take 1010 mg in 3443 cup at 350∘F350∘F";
+
+test("dragged text holds each formula once, in its plain and its formatted form", async () => {
+  const root = dose();
+  const html = markup(root).replace("<p>", '<p style="content-visibility: auto; color: red;">');
+
+  assert.deepEqual(await drag(root, { "text/html": html, "text/plain": DOUBLED }), {
+    "text/html": '<p style="color: red;">Take 10 mg in $\\frac{3}{4}$ cup at 350°F</p>',
+    "text/plain": "Take 10 mg in $\\frac{3}{4}$ cup at 350°F",
+  });
+});
+
+test("a drag whose formatted form cannot be matched keeps only the plain one", async () => {
+  assert.deepEqual(await drag(dose(), { "text/html": "<b>1010</b>", "text/plain": DOUBLED }), {
+    "text/plain": "Take 10 mg in $\\frac{3}{4}$ cup at 350°F",
+  });
+});
+
+test("links, pictures, the page's own drags, fields and plain sentences keep what they carry", async () => {
+  const link = { "text/uri-list": "https://a.b", "text/html": "<a>guide</a>", "text/plain": "https://a.b" };
+  const text = { "text/html": "<p>20 and 30</p>", "text/plain": "20 and 30" };
+  const field = { target: { nodeType: 1, closest: () => ({}) } };
+  for (const [root, carried, overrides] of [
+    [dose(), link, {}],
+    [dose(), { Files: "", "text/html": "<img>" }, {}],
+    [dose(), { "text/plain": "tab-7" }, {}],
+    [dose(), { "application/x-block": "{}", "text/plain": "{}" }, {}],
+    [dose(), text, field],
+    [dose(), text, { defaultPrevented: true }],
+    [el("p", { children: ["20 and 30"] }), text, {}],
+  ] as const) {
+    assert.deepEqual(await drag(root, { ...carried }, overrides), carried);
+  }
+});
+
+test("a copy already answered, from a field, or without a formula leaves the page alone", async () => {
+  for (const [root, overrides] of [
+    [dose(), { defaultPrevented: true }],
+    [dose(), { target: { nodeType: 1, closest: () => ({}) } }],
+    [el("p", { children: ["20 and 30"] }), {}],
+  ] as const) {
+    const { selection, calls } = fakeSelection(root);
+    const onCopy = await formulaListener("copy", selection);
+    const before = snapshot(root);
+
+    onCopy(fakeCopyEvent(overrides).event);
+
+    assert.deepEqual(snapshot(root), before);
+    assert.deepEqual(calls.setBaseAndExtent, []);
+  }
 });
 
 test("a copy that serialises to nothing is neither prevented nor written to", () => {
