@@ -22,10 +22,10 @@ GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 # Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
 FAMILIES = frozenset({"ltx-2.5"})
-# RX 9070 / 9070 XT / R9700; gfx1200 (RX 9060 XT) waits for whole clips. One GGUF layer on an R9700, 14080 rows, bf16
+# gfx1201: RX 9070 / 9070 XT / R9700, gfx1200: RX 9060 XT. One GGUF layer on an R9700, 14080 rows, bf16
 # against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
 # gfx1151 (Ryzen AI Max), 1280x704 clips of 121 frames on Linux, warm: 177 s in bf16, 144 s in INT8.
-ROCM_ARCHS = frozenset({"gfx1201", "gfx1151"})
+ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
 _GROUP = 256
 # Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
 MIN_ROWS = 256

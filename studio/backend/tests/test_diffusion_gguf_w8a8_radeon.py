@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 multiply of GGUF denoisers on gfx1201 and gfx1151 Radeon GPUs. The CPU stands in for the card: the RDNA
-kernels are replaced by their own reference maths."""
+"""The INT8 multiply of GGUF denoisers on gfx1200, gfx1201 and gfx1151 Radeon GPUs. The CPU stands in for the card:
+the RDNA kernels are replaced by their own reference maths."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def radeon(w8, monkeypatch):  # noqa: F811
     return card
 
 
-@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx1151"])
 def test_the_measured_chips_take_the_int8_multiply(w8, radeon, arch):  # noqa: F811
     radeon.arch = arch
     dit = _dit()
@@ -83,7 +83,7 @@ def test_the_measured_chips_take_the_int8_multiply(w8, radeon, arch):  # noqa: F
 @pytest.mark.parametrize(
     "case",
     [
-        dict(arch = "gfx1200"),
+        dict(arch = "gfx1101"),
         dict(arch = "gfx1150"),
         dict(arch = "gfx1100"),
         dict(arch = ""),
@@ -103,7 +103,7 @@ def test_other_radeon_loads_keep_the_bf16_multiply(w8, radeon, monkeypatch, case
     assert w8._marked(dit) == []
 
 
-@pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
+@pytest.mark.parametrize("arch", ["gfx1101", "gfx1100"])
 def test_the_switch_tries_the_other_chips(w8, radeon, monkeypatch, arch):  # noqa: F811
     radeon.arch = arch
     monkeypatch.setenv(w8.GGUF_W8A8_ENV, "1")
