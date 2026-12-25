@@ -29,10 +29,10 @@ ADAPTER_BASE_RECORD = "unsloth_base_precision.json"
 
 _MODEL_ATTR = "_unsloth_fp8_source"
 _MARK = "_unsloth_adapter_fp8_record"
-# <name>-fp8-<mode>[-<hash>][-rev-<revision>][-text-only], as _offline_quantize_to_fp8 names its copies (the hash came
+# <name>-fp8-<mode>[-<hash>][-rev-<revision>][-text-only[-<kind>]], as _offline_quantize_to_fp8 names its copies (the hash came
 # with the per-user folder; older copies sit in the temp folder itself).
 _COPY_NAME = re.compile(
-    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-text-only)?$"
+    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-text-only[a-z-]*)?$"
 )
 
 
