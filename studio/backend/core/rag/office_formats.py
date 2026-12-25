@@ -1324,9 +1324,11 @@ def _rtf_codec(code_page: str) -> str | None:
 
 def _rtf_font_codecs(data: str) -> dict[int, str]:
     """Font number -> codec, from each font table entry's cpg or fcharset."""
-    start = data.find("{\\fonttbl")
-    if start < 0:
+    # RTF ignores line breaks between a brace and its control word.
+    opening = re.search(r"\{[\r\n]*\\fonttbl", data)
+    if opening is None:
         return {}
+    start = opening.start()
     depth, end = 0, start
     for end in range(start, min(len(data), start + 1_000_000)):
         if data[end] in "{}" and data[end - 1] != "\\":

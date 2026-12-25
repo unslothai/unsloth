@@ -2165,6 +2165,14 @@ def test_rtf_decodes_bytes_with_the_font_charset(tmp_path):
     assert _text(path) == "Hello Привет back α é"
 
 
+def test_rtf_font_table_may_follow_a_line_break(tmp_path):
+    path = tmp_path / "wrapped.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg1252{\r\n\\fonttbl{\\f0\\fcharset204 Arial;}}\\f0 \\'cf\\'f0\\'e8}"
+    )
+    assert _text(path) == "При"
+
+
 def test_rtf_ansi_font_is_cp1252_under_another_document_code_page(tmp_path):
     """As TextEdit saves on a Chinese system."""
     path = tmp_path / "textedit.rtf"
