@@ -1343,7 +1343,10 @@ def skip_side_branch_(module: Any, *, off: bool) -> bool:
     guards on the flag, so each of the two is compiled once."""
     changed = False
     for layer in module.modules():
-        if SIDE_BRANCH_ADAPTER in getattr(layer, "lora_B", ()):
+        # Its own flag: a padding wrapper (PadToMinM) hands out the attributes of the LoRA layer inside it.
+        if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
+            layer, "lora_B", ()
+        ):
             changed |= bool(layer.__dict__["_disable_adapters"]) != off
             layer.__dict__["_disable_adapters"] = off
     return changed

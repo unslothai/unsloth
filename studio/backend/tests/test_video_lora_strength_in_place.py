@@ -362,6 +362,28 @@ def test_a_lora_at_0_is_not_computed_and_compiles_once(files, ask):
         torch._dynamo.reset()
 
 
+def test_a_padded_layer_switches_too(files, ask):
+    """On NVIDIA cards small INT8 layers sit in a wrapper that hands out the attributes of the layer inside it."""
+    from core.inference.diffusion_quant_pad import PadToMinM
+
+    def padded():
+        net = _net()
+        net.transformer_blocks[0].attn.to_q = PadToMinM(net.transformer_blocks[0].attn.to_q)
+        return net
+
+    held = [(files[0], 1.0)]
+    net = padded()
+    video_lora.attach_side_branch_(net, held, family = H3)
+    with_lora = _out(net)
+    pipe = _pipe(net, held)
+    backend = _backend(pipe)
+    assert ask(backend, [(files[0], 0.4)]) and not any(_off(net))
+    assert ask(backend, []) and all(_off(net))
+    assert all(torch.equal(a, b) for a, b in zip(_out(net), _out(padded())))
+    assert ask(backend, held) and not any(_off(net))
+    assert all(torch.equal(a, b) for a, b in zip(_out(net), with_lora))
+
+
 def test_the_reference_model_switches_its_own_denoiser(files, ask):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
