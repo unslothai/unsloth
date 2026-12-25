@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A staging folder for something that is renamed into the Studio home (prebuilt_core.make_staging_dir's twin)."""
+"""A staging folder renamed into the Studio home; prebuilt_core.make_staging_dir's twin."""
 
 from __future__ import annotations
 
@@ -14,10 +14,7 @@ import tempfile
 
 
 def make_staging_dir(parent: Path, prefix: str) -> Path:
-    """``tempfile.mkdtemp``, except that a Windows folder inherits ``parent``'s permissions.
-
-    mkdtemp's 0o700 allows only SYSTEM, Administrators and the owner there, and what is renamed out of the
-    folder keeps that. Made by an elevated Unsloth, the same account cannot read it without elevation."""
+    """mkdtemp, except Windows folders inherit ``parent``'s permissions, since 0o700 locks out the unelevated user."""
     if sys.platform != "win32":
         return Path(tempfile.mkdtemp(prefix = prefix, dir = str(parent)))
     for _ in range(100):

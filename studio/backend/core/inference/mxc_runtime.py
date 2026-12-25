@@ -275,10 +275,7 @@ def user_package_root(root: Path) -> Path:
 
 
 def usable_package_root(root: Path) -> Path:
-    """``root``, or the folder beside it when this account may not read ``root``.
-
-    An older installer, run by an elevated Unsloth, left ``root`` to administrators only: without elevation it can
-    be neither read nor renamed nor deleted (#24860). An elevated installer run repairs it, and ``root`` is used again."""
+    """``root``, or the folder beside it when this account is denied its wxc-exec.exe (#24860)."""
     if sys.platform != "win32":
         return root
     try:
@@ -735,7 +732,7 @@ def _validate_artifact(
     root = _require_plain_directory(package_root)
     executable = root / name
     try:
-        # Python 3.12+ raises here, instead of answering False, for a folder this account may not read (#24860).
+        # Python 3.12+ raises here, not False, for a folder this account may not read (#24860).
         regular = executable.is_file() and not executable.is_symlink()
     except OSError as exc:
         raise MxcRuntimeUnavailable(f"the managed {name} is unreadable") from exc

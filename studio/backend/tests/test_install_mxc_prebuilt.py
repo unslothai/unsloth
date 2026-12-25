@@ -1283,7 +1283,6 @@ def test_a_wrong_sized_body_is_rejected_without_reading_it_all(
 def test_the_runtime_is_staged_in_a_folder_that_inherits_the_studio_permissions(
     tmp_path, monkeypatch, official_release
 ):
-    """tempfile.mkdtemp's folder admits only administrators and its owner on Windows (#24860)."""
     staged = []
     real = installer.make_staging_dir
     monkeypatch.setattr(
@@ -1294,7 +1293,6 @@ def test_the_runtime_is_staged_in_a_folder_that_inherits_the_studio_permissions(
 
 
 def test_a_runtime_this_account_cannot_read_is_replaced(tmp_path, monkeypatch, official_release):
-    """An elevated install left a folder where is_file() raises "[WinError 5] Access is denied" (#24860)."""
     install_dir = tmp_path / "rt" / "windows-x86_64"
     assert installer.install_mxc_release(install_dir)
     locked = (install_dir / "wxc-exec.exe").resolve()
@@ -1348,14 +1346,13 @@ def test_the_installed_runtime_inherits_its_permissions(tmp_path, official_relea
     install_dir = tmp_path / "rt" / "windows-x86_64"
     assert installer.install_mxc_release(install_dir)
     assert not installer._acl_blocks_inheritance(install_dir)
-    # The detector itself: what mkdtemp makes since Python 3.12.4 blocks inheritance.
+    # Positive control: mkdtemp folders block inheritance since Python 3.12.4.
     assert installer._acl_blocks_inheritance(Path(tempfile.mkdtemp(dir = tmp_path)))
 
 
 def test_a_folder_only_administrators_can_read_gives_way_to_one_beside_it(
     tmp_path, monkeypatch, official_release, capsys
 ):
-    """The state #24860 is in: without elevation the folder can be neither read, renamed nor deleted."""
     runtime = installer.mxc_runtime
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(runtime, "_windows_release", lambda: (1, 29000, 1))
@@ -1386,7 +1383,6 @@ def test_a_folder_only_administrators_can_read_gives_way_to_one_beside_it(
     assert runtime._installed_package_root() == spare
     assert runtime.selected_runtime(pin = pin).path.parent == spare.resolve()
 
-    # An elevated run repaired the first folder: it is used again and the spare one goes.
     closed[0] = False
     assert installer.main(["--install-dir", str(first)]) == 0
     assert runtime._installed_package_root() == first and not spare.exists()

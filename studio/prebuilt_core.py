@@ -463,7 +463,6 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
 
 @contextmanager
 def staging_dir(parent: Path, prefix: str) -> Iterator[Path]:
-    """make_staging_dir, removed at the end: for an install that renames part of it into place."""
     path = make_staging_dir(parent, prefix)
     try:
         yield path

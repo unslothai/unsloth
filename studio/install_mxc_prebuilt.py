@@ -125,17 +125,15 @@ def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
         _validate_install(install_dir, pin)
     except (mxc_runtime.MxcRuntimeUnavailable, OSError):
-        # OSError: a folder an elevated run left unreadable to this account (#24860) is replaced, not fatal.
+        # OSError: a folder an elevated run left unreadable (#24860) is replaced, not fatal.
         return False
     # A wxc-host-prep left beside a pin without one is an unapproved binary.
     return pin.has_host_prep or not (install_dir / "wxc-host-prep.exe").exists()
 
 
 def _acl_blocks_inheritance(path: Path) -> bool:
-    """Whether ``path`` ignores its parent's permissions, as every folder tempfile.mkdtemp makes on Windows."""
     import ctypes
     from ctypes import wintypes
-
     try:
         advapi32 = ctypes.WinDLL("advapi32", use_last_error = True)
         needed = wintypes.DWORD()
@@ -147,7 +145,7 @@ def _acl_blocks_inheritance(path: Path) -> bool:
             wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD),
         ]
-        dacl = 0x4  # DACL_SECURITY_INFORMATION
+        dacl = 0x4
         read(str(path), dacl, None, 0, ctypes.byref(needed))
         descriptor = ctypes.create_string_buffer(needed.value)
         if not needed.value or not read(str(path), dacl, descriptor, needed, ctypes.byref(needed)):
@@ -157,13 +155,14 @@ def _acl_blocks_inheritance(path: Path) -> bool:
             descriptor, ctypes.byref(control), ctypes.byref(revision)
         ):
             return False
-        return bool(control.value & 0x1000)  # SE_DACL_PROTECTED
+        return bool(
+            control.value & 0x1000
+        )  # SE_DACL_PROTECTED: the DACL does not inherit from the parent.
     except (AttributeError, OSError):
         return False
 
 
 def _share_with_the_user(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
-    """Rebuild, from its own verified files, a runtime an earlier elevated run left readable to administrators only."""
     if not _is_elevated() or not _acl_blocks_inheritance(install_dir):
         return False
     stage = make_staging_dir(install_dir.parent, f".{install_dir.name}-")
@@ -173,7 +172,7 @@ def _share_with_the_user(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
         _validate_install(stage, pin)
         swap_into_place(stage, install_dir)
     except (OSError, BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable) as exc:
-        # It works for administrators as it is, and the next install tries again.
+        # Not fatal: administrators can still use it, and the next install retries.
         print(f"[mxc-prebuilt] could not reset the runtime folder's permissions: {exc}")
         return False
     finally:
