@@ -49,6 +49,10 @@ test("the running job and the waiting ones are told apart; finished jobs are nei
   assert.equal(runningJob([job("b", "queued")]), null);
 });
 
+test("a waiting job shows its place in the whole line, other accounts' jobs included", () => {
+  assert.match(readSrc("features/images/generation-queue-panel.tsx"), /label=\{\(job\.place \?\? index\) \+ 1\}/);
+});
+
 test("two jobs that render at once are both running, and the page follows the first", () => {
   const jobs = [job("a", "running"), job("b", "running"), job("c", "queued")];
   assert.deepEqual(runningJobs(jobs).map((j) => j.id), ["a", "b"]);

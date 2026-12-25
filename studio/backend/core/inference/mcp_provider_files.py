@@ -152,14 +152,21 @@ def _text(
     if data.startswith(b"%PDF-"):
         return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
-        result = io.StringIO()
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for line in _office_text(archive):
-                if result.tell() + len(line) > _MAX_CHARS:
-                    result.write("[Document preview truncated]")
-                    break
-                result.write(line + "\n")
-        return result.getvalue()
+        from .tools import _kept_web_pdf_text
+
+        # Keyed by the bytes this call just downloaded, so nobody gets the text of a file they could not download.
+        key = (hashlib.sha256(data).digest(), _MAX_CHARS, "connector")
+        text = _kept_web_pdf_text(key)
+        if text is None:
+            result = io.StringIO()
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for line in _office_text(archive):
+                    if result.tell() + len(line) > _MAX_CHARS:
+                        result.write("[Document preview truncated]")
+                        break
+                    result.write(line + "\n")
+            text = _kept_web_pdf_text(key, result.getvalue())
+        return text
     if b"\x00" in data:
         raise ValueError("Unsupported binary file.")
     return data.decode("utf-8-sig")

@@ -10,6 +10,7 @@ import sys
 import threading
 from typing import MutableMapping, Optional
 
+from utils.host_memory import cgroup_path_in_mount
 
 _THREAD_POOL_ENV_VARS = (
     "OMP_NUM_THREADS",
@@ -82,6 +83,32 @@ def default_openblas_threads() -> int:
     """About one thread per physical core, at most 8, fewer when memory is short."""
     threads = max(1, min(_OPENBLAS_DEFAULT_MAX, _usable_cpus() // 2))
     return _threads_that_fit(threads, _OPENBLAS_THREAD_COST)
+
+
+CUDA_BUILD_THREADS_ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
+_CUDA_BUILD_THREADS_MAX = 8
+
+
+def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
+    """Returns the count it set, else None. One thread left RTX 50 (driver 620) with a partial GPU-code cache, so the first three starts were slow."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
+        return None
+    cpus = _usable_cpus()
+    quota = _cpu_quota_cpus()
+    if quota is not None:
+        cpus = min(cpus, quota)
+    if cpus >= 12:
+        threads = min(_CUDA_BUILD_THREADS_MAX, cpus * 2 // 3)
+    else:
+        threads = max(2, cpus * 3 // 8) if cpus >= 4 else 1
+    configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
+    if configured.isdigit():
+        threads = min(threads, int(configured))
+    if threads < 2:
+        return None
+    environ[CUDA_BUILD_THREADS_ENV] = str(threads)
+    return threads
 
 
 def _openblas_memory_headroom() -> Optional[int]:
@@ -221,7 +248,7 @@ def _cgroup_v2_cpu_quota(
     except (OSError, StopIteration):
         rel = "/"
     limit: Optional[float] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+    path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
     while True:
         try:
             with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
@@ -254,7 +281,7 @@ def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) ->
             continue
         limit: Optional[float] = None
         found = False
-        path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+        path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
         while True:
             try:
                 with open(os.path.join(path, "cpu.cfs_quota_us"), encoding = "utf-8") as f:

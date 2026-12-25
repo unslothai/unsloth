@@ -1363,14 +1363,14 @@ def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, k
     assert why in auto._STATE["reason"], auto._STATE["reason"]
 
 
-def test_explicit_offload_count_takes_ddp_since_fsdp2_refuses_block_swap(clean):
+def test_explicit_offload_count_takes_ddp(clean):
     mp, _, auto = clean
     _offload_env(mp, auto, budget_gib = 4, nvlink = True)
     kwargs = {"load_in_4bit": False, "offload_layers": 6}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp", auto._STATE[
         "reason"
     ]
-    assert kwargs["offload_layers"] == 6 and "native FSDP2 refuses" in auto._STATE["reason"]
+    assert kwargs["offload_layers"] == 6 and "block swap" in auto._STATE["reason"]
 
 
 def test_offload_plan_arithmetic(clean, monkeypatch):

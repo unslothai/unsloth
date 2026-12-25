@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -111,6 +110,7 @@ def _launch(
     extra = None,
     avg = True,
 ):
+    from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
 
     code = (
@@ -122,7 +122,7 @@ def _launch(
         base.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(free_port()), WORLD_SIZE = str(world))
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,

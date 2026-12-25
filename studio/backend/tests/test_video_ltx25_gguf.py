@@ -231,17 +231,17 @@ def test_local_resolver_and_media_index_put_distilled_first(tmp_path, monkeypatc
     assert picks[f"{REPO}:UD-Q4_K_XL".lower()].gguf_filename == "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf"
 
 
-def test_ltx23_and_other_repos_keep_the_root_default():
+def test_ltx23_defaults_to_distilled_and_other_repos_keep_the_root():
     from core.inference.openai_auto_download import _match_variant
     from core.inference.video_families import gguf_default_subdir_for_repo
     from hub.services.models.gguf_variants import _default_variant_candidates
     from hub.utils.gguf import pick_best_gguf
 
     assert gguf_default_subdir_for_repo(REPO) == "distilled"
-    assert gguf_default_subdir_for_repo("unsloth/LTX-2.3-GGUF") is None
+    assert gguf_default_subdir_for_repo("unsloth/LTX-2.3-GGUF") == "distilled"
     files23 = [f.replace("2.5", "2.3") for f in DISTILLED_FILES + DEV_FILES]
     assert pick_best_gguf(_default_variant_candidates(_rows(files23), "unsloth/LTX-2.3-GGUF")) == (
-        "ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"
+        "distilled/ltx-2.3-22b-distilled-UD-Q4_K_XL.gguf"
     )
     other = {"distilled/model-Q4_K_M": 1, "Q4_K_M": 1}
     assert _match_variant(None, other, "unsloth/Qwen3-8B-GGUF") == "Q4_K_M"
@@ -249,7 +249,7 @@ def test_ltx23_and_other_repos_keep_the_root_default():
 
 
 def test_picker_labels_the_root_rows_dev_and_the_subfolder_rows_distilled(tmp_path):
-    """Root rows read "<quant> · dev" on every listing path; 2.3 and plain repos keep bare root rows."""
+    """Root rows read "<quant> · dev" on every listing path, for 2.5 and 2.3; plain repos keep bare root rows."""
     from hub.utils.gguf import (
         GgufVariantInfo,
         _apply_gguf_display_labels,
@@ -269,7 +269,7 @@ def test_picker_labels_the_root_rows_dev_and_the_subfolder_rows_distilled(tmp_pa
         assert got[f"distilled/ltx-2.5-22b-distilled-{q}.gguf"].startswith(f"{q} · distilled")
     files23 = [f.replace("2.5", "2.3") for f in DEV_FILES + DISTILLED_FILES]
     got23 = labels(files23, "unsloth/LTX-2.3-GGUF")
-    assert got23["ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"] is None
+    assert got23["ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"] == "UD-Q4_K_XL · dev"
     assert got23["distilled/ltx-2.3-22b-distilled-UD-Q4_K_XL.gguf"].startswith(
         "UD-Q4_K_XL · distilled"
     )

@@ -2253,6 +2253,35 @@ class TestLoopBasic:
         assert "<!doctype html>" in real[0]["arguments"]["code"]
         assert exec_fn.calls[0][0] == "render_html"
 
+    @pytest.mark.parametrize("code", ["x", "x{}"])
+    def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+        self, monkeypatch, code
+    ):
+        monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *_a, **_k: "deny")
+        monkeypatch.setattr(safetensors_agentic, "decision_reason", lambda _slot: "unattended")
+        turns = []
+
+        def _gen(_messages):
+            turns.append(1)
+            arguments = json.dumps({"code": code.format(len(turns))})
+            call = f'<tool_call>{{"name":"python","arguments":{arguments}}}</tool_call>'
+            yield call if len(turns) < 100 else "Done."
+
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = _gen,
+                messages = [{"role": "user", "content": "run it"}],
+                tools = [{"type": "function", "function": {"name": "python"}}],
+                execute_tool = lambda *_a, **_k: pytest.fail("ran"),
+                confirm_tool_calls = True,
+                permission_mode = "ask",
+                session_id = "sess",
+                max_tool_iterations = 9999,
+            )
+        )
+        assert len([e for e in events if e["type"] == "tool_end"]) == 10
+        assert len(turns) == 11
+
     @pytest.mark.parametrize("verdict", ["allow", "deny"])
     def test_an_allowed_call_tells_every_follower_before_tool_end(self, monkeypatch, verdict):
         """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
