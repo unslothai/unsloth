@@ -787,6 +787,7 @@ async def change_password(
 
 
 def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
+    access = row.get("access") or storage.API_KEY_ACCESS_FULL
     return ApiKeyResponse(
         id = row["id"],
         name = row["name"],
@@ -796,9 +797,9 @@ def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
         expires_at = row.get("expires_at"),
         is_active = bool(row["is_active"]),
         purpose = row.get("purpose"),
-        access = storage.API_KEY_ACCESS_INFERENCE
-        if row.get("access") not in (None, storage.API_KEY_ACCESS_FULL)
-        else storage.API_KEY_ACCESS_FULL,
+        access = access
+        if access in storage.API_KEY_ACCESS_LEVELS
+        else storage.API_KEY_ACCESS_INFERENCE,
     )
 
 
@@ -807,6 +808,15 @@ def _key_account_scope() -> "str | None":
     if is_owner_context():
         return None
     return current_account().account_id
+
+
+def _reserved_purpose(name: str) -> Optional[str]:
+    """For a key minted with the local desktop token (CLI, desktop app). The name alone gets none."""
+    from utils.claude_desktop import KEY_NAME
+    return {
+        storage.UNSLOTH_START_API_KEY_NAME: storage.UNSLOTH_START_API_KEY_PURPOSE,
+        KEY_NAME: storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
+    }.get(name)
 
 
 @router.post("/api-keys", response_model = CreateApiKeyResponse)
@@ -844,9 +854,7 @@ async def create_api_key(
             expires_at = expires_at,
             expect_gen = generation,
             account_id = _key_account_scope(),
-            purpose = storage.UNSLOTH_START_API_KEY_PURPOSE
-            if payload.name == storage.UNSLOTH_START_API_KEY_NAME
-            else None,
+            purpose = _reserved_purpose(payload.name) if is_desktop else None,
             access = payload.access,
         )
     except storage.CredentialRotated:

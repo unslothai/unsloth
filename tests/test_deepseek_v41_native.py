@@ -1033,6 +1033,29 @@ def _alone(model, ids, width):
         return model(input_ids = row, attention_mask = mask).logits[0, : len(ids)]
 
 
+def test_engram_tables_name_the_rows_of_a_later_batch(monkeypatch):
+    model, lengths = _tiny_model(), [3, 9, 1, 7]
+    ids = torch.randint(3, 500, (1, 20), generator = torch.Generator().manual_seed(0))
+    seen, forward = [], type(model.model.ngram_hash).forward
+    monkeypatch.setattr(
+        type(model.model.ngram_hash),
+        "forward",
+        lambda self, *a, **k: seen.append(forward(self, *a, **k)) or seen[-1],
+    )
+    with torch.no_grad():
+        model(input_ids = ids)
+    whole = seen[0]
+    with torch.no_grad():
+        model(input_ids = ids, position_ids = torch.cat([torch.arange(n) for n in lengths])[None])
+    relaid = torch.cat(seen[1:]) if len({h.shape for h in seen[1:]}) == 1 else None
+    for i, table in enumerate(model.model.engram_tables.values()):
+        assert torch.equal(table._unsloth_ids_of_tokens(ids), whole[:, :, i])
+        packed = table._unsloth_ids_of_tokens(ids, lengths)
+        assert packed.shape == whole[:, :, i].shape and not torch.equal(packed, whole[:, :, i])
+        if relaid is not None:
+            assert torch.isin(packed, relaid[:, :, i]).all()
+
+
 def test_packed_sequences_match_each_sequence_run_alone():
     """Padding-free packed sequences give the same logits as each sequence run alone."""
     model = _tiny_model().eval()

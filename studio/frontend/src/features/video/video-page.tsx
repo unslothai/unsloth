@@ -240,6 +240,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
+import { modelPathIdentity } from "@/lib/model-path-identity";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
@@ -285,7 +286,7 @@ import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
-import { watchSavingPhase } from "@/lib/swap-save-phase";
+import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -324,10 +325,12 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
-  bakedVideoLoraSpecs,
+  heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraKind,
   videoLoraReloadNeeded,
+  videoLoraStrengthOnly,
   videoLoraSpecs,
 } from "./video-lora";
 import { VideoLoraField } from "./video-lora-field";
@@ -457,7 +460,7 @@ const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> 
 
 function defaultsFor(repoId: string, family?: string): { steps: number; guidance: number } {
   const fold = (text: string) => `${text.toLowerCase().replace(/[-_.\s]+/g, "-")}-`;
-  const id = fold(repoId);
+  const id = fold(modelPathIdentity(repoId));
   // The Wan and FusionX rows count only in the model / file name, as on the backend.
   const name = fold(repoId.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "");
   // LTX-2.5 (and pre-release 2.4) is read from the file and repo last path segments as the backend
@@ -636,12 +639,23 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
+const LOAD_BUTTON_CLASS = "!h-[var(--studio-chat-control-height,34px)] rounded-full text-xs";
+
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
       brief: "Saving chat context",
       message: "Saving the chat model's context so it can resume after this load.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
+  if (p.phase === WAITING_FOR_PREVIOUS_LOAD) {
+    return {
+      title: "Waiting for the previous load to stop…",
+      brief: "Waiting for the previous load",
+      message: "The load you stopped is still giving its memory back. This model loads right after that.",
       progressPercent: null,
       progressLabel: null,
     };
@@ -3007,6 +3021,12 @@ function VideoGenerator({
         pendingEvicted.current = [];
         dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
@@ -3218,7 +3238,7 @@ function VideoGenerator({
       try {
         const p = await readAfterUnload(pendingUnload, () => getVideoLoadProgress(signal));
         if (signal.aborted) return;
-        if (p.phase === "downloading" || p.phase === "finalizing") {
+        if (p.phase === "downloading" || p.phase === "finalizing" || p.phase === WAITING_FOR_PREVIOUS_LOAD) {
           setBusy("loading");
           dismissLoadToast();
           lastLoadSig.current = null;
@@ -3465,7 +3485,7 @@ function VideoGenerator({
           // Not an Advanced control: the partition is chosen per pick.
           h3_task: opts.h3Task,
           // Absent unless a pipeline load names an adapter, so a plain load sends what it did before.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
         });
@@ -3636,7 +3656,7 @@ function VideoGenerator({
           // A Load anyway retry sends it on the plan too, or the plan refuses the pick again.
           allow_oversized_load: advanced.allow_oversized_load,
           // A LoRA load bakes into the dense denoiser, so the plan must not stage a hosted quantized one.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
         // Superseded; report started so this pick's `.then` leaves the newer label alone.
         if (pick !== pickSeq.current || !owns()) {
@@ -3651,6 +3671,13 @@ function VideoGenerator({
         // The shared envelope's half of the incompatible-pairing check; video has no live path here.
         incompatible = plan.incompatible_reason ?? null;
         incompatibleCode = plan.incompatible_code ?? null;
+        if (plan.memory_notice) {
+          toast.warning("This model will be slow on this computer", {
+            id: "video-memory-notice",
+            description: plan.memory_notice,
+            duration: 20_000,
+          });
+        }
         if (!incompatible && plan.entries.length > 0) {
           const entries = diffusionStagingEntries(plan.entries, repoId, opts);
           if (entries.length === 0) return handleLoadRef.current(repoId, opts, advanced);
@@ -3934,10 +3961,14 @@ function VideoGenerator({
         h3Task: l.h3Task,
         displayRepoId: l.displayRepoId,
         // The picker's current selection: adapters merge at load, so Reapply is how a new set takes.
-        loras: l.kind === "pipeline" ? videoLoraSpecs(loraSelection) : undefined,
+        // A LoRA at 0 is named only to a model that holds it.
+        loras:
+          videoLoraKind(l.kind)
+            ? videoLoraSpecs(loraSelection, videoLoraStrengthOnly(loraSelection, status))
+            : undefined,
       });
     }
-  }, [handleLoad, loraSelection]);
+  }, [handleLoad, loraSelection, status]);
 
   // Every pick supersedes the last: a staged download outlives its pick and plans may be in flight.
   const beginPick = useCallback(() => {
@@ -4117,7 +4148,7 @@ function VideoGenerator({
   // Load-time LoRAs: the picker reseeds from what each new resident build baked, so a plain pick clears it.
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
-  const bakedLoraSpecs = useMemo(() => bakedVideoLoraSpecs(status), [status]);
+  const bakedLoraSpecs = useMemo(() => heldVideoLoraSpecs(status), [status]);
   const bakedLoraKey = `${status?.loaded ? (status.repo_id ?? "") : ""}|${JSON.stringify(bakedLoraSpecs)}`;
   const [seededLoraKey, setSeededLoraKey] = useState(bakedLoraKey);
   if (seededLoraKey !== bakedLoraKey) {
@@ -4199,6 +4230,7 @@ function VideoGenerator({
     if (request) handleDeployVideoAdapter(request);
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
+  const [stoppingLoad, setStoppingLoad] = useState(false);
   // True only when the backend accepted the unload.
   const handleUnload = useCallback((): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
@@ -4229,6 +4261,7 @@ function VideoGenerator({
     };
     pendingUnload.current = unload().finally(() => {
       pendingUnload.current = null;
+      setStoppingLoad(false);
       // A restore during the wait set "loading" deliberately; keep its Cancel controls.
       setBusy((prev) => (prev === "unloading" ? null : prev));
     });
@@ -4241,6 +4274,7 @@ function VideoGenerator({
   // Cancelling a load IS the unload; only cache remains, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
+    setStoppingLoad(true);
     if (await handleUnload()) {
       toast.info("Stopped loading the model", {
         description: "Anything already downloaded stays cached, so loading it again resumes.",
@@ -4747,7 +4781,7 @@ function VideoGenerator({
       </Dialog>
       {cpuExperimental ? <VideoCpuExperimentalBanner /> : null}
       {/* Header: selector over the rail, Library link over the preview, as on Images and Audio. */}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden @[50rem]:border-r @[50rem]:border-border/60",
@@ -4802,6 +4836,17 @@ function VideoGenerator({
             {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
                 a resident model, so it is hidden for exactly the span a first load runs. A real button,
                 so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+            {pageMode !== "train" && stoppingLoad && busy === "unloading" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={true}
+                className={LOAD_BUTTON_CLASS}
+              >
+                Stopping load…
+              </Button>
+            )}
             {pageMode !== "train" && busy === "loading" && (
               <Tooltip>
                 <TooltipTrigger asChild={true}>
@@ -4810,7 +4855,7 @@ function VideoGenerator({
                     variant="outline"
                     size="sm"
                     aria-label="Cancel load"
-                    className="!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs"
+                    className={LOAD_BUTTON_CLASS}
                     onClick={() => void handleCancelLoad()}
                   >
                     Cancel load
@@ -4836,7 +4881,7 @@ function VideoGenerator({
               {status.speed_mode && <StatusChip label="Speed" value={status.speed_mode} />}
             </div>
           )}
-          <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[var(--studio-chat-header-padding-top,11px)]">
+          <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
             <PillTabs
               dataTour="video-mode"
               ariaLabel="Page mode"
@@ -5573,6 +5618,7 @@ function VideoGenerator({
               onSelectionChange={setLoraSelection}
               baked={status?.baked_loras ?? []}
               reloadNeeded={loraReloadNeeded}
+              strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
               reloadDisabled={busy !== null || !canReapply}
               onReload={handleReapply}
             />

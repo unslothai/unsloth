@@ -54,6 +54,7 @@ def test_switch_defaults_on(raw, expected):
 
 
 def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
+    H.needs_fork()
     models_dir = tmp_path / "models"
     if not models_dir.exists():
         H.materialize(str(models_dir))

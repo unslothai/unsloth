@@ -28,6 +28,30 @@ CASES = [
         },
         True,
     ),
+    (
+        {
+            "model_type": "lfm3_audio",
+            "architectures": ["Lfm3AudioForConditionalGeneration"],
+            "vision_config": {},
+        },
+        False,
+    ),
+    (
+        {
+            "model_type": "lfm3_omni",
+            "architectures": ["Lfm3OmniForConditionalGeneration"],
+            "vision_config": {"hidden_size": 8},
+        },
+        True,
+    ),
+    (
+        {
+            "model_type": "qwen3_omni_moe",
+            "architectures": ["Qwen3OmniMoeForConditionalGeneration"],
+            "vision_config": {},
+        },
+        True,
+    ),
     # A multimodal class with an empty sub-config is still a VLM (Qwen3-Omni, Molmo2 ship them).
     ({"model_type": "custom_mm", "architectures": ["CustomMMModel"], "vision_config": {}}, True),
     (

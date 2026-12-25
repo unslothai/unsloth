@@ -531,9 +531,6 @@ def test_gitignore_covers_the_generated_snapshots():
 
 # Each floor is the earliest release with a win_arm64 wheel, per PyPI's file list.
 WIN_ARM64_FLOORS = [
-    # scikit-learn 1.9.0 dropped cp313-cp313t; 1.8.0 is the only release with one, so a
-    # >=1.9.0 floor leaves a free-threaded 3.13 with no wheel and an sdist to compile.
-    ("extras.txt", "scikit-learn", "1.8.0"),
     # av publishes cp311-abi3 plus a cp314t from 17.0.0. No release has a 3.13t wheel.
     ("extras.txt", "av", "17.0.0"),
     ("single-env/constraints.txt", "av", "17.0.0"),

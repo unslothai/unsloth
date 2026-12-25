@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import logging
@@ -316,7 +315,9 @@ def download_files(
             partial.replace(final)
             completed += file.size
     except OSError as exc:
-        if exc.errno != errno.ENOSPC:
+        from hub.utils.disk_full import is_disk_full_error
+
+        if not is_disk_full_error(exc):
             raise
         name = file.name if file is not None else "the model"
         raise FlmDownloadError(

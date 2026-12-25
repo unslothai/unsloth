@@ -122,7 +122,7 @@ export class PcmRecorder implements SegmentRecorder {
   maxBytes = Number.POSITIVE_INFINITY;
   private recordingState: RecordingState = "inactive";
   private readonly context: AudioContext;
-  private readonly source: MediaStreamAudioSourceNode;
+  private source: MediaStreamAudioSourceNode;
   private readonly processor: ScriptProcessorNode;
   private readonly sink: GainNode;
   private readonly chunks: Float32Array[] = [];
@@ -155,6 +155,25 @@ export class PcmRecorder implements SegmentRecorder {
 
   get state(): RecordingState {
     return this.recordingState;
+  }
+
+  get recordedSeconds(): number {
+    return this.frames / this.sampleRate;
+  }
+
+  pause(): void {
+    if (this.recordingState !== "recording") return;
+    this.recordingState = "paused";
+    this.source.disconnect();
+  }
+
+  resume(stream: MediaStream): void {
+    if (this.recordingState !== "paused") return;
+    this.source = this.context.createMediaStreamSource(stream);
+    this.source.connect(this.processor);
+    this.recordingState = "recording";
+    this.context.resume().catch(() => {
+    });
   }
 
   bytesFor(seconds: number): number {

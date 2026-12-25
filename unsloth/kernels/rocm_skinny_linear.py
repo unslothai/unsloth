@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Decode linears on RDNA3.5 (gfx1151) ROCm: out[M, N] = X @ W.T + s * (X @ A.T) @ B.T for
+# Decode linears on RDNA 3.5 / 4 ROCm: out[M, N] = X @ W.T + s * (X @ A.T) @ B.T for
 # M <= 16 rows of a 16-bit W, in one Triton pass over W. rocBLAS runs these skinny GEMMs with a 128x128
 # macro tile on gfx1151, so the base GEMM, X @ A.T and the LoRA addmm each cost a full tile pass;
 # here W is streamed once and the rank-r term is accumulated in fp32 beside it (one rounding to
 # W's dtype at the end instead of three). When K is split (SPLIT_K > 1, the default for K >= 384), the
 # fp32 partials go to a [SPLIT_K, 16, N] scratch buffer and a second small launch sums them in a fixed
-# order, so the result is deterministic. On by default only where measured (gfx1151, Radeon 8060S / Strix Halo); UNSLOTH_ROCM_SKINNY_LINEAR=all
-# enables it on every gfx11 part, =0 disables it.
+# order, so the result is deterministic. On by default only where measured (_ARCHS); on RDNA 4 rounding the base product
+# before the LoRA also lost a quarter of a small adapter. UNSLOTH_ROCM_SKINNY_LINEAR=all: every RDNA 2 to 4 card, =0: off.
 # NVIDIA: on by default on L4 (sm89) and A100 (sm80) for 2 to 16 rows, where cuBLAS runs the two rank-r GEMMs
 # as extra tile passes; UNSLOTH_CUDA_SKINNY_LINEAR=all enables it on every sm80+ card, =0 disables it. Turing (T4)
 # never takes it: Triton ran these shapes 3-10x slower than cuBLAS there. With split K on NVIDIA, the X @ A.T
@@ -20,17 +20,24 @@ import re
 import torch
 
 try:
+    from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
 
-    _spec = _importlib_util.spec_from_file_location(
-        "_unsloth_rocm_build",
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
-    )
-    _rocm_build = _importlib_util.module_from_spec(_spec)
-    _spec.loader.exec_module(_rocm_build)
-    is_rocm_torch = _rocm_build.is_rocm_torch
+    def _load_sibling(name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = _importlib_util.spec_from_file_location(
+            "_unsloth_" + name, os.path.join(root, name + ".py")
+        )
+        module = _importlib_util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    is_rocm_torch = _load_sibling("rocm_build").is_rocm_torch
+    _fake_tensors = _load_sibling("fake_tensors")
+    cpp_is_fake = _fake_tensors.cpp_is_fake
+    _dispatch_depth = _fake_tensors.dispatch_modes_active
 
 __all__ = [
     "skinny_linear",
@@ -44,6 +51,7 @@ __all__ = [
 MAX_ROWS = 16
 STATS = {"calls": 0}
 _SUPPORTED = {}
+_RDNA4 = {}
 _ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")
 _CONFIG_ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG", "")
 _CUDA_ENV = os.environ.get("UNSLOTH_CUDA_SKINNY_LINEAR", "1")
@@ -232,10 +240,24 @@ def _parse_config(text):
 _FORCED = _parse_config(_CONFIG_ENV) if _HIP and _CONFIG_ENV else None
 
 
-def pick_config(N, K):
+def _rdna4(device):
+    if device.type != "cuda":
+        return False
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _RDNA4:
+        _RDNA4[index] = torch.cuda.get_device_properties(index).gcnArchName.startswith("gfx120")
+    return _RDNA4[index]
+
+
+def pick_config(
+    N,
+    K,
+    rdna4 = False,
+):
     """(BLOCK_N, BLOCK_K, num_warps, SPLIT_K, num_stages) for an [M <= 16, K] x [N, K]^T decode linear.
     Measured on gfx1151 (Radeon 8060S): 64 x 64 tiles, 2 warps and about 256 of K per split were the best or
-    within 5% of it for every Qwen3-0.6B projection; the split is capped so wide outputs keep one pass."""
+    within 5% of it for every Qwen3-0.6B projection; the split is capped so wide outputs keep one pass.
+    RDNA 4 (RX 9060 XT, R9700) is faster with fewer splits for large weights, and with one pass from N = 8192 on."""
     if _FORCED is not None:
         return _FORCED
     if not _HIP:
@@ -246,18 +268,25 @@ def pick_config(N, K):
     tiles = -(-N // 64)
     while split > 1 and tiles * split > 512:
         split //= 2
+    if rdna4 and N * K > 2**22:
+        split = 1 if N >= 8192 else min(split, 4)
     return 64, 64, 2, split, 2
 
 
-def routed(N, K):
+def routed(
+    N,
+    K,
+    rdna4 = False,
+):
     """Shapes the kernel takes. Measured on gfx1151 (Linux and Windows, M = 1 to 16, LoRA r32): faster than
     rocBLAS for every Qwen3-0.6B / Qwen3-4B projection with K <= 3072 and for Llama-3-8B k / v (N = 1024);
     slower for K = 4096 with N >= 2560 (Qwen3-4B o_proj, Llama-3-8B q / gate_up), which keep rocBLAS.
+    RDNA 4 takes every shape, also the slightly slower 14336 x 4096: rocBLAS drops small LoRAs there.
     L4 (LoRA r32, M = 8 / 16): 0.50-0.99x the cuBLAS base + LoRA time below 48M weight elements (median 0.84x),
     even from there (8B gate / up / down), which keep cuBLAS; one row is CUDA_MIN_ROWS."""
     if not _HIP:
         return N * K < 48 * 2**20
-    return K <= 3072 or N <= 1024
+    return rdna4 or K <= 3072 or N <= 1024
 
 
 # L4, one row: at most 17% faster for small weights and up to 12% slower for 8B ones, so cuBLAS keeps it.
@@ -265,7 +294,8 @@ CUDA_MIN_ROWS = 2
 
 
 # Archs with a measured decode win; others keep rocBLAS / hipBLASLt unless UNSLOTH_ROCM_SKINNY_LINEAR=all.
-_ARCHS = ("gfx1151",)
+_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
+_ALL_ARCHS = ("gfx103", "gfx11", "gfx120")
 
 
 def _triton_version():
@@ -286,7 +316,7 @@ _CUDA_ARCHS = ((8, 9), (8, 0))
 
 
 def skinny_linear_supported(device):
-    """Triton on a measured gfx11 ROCm device (any gfx11 with UNSLOTH_ROCM_SKINNY_LINEAR=all), or a measured
+    """Triton on a measured ROCm device (any RDNA 2 to 4 card with UNSLOTH_ROCM_SKINNY_LINEAR=all), or a measured
     NVIDIA one (any sm80+ with UNSLOTH_CUDA_SKINNY_LINEAR=all)."""
     if triton is None or device.type != "cuda":
         return False
@@ -307,7 +337,7 @@ def skinny_linear_supported(device):
             arch = torch.cuda.get_device_properties(index).gcnArchName.split(":")[0]
         except Exception:
             arch = ""
-        ok = _SUPPORTED[index] = arch in _ARCHS or (_ENV == "all" and arch.startswith("gfx11"))
+        ok = _SUPPORTED[index] = arch in _ARCHS or (_ENV == "all" and arch.startswith(_ALL_ARCHS))
     return ok
 
 
@@ -366,7 +396,7 @@ def _launch(
     N = W.shape[0]
     if out is None:
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
-    config = config or pick_config(N, K)
+    config = config or pick_config(N, K, _HIP and _rdna4(X.device))
     bn, bk, nw, sk = config[:4]
     stages = config[4] if len(config) > 4 else 2
     has_lora = A is not None
@@ -497,7 +527,6 @@ _functorch_active = getattr(torch._C, "_are_functorch_transforms_active", lambda
 _forward_ad = torch.autograd.forward_ad
 _increment_version = torch.autograd.graph.increment_version
 _function_mode_on = getattr(torch._C, "_is_torch_function_mode_enabled", lambda: False)
-_dispatch_depth = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_tracing = torch.jit.is_tracing
 
 
@@ -537,10 +566,10 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         return None
     if X.layout != _STRIDED or W.layout != _STRIDED or X.is_neg() or W.is_neg():
         return None
-    if not routed(N, K) or (not _HIP and bsz < CUDA_MIN_ROWS):
-        return None
     device = X.device
     if W.device != device or not skinny_linear_supported(device):
+        return None
+    if not routed(N, K, _HIP and _rdna4(device)) or (not _HIP and bsz < CUDA_MIN_ROWS):
         return None
     if device.index is not None and device.index != torch.cuda.current_device():
         return None
@@ -556,6 +585,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         or _functorch_active()
         or _function_mode_on()
         or _dispatch_depth() != 0
+        or (cpp_is_fake is not None and cpp_is_fake(X))
         or _jit_tracing()
         or _autocast_changes(dtype)
     ):

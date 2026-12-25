@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useChatActive } from "@/features/chat";
+import { useChatShortcutsActive } from "@/features/chat";
 import { useShortcut, useVoiceSettingsStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -13,7 +13,7 @@ export const VoiceShortcuts: FC = () => {
   const aui = useAui();
   const t = useT();
   // False for the single chat kept mounted behind Compare or off-route.
-  const active = useChatActive();
+  const active = useChatShortcutsActive();
 
   useShortcut(
     "readLastReplyAloud",

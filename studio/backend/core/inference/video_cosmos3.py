@@ -21,8 +21,13 @@ from typing import Any, Iterable, Optional
 from loggers import get_logger
 from utils.utils import hf_env_offline
 
-from .video_color import tagged_rgb_kwargs
-from .video_frames import default_video_track
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
 
 logger = get_logger(__name__)
 
@@ -420,6 +425,7 @@ def _upright(image: Any, frame: Any) -> Any:
     return image.rotate(rotation, expand = True) if rotation else image
 
 
+@frame_threads_first
 def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) -> list:
     """Drop or duplicate whole frames by presentation time for even VFR spacing; no-op at fps."""
     import collections
@@ -457,7 +463,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                 next_target += 1
 
         try:
-            for index, frame in enumerate(container.decode(video = track)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 decoded = index + 1
                 stamp = frame.time if frame.time is not None else index / source_fps
                 if origin is None:
@@ -485,9 +491,13 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
         except av.error.FFmpegError as exc:
             raise ValueError("That clip could not be decoded.") from exc
         frames = [
-            _upright(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), frame)
+            _upright(
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), stream),
+                frame,
+            )
             for frame in list(picked)[:count]
         ]
+        frames = [sdr_image(frame, stream) for frame in frames]
     if len(frames) < count:
         raise ValueError(
             f"This clip has {len(frames)} frames at {fps} fps, and continuing it needs at least {count}. "

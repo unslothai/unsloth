@@ -44,12 +44,13 @@ KILL_ENVS = (
     "UNSLOTH_ROCM_IMAGE_HOSTED_INT8",
     "UNSLOTH_DIFFUSION_INT8_CONVROT",
 )
+GFX1201_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1201"
 H3 = SimpleNamespace(name = "minimax-h3", modular_workflow = "fl2va", label = "MiniMax-H3")
 
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for env in KILL_ENVS:
+    for env in KILL_ENVS + (GFX1201_ENV, R.H3_VIDEO_RDNA_AUTO_ENV):
         monkeypatch.delenv(env, raising = False)
 
 
@@ -121,7 +122,7 @@ def test_only_an_explicit_int8_takes_the_route(monkeypatch, requested):
     assert V._h3_video_rdna_int8_reason(H3, _target(), requested) is None
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942"])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx942"])
 def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
     _fake_rocm(monkeypatch, arch = arch)
     assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
@@ -458,7 +459,16 @@ def test_a_lora_side_branch_attaches_to_the_native_linears(monkeypatch, release,
         },
         str(lora),
     )
+    # each read of a native layer's weight rebuilds all of it: 20 reads per layer made a real load 20 minutes long
+    reads, rebuild = [], type(attn.to_q).dequantized_weight
+    monkeypatch.setattr(
+        type(attn.to_q),
+        "dequantized_weight",
+        lambda self, dtype: reads.append(1) or rebuild(self, dtype),
+    )
     assert video_lora.attach_side_branch_(model, [(str(lora), 0.5)], family = "minimax-h3") == 3
+    assert not reads
+    assert attn.to_q.lora_A[video_lora.SIDE_BRANCH_ADAPTER].weight.dtype == torch.bfloat16
     out = attn.to_q.out_features
     for i, n in enumerate(("to_q", "to_k", "to_v")):
         layer = getattr(attn, n)
@@ -674,3 +684,43 @@ def test_the_h3_loader_reads_natively_for_autos_rdna_pick():
     )
     text = ast.unparse(reason.value)
     assert "_h3_video_rdna_auto_reason(fam, umem_target, dtype) is not None" in text
+
+
+def test_gfx1201_reads_the_hosted_denoiser_on_the_rdna_kernels(monkeypatch):
+    calls: list = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(1), "int8") == R.RDNA_H3_VIDEO_W8A8_REASON
+    assert [str(c) for c in calls] == ["cuda:1"]  # the kernels' parity probe still gates the load
+    assert (
+        V._h3_video_rdna_auto_reason(H3, _target(), torch.bfloat16) == R.RDNA_H3_VIDEO_AUTO_REASON
+    )
+    assert (
+        V._h3_video_rdna_int8_reason(H3, _target(), "int8", probe = True)
+        == R.RDNA_H3_VIDEO_W8A8_REASON
+    )
+    # Windows: no torchao reader
+    assert _auto(monkeypatch, torchao_ok = False) == "int8"
+    _preflight(_target())
+
+
+def test_the_gfx1201_kill_switch_restores_the_old_answers(monkeypatch):
+    calls: list = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    monkeypatch.setenv(GFX1201_ENV, "0")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+    assert V._h3_video_rdna_auto_reason(H3, _target(), torch.bfloat16) is None
+    assert _auto(monkeypatch, torchao_ok = False) is None
+    assert _auto(monkeypatch, torchao_ok = True) == "int8"  # Linux: the torchao build, as before
+    with pytest.raises(RuntimeError, match = "NVIDIA tensor-core paths"):
+        _preflight(_target())
+    assert calls == []
+    # gfx1151 does not read the switch
+    _fake_rocm(monkeypatch, arch = "gfx1151")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") == R.RDNA_H3_VIDEO_W8A8_REASON
+
+
+def test_gfx1201_still_needs_the_parity_probe_and_bf16(monkeypatch):
+    _fake_rocm(monkeypatch, arch = "gfx1201", probe = False)
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+    _fake_rocm(monkeypatch, arch = "gfx1201")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(dtype = torch.float16), "int8") is None

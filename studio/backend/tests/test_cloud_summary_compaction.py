@@ -56,7 +56,7 @@ class _SummarisingHandler(_Handler):
     overflow_chars: int | None = None
     summary_finish_reason = "stop"
     summary_text = _SUMMARY
-    summary_delay_s = 0.0
+    summary_stalls = False
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -80,8 +80,10 @@ class _SummarisingHandler(_Handler):
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
         else:
-            if summary:
-                time.sleep(self.summary_delay_s)
+            if summary and self.summary_stalls:
+                self.rfile.read(1)  # returns once the client hangs up
+                self.close_connection = True
+                return
             payload = _sse(self.summary_text, self.summary_finish_reason) if summary else _sse("ok")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -111,7 +113,7 @@ class _LongSummaryAfterCutOff(_CutOffOnce):
 
 
 class _StalledSummary(_SummarisingHandler):
-    summary_delay_s = 1.0
+    summary_stalls = True
 
 
 class _SlowlyStreamedSummary(_SummarisingHandler):
@@ -338,20 +340,27 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
     assert studio_db.list_chat_thread_summaries(thread)
 
 
-def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+def _limit_first_line(monkeypatch) -> None:
+    """Keep 3 s: the limit also covers delivering the request, so a tighter one flakes on a busy machine."""
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 3.0)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+
+
+def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
     thread = _saved_thread("thread-timed-out-summary")
     chat = _long_chat()
     options = dict(thread_id = thread, **_SMALL_TRIGGER)
-    chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
     assert summaries
     [truncation] = _truncations(chunks)
     assert truncation["summary_failed"] is True and "summarized" not in truncation
 
     later = [*chat, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
-    chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
     assert summaries == []
     assert sent["messages"][-1]["content"] == "next"
     [truncation] = _truncations(chunks)
@@ -677,8 +686,8 @@ _COMPACT_CUSTOM = dict(
 )
 def test_a_failed_compact_tells_the_client_why(handler, reason, monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+    if reason == "timed_out":
+        _limit_first_line(monkeypatch)
     thread = _saved_thread(f"thread-compact-fails-{reason}")
     chat = _long_chat()
     chunks, summaries, [sent] = _bodies(handler, messages = chat, thread_id = thread, **_COMPACT_CUSTOM)

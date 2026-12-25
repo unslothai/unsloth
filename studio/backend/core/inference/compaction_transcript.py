@@ -16,6 +16,9 @@ import re
 import tempfile
 from typing import Optional
 
+from core.inference.mcp_images import without_image_notes
+from core.inference.message_content import is_injected
+
 _OPEN = "<carried_forward>"
 
 
@@ -57,9 +60,10 @@ def write(
             lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
-            if role in ("system", "developer"):
+            # Recall quotes turns this file already holds, once per reset.
+            if role in ("system", "developer") or is_injected(message, ("conv_recall_",)):
                 continue
-            text = _text(message.get("content"))
+            text = _text(without_image_notes(message).get("content"))
             reasoning = message.get("reasoning_content")
             reasoning = reasoning.strip() if isinstance(reasoning, str) else ""
             if reasoning and (cut is None or reasoning not in (cut.thought, original)):

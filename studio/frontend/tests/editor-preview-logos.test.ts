@@ -29,7 +29,7 @@ test("the MCP menu rows and setup dialogs show the same editor logos", () => {
   }
   assert.match(mcp, /<EditorLogo editor="blender" \/>\s*<span className="truncate">Blender<\/span>/);
   assert.match(mcp, /<EditorLogo editor=\{id\} \/>\s*<span className="truncate">\{EDITOR_MCP\[id\]\.name\}<\/span>/);
-  assert.match(mcp, /<EditorLogo editor=\{editorShown\} className="size-5" \/>/);
+  assert.match(readSrc("features/chat/managed-app-dialog.tsx"), /<EditorLogo editor=\{shown\} className="size-5" \/>/);
 });
 
 test("the Hugging Face and Context7 MCP rows show their logos", () => {
@@ -40,7 +40,7 @@ test("the Hugging Face and Context7 MCP rows show their logos", () => {
 
 test("the in-app Unsloth MCP row says it is this app and opens its tool list", () => {
   const mcp = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(mcp, /label: "Unsloth \(this app\)",/);
+  assert.match(readSrc("features/chat/mcp-presets.ts"), /label: "Unsloth \(this app\)",/);
   assert.match(mcp, /preset\.id === MCP_PINNED_PRESET && isOwner \?/);
   assert.match(mcp, /openDialog\(\(\) => setStudioToolsOpen\(true\)\)/);
   assert.match(mcp, /<StudioMcpToolsDialog open=\{studioToolsOpen\} onOpenChange=\{setStudioToolsOpen\} \/>/);
@@ -63,7 +63,7 @@ test("the Connected apps page offers Unsloth in Popular, under Gmail, until it i
   const gallery = readSrc("features/connectors/connector-gallery.tsx");
   assert.match(gallery, /tiles\.splice\(tiles\.findIndex\(\(tile\) => tile\.id === "gmail"\) \+ 1, 0, \.\.\.unsloth\)/);
   const page = readSrc("features/connectors/connectors-page.tsx");
-  assert.match(page, /onAddUnsloth=\{unslothServer\?\.is_enabled \? null : \(\) => void addUnsloth\(\)\}/);
+  assert.match(page, /onAddUnsloth: unslothServer\?\.is_enabled \? null : \(\) => \{\s*setAddMode\(null\);\s*void addUnsloth\(\);/);
   assert.match(page, /createMcpServer\(\{ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true \}\)/);
 });
 
@@ -81,9 +81,9 @@ test("preset MCP servers show their logos in Connected apps", () => {
 
 test("Your connected apps lists Unsloth and set-up editors as local apps", () => {
   const page = readSrc("features/connectors/connectors-page.tsx");
-  assert.match(page, /\.\.\.\(unslothServer && named\("Unsloth \(this app\)"\)/);
+  assert.match(page, /apps: unslothServer && named\("Unsloth \(this app\)"\)/);
   assert.match(page, /\.filter\(\(app\) => app\.server_id && named\(app\.display_name\)\)/);
-  assert.match(page, /\{\(matches\.length > 0 \|\| localApps\.length > 0\) && \(/);
+  assert.match(page, /\{tab !== "skills" && rows > 0 && \(/);
   assert.match(readSrc("features/connectors/local-app-row.tsx"), /detail: "Runs on this computer",/);
 });
 
