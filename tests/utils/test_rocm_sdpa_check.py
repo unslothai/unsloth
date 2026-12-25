@@ -842,3 +842,21 @@ def test_a_call_within_the_budget_stays_in_one_piece(monkeypatch):
     q = torch.randn(1, 4, 13, 8)
     assert ad._rocm_chunked_math_sdpa(sdpa, (q, q, q), {"is_causal": True}) is not None
     assert rows == [3, 3, 3, 3, 1]
+
+
+@pytest.mark.parametrize("mask", [None, "bool", "float"])
+def test_chunk_gradients_add_up_in_fp32(monkeypatch, mask):
+    # Uniform attention: every row adds 1 / n to each value's gradient, which stops growing at 16 bits.
+    n, dtype = 700, torch.bfloat16
+    _chunk_at(monkeypatch, n * 4)  # one row a chunk
+    q, k, v = (torch.zeros(1, 1, n, 2, dtype = dtype, requires_grad = True) for _ in "qkv")
+    kwargs = {}
+    if mask == "bool":
+        kwargs["attn_mask"] = torch.ones(n, n, dtype = torch.bool)
+    elif mask == "float":
+        kwargs["attn_mask"] = torch.zeros(n, n, dtype = dtype)
+    out = ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, (q, k, v), kwargs)
+    assert out.dtype == dtype
+    out.sum().backward()
+    assert v.grad.dtype == dtype
+    torch.testing.assert_close(v.grad, torch.ones_like(v), rtol = 0.01, atol = 0)

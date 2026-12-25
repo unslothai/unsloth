@@ -157,7 +157,8 @@ _SDPA_ARG_NAMES = (
 
 
 def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwargs):
-    query = query[..., start:stop, :]
+    dtype = query.dtype
+    query = query[..., start:stop, :].to(key.dtype)
     if is_causal:
         keys = min(stop, key.shape[-2])
         key, value = key[..., :keys, :], value[..., :keys, :]
@@ -165,7 +166,7 @@ def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwarg
         attn_mask = rows[:, None] >= torch.arange(keys, device = query.device)[None, :]
     elif isinstance(attn_mask, Tensor) and attn_mask.dim() >= 2 and attn_mask.shape[-2] != 1:
         attn_mask = attn_mask[..., start:stop, :]
-    return sdpa(query, key, value, attn_mask = attn_mask, **kwargs)
+    return sdpa(query, key, value, attn_mask = attn_mask, **kwargs).to(dtype)
 
 
 def _math_sdpa_rows(*part):
@@ -184,7 +185,8 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     call.update(kwargs)
     query, key, value = call.pop("query", None), call.pop("key", None), call.pop("value", None)
     if not all(
-        isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested for t in (query, key, value)
+        isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested and t.dtype == query.dtype
+        for t in (query, key, value)
     ):
         return None
     if call.pop("dropout_p", 0.0):
@@ -200,6 +202,11 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     chunk = max(1, _ROCM_MATH_CHUNK_BYTES // row_bytes)
     inputs = (query, key, value) + ((attn_mask,) if isinstance(attn_mask, Tensor) else ())
     recompute = torch.is_grad_enabled() and any(t.requires_grad for t in inputs)
+    if query.dtype in (torch.float16, torch.bfloat16):
+        # Math runs in fp32. Converted once, so the chunks' K / V gradients also add up in fp32.
+        key, value = key.float(), value.float()
+        if isinstance(attn_mask, Tensor) and attn_mask.is_floating_point():
+            attn_mask = attn_mask.float()
     outs = []
     for start in range(0, q_len, chunk):
         part = (
