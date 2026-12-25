@@ -47,9 +47,8 @@ def _defined(tree):
     return names, stars
 
 
-def _open(tree):
+def _open(text):
     """A module that fills or replaces itself while it runs: its names cannot be read."""
-    text = ast.unparse(tree)
     return "globals().update(" in text or "sys.modules[__name__] =" in text
 
 
@@ -70,9 +69,10 @@ class _Package:
             path = path / "__init__.py" if is_package else path.with_suffix(".py")
             self.modules[name] = None
             if path.is_file():
-                tree = ast.parse(path.read_text(encoding = "utf-8"))
+                text = path.read_text(encoding = "utf-8")
+                tree = ast.parse(text)
                 names, stars = _defined(tree)
-                if _open(tree):
+                if _open(text):
                     names.add("__getattr__")
                 self.modules[name] = (tree, names, stars, is_package)
         return self.modules[name]
@@ -110,9 +110,7 @@ class _Package:
         out, checked, root = [], 0, self.roots[self.package]
         for path in sorted((root / self.package).rglob("*.py")):
             parts = path.relative_to(root).with_suffix("").parts
-            if (
-                "_vendored" in parts
-            ):  # parts of other projects, without the branches Unsloth does not use
+            if "_vendored" in parts:  # trimmed copies of other projects
                 continue
             name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
             tree, _, _, is_package = self.module(name)
@@ -146,9 +144,11 @@ class _Package:
                     checked += 1
                     if alias.name == "*" or self.has(source, alias.name):
                         continue
-                    if strings is None:
+                    if strings is None and self.module(source) is None:
                         strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}
-                    if source not in strings:  # else this file registers it in sys.modules
+                    if (
+                        self.module(source) or source not in strings
+                    ):  # else this file registers it in sys.modules
                         out.append(
                             f"{path.relative_to(root)}:{node.lineno}: {alias.name} is not in {source}"
                         )
@@ -196,6 +196,7 @@ def test_a_removed_function_is_reported(tmp_path):
         "    from other import here, removed\n"
         "    from other.filled import anything\n"
         "    import other.filled, other.moved\n"
+        "    named = 'other'\n"
         "    try:\n        from ..a import optional\n    except ImportError:\n        optional = None\n"
     )
     missing, checked = _Package("pkg", pkg = tmp_path, other = tmp_path).missing()
