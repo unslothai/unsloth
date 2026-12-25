@@ -80,7 +80,8 @@ const INERT_OPENER = "#64;{";
 const PARSE_BUDGET = 1 << 20;
 
 // Mermaid deletes every %%{...}%% before parsing, so directives between "@" and "{" still open shape data.
-const DIRECTIVE_OPENER = /@(?:[^\S\n]*%%\{[\s\S]*?\}%%)+[^\S\n]*(?=\{)/g;
+// One body spans a row of them too: matching each one by itself doubled the time per directive.
+const DIRECTIVE_OPENER = /@[^\S\n]*%%\{[\s\S]*?\}%%[^\S\n]*(?=\{)/g;
 
 function withoutRemoteShapeImages(source: string): string {
   let current = source.replace(DIRECTIVE_OPENER, "@");
