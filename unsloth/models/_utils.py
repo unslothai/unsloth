@@ -8231,6 +8231,8 @@ def patch_gradient_accumulation_fix(Trainer):
         @functools.wraps(_training_step_before_int8_auto)
         def _unsloth_training_step_settling_int8_auto(self, *args, **kwargs):
             if not self.__dict__.get("_unsloth_int8_lora_auto_settled", False):
+                import sys
+
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
@@ -8244,6 +8246,11 @@ def patch_gradient_accumulation_fix(Trainer):
                     else:
                         note_longest_int8_batch(self)
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                    packed = sys.modules.get("unsloth.models.gguf_packed")
+                    if packed is not None:
+                        packed.settle_tight_gguf_int8(
+                            getattr(self, "model", None), not _step_runs_once(self)
+                        )
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
@@ -15778,6 +15785,44 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _gguf_int8_can_leave(trainer):
+    import sys
+    packed = sys.modules.get("unsloth.models.gguf_packed")
+    return packed is not None and bool(
+        packed.automatic_gguf_int8_bases(getattr(trainer, "model", None))
+    )
+
+
+def _set_grads_aside(trainer, marks):
+    if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
+        return None
+    held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
+    for p, _ in held:
+        p.grad = None
+    return held
+
+
+def _add_grads_back(held, finished):
+    with torch.no_grad():
+        for p, grad in held:
+            if grad is not None:
+                p.grad = grad.add_(p.grad) if finished and p.grad is not None else grad
+            elif not finished:
+                p.grad = None
+
+
+def _gguf_int8_after_oom(trainer, marks):
+    if (
+        marks is None
+        or not _gguf_int8_can_leave(trainer)
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    return "int8"
+
+
 def _checkpoint_calls_start_over(recount):
     import sys
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
@@ -15855,6 +15900,14 @@ def _before_oom_retry(trainer, state, freed):
             "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
             "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
         )
+    elif freed == "int8":
+        from .gguf_packed import leave_gguf_int8
+        leave_gguf_int8(trainer.model)
+        note = (
+            "Out of memory: the faster int8 base of this packed GGUF model needs more room than the packed blocks. "
+            "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
+            "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
+        )
     elif freed == "cached":
         note = (
             "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
@@ -15897,16 +15950,21 @@ def _retry_step_on_oom(training_step):
             adds = marks != {} and not _step_runs_once(self)
             self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
+        held, finished = _set_grads_aside(self, marks), False
+        marks = marks if held is None else {}
         try:
             while True:
                 try:
-                    return training_step(self, *args, **kwargs)
+                    loss = training_step(self, *args, **kwargs)
+                    finished = True
+                    return loss
                 except torch.cuda.OutOfMemoryError:
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
                     freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _gguf_int8_after_oom(self, marks)
                     freed = freed or _rows_alone_after_oom(self, marks, state)
                     if freed is None:
                         raise
@@ -15914,6 +15972,8 @@ def _retry_step_on_oom(training_step):
                 _before_oom_retry(self, state, freed)
                 state = _step_state(self)
         finally:
+            if held is not None:
+                _add_grads_back(held, finished)
             if varlen_pack is not None:
                 self.__dict__.pop(varlen_pack.HELD_GRADS, None)
                 self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
