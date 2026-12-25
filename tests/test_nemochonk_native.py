@@ -443,6 +443,66 @@ def test_frozen_experts_run_as_one_step_with_the_same_gradients(checkpoint, monk
         assert (a - b).norm() <= 1e-6 * b.norm()
 
 
+class _HostRam:
+    """kept_outputs' device on a machine without a card."""
+
+    usable = staticmethod(lambda t: True)
+    capturing = staticmethod(lambda: False)
+    take = staticmethod(
+        lambda t: (torch.empty(t.numel() * t.element_size(), dtype = torch.uint8), None, 0)
+    )
+    to_host = staticmethod(lambda t, host, ready: host.copy_(t) and None)
+    to_card = staticmethod(lambda host, device, after: (host.clone(), None))
+    give = wait = staticmethod(lambda *args: None)
+    free_vram = staticmethod(lambda device: 1 << 40)
+    peak_over_now = staticmethod(lambda device: 0)
+    free_ram = staticmethod(lambda: 1 << 40)
+    idle_pool = staticmethod(lambda: 0)
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_every_expert_layer_takes_its_kept_output_under_unsloths_checkpoint(
+    checkpoint, monkeypatch, own
+):
+    """torch's non-reentrant checkpoint (`own` False) raised: the replay saved fewer tensors than the first pass."""
+    kept_outputs = pytest.importorskip("unsloth_zoo.kept_outputs")
+    from unsloth.models.nemochonk import modeling
+    from unsloth_zoo.gradient_checkpointing import unsloth_gradient_checkpoint
+
+    def run_checkpoint(function, *args, **kwargs):
+        if own:
+            return unsloth_gradient_checkpoint(function, *args, use_reentrant = True, **kwargs)
+        return torch.utils.checkpoint.checkpoint(function, *args, use_reentrant = False, **kwargs)
+
+    _, converted, ids, _ = checkpoint
+    plain, model = _lora_model(converted), _lora_model(converted, checkpointing = True)
+    layers = [m for m in model.modules() if isinstance(m, modeling.NemoChonkDecoderLayer)]
+    for layer in layers:
+        layer._gradient_checkpointing_func = run_checkpoint
+    experts = sum(layer.is_moe for layer in layers)
+    assert experts > 1
+    _loss(plain, ids).backward()
+    want = [p.grad for p in plain.parameters() if p.requires_grad]
+
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
+    monkeypatch.setattr(kept_outputs, "_DEVICE", _HostRam)
+    kept_outputs.reset_kept_outputs()
+    try:
+        for _ in range(4):
+            kept_outputs.step_begin(TOKENS)
+            before = kept_outputs.KEPT_OUTPUT_STATS["taken_experts"]
+            whole = modeling.NEMOCHONK_STATS["experts_whole"]
+            model.zero_grad()
+            _loss(model, ids).backward()
+            got = [p.grad for p in model.parameters() if p.requires_grad]
+            assert all((a - b).norm() <= 1e-9 * b.norm() for a, b in zip(got, want))
+        assert modeling.NEMOCHONK_STATS["experts_whole"] - whole == 2 * experts
+        taken = kept_outputs.KEPT_OUTPUT_STATS["taken_experts"] - before
+        assert taken == (experts if own else 0)
+    finally:
+        kept_outputs.reset_kept_outputs()
+
+
 def test_generate_stops_at_the_end_token(checkpoint):
     model = load(checkpoint[1])
     generation = model.generation_config

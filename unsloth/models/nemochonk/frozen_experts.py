@@ -156,6 +156,7 @@ class _FrozenExperts(torch.autograd.Function):
     @staticmethod
     def forward(ctx, hidden, weights, index, gate_up, down, scale, num_experts):
         from unsloth_zoo import kept_outputs
+        from unsloth_zoo.gradient_checkpointing import _current_routing_frame
         from unsloth_zoo.temporary_patches.moe_utils import moe_routing_sort
 
         tokens, top_k = index.shape
@@ -181,8 +182,11 @@ class _FrozenExperts(torch.autograd.Function):
                 )
                 out = _product(clamped_relu2_fwd(rows, scale), down, counts, True)
                 out = _combine(out, order, w, tokens, top_k, hidden.dtype)
-                kept_outputs.keep("experts", [out])
-                kept_outputs.keep("expert_gate_up", [rows], returned = False)
+                # torch's own checkpoint needs its replay to save the same tensors: it must run the experts again.
+                frame = _current_routing_frame()
+                if frame is not None and not frame.grad_forward:
+                    kept_outputs.keep("experts", [out])
+                    kept_outputs.keep("expert_gate_up", [rows], returned = False)
         ctx.save_for_backward(hidden, counts, order, w, rows)
         return out
 
@@ -241,6 +245,7 @@ def _supported():
 @functools.lru_cache(maxsize = 1)
 def _helpers_present():
     try:
+        from unsloth_zoo.gradient_checkpointing import _current_routing_frame  # noqa: F401
         from unsloth_zoo.kept_outputs import keep, take  # noqa: F401
         from unsloth_zoo.temporary_patches.moe_utils import (  # noqa: F401
             combine_permuted_moe_outputs,
