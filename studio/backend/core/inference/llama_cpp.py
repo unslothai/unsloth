@@ -21577,14 +21577,10 @@ class LlamaCppBackend:
         thoughts and went through no fit keeps them while half of the window stays free, then goes out as
         if they were off."""
         kwargs = payload.get("chat_template_kwargs") or {}
-        window = self._effective_context_length
-        messages = payload["messages"]
-        if (
-            not getattr(self, "_adds_earlier_thoughts", False)
-            or "preserve_thinking" in kwargs
-            or not window
-            or not any(message.get("reasoning_content") for message in messages)
-        ):
+        if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
+            return payload
+        window, messages = self._effective_context_length, payload["messages"]
+        if not window or not any(message.get("reasoning_content") for message in messages):
             return payload
         kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
         # No token is shorter than a character of this, so a short request is not counted.
