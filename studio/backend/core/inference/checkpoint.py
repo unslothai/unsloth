@@ -44,8 +44,8 @@ from core.inference.context_window import (
     _IMAGE_PART_TYPES,
     _OMITTED_TOOL_EXCHANGE,
     WithoutThought,
-    source_of,
     counted_without_thoughts,
+    source_of,
     _calibrated_total,
     _counted_overflow,
     _reply_floor,
@@ -940,7 +940,6 @@ def fit_old_thoughts_first(
         **{
             **kwargs,
             "count_tokens": count_bare,
-            # What a message weighs must not change with its thought either.
             "estimate_message": lambda message: estimate(
                 source_of(message) if isinstance(message, WithoutThought) else message
             ),
@@ -986,7 +985,7 @@ def fit_old_thoughts_first(
             return fitted, truncation
         best = fitted, count_tokens(fitted)
         if best[1] > target + (window - target) // 4:
-            # More than the empty tags some templates write for a missing thought: one that was cut has to stay.
+            # A cut thought that has to stay; empty tags for the missing ones take less.
             shown, truncation = fit(bare, **kwargs) or (bare, None)
             best = shown, count_tokens(shown)
     shown, tokens = best

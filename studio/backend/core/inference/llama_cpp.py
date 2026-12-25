@@ -3651,9 +3651,9 @@ def _template_replays_past_thought(
     template: str,
     preserve_thinking: Optional[bool],
     tool_turn: bool = False,
-) -> bool:
-    """Whether a past turn's reasoning reaches the render (None: the argument is left out); Gemma 4
-    keeps only tool-call turns'."""
+) -> Optional[bool]:
+    """Whether a past turn's reasoning reaches the render (``preserve_thinking`` None: the argument is
+    left out), or None when it cannot be rendered. Gemma 4 keeps only tool-call turns'."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
@@ -3680,8 +3680,21 @@ def _template_replays_past_thought(
             **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
         )
     except Exception:
-        return False
+        return None
     return marker in rendered
+
+
+def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bool:
+    """False when the template surely shows none, so that a fit need not count for them."""
+    template = _rendered_chat_template(backend)
+    if not getattr(backend, "_supports_preserve_thinking", False):
+        preserve_thinking = None
+    elif preserve_thinking is None:
+        preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
+    return not template or any(
+        _template_replays_past_thought(template, preserve_thinking, tool_turn) is not False
+        for tool_turn in (False, True)
+    )
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
@@ -68660,7 +68673,7 @@ class LlamaCppBackend:
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
-                    thoughts_first = True,
+                    thoughts_first = _may_show_earlier_thoughts(self, preserve_thinking),
                     continue_final_message = continue_final_message,
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
@@ -69844,7 +69857,7 @@ class LlamaCppBackend:
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
             trims_reply = copy is not None and fit.pop("trims_reply", False)
-            fit["thoughts_first"] = True
+            fit["thoughts_first"] = _may_show_earlier_thoughts(self, preserve_thinking)
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
             kept = any(m.get("tool_call_id") == call_id for m in fitted)
             if copy is None or (kept and (not truncation or truncation.get("fits"))):

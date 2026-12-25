@@ -52458,6 +52458,7 @@ def _count_chat_context_tokens(
         _compaction_fit_kwargs,
         _conversation_recall_reserve,
         _fit_with_instruction_pins,
+        _may_show_earlier_thoughts,
         _memory_tool_withheld,
         _sticky_compaction_details,
     )
@@ -52512,7 +52513,9 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
-                thoughts_first = True,
+                thoughts_first = _may_show_earlier_thoughts(
+                    backend, (template_kwargs or {}).get("preserve_thinking")
+                ),
                 thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,

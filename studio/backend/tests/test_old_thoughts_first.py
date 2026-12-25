@@ -4,6 +4,7 @@
 """A compaction leaves out the thoughts of earlier turns before it drops the turns themselves."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -291,3 +292,26 @@ def test_the_count_can_leave_the_switch_off(monkeypatch, supports):
         counted_without_thoughts.reset(token)
     switched = ["'preserve_thinking': False" in str(args) for args in sent]
     assert switched == [False, supports]
+
+
+def test_a_model_that_shows_no_earlier_thought_is_not_counted_for_them():
+    turns = "{% for m in messages %}{{ m.content }}{% if KEEP and m.reasoning_content %}{{ m.reasoning_content }}{% endif %}{% endfor %}"
+    drops, keeps = turns.replace("KEEP", "false"), turns.replace("KEEP", "true")
+    switch = turns.replace("KEEP", "preserve_thinking")
+
+    def shows(
+        template,
+        sent,
+        supports = False,
+        default = False,
+    ):
+        backend = SimpleNamespace(
+            _chat_template = template,
+            _supports_preserve_thinking = supports,
+            _preserve_thinking_default = default,
+        )
+        return llama_cpp._may_show_earlier_thoughts(backend, sent)
+
+    assert not shows(drops, None) and shows(keeps, None) and shows("{{ broken", None)
+    assert shows(switch, True, True) and not shows(switch, False, True, True)
+    assert shows(switch, None, True, True) and not shows(switch, None, True)
