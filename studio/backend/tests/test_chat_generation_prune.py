@@ -212,29 +212,47 @@ def test_a_database_from_an_older_version_shrinks(clock, monkeypatch):
     assert len(runs_db.get_run("unsaved")["requestPayload"]["messages"]) == 1
     clock.now += runs_db._PRUNE_AFTER_MS
 
-    # Large: it waits while a chat was used, or Studio started, less than half an hour ago.
+    # Large: it waits until half an hour of sweeps saw no chat change.
+    uptime = SimpleNamespace(now = 0.0)
+    monkeypatch.setattr(
+        runs_db, "time", SimpleNamespace(monotonic = lambda: uptime.now, sleep = lambda _s: None)
+    )
+
+    def sweep(minutes):
+        for _ in range(minutes):
+            uptime.now += 60
+            _prune()
+
     monkeypatch.setattr(runs_db, "_PRUNE_MAX_REWRITE_BYTES", 1_000_000)
     _prune()
     assert runs_db.get_run("old")["requestPayload"] == {"model": "m"}
     assert len(runs_db.get_run("unsaved")["requestPayload"]["messages"]) == 1
     assert path.stat().st_size > 20_000_000
-    monkeypatch.setattr(runs_db, "_LOADED_AT", runs_db._LOADED_AT - runs_db._PRUNE_UNUSED_SECONDS)
+    sweep(29)
+    # Written by a browser whose clock is a day behind.
     studio_db.upsert_chat_thread(
         {
             "id": "thread-new",
             "title": "Chat",
             "modelType": "base",
             "modelId": "m",
-            "createdAt": clock.now - 60_000,
+            "createdAt": clock.now - 24 * 60 * 60 * 1000,
         }
     )
-    _prune()
+    sweep(30)
     assert path.stat().st_size > 20_000_000
-    clock.now += runs_db._PRUNE_UNUSED_SECONDS * 1000
+    # The computer slept, or the server's clock was set forward.
+    uptime.now += 24 * 60 * 60
+    clock.now += 24 * 60 * 60 * 1000
+    studio_db.update_chat_thread("thread-new", {"title": "Renamed"})
+    sweep(1)
+    uptime.now += 24 * 60 * 60
+    sweep(27)
+    assert path.stat().st_size > 20_000_000
     limit = runs_db._PRUNE_MAX_UNUSED_REWRITE_BYTES
     monkeypatch.setattr(runs_db, "_PRUNE_MAX_UNUSED_REWRITE_BYTES", 1_000_000)
-    _prune()
+    sweep(5)
     assert path.stat().st_size > 20_000_000
     monkeypatch.setattr(runs_db, "_PRUNE_MAX_UNUSED_REWRITE_BYTES", limit)
-    _prune()
+    sweep(1)
     assert path.stat().st_size < 15_000_000
