@@ -147,3 +147,63 @@ def test_a_dropped_capture_stream_releases_its_claim_without_gc():
         assert len(G._CLAIMS) == before
     finally:
         gc.enable()
+
+
+def test_a_dropped_capture_stream_is_used_again(monkeypatch):
+    """torch keeps the BLAS workspaces of every stream used once: a capture takes a stream whose graph is gone
+    before it takes a new one, and never one that a live graph holds."""
+
+    class Pool:
+        made = 0
+
+        def __init__(
+            self,
+            device = None,
+            priority = 0,
+            stream_id = None,
+            device_index = None,
+            device_type = None,
+        ):
+            if stream_id is None:
+                Pool.made += 1
+                stream_id, device_index, device_type = Pool.made, device, 1
+            self.stream_id, self.device_index, self.device_type = (
+                stream_id,
+                device_index,
+                device_type,
+            )
+            self.cuda_stream = 1000 * device_index + stream_id
+
+    monkeypatch.setattr(torch.cuda, "Stream", Pool)
+    monkeypatch.setattr(
+        torch.cuda._utils, "_get_device_index", lambda device, optional: device or 0
+    )
+    monkeypatch.setattr(G, "_CLAIMS", type(G._CLAIMS)())
+    monkeypatch.setattr(G, "_CAPTURED_ON", {})
+    first, second = G.StreamClaim(), G.StreamClaim()
+    a, b = G.capture_stream(first), G.capture_stream(second)
+    assert a.cuda_stream != b.cuda_stream and first.ids == [a.cuda_stream]
+    del first
+    for _ in range(100):
+        again = G.StreamClaim()
+        stream = G.capture_stream(again)
+        assert (stream.cuda_stream, stream.stream_id) == (a.cuda_stream, a.stream_id)
+        del again
+    assert Pool.made == 2
+    other = G.StreamClaim()
+    assert G.capture_stream(other, 1).device_index == 1 and Pool.made == 3
+
+
+@cuda
+def test_captures_of_changing_batches_keep_no_memory(monkeypatch):
+    model, tok = FastLanguageModel.from_pretrained(TINY, max_seq_length = 2048, load_in_4bit = False)
+    FastLanguageModel.for_inference(model)
+    tok.padding_side = "left"
+    tok.pad_token = tok.pad_token or tok.eos_token
+    kept = []
+    for _ in range(6):
+        for bsz in (2, 4, 1):
+            _generate(model, tok, bsz, True, monkeypatch)
+        kept.append(torch.cuda.memory_allocated())
+    assert G.stats(model)["captures"] >= 12, G.stats(model)
+    assert kept[-1] <= kept[1] + 2**20, kept

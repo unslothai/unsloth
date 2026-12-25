@@ -1941,6 +1941,7 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import confirm as _preraced_confirm
     from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
@@ -1984,6 +1985,8 @@ def _plan_or_defer(
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
+            if video_load:
+                _preraced_confirm(index, recs, logger)
         if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
@@ -4366,11 +4369,23 @@ def lora_split(module: Any) -> Optional[tuple]:
     return base, names
 
 
+def lora_base(module: Any, off: bool = False) -> Any:
+    """The base Linear of a LoRA layer (``module`` itself when it is none), None for a layer ``lora_split`` refuses and,
+    with ``off``, for one with an active adapter."""
+    split = lora_split(module)
+    return None if split is None or (off and split[1]) else split[0]
+
+
 def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
-    """PEFT's ``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM
-    themselves and then add the adapters exactly as the wrapper would."""
+    """``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM themselves
+    and then add the adapters exactly as the wrapper would (PEFT's sum, or Studio's addmm epilogue once installed)."""
     if not adapters:
         return result
+    if getattr(type(module).forward, "_unsloth_original", None) is not None:
+        from .diffusion_lora_addmm import add_adapters
+        y = add_adapters(module, x, result)
+        if y is not None:
+            return y
     torch_result_dtype = result.dtype
     for name in adapters:
         lora_A = module.lora_A[name]
@@ -4607,9 +4622,7 @@ def shared_rotq_linears(
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
-        if merged is not None:
-            return None
-        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits))
+        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits), merged)
         if outs is None:
             return None
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
@@ -4683,11 +4696,8 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     adapter on: its input product is needed; one with its adapters off runs its base Linear)."""
     import torch
 
-    split = lora_split(down)
-    if split is None or split[1]:
-        return None
-    down = split[0]
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec
@@ -4725,7 +4735,8 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     ``[B, S, H, D]`` as the attention backend returned it."""
     import torch
 
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec
@@ -4768,7 +4779,8 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
     (caller: stock). ``gate``: ``[..., F]`` projection output; ``prefix``: the attention output ``[B, S, H, D]``."""
     import torch
 
-    rec = _swapped_rec(down)
+    down = lora_base(down, off = True)
+    rec = None if down is None else _swapped_rec(down)
     if rec is None:
         return None
     kind, group, rotq, weight, fused = rec

@@ -688,6 +688,7 @@ def run_race(
     held_out: Optional[Callable[[dict], bool]] = None,
     held_out_budget_s: float = 0.0,
     idle_safe: bool = False,
+    finished: Optional[dict] = None,
 ) -> dict:
     """Race serial against batched at each size on an idle engine; persist each size's verdict (losers too).
 
@@ -699,7 +700,8 @@ def run_race(
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
-    that would compile."""
+    that would compile. ``finished`` (the caller's dict, one per load) keeps an aborted size's finished repeats: each
+    times serial and batched side by side, so the next call goes on from them unless the load runs differently now."""
     from . import diffusion_cuda_graph as cuda_graph
     from . import diffusion_prompt_cache as prompt_cache
     from .diffusion_batched import no_oom_split
@@ -850,6 +852,22 @@ def run_race(
         }
         path_dynamo_off[0] = dynamo_off
         kept_before = _batched_keys(handles)
+        way = (
+            configuration,
+            load_key(state),
+            _kernel_refreshes(),
+            canvas,
+            bool(accuracy),
+            tuple(arms),
+            dynamo_off,
+            tuple(prompts),
+        )
+        earlier = finished.pop(size, None) if finished is not None else None
+        if earlier is None or earlier[0] != way:
+            earlier = (way, {arm: [] for arm in arms}, [[] for _ in prompts])
+        samples: dict[str, list] = earlier[1]
+        # Hashed after each timed solo, so serial timings exclude it.
+        solo_digests: list = earlier[2]
         try:
             # Warm-ups (untimed): the serial shape, then each batched arm; a batched graph at this size records here.
             solo(prompts[0], seeds[0])
@@ -858,10 +876,7 @@ def run_race(
                     batch(prompts, seeds, **arm_calls["batched"])
                 if "batched_eager" in arms:
                     batch(prompts, seeds, eager = True, dynamo_off = dynamo_off)
-            samples: dict[str, list] = {arm: [] for arm in arms}
-            # Hashed after each timed solo, so serial timings exclude it.
-            solo_digests: list = [[] for _ in prompts]
-            for _ in range(max(1, int(repeats))):
+            for _ in range(max(1, int(repeats)) - len(samples[arms[0]])):
                 order = ["serial", *arms]
                 rng.shuffle(order)
                 serial_times: list = []
@@ -941,6 +956,10 @@ def run_race(
                     prompts = held_prompts,
                 )
         except _Aborted:
+            done = len(samples[arms[0]])
+            if finished is not None and done and _execution_configuration(state) == configuration:
+                # The repeat under way goes, its solo digests too.
+                finished[size] = (way, samples, [digests[:done] for digests in solo_digests])
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
             report["sizes"][str(size)] = {
                 "aborted": "a request started waiting for the slot",
@@ -1027,6 +1046,15 @@ def run_race(
         elif persist:
             verdict["persisted"] = False
     return report
+
+
+def _kernel_refreshes() -> int:
+    """Changes when raced INT8 kernels replace the ones the renders use."""
+    try:
+        from .diffusion_int8_cutlass_defer import refreshes
+        return refreshes()
+    except Exception:  # noqa: BLE001 - no INT8 kernels here
+        return 0
 
 
 def _execution_configuration(state: Any) -> tuple:

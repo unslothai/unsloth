@@ -424,7 +424,7 @@ test("chat, project and section cards are as tall as their content, dated bottom
   );
   assert.equal(
     readSrc("features/library/components/library-cards.tsx").split("minHeight: CARD_MIN_HEIGHT").length - 1,
-    3,
+    4,
   );
   const grid = readSrc("features/library/components/library-cards.tsx");
   assert.match(grid, /gridAutoRows: minRowHeight \? `minmax\(\$\{minRowHeight\}, auto\)` : undefined/);

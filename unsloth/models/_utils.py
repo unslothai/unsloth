@@ -8331,6 +8331,10 @@ def patch_gradient_accumulation_fix(Trainer):
                     model_init = bound["model_init"],
                     optimizer_cls_and_kwargs = bound["optimizer_cls_and_kwargs"],
                 )
+            if model is not None and _fsdp2_launch._env_world_size() > 1:
+                # offload_layers under a layout that cuts the model: swapped only now, after the last cut.
+                from .layout_offload import install as _install_layout_offload
+                _install_layout_offload(model)
             # The generated TRL trainers already do this (rl.py); plain Trainer / Seq2SeqTrainer / other
             # subclasses need it too. Before init: transformers 5 builds the DDP kwargs in __init__.
             if model is not None:
@@ -8564,6 +8568,8 @@ def _patch_dataloaders_table_read_ahead(Trainer):
 
 
 def _read_tables_ahead(loader, model):
+    import sys
+
     try:
         from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
     except ImportError:  # an older unsloth_zoo
@@ -8579,12 +8585,20 @@ def _read_tables_ahead(loader, model):
     if hint is None:
         return False
 
-    @functools.wraps(collate, updated = ())
-    def collate_and_read_ahead(features):
-        batch = collate(features)
+    def read_ahead(batch):
         hint(batch)
         return batch
 
+    @functools.wraps(collate, updated = ())
+    def collate_and_read_ahead(features):
+        batch = collate(features)
+        # The prefetch thread leaves the hint to the trainer: a step early, its rows would evict the current step's.
+        prefetch = sys.modules.get("unsloth.models._batch_prefetch")
+        if prefetch is not None and prefetch.finished_by_trainer(collate_and_read_ahead):
+            return batch
+        return read_ahead(batch)
+
+    collate_and_read_ahead._unsloth_finish_batch = read_ahead
     loader.collate_fn = collate_and_read_ahead
     return True
 
@@ -8893,9 +8907,6 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
-        if tp_env_set:
-            from .tp_native import tp_refuse_swapped_layers
-            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -16920,6 +16931,10 @@ def _block_swap_for_trainer_backend(trainer):
     )
     if backend is None:
         return _ignore_block_swap_params_for_ddp(model)
+    if native and isinstance(model, torch.nn.Module):
+        from .layout_offload import installed
+        if installed(model):
+            return []  # swapped after FSDP2 sharded the trainable weights only
     swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
     swapped = len(getattr(swapper, "indices", None) or ())
     # Every auto rank refuses, even zero-swap ones: a one-sided refusal would hang the peers.
