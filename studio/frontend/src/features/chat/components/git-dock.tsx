@@ -74,7 +74,7 @@ export type CommitChoice = {
 const FIELD =
   "h-[calc(30px*var(--ui-space-scale,1))] min-w-0 flex-1 rounded-full bg-muted px-3 text-ui-13 outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring";
 
-function IdentityForm({ projectId }: { projectId: string }) {
+export function IdentityForm({ projectId }: { projectId: string }) {
   const t = useT();
   const { busy, act } = useGitAction();
   const [name, setName] = useState("");

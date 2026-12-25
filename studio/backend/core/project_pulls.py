@@ -10,7 +10,7 @@ import subprocess
 from typing import Optional
 
 from core import project_files, project_git
-from core.project_git import Repo
+from core.project_git import GitRefused, Repo
 
 SECONDS = 10.0
 SHOWN = 3
@@ -42,6 +42,12 @@ fragment pulls on Repository {
   }
 }
 """
+_TARGET = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { ...target parent { ...target } }
+}
+fragment target on Repository { nameWithOwner defaultBranchRef { name } }
+"""
 _NOT_COUNTED = {"SKIPPED", "NEUTRAL"}
 _ROLLUP = {"SUCCESS": "passed", "PENDING": "pending", "EXPECTED": "pending"}
 
@@ -61,26 +67,28 @@ def _head(repo: Repo) -> Optional[tuple[str, str, str]]:
     return owner, name, branch
 
 
-def _ask(gh: str, owner: str, name: str, branch: str) -> Optional[dict]:
+def _api(gh: str, path: str, body: dict) -> tuple[bool, dict]:
     # Outside the project folder: gh reads the Git config of the one it starts in.
     home = os.path.expanduser("~")
-    fields = {"query": _QUERY, "owner": owner, "name": name, "branch": branch}
-    argv = [gh, "api", "graphql", "--hostname", "github.com"]
-    argv += [part for key, value in fields.items() for part in ("-f", f"{key}={value}")]
     try:
         done = subprocess.run(
-            argv,
+            [gh, "api", path, "--hostname", "github.com", "--input", "-"],
             cwd = home,
             env = project_git._env(home, {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}),
-            stdin = subprocess.DEVNULL,
+            input = json.dumps(body).encode(),
             capture_output = True,
             timeout = SECONDS,
             creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        answer = json.loads(done.stdout) if done.returncode == 0 else None
+        answer = json.loads(done.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    return ((answer or {}).get("data") or {}).get("repository")
+        return False, {}
+    return done.returncode == 0, answer if isinstance(answer, dict) else {}
+
+
+def _ask(gh: str, query: str, **variables: str) -> Optional[dict]:
+    done, answer = _api(gh, "graphql", {"query": query, "variables": variables})
+    return (answer.get("data") or {}).get("repository") if done else None
 
 
 def _checks(rollup: Optional[dict]) -> Optional[dict]:
@@ -122,7 +130,8 @@ def pull_requests(root: str) -> Optional[list[dict]]:
     head = _head(project_git.open_repo(root))
     if not head:
         return []
-    repository = _ask(gh, *head)
+    owner, name, branch = head
+    repository = _ask(gh, _QUERY, owner = owner, name = name, branch = branch)
     if repository is None:
         return None
     pulls = [
@@ -130,7 +139,40 @@ def pull_requests(root: str) -> Optional[list[dict]]:
         for source in (repository, repository.get("parent") or {})
         for pull in (source.get("pullRequests") or {}).get("nodes") or ()
         # Another fork's branch can have the same name.
-        if ((pull["headRepositoryOwner"] or {}).get("login") or "").lower() == head[0].lower()
+        if ((pull["headRepositoryOwner"] or {}).get("login") or "").lower() == owner.lower()
     ]
     shown = [pull for pull in pulls if pull["state"] == "OPEN"][:SHOWN] or pulls[:1]
     return [_public(pull) for pull in shown]
+
+
+def create(root: str, title: str, body: str, draft: bool, branch: str, head: str) -> dict:
+    """Open a pull request for a pushed branch, in the repository a fork came from if it is one."""
+    repo = project_git.open_repo(root)
+    found = _head(repo)
+    if (
+        not found
+        or found[2] != branch
+        or project_git._run(repo, "rev-parse", "HEAD", check = False).text != head
+    ):
+        raise GitRefused("changed")
+    gh = _gh()
+    owner, name, _ = found
+    source = _ask(gh, _TARGET, owner = owner, name = name) if gh else None
+    if not source:
+        raise GitRefused("gh")
+    target = source.get("parent") or source
+    base = (target.get("defaultBranchRef") or {}).get("name")
+    if not base:
+        raise GitRefused("gh")
+    done, answer = _api(
+        gh,
+        f"repos/{target['nameWithOwner']}/pulls",
+        {"title": title, "body": body, "draft": draft, "base": base, "head": f"{owner}:{branch}"},
+    )
+    if not done or "html_url" not in answer:
+        errors = [
+            error.get("message") for error in answer.get("errors") or () if isinstance(error, dict)
+        ]
+        said = " ".join(filter(None, errors)) or answer.get("message") or ""
+        raise GitRefused("pull", said)
+    return {"number": answer["number"], "url": answer["html_url"]}

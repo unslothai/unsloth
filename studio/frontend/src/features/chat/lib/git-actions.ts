@@ -4,7 +4,7 @@
 import "../../../i18n/en/surfaces.ts";
 import type { TranslationKey, useT } from "@/i18n";
 import type { ProjectChangeScope, ProjectChanges } from "../api/chat-api";
-import type { GitState } from "../api/project-git-api";
+import type { GitState, PullRequest } from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -61,11 +61,37 @@ export function githubRepository(state: GitState): string | null {
 }
 
 export function pullRequestUrl(state: GitState): string | null {
-  const { branch, published, mainBranch, operation } = state;
+  const { published, mainBranch, operation, ahead, incoming } = state;
+  if (!published || mainBranch || operation || ahead || incoming) return null;
+  return newPullUrl(state);
+}
+
+/** Null `pulls`: GitHub could not be asked, so there may be one already. */
+export function canCreatePull(
+  state: GitState,
+  pulls: readonly PullRequest[] | null,
+): boolean {
+  if (!state.branch || !state.head || !githubRepository(state)) return false;
+  if (state.operation || state.conflicts) return false;
+  if (!state.mainBranch && state.incoming) return false;
+  if (pulls?.some(({ state: at }) => at === "open" || at === "draft"))
+    return false;
+  if (state.changed > state.leftOut || state.ahead) return true;
+  return state.published && !state.mainBranch && !pulls?.length;
+}
+
+export function branchNameFor(title: string): string {
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 50);
+  return words.replace(/^-+|-+$/g, "") || "changes";
+}
+
+export function newPullUrl(state: GitState): string | null {
+  const { branch } = state;
   const repository = githubRepository(state);
-  if (!branch || !repository || !published || mainBranch || operation)
-    return null;
-  if (state.ahead || state.incoming) return null;
+  if (!branch || !repository) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
   return `https://github.com/${repository}/pull/new/${name}`;
 }
@@ -157,6 +183,7 @@ const ERRORS: Record<string, TranslationKey> = {
   no_remote: "chatExtras.git.errors.noRemote",
   nothing: "chatExtras.edits.noChanges",
   overwrite: "chatExtras.git.errors.overwrite",
+  pull: "chatExtras.git.errors.pull",
   rejected: "chatExtras.git.errors.rejected",
   remote_rules: "chatExtras.git.errors.remoteRules",
   replying: "chatExtras.git.waitForReply",
@@ -195,7 +222,7 @@ export function gitErrorText(
   const files = paths.slice(0, 3).join(", ") + (paths.length > 3 ? "…" : "");
   return {
     title: t(key, { name: message ?? "" }),
-    description: (code === "remote_rules" ? message : files) || undefined,
+    description: (code === "remote_rules" || code === "pull" ? message : files) || undefined,
   };
 }
 

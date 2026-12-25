@@ -9,6 +9,7 @@ import {
 } from "@/features/browser";
 import {
   type SurfaceHost,
+  type SurfaceId,
   setSurfaceHost,
   usePanelRunSettings,
   usePanelRunning,
@@ -31,12 +32,14 @@ import {
   useHasToolActivity,
   useToolsRunning,
 } from "./components/activity";
+import { useActivityDocked } from "./components/activity-sidebar";
 import {
   ChatFilesPanel,
   FilesProjectBridge,
   useFilesProjectId,
 } from "./components/chat-files-menu";
 import { SummaryBridge } from "./components/chat-summary";
+import { CreatePullDialog } from "./components/create-pull-dialog";
 import { EditsBridge } from "./components/edits";
 import { EditsPanel } from "./components/edits-panel";
 import { useChatProjects } from "./hooks/use-chat-projects";
@@ -228,11 +231,15 @@ function PanelRunningBridge() {
     const status = runId ? state.sessions[runId]?.run.status : undefined;
     return status !== undefined && !terminalResearchStatuses.has(status);
   });
-  const running = tools || side || research;
+  const beside = useActivityDocked();
   useEffect(() => {
-    usePanelRunning.setState({ running });
-  }, [running]);
-  useEffect(() => () => usePanelRunning.setState({ running: false }), []);
+    const running: SurfaceId[] = [];
+    if (tools || side || research) running.push("activity");
+    if (side) running.push("side");
+    if (research) running.push("research");
+    usePanelRunning.setState({ running, beside });
+  }, [tools, side, research, beside]);
+  useEffect(() => () => usePanelRunning.setState({ running: [], beside: false }), []);
   return null;
 }
 
@@ -247,6 +254,7 @@ export function WorkspaceBridges() {
       <PanelRunningBridge />
       <FilesProjectBridge />
       <SummaryBridge />
+      <CreatePullDialog />
     </>
   );
 }

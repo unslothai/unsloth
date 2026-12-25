@@ -18,6 +18,8 @@ export type GitState = {
   rewritten: boolean;
   mainBranch: boolean;
   replying: string[];
+  /** A tool runs in the folder, so Git changes are refused. */
+  inUse: boolean;
   operation: string | null;
   conflicts: number;
   changed: number;
@@ -135,6 +137,11 @@ export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
   request<{ pulls: PullRequest[] | null }>(projectId, "/pulls", { signal }).then(
     ({ pulls }) => pulls,
   );
+
+export const createPullRequest = (
+  projectId: string,
+  body: { title: string; body: string; draft: boolean; branch: string; head: string },
+) => request<{ number: number; url: string }>(projectId, "/pulls", { body });
 
 export const gitCommit = (
   projectId: string,

@@ -22,6 +22,7 @@ import { type TranslationKey, useT } from "@/i18n";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink, openLink } from "@/lib/open-link";
+import { MenuTickIcon } from "@/lib/tick-icon";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
@@ -31,6 +32,8 @@ import {
   CheckmarkCircle02Icon,
   ComputerIcon,
   FileEditIcon,
+  ArchiveIcon,
+  Cancel01Icon,
   DragDropVerticalIcon,
   GitCommitHorizontalIcon,
   GitMergeIcon,
@@ -87,7 +90,9 @@ import { useChatEdits } from "../stores/chat-edits-store";
 import { usePullRequests, useUncommittedCounts } from "../hooks/use-branch-changes";
 import { useStudioDevice } from "../hooks/use-studio-device";
 import type { GitState, PullRequest } from "../api/project-git-api";
-import { githubRepository, pullRequestUrl, syncStep } from "../lib/git-actions";
+import { canCreatePull, githubRepository, pullRequestUrl } from "../lib/git-actions";
+import { PULL_KINDS, dismissPull, setPullKind, usePullStore } from "../stores/pull-request-store";
+import { PULL_KIND_LABEL } from "./create-pull-dialog";
 import { terminalResearchStatuses, useResearchRunStore } from "../stores/research-run-store";
 import { useInstructionsRequest } from "../stores/run-settings-dock";
 import { type RunningTask, useBackgroundWork } from "./activity";
@@ -96,8 +101,8 @@ import {
   useFilesProjectId,
   useFilesProjectTurns,
 } from "./chat-files-menu";
-import { type ChangesScope, openChanges, useGitState } from "./git-common";
-import { Counts, MenuIcon, MoreMenu } from "./edits";
+import { type ChangesScope, openChanges, useGitState, useReplyElsewhere, useReplyRunning } from "./git-common";
+import { Counts, MenuIcon, MoreMenu, RowAction } from "./edits";
 import { StopTask, TaskTime } from "./task-controls";
 import { useTaskList } from "./task-list";
 import { openAppsPage } from "@/features/connectors";
@@ -620,6 +625,7 @@ function useLatestResearch(): { runId: string; title?: string } | null {
 type ProjectGit = {
   projectId: string | null;
   refresh: string;
+  name?: string;
   branch?: string;
   state: GitState | null;
 };
@@ -628,9 +634,10 @@ function useProjectGit(): ProjectGit {
   const projectId = useFilesProjectId();
   const refresh = String(useFilesProjectTurns());
   const { projects } = useChatProjects();
-  const known = projects.find(({ id }) => id === projectId)?.workingFolderBranch;
+  const project = projects.find(({ id }) => id === projectId);
+  const known = project?.workingFolderBranch;
   const { state } = useGitState(known ? projectId : null, refresh);
-  return { projectId, refresh, branch: state?.branch ?? known ?? undefined, state };
+  return { projectId, refresh, name: project?.name, branch: state?.branch ?? known ?? undefined, state };
 }
 
 const PULL_LOOK: Record<PullRequest["state"], [IconSvgElement, string, TranslationKey]> = {
@@ -645,9 +652,72 @@ const CHECKS_DOT = {
   failed: "bg-red-600 dark:bg-red-400",
 };
 
+const PULL_GROUP =
+  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-[calc(8px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
+const PULL_BUTTON =
+  "cursor-pointer transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]";
+
+function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
+  const t = useT();
+  const { projectId, state } = git;
+  const kind = usePullStore((store) => store.kind);
+  const elsewhere = useReplyElsewhere(state?.replying);
+  const replying = useReplyRunning() || elsewhere;
+  const waiting = replying || Boolean(state?.inUse);
+  const start = () => {
+    const page = state && kind === "manual" && !state.changed ? pullRequestUrl(state) : null;
+    if (page) openExternalLink(page);
+    else afterClose(onClose, () => usePullStore.setState({ writing: projectId }));
+  };
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild={true}>
+        <span data-create-pull-button={kind} className={cn(PULL_GROUP, waiting && "opacity-50")}>
+          <button
+            type="button"
+            aria-disabled={waiting}
+            onClick={() => !waiting && start()}
+            className={cn(PULL_BUTTON, "px-2", waiting && "cursor-default")}
+          >
+            {t(PULL_KIND_LABEL[kind])}
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label={t("browser.more")}
+                className={cn(PULL_BUTTON, "border-s border-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] px-1")}
+              >
+                <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={4} className="browser-menu library-actions-menu w-56">
+              {PULL_KINDS.map((option) => (
+                <Fragment key={option}>
+                  {option === "manual" ? <DropdownMenuSeparator className="mx-3" /> : null}
+                  <DropdownMenuItem role="menuitemradio" aria-checked={option === kind} onSelect={() => setPullKind(option)}>
+                    <span className="flex-1">{t(PULL_KIND_LABEL[option])}</span>
+                    {option === kind ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={1.75} className="size-icon" /> : null}
+                  </DropdownMenuItem>
+                </Fragment>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </TooltipPrimitive.Trigger>
+      {waiting ? (
+        <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          {t(replying ? "chatExtras.git.waitForReply" : "chatExtras.git.errors.toolsBusy")}
+        </TooltipContent>
+      ) : null}
+    </Tooltip>
+  );
+}
+
 function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: string; onShow: (scope: ChangesScope) => void }) {
   const t = useT();
   const { checks } = pull;
+  const ended = pull.state === "merged" || pull.state === "closed";
   const [icon, color, label] = PULL_LOOK[pull.state];
   const checksLabel = checks && t("chatExtras.git.checksPassed", { passed: checks.passed, total: checks.total });
   const commentsLabel = t("chatExtras.git.pullComments", { count: pull.comments });
@@ -666,7 +736,7 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
           <span className="sr-only">{t(label)}</span>
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex pe-7">
+          <span className={cn("flex", ended ? "pe-14" : "pe-7")}>
             <span dir="auto" onMouseEnter={titleWhenCut(pull.title)} className="truncate">
               {pull.title}
             </span>
@@ -682,7 +752,7 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
                   <span className="sr-only">{commentsLabel}</span>
                 </span>
               ) : null}
-              {checks && pull.state !== "merged" && pull.state !== "closed" ? (
+              {checks && !ended ? (
                 <span title={checksLabel ?? undefined} data-checks={checks.state} className="flex items-center gap-1.5">
                   <span className={cn("size-2 rounded-full", CHECKS_DOT[checks.state])} />
                   {checks.state === "passed" ? null : (
@@ -698,6 +768,9 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
         </span>
       </button>
       <span className="absolute end-[calc(5px*var(--ui-space-scale,1))] top-[calc(6px*var(--ui-space-scale,1))] flex h-[1lh] items-center">
+        {ended ? (
+          <RowAction icon={ArchiveIcon} label={t("settings.keyboardShortcuts.actions.archiveChat.label")} onClick={() => triggerShortcut("archiveChat")} />
+        ) : null}
         <MoreMenu className="text-nav-fg">
           <DropdownMenuItem onSelect={() => openExternalLink(pull.url)}>
             <MenuIcon icon={LinkSquare02Icon} />
@@ -729,6 +802,11 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
               {t("chatExtras.git.copyBranch")}
             </DropdownMenuItem>
           ) : null}
+          <DropdownMenuSeparator className="mx-3" />
+          <DropdownMenuItem onSelect={() => dismissPull(pull.url)}>
+            <MenuIcon icon={Cancel01Icon} />
+            {t("chatExtras.git.dismissPull")}
+          </DropdownMenuItem>
         </MoreMenu>
       </span>
     </li>
@@ -741,7 +819,9 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
   const edits = useChatEdits();
   const pulls = usePullRequests(projectId, state, refresh);
   const counts = useUncommittedCounts(projectId, state, refresh);
-  const createPull = state && pulls !== undefined && !pulls?.length && !syncStep(state) ? pullRequestUrl(state) : null;
+  const dismissed = usePullStore((store) => store.dismissed);
+  const listed = pulls?.filter(({ url }) => !dismissed.includes(url));
+  const creates = Boolean(state && pulls !== undefined && canCreatePull(state, pulls));
   const last = pulls?.length ? null : state?.last;
   const show = (scope: ChangesScope) => () =>
     afterClose(onClose, () => openChanges(scope));
@@ -750,18 +830,36 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
     removed: edits.reduce((sum, file) => sum + file.removed, 0),
   };
   const uncommittedToo = counts?.added === edited.added && counts.removed === edited.removed;
-  if (!pulls?.length && !state?.changed && !edits.length && !last && !createPull) return null;
+  if (!listed?.length && !state?.changed && !edits.length && !last && !creates) return null;
+  const uncommitted = state?.changed ? (counts ? <Counts {...counts} zeros={true} className="text-ui-13p5" /> : state.changed) : null;
   return (
     <SummarySection id="changes" label={t("browser.file.changes")}>
-      {pulls?.map((pull) => (
+      {creates ? (
+        <li data-summary-row="create-pull" className={cn(SUMMARY_ROW, "pl-0")}>
+          <button
+            type="button"
+            title={t(state?.changed ? "chatExtras.edits.uncommitted" : "chatExtras.git.history")}
+            onClick={show(state?.changed ? "uncommitted" : "history")}
+            className={ROW_TARGET}
+          >
+            {summaryGlyph(state?.changed ? PlusMinusSquare01Icon : GitCommitHorizontalIcon)}
+            <span dir="auto" className="min-w-0 truncate">
+              {state?.changed ? git.name : state?.last?.subject}
+            </span>
+            {uncommitted ? <span className="shrink-0 text-ui-13p5 font-normal text-nav-fg-muted">{uncommitted}</span> : null}
+          </button>
+          <CreatePullButton git={git} onClose={onClose} />
+        </li>
+      ) : null}
+      {listed?.map((pull) => (
         <PullRequestRow key={pull.url} pull={pull} branch={git.branch} onShow={(scope) => show(scope)()} />
       ))}
-      {state?.changed ? (
+      {state?.changed && !creates ? (
         <SummaryRow
           data="uncommitted"
           icon={summaryGlyph(PlusMinusSquare01Icon)}
           label={t("chatExtras.edits.uncommitted")}
-          meta={counts ? <Counts {...counts} zeros={true} className="text-ui-13p5" /> : state.changed}
+          meta={uncommitted}
           onClick={show("uncommitted")}
         />
       ) : null}
@@ -778,20 +876,12 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
           }
         />
       ) : null}
-      {last ? (
+      {last && (state?.changed || !creates) ? (
         <SummaryRow
           data="last-commit"
           icon={summaryGlyph(GitCommitHorizontalIcon)}
           label={last.subject}
           onClick={show("history")}
-        />
-      ) : null}
-      {createPull ? (
-        <SummaryRow
-          data="pull-request"
-          icon={summaryGlyph(GitPullRequestIcon)}
-          label={t("chatExtras.git.createPullRequest")}
-          onClick={() => openExternalLink(createPull)}
         />
       ) : null}
     </SummarySection>

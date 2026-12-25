@@ -80,6 +80,14 @@ class WorktreeRequest(_Body):
     branch: Name
 
 
+class CreatePullRequest(_Body):
+    title: Annotated[str, Field(min_length = 1, max_length = 256)]
+    body: Annotated[str, Field(max_length = 65536)] = ""
+    draft: bool = False
+    branch: Name
+    head: Sha
+
+
 class DraftRequest(_Body):
     paths: Paths
 
@@ -141,7 +149,12 @@ def get_state(project_id: str):
     if not _may_write():
         return {"writable": False}
     try:
-        return {"writable": True, "replying": _replying(project_id), **project_git.state(root)}
+        return {
+            "writable": True,
+            "replying": _replying(project_id),
+            "inUse": _tool_running(os.path.realpath(root)),
+            **project_git.state(root),
+        }
     except project_git.GitRefused as exc:
         return {"writable": False, "code": exc.code, "message": exc.detail}
 
@@ -155,6 +168,14 @@ def get_pull_requests(project_id: str):
         return {"pulls": project_pulls.pull_requests(root)}
     except project_git.GitRefused:
         return {"pulls": None}
+
+
+@router.post("/pulls")
+def create_pull_request(project_id: str, body: CreatePullRequest):
+    _owner_only()
+    root = _root(project_id)
+    with _refusals():
+        return project_pulls.create(root, body.title, body.body, body.draft, body.branch, body.head)
 
 
 @router.post("/commit")

@@ -66,7 +66,8 @@ export function useGitState(
     return () => controller.abort();
   }, [projectId, refresh, polls]);
   const found = read && read.of === projectId ? read : NOTHING;
-  const waiting = useReplyElsewhere(found.state?.replying);
+  const elsewhere = useReplyElsewhere(found.state?.replying);
+  const waiting = elsewhere || Boolean(found.state?.inUse);
   const waited = useRef(false);
   useEffect(() => {
     if (waited.current && !waiting) rereadProject();
