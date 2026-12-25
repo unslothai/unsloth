@@ -182,28 +182,46 @@ _RAN_STOCK = "_unsloth_ran_stock"
 
 def _track_saved_tensor_hooks():
     """torch < 2.8 cannot tell which saved tensor hooks are on: keep each thread's own list of them."""
-    hooks, running = torch.autograd.graph.saved_tensors_hooks, threading.local()
-    enter, leave = hooks.__enter__, hooks.__exit__
+    from torch.utils import checkpoint
 
-    @functools.wraps(enter)
-    def __enter__(self):
-        out = enter(self)
-        running.__dict__.setdefault("pairs", []).append((self.pack_hook, self.unpack_hook))
-        return out
+    base, running = torch.autograd.graph.saved_tensors_hooks, threading.local()
 
-    @functools.wraps(leave)
-    def __exit__(self, *args):
-        pairs = running.__dict__.get("pairs")
-        if pairs:
-            pairs.pop()
-        return leave(self, *args)
+    def track(cls):
+        enter, leave = cls.__enter__, cls.__exit__
+
+        @functools.wraps(enter)
+        def __enter__(self):
+            out = enter(self)
+            entered = running.__dict__.setdefault("entered", [])
+            # The wrapper of the class below may have noted it already.
+            if not entered or entered[-1] is not self:
+                entered.append(self)
+                self.__dict__["_unsloth_entered_on"] = entered
+            return out
+
+        @functools.wraps(leave)
+        def __exit__(self, *args):
+            # Another thread may leave it (a generator closed by gc): take it off the list it went on.
+            entered = self.__dict__.pop("_unsloth_entered_on", ())
+            for i in range(len(entered) - 1, -1, -1):
+                if entered[i] is self:
+                    del entered[i]
+                    break
+            return leave(self, *args)
+
+        cls.__enter__, cls.__exit__ = __enter__, __exit__
 
     def top(ignore_is_tracing = False):
-        pairs = running.__dict__.get("pairs")
-        return pairs[-1] if pairs else None
+        entered = running.__dict__.get("entered")
+        return (entered[-1].pack_hook, entered[-1].unpack_hook) if entered else None
 
-    hooks.__enter__, hooks.__exit__ = __enter__, __exit__
-    hooks._unsloth_top = staticmethod(top)
+    track(base)
+    # unsloth_zoo gives these two an __enter__ of their own, which calls the one saved_tensors_hooks had before.
+    for name in ("_checkpoint_hook", "_recomputation_hook"):
+        cls = getattr(checkpoint, name, None)
+        if cls is not None and "__enter__" in cls.__dict__:
+            track(cls)
+    base._unsloth_top = staticmethod(top)
     return top
 
 

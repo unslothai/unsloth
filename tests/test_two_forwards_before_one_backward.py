@@ -122,3 +122,67 @@ def test_gradients_match_the_uncompiled_model(kind, warm, pair, monkeypatch):
         torch.testing.assert_close(
             got[name], grad, rtol = 1e-3, atol = 1e-4, msg = f"WRONG GRADIENT {name}"
         )
+
+
+@pytest.fixture
+def plain_hook_classes():
+    from torch.utils import checkpoint
+
+    base = torch.autograd.graph.saved_tensors_hooks
+    classes = [base, checkpoint._checkpoint_hook, checkpoint._recomputation_hook]
+    names = ("__enter__", "__exit__", "_unsloth_top")
+    before = [{n: c.__dict__[n] for n in names if n in c.__dict__} for c in classes]
+    for cls in classes[1:]:
+        for name in names:
+            if name in cls.__dict__:
+                delattr(cls, name)
+    yield classes[1:]
+    for cls, own in zip(classes, before):
+        for name in names:
+            if name in own:
+                setattr(cls, name, own[name])
+            elif name in cls.__dict__:
+                delattr(cls, name)
+
+
+@pytest.mark.parametrize("zoo", ["none", "first", "last"])
+def test_the_running_checkpoint_is_known_without_the_torch_function(
+    zoo, monkeypatch, plain_hook_classes
+):
+    # torch < 2.8. unsloth_zoo wraps the two checkpoint classes there, before or after this module is imported.
+    from torch.utils import checkpoint
+
+    def wrap_like_the_zoo():
+        for cls in plain_hook_classes:
+
+            def __enter__(self, _enter = cls.__enter__):
+                return _enter(self)
+
+            def __exit__(
+                self,
+                *args,
+                _exit = cls.__exit__,
+            ):
+                return _exit(self, *args)
+
+            cls.__enter__, cls.__exit__ = __enter__, __exit__
+
+    if zoo == "first":
+        wrap_like_the_zoo()
+    monkeypatch.setattr(M, "_top_saved_tensor_hooks", M._track_saved_tensor_hooks())
+    if zoo == "last":
+        wrap_like_the_zoo()
+    calls = []
+
+    def run(x):
+        calls.append(M._checkpoint_call())
+        return x.sin().exp()
+
+    x = torch.ones(2, requires_grad = True)
+    first = checkpoint.checkpoint(run, x, use_reentrant = False)
+    second = checkpoint.checkpoint(run, x * 2, use_reentrant = False)
+    (first + second).sum().backward()
+    assert [recompute for _, recompute in calls] == [False, False, True, True]
+    assert calls[0][0] is not None and calls[0][0] is not calls[1][0]
+    assert calls[3][0] is calls[0][0] and calls[2][0] is calls[1][0]
+    assert M._checkpoint_call() == (None, False)
