@@ -17091,6 +17091,10 @@ def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17828,6 +17832,29 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _planned_without_fit,
         value = "0",
+    ),
+    # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one; a longer one gets every fourth step.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        value = "25",
+    ),
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        cpu_only = True,
+        value = "25",
     ),
 )
 
