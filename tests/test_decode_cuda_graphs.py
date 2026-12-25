@@ -266,7 +266,7 @@ def test_moved_quant_state_recaptures(field, monkeypatch):
     for (owner, name), tensor in zip(owners, old):
         setattr(owner, name, tensor.clone())
     for tensor in old:  # freed, and written by someone else
-        tensor.fill_(float("nan"))
+        tensor.fill_(float("nan") if tensor.is_floating_point() else 0)
     captures = G.stats(_causal(model))["captures"]
     assert torch.equal(eager, _manual_loop(model, ids, True, monkeypatch))
     assert G.stats(_causal(model))["captures"] > captures
