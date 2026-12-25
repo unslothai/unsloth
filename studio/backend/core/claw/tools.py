@@ -50,6 +50,9 @@ class ClawContext:
     thread_id: Optional[str] = None
     knowledge: Optional[str] = None
     run_async: Optional[Callable[[Any, float], Any]] = None
+    # Whether a change of a rule file needs a yes, and the question about one that is done already.
+    rules_ask: Callable[[], bool] = lambda: False
+    ask_rules: Optional[Callable[[str, str, str], bool]] = None
     web: bool = True
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None

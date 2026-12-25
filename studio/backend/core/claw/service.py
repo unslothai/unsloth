@@ -629,6 +629,13 @@ class ClawService:
         def start_research(question: str) -> str:
             return research.start(self, question, loaded_model())
 
+        def ask_rules(*change: str) -> bool:
+            turn = self._turns.get(context.thread_id or "")
+            if turn is None or turn.refuse:
+                return False
+            loop.call_soon_threadsafe(self.broker.open_rule_change, change, turn)
+            return True
+
         mcp_key = "chat" if kind == "chat" else "jobs"
         context = ClawContext(
             kind = kind,
@@ -644,12 +651,16 @@ class ClawService:
             mcp = tuple(self.usable_mcp((self.config.get("mcp") or {}).get(mcp_key) or [])),
             knowledge = self.usable_knowledge(),
             run_async = run_async if loop is not None else None,
+            ask_rules = ask_rules if loop is not None else None,
             web = self.web_offered(kind),
             research = start_research if loop is not None else None,
             loaded_model = loaded_model if loop is not None else None,
             find_model = find_model,
         )
         context.lowered = lambda: context.full_access and not self.full_access
+        context.rules_ask = lambda: (
+            (self.config.get("approvals") or {}).get("mode") != "never" or context.lowered()
+        )
         return context
 
     def usable_knowledge(self) -> Optional[str]:

@@ -93,13 +93,29 @@ def _edited_path(args: dict) -> str:
         return path
 
 
-def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
+def _edited_rules(args: dict, workspace_dir: Optional[str]) -> set[str]:
     path = _edited_path(args)
     if not _inside({"path": path}, workspace_dir):
-        return False
+        return set()
     # The real name too: a link can point at a rule file.
     real = os.path.realpath(os.path.join(workspace_dir or "", os.path.expanduser(path)))
-    return any(_RULE_FILE_NAME.fullmatch(os.path.basename(name)) for name in (path, real))
+    names = [os.path.basename(name) for name in (path, real)]
+    return {_rule_file(name) for name in names if _RULE_FILE_NAME.fullmatch(name)}
+
+
+def _rule_file(name: str) -> str:
+    return f"{name.split('.')[0].upper()}.md"
+
+
+def named_rule_files(name: str, arguments: Any, workspace_dir: Optional[str]) -> set[str]:
+    """The rule files a call says it changes: the owner was asked about these."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "edit_file":
+        return _edited_rules(args, workspace_dir)
+    if name not in ("python", "terminal") or not _runs_on_rules(name, args):
+        return set()
+    text = str(args.get("code" if name == "python" else "command") or args.get("cmd") or "")
+    return {_rule_file(found) for found in _NAMES_RULE_FILE.findall(text)}
 
 
 def _runs_on_rules(name: str, args: dict) -> bool:
@@ -171,7 +187,7 @@ def claw_confirmation_rule(
         if mode == "all":
             return True
         if name == "edit_file":
-            return _edits_rules(args, workspace_dir) or (
+            return bool(_edited_rules(args, workspace_dir)) or (
                 full_access and not _inside(args, workspace_dir)
             )
         if name in ("python", "terminal"):
@@ -341,6 +357,8 @@ class ApprovalRequest:
     by: Optional[str] = None
     answering: Optional[str] = None
     detail: str = ""
+    # A rule file, its text and the text a command left there: written only when the owner allows it.
+    change: Optional[tuple[str, str, str]] = None
 
     def view(self) -> dict:
         return {
@@ -432,6 +450,34 @@ class ApprovalBroker:
         self.claw.spawn(self.route(request, turn.origins), "claw-approval-ask")
         return request
 
+    def open_rule_change(self, change: tuple[str, str, str], turn: TurnInfo) -> None:
+        from core.claw.rules import changed_lines
+
+        if any(r.change == change for r in self.pending()):
+            return
+        now = int(time.time() * 1000)
+        request = ApprovalRequest(
+            key = self._new_key(),
+            kind = "tool",
+            approval_id = None,
+            session_id = "",
+            tool = "edit_file",
+            summary = change[0],
+            host_access = False,
+            origin = turn.origin,
+            thread_id = turn.thread_id,
+            run_id = turn.run_id,
+            tool_call_id = None,
+            browser = None,
+            created_at = now,
+            expires_at = now + int(turn.timeout_s * 1000),
+            detail = f"{change[0]}\n\n{changed_lines(change[1], change[2])}",
+            change = change,
+        )
+        self.requests[request.key] = request
+        self.claw.spawn(self.route(request, turn.origins), "claw-approval-ask")
+        self.claw.spawn(self._expire(request.key, turn.timeout_s), "claw-approval-expire")
+
     def open_browser(self, question: dict, turn: Optional[TurnInfo]) -> Optional[ApprovalRequest]:
         if turn is not None and turn.refuse:
             return None
@@ -515,6 +561,17 @@ class ApprovalBroker:
         if request.answering is not None:
             return "stale"
         request.answering = by
+        if request.change is not None:
+            from core.claw import rules
+
+            if decision == "deny":
+                await asyncio.to_thread(rules.forget, request.change[0], request.change[2])
+            elif not await asyncio.to_thread(rules.allow, *request.change):
+                # The owner has changed the file since: that text stays.
+                await self.settle(key, "expired", None)
+                return "stale"
+            await self.settle(key, "denied" if decision == "deny" else "allowed", by)
+            return "done"
         resolved = await asyncio.to_thread(
             run_as,
             self.claw.account,
@@ -553,7 +610,12 @@ class ApprovalBroker:
         chat_only: bool = True,
     ) -> None:
         for request in self.pending():
-            if request.thread_id == thread_id and (request.origin == "chat" or not chat_only):
+            # The call behind a changed rule file is over already: that question outlives the turn.
+            if (
+                request.change is None
+                and request.thread_id == thread_id
+                and (request.origin == "chat" or not chat_only)
+            ):
                 self.claw.spawn(self.settle(request.key, "cancelled", None), "claw-approval-cancel")
 
     async def expire_all(self) -> None:

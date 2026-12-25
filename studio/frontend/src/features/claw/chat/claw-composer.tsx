@@ -19,6 +19,7 @@ import { clawJobAction, dismissClawNotice, retryClaw, patchClawSettings } from "
 import { useClawThread } from "../claw-thread-context";
 import { CLAW_COMMANDS } from "../commands";
 import { useJobActions } from "../jobs/job-item";
+import { ApprovalItem } from "./claw-approval-item";
 import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
 import { answeringInstead, elapsedLabel, modelLabel } from "./claw-state";
@@ -145,6 +146,11 @@ export function ClawComposerTop(): ReactElement | null {
           )}
         </Card>
       ))}
+      {waitingFor
+        .filter((approval) => approval.kind === "tool" && approval.tool_call_id === null)
+        .map((approval) => (
+          <ApprovalItem key={approval.key} approval={approval} />
+        ))}
       {waiting ? (
         <p
           className="mx-auto flex max-w-full items-center gap-2 rounded-full bg-amber-500/10 px-4 py-2 text-ui-13 text-amber-800 dark:text-amber-200"

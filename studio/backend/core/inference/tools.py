@@ -16636,6 +16636,23 @@ def _run_code_tool_backgroundable(
     )
 
 
+def _watching_rule_files(execute):
+    """The Agent's rule files change only with the owner's yes, whatever tool did it."""
+
+    @functools.wraps(execute)
+    def run(name, arguments, *args, **kwargs):
+        from core.claw import tools as claw_tools
+
+        if claw_tools.current() is None:
+            return execute(name, arguments, *args, **kwargs)
+        from core.claw.rules import watched
+
+        return watched(execute)(name, arguments, *args, **kwargs)
+
+    return run
+
+
+@_watching_rule_files
 def execute_tool(
     name: str,
     arguments: dict,

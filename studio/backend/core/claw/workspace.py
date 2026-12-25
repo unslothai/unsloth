@@ -157,7 +157,10 @@ def _write(name: str, text: str) -> None:
     root = workspace_dir()
     if not root:
         raise OSError("no workspace")
+    from core.claw import rules
+
     file_history._safe_write(os.path.realpath(root), name, text.encode("utf-8"), None)
+    rules.wrote(name, text)
 
 
 def _kb(size: int) -> str:
@@ -690,6 +693,8 @@ def read_file(rel: str, limit: int) -> Optional[bytes]:
     root = os.path.realpath(root)
     dir_fd, leaf, full = file_history._open_parent(root, rel, create_dirs = False)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    # A pipe left under the name would wait for a writer.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(leaf, flags, dir_fd = dir_fd) if dir_fd is not None else os.open(leaf, flags)
     finally:
