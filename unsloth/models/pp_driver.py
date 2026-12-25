@@ -1151,8 +1151,11 @@ class PipelineDriver:
         view = self._stage_view()
         from .llama import _decode_step_mask
 
-        # For captured steps: one host read less.
-        positions._unsloth_position_bound = int(message["table"][:, 1].max()) + 1
+        # Read from the table on the processor: a read from the GPU would make every token wait for it.
+        end = int(message["table"][:, 1].max()) + 1
+        positions._unsloth_position_bound = positions._unsloth_position_end = end
+        if mask is not None:
+            mask._unsloth_full = bool((message["table"][:, 2:] == 1).all())
         with (
             torch.inference_mode(message["inference"]),
             torch.no_grad(),
@@ -1227,12 +1230,14 @@ class PipelineDriver:
         """Around one generate, on every stage: captured decode steps and buffers sized for the whole call."""
         self._watch_kv(on)
         if on and plan_len is not None:
-            self.graphs = _StageGeneration()
-            self.graphs.__enter__()
+            self.graphs = contextlib.ExitStack()
+            self.graphs.enter_context(_StageGeneration())
+            # Keeps the padding on the GPU for the whole call. The driver's plan stays as it is.
+            self.graphs.enter_context(_decode_graphs.plan_scope(_decode_graphs.call_plan()))
             _decode_graphs.start_generation(plan_len)
         elif not on and self.graphs is not None:
             _decode_graphs.end_generation()
-            self.graphs.__exit__(None, None, None)
+            self.graphs.close()
             self.graphs = None
             _decode_graphs.release_for_training(self.model)
 

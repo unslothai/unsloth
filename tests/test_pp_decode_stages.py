@@ -171,3 +171,63 @@ def test_a_stage_reads_like_a_model_for_captured_steps():
     assert entry(torch.zeros(ROWS, 1, dtype = torch.long)) is entry.hidden
     # Freed with the model's own decode memory before training.
     assert list(_decode_graphs._states(model)) == [_decode_graphs._state(views[1])]
+
+
+def test_a_stage_knows_the_padding_and_positions_without_reading_the_gpu(monkeypatch):
+    """Every stage gets the token's mask on the processor: a step with padding takes the padded graph and asks the GPU
+    for nothing, and the padding stays on the GPU for the whole generate."""
+    from unsloth.models import _decode_graphs, pp_driver
+
+    model = _model(torch.float32)
+    decoder = model.model
+    stage = types.SimpleNamespace(
+        start = 0, end = LAYERS, is_first = True, is_last = True, device = torch.device("cpu")
+    )
+    given = []
+
+    def step(
+        view,
+        ids,
+        past,
+        positions,
+        attention_mask = None,
+    ):
+        given.append((positions, attention_mask))
+        return types.SimpleNamespace(
+            last_hidden_state = torch.zeros(ROWS, 1, HIDDEN), past_key_values = past
+        )
+
+    held = types.SimpleNamespace(value = [None] * LAYERS, advance_fast = lambda kept: None)
+    driver = types.SimpleNamespace(
+        stage = stage,
+        parts = types.SimpleNamespace(inner = model, decoder = decoder, layers = decoder.layers),
+        model = model,
+        view = None,
+        graphs = None,
+        is_driver = True,
+        caches = {0: (held,)},
+        _decode_step = lambda: step,
+        _real_world = contextlib.nullcontext,
+        _watch_kv = lambda on: None,
+    )
+    driver._stage_view = lambda: pp_driver.PipelineDriver._stage_view(driver)
+    monkeypatch.setattr(_decode_graphs, "enabled", lambda: False)
+    mask = torch.ones(ROWS, PAST + 1, dtype = torch.long)
+    for padding in (0, 2):
+        mask[0, :padding] = 0
+        positions = mask.cumsum(-1)[:, -1:] - 1
+        message = {
+            "table": torch.cat([torch.full((ROWS, 1), 7), positions, mask], dim = 1),
+            "cache": (0, PAST),
+            "autocast": (False, torch.bfloat16),
+            "inference": False,
+        }
+        pp_driver.PipelineDriver._decode_stage(driver, message)
+        got, kept = given[-1]
+        assert got._unsloth_position_bound == got._unsloth_position_end == PAST + 1
+        assert kept._unsloth_full is (padding == 0) and torch.equal(kept, mask)
+    before = getattr(_decode_graphs._TLS, "call", None)
+    pp_driver.PipelineDriver._generation(driver, True, 32)
+    assert _decode_graphs._TLS.call == {} and _decode_graphs.MAX_LEN_HINT == 32
+    pp_driver.PipelineDriver._generation(driver, False, None)
+    assert _decode_graphs._TLS.call is before and driver.graphs is None
