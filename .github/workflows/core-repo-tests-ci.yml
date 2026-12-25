@@ -139,6 +139,9 @@ jobs:
             selection: >-
               tests/test_ggu*[!o].py
               tests/test_ggu*[!o]o.py
+              tests/test_ge*.py
+              tests/test_grp*[!o].py
+              tests/test_re*[!o].py
               tests/saving
               tests/utils
               --ignore=tests/saving/gpt-oss-merge
@@ -250,7 +253,10 @@ jobs:
               --ignore-glob=tests/test_[dimsu]*.py
               --ignore-glob=tests/test_cpu*.py
               --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
+              --ignore-glob=tests/test_ge*.py
               --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_grp*.py
+              --ignore-glob=tests/test_re*.py
               --ignore-glob=tests/test_to*.py
               --ignore-glob=tests/test_w*.py
               --ignore-glob=tests/test_y*.py
