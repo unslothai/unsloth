@@ -138,7 +138,7 @@ def test_transformers_without_resolve_revision_is_unchanged(monkeypatch):
 
 
 @needs_resolved
-def test_config_probe_pins_transformers_loaders_only(resolver):
+def test_config_probes_share_one_pinned_revision(resolver):
     seen = {"transformers": [], "peft": []}
 
     def config_loader(name, **kwargs):
@@ -163,7 +163,7 @@ def test_config_probe_pins_transformers_loaders_only(resolver):
     _in_load(load)
     assert len(seen["transformers"]) == 2
     assert all(isinstance(r, ResolvedRevision) for r in seen["transformers"])
-    assert seen["peft"] == [None] and type(seen["peft"][0]) is type(None)
+    assert len(seen["peft"]) == 1 and seen["peft"][0] is seen["transformers"][0]
     assert len(resolver) == 1
 
 

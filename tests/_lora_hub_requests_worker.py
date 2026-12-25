@@ -12,20 +12,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _shared.fake_hub import FakeHub  # noqa: E402
+from _shared.fake_hub import hub_for_this_process  # noqa: E402
 
-HUB = FakeHub()
-HOME = tempfile.mkdtemp()
-for key in ("HF_TOKEN", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TRANSFORMERS_CACHE"):
-    os.environ.pop(key, None)
-os.environ.update(
-    HF_ENDPOINT = HUB.endpoint,
-    HF_HOME = HOME,
-    HF_HUB_CACHE = f"{HOME}/hub",
-    HUGGINGFACE_HUB_CACHE = f"{HOME}/hub",
-    HF_HUB_DISABLE_XET = "1",
-    UNSLOTH_DISABLE_STATISTICS = "1",
-)
+HUB, HOME = hub_for_this_process()
 
 import _zoo_aggressive_cuda_spoof  # noqa: E402
 
@@ -38,8 +27,6 @@ import transformers  # noqa: E402
 import peft  # noqa: E402
 from peft import LoraConfig, get_peft_model  # noqa: E402
 from unsloth.models import loader, vision  # noqa: E402
-
-assert huggingface_hub.constants.HF_HUB_CACHE.startswith(HOME)
 
 CONFIG = transformers.LlamaConfig(
     vocab_size = 32,

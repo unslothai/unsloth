@@ -4404,17 +4404,13 @@ def _adapter_repo_has_safetensors(
     revision = None,
 ):
     """Best-effort: does the adapter repo ship a root safetensors adapter weight (making the .bin redundant)? Scoped to root adapter_model* files; any failure returns False."""
-    try:
-        from huggingface_hub import HfApi
-        siblings = HfApi().model_info(model_name, revision = revision, token = token).siblings or []
-        return any(
-            "/" not in sibling.rfilename.replace("\\", "/")  # root only
-            and sibling.rfilename.startswith("adapter_model")
-            and sibling.rfilename.endswith(".safetensors")
-            for sibling in siblings
-        )
-    except Exception:
-        return False
+    siblings = _fetch_repo_siblings(model_name, token = token, revision = revision) or []
+    return any(
+        "/" not in sibling.rfilename.replace("\\", "/")  # root only
+        and sibling.rfilename.startswith("adapter_model")
+        and sibling.rfilename.endswith(".safetensors")
+        for sibling in siblings
+    )
 
 
 _SIBLINGS_NOT_FETCHED = object()
@@ -4426,10 +4422,10 @@ def _fetch_repo_siblings(
     token = None,
     revision = None,
 ):
-    """Repo file listing from one model_info call, or None on any failure."""
+    """Repo file listing from the load's one model_info call, or None on any failure."""
     try:
-        from huggingface_hub import HfApi
-        return HfApi().model_info(model_name, revision = revision, token = token).siblings
+        from .loader_utils import _load_model_info
+        return _load_model_info(model_name, revision, token).siblings
     except Exception:
         return None
 
@@ -4463,7 +4459,10 @@ def _st_weighted_subfolder_paths(
         from huggingface_hub import hf_hub_download
 
         from unsloth_zoo.hf_cache_state import _ST_WEIGHTED_MODULE_TYPES
+        from .loader_utils import _cached_as_missing
 
+        if _cached_as_missing(model_name, "modules.json", revision, cache_dir):
+            return ()
         path = hf_hub_download(
             model_name,
             "modules.json",
@@ -4619,17 +4618,8 @@ def _prefetch_ignore_patterns(
         # Auto: skip .bin only once in-scope safetensors are confirmed (best-effort; any failure keeps both).
         try:
             if siblings is _SIBLINGS_NOT_FETCHED:
-                from huggingface_hub import HfApi
-                siblings = (
-                    HfApi()
-                    .model_info(
-                        model_name,
-                        revision = revision,
-                        token = token,
-                    )
-                    .siblings
-                )
-            elif siblings is None:
+                siblings = _fetch_repo_siblings(model_name, token = token, revision = revision)
+            if siblings is None:
                 raise RuntimeError("repo listing unavailable")
             siblings = siblings or []
             # Count only in-scope model-weight safetensors, not adapters or sidecars, variant-matching when a variant is requested, else canonical, to prove the .bin redundant.
@@ -4781,6 +4771,13 @@ def maybe_prefetch_hf_snapshot(
         )
     if fast_inference and not return_path:  # vLLM has its own download path
         return False
+    # Every file of a load comes from the commit its config was read at. The ref is recorded in this cache too.
+    from unsloth.models.loader_utils import _pinned_commit, _resolved_revision
+
+    revision = (
+        _pinned_commit(_resolved_revision(model_name, revision, token, cache_dir = cache_dir))
+        or revision
+    )
 
     # A sentence-transformers repo can hold weights at the root AND in declared module subfolders. Probed once and shared, since the subdir prune and the format prune both span "/" and would drop those weights.
     st_module_paths = ()
@@ -4792,7 +4789,7 @@ def maybe_prefetch_hf_snapshot(
         and not (isinstance(subfolder, str) and subfolder.strip("/"))
     ):
         # List once up front (the auto format prune would anyway) so the index probe skips a 404. modules.json is
-        # always probed: its 404 writes the .no_exist marker FastSentenceTransformer's offline gate reads.
+        # probed until its 404 has written the .no_exist marker FastSentenceTransformer's offline gate reads.
         if use_safetensors is None and not (from_tf or from_flax):
             repo_listing["siblings"] = _fetch_repo_siblings(
                 model_name,

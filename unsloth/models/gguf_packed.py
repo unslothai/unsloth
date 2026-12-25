@@ -3318,9 +3318,7 @@ def _gguf_llama3_rope(
         path = os.path.join(model_name, subfolder, gguf_file)
         if not os.path.isfile(path):
             from transformers.utils import cached_file
-            path = cached_file(
-                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
-            )
+            path = cached_file(model_name, gguf_file, **_pinned_hub_kwargs(model_name, hub_kwargs))
         factors = _read_gguf_rope_freqs(path)
     except Exception as error:
         if not quiet:
@@ -5329,11 +5327,21 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
         return _gguf_local_paths(base, gguf_file, {**hub_kwargs, "revision": None})
 
 
+def _pinned_hub_kwargs(model_name, hub_kwargs):
+    """hub_kwargs without the unset ones, at the commit this load already looked up: a cached GGUF needs no request."""
+    from .loader_utils import _resolved_revision
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    where = [options.get(k) for k in ("revision", "token", "local_files_only", "cache_dir")]
+    revision = _resolved_revision(model_name, *where)
+    return options if revision is None else {**options, "revision": revision}
+
+
 def _gguf_first_shard(model_name, gguf_file, hub_kwargs):
     """The file with the metadata, in `_gguf_local_paths`' order. Fetches no other shard: a tokenizer needs none."""
     from transformers.utils import cached_file
 
-    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    options = _pinned_hub_kwargs(model_name, hub_kwargs)
     gguf_file, folder = os.fspath(gguf_file), options.get("subfolder") or ""
     local = os.path.join(os.fspath(model_name), folder, gguf_file)
     found = next(filter(os.path.isfile, (gguf_file, local)), None)
@@ -5353,7 +5361,7 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
         return gguf_split_paths(local)
     from transformers.utils import cached_file
 
-    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    options = _pinned_hub_kwargs(model_name, hub_kwargs)
     first = cached_file(model_name, gguf_file, **options)
     split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
     if split is not None:

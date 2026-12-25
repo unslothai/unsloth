@@ -2582,22 +2582,23 @@ def _cached_missing_adapter_error(
     try:
         # Memo hit from the config probe; transformers < 5.18 stamps _commit_hash instead.
         resolved = _resolved_revision(model_name, revision, token, local_files_only)
-        if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
-            commit = resolved.resolved
-        elif isinstance(revision, str) and _COMMIT_HASH_RE.fullmatch(revision):
-            commit = revision
-        else:
-            commit = getattr(model_config, "_commit_hash", None)
-        if not isinstance(commit, str) or not _COMMIT_HASH_RE.fullmatch(commit):
-            return None
-        from huggingface_hub import try_to_load_from_cache, _CACHED_NO_EXIST
+        commit = _pinned_commit(resolved) or getattr(model_config, "_commit_hash", None)
         from peft.utils import CONFIG_NAME
 
-        if try_to_load_from_cache(model_name, CONFIG_NAME, revision = commit) is not _CACHED_NO_EXIST:
+        if not _cached_as_missing(model_name, CONFIG_NAME, commit):
             return None
     except Exception:
         return None
     return ValueError(f"Can't find '{CONFIG_NAME}' at '{model_name}'")
+
+
+def _pinned_commit(revision):
+    """The full commit hash `revision` stands for, or None: a branch or tag can move."""
+    if _ResolvedRevision is not None and isinstance(revision, _ResolvedRevision):
+        return revision.resolved
+    if isinstance(revision, str) and _COMMIT_HASH_RE.fullmatch(revision):
+        return revision
+    return None
 
 
 def _probed_adapter_commit(
@@ -2607,29 +2608,30 @@ def _probed_adapter_commit(
     local_files_only = False,
     cache_dir = None,
 ):
-    """The commit the PeftConfig probe of this load just read, so the adapter's other files come from it and cached
-    ones need no request; `revision` when it is not certain. A caller's cache_dir keeps the ref: a download by commit
-    does not move that cache's refs, which a later offline load follows."""
+    """The commit this load looked up for the adapter, so its other files come from it and cached ones need no
+    request; `revision` when the Hub did not answer: the files then have to say why."""
     if (
         local_files_only
-        or cache_dir is not None
         or not isinstance(adapter_name, str)
         or _env_says_offline()
         or os.path.exists(adapter_name)
     ):
         return revision
-    # The Hub refused the config probe's resolve: PeftConfig then read an old copy, and the load has to say why.
-    if _hub_resolve_revision is not None and not isinstance(
-        _resolved_revision(adapter_name, revision, token, local_files_only), _ResolvedRevision
-    ):
+    if _hub_resolve_revision is not None:
+        # Also records the ref in the caller's cache_dir, which a later offline load follows.
+        return (
+            _pinned_commit(_resolved_revision(adapter_name, revision, token, cache_dir = cache_dir))
+            or revision
+        )
+    if cache_dir is not None:
         return revision
     try:
+        # transformers < 5.18: the PeftConfig probe has just recorded what the ref points to.
         from huggingface_hub import try_to_load_from_cache
         path = try_to_load_from_cache(adapter_name, "adapter_config.json", revision = revision)
-        commit = os.path.basename(os.path.dirname(path))
+        return _pinned_commit(os.path.basename(os.path.dirname(path))) or revision
     except Exception:
         return revision
-    return commit if _COMMIT_HASH_RE.fullmatch(commit) else revision
 
 
 def _cached_as_missing(
@@ -2639,14 +2641,143 @@ def _cached_as_missing(
     cache_dir = None,
 ):
     """True if the cache records a 404 for the file at this full commit hash, which cannot gain it. Any other ref can."""
-    if not isinstance(revision, str) or not _COMMIT_HASH_RE.fullmatch(revision):
+    commit = _pinned_commit(revision)
+    if commit is None:
         return False
     try:
         from huggingface_hub import try_to_load_from_cache, _CACHED_NO_EXIST
-        found = try_to_load_from_cache(repo_id, filename, revision = revision, cache_dir = cache_dir)
+        found = try_to_load_from_cache(repo_id, filename, revision = commit, cache_dir = cache_dir)
     except Exception:
         return False
     return found is _CACHED_NO_EXIST
+
+
+# huggingface_hub's LARGE_REPO_THRESHOLD: model_info may cut a longer file list.
+_LISTING_TRUST_LIMIT = 1000
+
+
+def _model_info_key(api, repo_id, revision, token):
+    from huggingface_hub import constants, get_token
+
+    token = getattr(api, "token", None) if token is None else token
+    if token is True or (token is None and not constants.HF_HUB_DISABLE_IMPLICIT_TOKEN):
+        token = get_token()
+    return (
+        "model_info",
+        api.endpoint,
+        repo_id,
+        token,
+        _pinned_commit(revision) or revision or "main",
+    )
+
+
+def _load_model_info(
+    repo_id,
+    revision = None,
+    token = None,
+    api = None,
+    ask = None,
+):
+    """model_info, asked once per load for a repo, ref and token. An error is raised and not kept."""
+    if api is None:
+        from huggingface_hub import HfApi
+        api = HfApi()
+    ask = ask or api.model_info
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is None or _env_says_offline():
+        return ask(repo_id, revision = revision, token = token)
+    key = _model_info_key(api, repo_id, revision, token)
+    if key not in memo:
+        info = memo[key] = ask(repo_id, revision = revision, token = token)
+        if isinstance(getattr(info, "sha", None), str):
+            memo.setdefault((*key[:-1], info.sha), info)
+    return memo[key]
+
+
+def _load_repo_files(
+    repo_id,
+    revision = None,
+    token = None,
+    api = None,
+):
+    """Every file name of the repo if this load has already seen them all, else None."""
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is None or _env_says_offline():
+        return None
+    if api is None:
+        from huggingface_hub import HfApi
+        api = HfApi()
+    info = memo.get(_model_info_key(api, repo_id, revision, token))
+    siblings = getattr(info, "siblings", None)
+    if not siblings or len(siblings) > _LISTING_TRUST_LIMIT:
+        return None
+    return [sibling.rfilename for sibling in siblings]
+
+
+def _share_transformers_model_info():
+    """transformers asks the Hub for the commit, the file list, the chat template folder and the tags in separate
+    requests, for every tokenizer it loads: inside a load its HfApi answers them from one model_info."""
+    try:
+        from transformers.utils import hub
+        api = hub.hf_api()
+    except Exception:
+        return  # older transformers without the shared HfApi: every request is sent as before
+    stock = type(api)
+    if getattr(stock, "_unsloth_one_listing", False):
+        return
+
+    class LoadHfApi(stock):
+        _unsloth_one_listing = True
+
+        def model_info(
+            self,
+            repo_id,
+            *,
+            revision = None,
+            token = None,
+            **options,
+        ):
+            ask = super().model_info
+            if any(value not in (None, False) for value in options.values()):
+                return ask(repo_id, revision = revision, token = token, **options)
+            return _load_model_info(repo_id, revision, token, api = self, ask = ask)
+
+        def list_repo_files(
+            self,
+            repo_id,
+            *,
+            revision = None,
+            repo_type = None,
+            token = None,
+        ):
+            files = None
+            if repo_type in (None, "model"):
+                files = _load_repo_files(repo_id, revision, token, api = self)
+            if files is not None:
+                return files
+            return super().list_repo_files(
+                repo_id, revision = revision, repo_type = repo_type, token = token
+            )
+
+        def list_repo_tree(
+            self,
+            repo_id,
+            path_in_repo = None,
+            **options,
+        ):
+            if path_in_repo and options.get("repo_type") in (None, "model"):
+                files = _load_repo_files(
+                    repo_id, options.get("revision"), options.get("token"), api = self
+                )
+                if files is not None and not any(f.startswith(f"{path_in_repo}/") for f in files):
+                    return iter(())
+            return super().list_repo_tree(repo_id, path_in_repo, **options)
+
+    LoadHfApi.__name__, LoadHfApi.__qualname__ = stock.__name__, stock.__qualname__
+    api.__class__ = LoadHfApi
+
+
+_share_transformers_model_info()
 
 
 _TOKEN_FROM_KWARGS = object()
@@ -2672,9 +2803,9 @@ def _kwargs_with_resolved_revision(
 
 def _memo_config_probe(loader, model_name, **kwargs):
     memo = _LOAD_PROBE_MEMO.get()
-    # Keyed on the owning class: import_fixes wraps AutoConfig.from_pretrained; PeftConfig keeps the plain ref.
+    # Keyed on the owning class: import_fixes wraps AutoConfig.from_pretrained.
     owner = getattr(loader, "__self__", loader)
-    pin = (getattr(owner, "__module__", None) or "").startswith("transformers.")
+    pin = (getattr(owner, "__module__", None) or "").startswith(("transformers.", "peft."))
     if memo is None or kwargs.get("trust_remote_code") or not isinstance(model_name, str):
         return loader(
             model_name, **(_kwargs_with_resolved_revision(model_name, kwargs) if pin else kwargs)

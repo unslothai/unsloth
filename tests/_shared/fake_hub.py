@@ -4,7 +4,9 @@
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -117,3 +119,23 @@ class FakeHub:
             return status, {**headers, **commit}, body
         body = files[file[3]]
         return 200, {**commit, "ETag": f'"{hashlib.sha1(body).hexdigest()}"'}, body
+
+
+def hub_for_this_process():
+    """(hub, home): this process and its children talk to a new FakeHub, with an empty cache in `home`. Call before
+    huggingface_hub is imported: it reads HF_ENDPOINT and the cache folder then."""
+    hub, home = FakeHub(), tempfile.mkdtemp()
+    for key in ("HF_TOKEN", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TRANSFORMERS_CACHE"):
+        os.environ.pop(key, None)
+    os.environ.update(
+        HF_ENDPOINT = hub.endpoint,
+        HF_HOME = home,
+        HF_HUB_CACHE = f"{home}/hub",
+        HUGGINGFACE_HUB_CACHE = f"{home}/hub",
+        HF_HUB_DISABLE_XET = "1",
+        UNSLOTH_DISABLE_STATISTICS = "1",
+    )
+    from huggingface_hub import constants
+
+    assert constants.HF_HUB_CACHE == f"{home}/hub"
+    return hub, home

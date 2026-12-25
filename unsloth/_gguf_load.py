@@ -215,7 +215,12 @@ def has_tokenizer_files(
     if not offline:
         try:
             from huggingface_hub import HfApi
-            files = set(HfApi().list_repo_files(model_name, revision = revision, token = token))
+            from unsloth.models.loader_utils import _load_repo_files
+
+            files = _load_repo_files(model_name, revision, token)
+            if files is None:
+                files = HfApi().list_repo_files(model_name, revision = revision, token = token)
+            files = set(files)
             return any(n.replace(os.sep, "/") in files for n in names)
         except Exception:
             pass
@@ -269,6 +274,11 @@ def _adapter_config(
     try:
         if not local:
             from huggingface_hub import hf_hub_download
+            from unsloth.models.loader_utils import _cached_as_missing, _resolved_revision
+
+            revision = _resolved_revision(model_name, revision, token, local_files_only, cache_dir)
+            if _cached_as_missing(model_name, filename, revision, cache_dir):
+                return None, local
             path = hf_hub_download(
                 model_name,
                 filename,
@@ -411,7 +421,11 @@ def gguf_only_base_hint(
                 files += [os.path.relpath(os.path.join(root, f), folder) for f in names]
         else:
             from huggingface_hub import HfApi
-            files = HfApi().list_repo_files(base, token = token, revision = base_revision)
+            from unsloth.models.loader_utils import _load_repo_files
+
+            files = _load_repo_files(base, base_revision, token)
+            if files is None:
+                files = HfApi().list_repo_files(base, token = token, revision = base_revision)
     except Exception:
         return None
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
