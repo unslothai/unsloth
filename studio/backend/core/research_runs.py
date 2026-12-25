@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import string
 import threading
 import time
 import uuid
@@ -36,7 +37,7 @@ from core.inference.message_content import (
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
-from core.inference.stream_errors import stream_error_from_chunk
+from core.inference.stream_errors import LlamaStreamError, stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
     _PAGE_READ_ON_RE,
@@ -144,9 +145,14 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
+# Digits, punctuation and non-ASCII letters can take a token each.
+_SPARSE_CHARS = string.ascii_letters + " "
+# So do the letters of embedded base64.
+_ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
+_SYNTHESIS_AUDIT_MAX_TOKENS = 2_048
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
 _SYNTHESIS_MAX_TOKENS_CEILING = 65_536
 # Deliberately pessimistic: overshooting the wall clock loses the run, undershooting shortens it.
@@ -185,6 +191,7 @@ _MODEL_SWITCH_RETRY_SECONDS = 5.0
 _NAMED_MODEL_WAIT_SECONDS = 60.0
 # Transport keepalives prevent HTTP read timeouts without proving that a model is progressing.
 _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS = 120.0
+_FIRST_OUTPUT_PROMPT_TOKENS = 12_000
 _MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS = 120.0
 # FastFlowLM serves one request at a time and Lemonade sends headers at once, so a queued call's wait counts.
 _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS = 900.0
@@ -208,7 +215,7 @@ _MODEL_CALL_KEY_LIFETIME_SECONDS = 2 * 60 * 60
 _STREAM_READ_TIMEOUT_MARGIN_SECONDS = 30.0
 
 
-def _first_output_budget(config: dict) -> float:
+def _first_output_budget(config: dict, prompt_tokens: int = 0) -> float:
     """Seconds a call may wait for its first token; never past a finite run wall clock."""
     budgets = config["budgets"]
     budget = float(budgets.get("firstOutputTimeoutSeconds", _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS))
@@ -217,6 +224,7 @@ def _first_output_budget(config: dict) -> float:
         inference.get("model") or config.get("model")
     ):
         budget = max(budget, _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS)
+    budget *= max(1.0, prompt_tokens / _FIRST_OUTPUT_PROMPT_TOKENS)
     model_timeout = float(budgets["modelTimeoutSeconds"])
     if model_timeout > 0:
         budget = min(budget, model_timeout)
@@ -432,9 +440,9 @@ def _fit_conversation_context(context: str, limit: int) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
+def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
-    texts: list[str] = []
+    texts: list[tuple[str, str]] = []
     seen: set[str] = set()
     message = by_id.get(user_message_id)
     while message is not None and str(message["id"]) not in seen:
@@ -446,10 +454,10 @@ def _research_attachments(thread_id: str, user_message_id: str, question: str) -
                     continue
                 text = content_to_text(attachment.get("content")).strip()
                 if text and (pasted_text_body(text) or text) not in question:
-                    texts.append(text)
+                    texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
-    return list(dict.fromkeys(reversed(texts)))
+    return dict(reversed(texts))
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -991,9 +999,33 @@ async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
         handle.cancel()
 
 
-def _prompt_char_budget(reserve_tokens: int, inference: dict[str, Any] | None = None) -> int | None:
+async def _published_context_length(run: dict) -> int | None:
+    inference = _run_inference_request(run)
+    provider_type = inference.get("providerType")
+    if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
+        return None
+    if provider_type == "openrouter":
+        # Its default route can be narrower than the catalog.
+        try:
+            client = await _guarded_connection_client(run)
+            if client is not None and (
+                listed := await client.catalog_context_window(inference["externalModel"])
+            ):
+                return listed
+        except Exception:
+            logger.debug("research.listed_window_probe_failed", exc_info = True)
+    from routes.providers import cached_catalog_model_context
+
+    return cached_catalog_model_context(provider_type, inference["externalModel"])
+
+
+def _prompt_char_budget(
+    reserve_tokens: int,
+    inference: dict[str, Any] | None = None,
+    published: int | None = None,
+) -> int | None:
     """Prompt char budget; the output reserve is capped at half the window so a reserve cannot empty it."""
-    ctx = _loaded_context_length(inference)
+    ctx = _loaded_context_length(inference) or published
     if not ctx:
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
@@ -1089,6 +1121,21 @@ def _bounded_synthesis_evidence(
             )
         )
     return separator.join(bounded)[:max_chars]
+
+
+def _prompt_cost(text: str) -> int:
+    text = _ENCODED_RUN.sub(lambda run: "0" * len(run[0]), text)
+    return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
+
+
+def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
+    limit = max(room, floor)
+    while True:
+        fitted = _bounded_synthesis_evidence(attachments, limit)
+        if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
+            return fitted
+        # The extra 1% ends the loop in a few passes when only a little is left to cut.
+        limit = max(floor, len(fitted) * room * 99 // (cost * 100))
 
 
 def _fit_synthesis_context(
@@ -1298,18 +1345,19 @@ def _as_literal_markdown(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _with_partly_read_note(report: str, sources: list[dict], unread: dict) -> str:
-    links = ", ".join(
+def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *files: str) -> str:
+    links = [
         f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
         for source in sources
         if source["url"] in unread
-    )
-    if not (report and links):
+    ]
+    partly_read = ", ".join([*map(_as_literal_markdown, files), *links])
+    if not (report and partly_read):
         return report
     # A report cut off inside a code block would swallow the note.
     if fence := _closing_fence(report):
         report += f"\n{fence}"
-    return f"{report}\n\n*Read only in part, because of length: {links}*"
+    return f"{report}\n\n*Read only in part, because of length: {partly_read}*"
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -1928,6 +1976,7 @@ class ResearchSupervisor:
         messages: list[dict],
         *,
         json_mode: bool = False,
+        plan_schema: bool = False,
         report_progress: bool = True,
         phase: str = "unknown",
         step_position: int | None = None,
@@ -2043,7 +2092,7 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-            if phase == "planning" and local_marco:
+            if plan_schema or (phase == "planning" and local_marco):
                 payload["response_format"] = _planner_response_format(
                     int(config["budgets"]["maxSteps"])
                 )
@@ -2119,7 +2168,7 @@ class ResearchSupervisor:
         try:
             await self._note_phase(run["id"], "phase.started", phase, call_id, step_position)
             model_timeout = float(config["budgets"]["modelTimeoutSeconds"])
-            first_output_budget = _first_output_budget(config)
+            first_output_budget = _first_output_budget(config, _estimate_prompt_tokens(messages))
             # Unlimited drops only the wall clock; the gap bound must still clear the queue-notice heartbeat.
             admission_gap_budget = max(
                 first_output_budget,
@@ -2311,7 +2360,7 @@ class ResearchSupervisor:
                                 error = chunk.get("error")
                                 if (
                                     json_mode
-                                    and phase in ("decision", "synthesis_audit")
+                                    and phase in ("planning", "decision", "synthesis_audit")
                                     and isinstance(error, dict)
                                     and (
                                         error.get("code") == "structured_output_failed"
@@ -2627,25 +2676,39 @@ class ResearchSupervisor:
                 ),
             },
         ]
-        attempts = 2 if _uses_local_marco(run) else 1
-        for attempt in range(attempts):
-            response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-                run,
-                messages,
-                json_mode = True,
-                report_progress = False,
-                phase = "planning",
-                max_tokens = 4096,
-                enable_thinking = False,
-                preview_labels = True,
-            )
+        local_marco = _uses_local_marco(run)
+        # `{}` satisfies JSON mode, but some servers refuse json_schema, so the schema is only a retry.
+        unusable: ValueError | None = None
+        for plan_schema in (False, True, False):
+            try:
+                response, planning_reasoning, _finish, _usage = await self._stream_completion(
+                    run,
+                    messages,
+                    json_mode = True,
+                    plan_schema = plan_schema,
+                    report_progress = False,
+                    phase = "planning",
+                    max_tokens = 4096,
+                    enable_thinking = False,
+                    preview_labels = True,
+                )
+            except (LlamaStreamError, httpx.HTTPError) as exc:
+                if unusable is None or local_marco:
+                    raise
+                logger.warning(
+                    "research.plan_retry_failed run_id=%s error=%s", run["id"], _safe_error(exc)
+                )
+                if plan_schema and isinstance(exc, LlamaStreamError):
+                    await self._check_active(run["id"])
+                    continue
+                raise unusable from exc
             try:
                 plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
                 break
-            except ValueError:
-                if attempt == attempts - 1:
+            except ValueError as exc:
+                if unusable is not None:
                     raise
-                # Marco can satisfy the shape with punctuation in every string.
+                unusable = exc
                 await self._check_active(run["id"])
                 messages[1]["content"] += (
                     "\n\nFill in the plan now. Write a descriptive title for each step and "
@@ -3363,22 +3426,46 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        synthesis_max_tokens = await asyncio.to_thread(
+            _synthesis_max_tokens,
+            run["config"].get("inferenceRequest") or {},
+            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
+        )
+        beside_attachments = [
+            max(audit_system, report_system, key = len),
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            conversation_context,
+            json.dumps(research_state, ensure_ascii = False),
+            _bounded_synthesis_evidence(notes),
+        ]
+        window = _prompt_char_budget(
+            synthesis_max_tokens,
+            _run_inference_request(run),
+            published = await _published_context_length(run) if attachments else None,
+        )
+        # The audit is written after the attachments are fitted, then joins them in the report prompt.
+        audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        attachment_floor = min(
+            _MAX_ATTACHMENT_CHARS,
+            _trimmable_budget(
+                total_budget,
+                max(len(audit_system), len(report_system))
+                + len(question)
+                + len(plan_json)
+                + len(source_catalog)
+                + len(document_source_catalog),
+                _MAX_SYNTHESIS_EVIDENCE_CHARS,
+            )
+            // 2,
+        )
         attachment_text = (
-            _bounded_synthesis_evidence(
-                attachments,
-                min(
-                    _MAX_ATTACHMENT_CHARS,
-                    _trimmable_budget(
-                        total_budget,
-                        max(len(audit_system), len(report_system))
-                        + len(question)
-                        + len(plan_json)
-                        + len(source_catalog)
-                        + len(document_source_catalog),
-                        _MAX_SYNTHESIS_EVIDENCE_CHARS,
-                    )
-                    // 2,
-                ),
+            _fit_attachments(
+                list(attachments),
+                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
+                attachment_floor,
             )
             if attachments
             else ""
@@ -3388,11 +3475,33 @@ class ResearchSupervisor:
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
         ):
             raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-        attachments_block = (
-            f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
-            if attachment_text
-            else ""
-        )
+
+        def _attachments_block() -> str:
+            if not attachment_text:
+                return ""
+            return (
+                f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
+            )
+
+        attachments_block = _attachments_block()
+
+        def _shorten_attachments(messages: list[dict]) -> bool:
+            """Some scripts, rate limits and slow machines need less than the window."""
+            nonlocal attachment_text, attachments_block
+            if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
+                return False
+            logger.warning(
+                "research.attachments_shortened run_id=%s chars=%s",
+                run["id"],
+                len(attachment_text),
+                exc_info = True,
+            )
+            whole = attachments_block
+            attachment_text = _bounded_synthesis_evidence(list(attachments), attachment_floor)
+            attachments_block = _attachments_block()
+            messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
+            return True
+
         audit_scaffold_chars = (
             len(audit_system)
             + len(attachments_block)
@@ -3415,50 +3524,60 @@ class ResearchSupervisor:
                 _MAX_CONTEXT_CHARS,
             ),
         )
-        (
-            audit_response,
-            audit_reasoning,
-            _audit_finish_reason,
-            _audit_usage,
-        ) = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": audit_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"<conversation_context_json>\n"
-                        f"{_shield_untrusted(audit_conversation_context)}\n"
-                        f"</conversation_context_json>\n\n"
-                        f"<research_question>\n{_shield_untrusted(question)}\n"
-                        f"</research_question>\n\n"
-                        f"{attachments_block}"
-                        f"<approved_plan>\n"
-                        f"{_shield_untrusted(plan_json)}\n"
-                        f"</approved_plan>\n\n"
-                        f"<source_catalog>\n"
-                        f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                        f"</source_catalog>\n\n"
-                        f"<document_source_catalog>\n"
-                        f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                        f"</document_source_catalog>\n\n"
-                        f"<untrusted_research_state_json>\n"
-                        f"{_shield_untrusted(audit_state_json)}\n"
-                        f"</untrusted_research_state_json>\n\n"
-                        f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
-                        f"</untrusted_evidence>"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "synthesis_audit",
-            max_tokens = 2048,
-            enable_thinking = False,
-        )
+        audit_messages = [
+            {
+                "role": "system",
+                "content": audit_system,
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"<conversation_context_json>\n"
+                    f"{_shield_untrusted(audit_conversation_context)}\n"
+                    f"</conversation_context_json>\n\n"
+                    f"<research_question>\n{_shield_untrusted(question)}\n"
+                    f"</research_question>\n\n"
+                    f"{attachments_block}"
+                    f"<approved_plan>\n"
+                    f"{_shield_untrusted(plan_json)}\n"
+                    f"</approved_plan>\n\n"
+                    f"<source_catalog>\n"
+                    f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
+                    f"</source_catalog>\n\n"
+                    f"<document_source_catalog>\n"
+                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
+                    f"</document_source_catalog>\n\n"
+                    f"<untrusted_research_state_json>\n"
+                    f"{_shield_untrusted(audit_state_json)}\n"
+                    f"</untrusted_research_state_json>\n\n"
+                    f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
+                    f"</untrusted_evidence>"
+                ),
+            },
+        ]
+        while True:
+            try:
+                (
+                    audit_response,
+                    audit_reasoning,
+                    _audit_finish_reason,
+                    _audit_usage,
+                ) = await self._stream_completion(
+                    run,
+                    audit_messages,
+                    json_mode = True,
+                    report_progress = False,
+                    phase = "synthesis_audit",
+                    max_tokens = _SYNTHESIS_AUDIT_MAX_TOKENS,
+                    enable_thinking = False,
+                )
+                break
+            except (RunCancelled, LeaseLost):
+                raise
+            except Exception:
+                if not _shorten_attachments(audit_messages):
+                    raise
+            await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
         for candidate in (audit_response, audit_reasoning):
             if not candidate.strip():
@@ -3534,7 +3653,10 @@ class ResearchSupervisor:
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             return _with_partly_read_note(
-                _validate_report(draft, sources, document_sources), sources, unread
+                _validate_report(draft, sources, document_sources),
+                sources,
+                unread,
+                *(name for text, name in attachments.items() if text not in attachment_text),
             )
 
         def _keep_draft(
@@ -3566,50 +3688,39 @@ class ResearchSupervisor:
             )
             _keep_draft(draft, finish_reason)
 
-        synthesis_max_tokens = await asyncio.to_thread(
-            _synthesis_max_tokens,
-            run["config"].get("inferenceRequest") or {},
-            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
-        )
-        try:
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
-        except (RunCancelled, LeaseLost, httpx.ReadTimeout):
-            raise
-        except Exception:
-            if synthesis_max_tokens <= _SYNTHESIS_MAX_TOKENS:
+        while True:
+            try:
+                (
+                    report,
+                    synthesis_reasoning,
+                    synthesis_finish_reason,
+                    synthesis_usage,
+                ) = await self._stream_completion(
+                    run,
+                    synthesis_messages,
+                    phase = "synthesis",
+                    max_tokens = synthesis_max_tokens,
+                    on_partial = _keep_partial,
+                )
+                break
+            except (RunCancelled, LeaseLost):
                 raise
-            # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
-            logger.warning(
-                "research.synthesis_budget_refused run_id=%s budget=%s",
-                run["id"],
-                synthesis_max_tokens,
-                exc_info = True,
-            )
+            except Exception as exc:
+                timed_out = isinstance(exc, httpx.ReadTimeout)
+                if isinstance(exc, ModelOutputIdleTimeout):
+                    raise
+                if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS and not timed_out:
+                    # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
+                    logger.warning(
+                        "research.synthesis_budget_refused run_id=%s budget=%s",
+                        run["id"],
+                        synthesis_max_tokens,
+                        exc_info = True,
+                    )
+                    synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
+                elif not _shorten_attachments(synthesis_messages):
+                    raise
             await self._check_active(run["id"])
-            synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
         asked_back = (
             follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
         )

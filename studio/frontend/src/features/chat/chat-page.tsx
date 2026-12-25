@@ -222,6 +222,7 @@ import {
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ChatProjectScopeContext } from "./chat-project-scope";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
@@ -254,6 +255,7 @@ import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
+  type ExternalProviderConfig,
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
@@ -408,6 +410,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
+import { isAttachedAs } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -495,10 +498,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => {
-          const own = (held as { file?: File }).file;
-          return own?.name === file?.name && own?.size === file?.size;
-        });
+        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
         if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
@@ -1477,10 +1477,12 @@ function useCompareReloadReadiness(pairId: string): (pane: string) => void {
 /** Flex, not grid: grid 1fr rows caused autoscroll resize thrash on breakpoint crossings. */
 function CompareShell({
   handlesRef,
+  projectId,
   children,
   composer,
 }: {
   handlesRef: CompareHandles;
+  projectId?: string | null;
   children: ReactElement;
   composer: ReactElement;
 }): ReactElement {
@@ -1499,7 +1501,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
+          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+            {/* The panes have their own provider; the shared composer sits outside them. */}
+            <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
+          </div>
         </div>
       </div>
     </CompareHandlesProvider>
@@ -1617,6 +1622,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -2054,6 +2060,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -3103,6 +3110,25 @@ const ContextPanel = lazy(() =>
 );
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
+/** The switch of a connected model: the user's answer, else what the server's template does by itself. */
+function connectionPreserveThinking(
+  provider: ExternalProviderConfig | null | undefined,
+  modelId: string | null | undefined,
+) {
+  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  return {
+    supportsPreserveThinking: supported,
+    preserveThinking: resolvePreserveThinkingOnLoad({
+      supports_preserve_thinking: supported,
+      preserve_thinking_default: resolveModelCatalogEntry(
+        provider?.providerType,
+        modelId,
+        provider ?? undefined,
+      )?.preserveThinking,
+    }),
+  };
+}
+
 export function ChatPage({
   search,
   active,
@@ -3745,10 +3771,7 @@ export function ChatPage({
             : adoptedThinking
           : true
         : adoptedThinking,
-      supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
-      }),
+      ...connectionPreserveThinking(provider, selection.modelId),
       supportsTools: supportsStudioToolsHere,
       deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
         .deepResearchEnabled,
@@ -3876,6 +3899,7 @@ export function ChatPage({
         reasoningEffortSaved(),
       ),
     );
+    useChatRuntimeStore.setState(connectionPreserveThinking(provider, selection.modelId));
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
       checkpoint: inferenceCheckpoint,
@@ -4856,10 +4880,7 @@ export function ChatPage({
                 : adoptedThinking
               : true
             : adoptedThinking,
-          supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          }),
+          ...connectionPreserveThinking(selectedProvider, selectedExternal?.modelId),
           supportsTools: supportsStudioToolsHere,
           supportsBuiltinWebSearch,
           supportsBuiltinCodeExecution,
@@ -6167,7 +6188,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} />
+        <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
@@ -6186,6 +6207,7 @@ export function ChatPage({
         ) : null}
       </div>
 
+      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
         chatKey={nativeAttachmentTargetKey}
@@ -6242,6 +6264,7 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      </ChatProjectScopeContext.Provider>
       {panelToggle ? (
         <div
           data-wallpaper-chrome-controls=""

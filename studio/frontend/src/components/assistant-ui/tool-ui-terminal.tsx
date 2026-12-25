@@ -18,7 +18,7 @@ import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
-import { isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { folderSession, isSandboxToolResult, type SandboxFile } from "./sandbox-files";
 import { MAX_PICTURES_BELOW_CARD } from "./tool-pictures";
 import { PicturesBelowCard, ToolPictures } from "./tool-ui-python";
 import { BackgroundTaskPanel } from "./background-task-panel";
@@ -49,14 +49,14 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   const structured = isSandboxToolResult(result)
     ? (result as unknown as {
         text: string;
-        sessionId?: string;
+        sessionId: string;
         images: string[];
         files?: SandboxFile[];
       })
     : null;
   const files = structured?.files ?? [];
   const images = structured?.images ?? [];
-  const sessionId = structured?.sessionId ?? "";
+  const sessionId = structured ? folderSession(structured) : "";
   const output =
     structured !== null
       ? toolResultText(structured.text)

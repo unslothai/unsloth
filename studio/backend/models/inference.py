@@ -2070,7 +2070,7 @@ class _InferenceRuntimeFields(BaseModel):
     )
     preserve_thinking_default: bool = Field(
         False,
-        description = "Default preserve_thinking value resolved for the active model family",
+        description = "Default preserve_thinking value resolved for the active chat template",
     )
     reasoning_effort_default: Optional[str] = Field(
         None,
@@ -3503,6 +3503,13 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "The Unsloth tools MCP server, when the user's Create image switch is on for this "
             "turn; its generate_image tool gets the Create image hint."
+        ),
+    )
+    temporary_chat: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] The chat thread_id names is not saved: what its tools make for the "
+            "Images, Video and Audio pages and the Library is not listed there until it is."
         ),
     )
     enabled_tools: Optional[list[str]] = Field(
@@ -7931,6 +7938,7 @@ class TranscribeSourceRequest(SttContextSettings):
         ),
     )
     title: Optional[str] = Field(None, max_length = 255, description = "Defaults to the source's name")
+    persist: bool = Field(True, description = "Save the transcript to history")
     provider_id: Optional[str] = Field(
         None,
         max_length = 128,
