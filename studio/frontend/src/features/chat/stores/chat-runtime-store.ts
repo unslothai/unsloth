@@ -920,6 +920,19 @@ const RAG_AUTOINJECT_SETTING: MirroredSettingCodec = {
   decode: normalizeStoredRagAutoInject,
 };
 
+const MCP_SERVER_IDS_SETTING: MirroredSettingCodec = {
+  encode: (value) => JSON.stringify(value),
+  decode: (raw) => {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return undefined;
+      return boundedMcpServerIds(parsed);
+    } catch {
+      return undefined;
+    }
+  },
+};
+
 const MIRRORED_SETTINGS = {
   reasoningEnabled: {
     storageKey: CHAT_REASONING_ENABLED_KEY,
@@ -962,16 +975,7 @@ const MIRRORED_SETTINGS = {
   mcpEnabledForChat: { storageKey: CHAT_MCP_ENABLED_KEY, ...BOOLEAN_SETTING },
   mcpChatServerIds: {
     storageKey: CHAT_MCP_SERVER_IDS_KEY,
-    encode: (value) => JSON.stringify(value),
-    decode: (raw) => {
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (!Array.isArray(parsed)) return undefined;
-        return boundedMcpServerIds(parsed);
-      } catch {
-        return undefined;
-      }
-    },
+    ...MCP_SERVER_IDS_SETTING,
   },
   confirmToolCalls: {
     storageKey: CHAT_CONFIRM_TOOL_CALLS_KEY,
