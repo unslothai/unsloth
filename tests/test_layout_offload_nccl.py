@@ -14,6 +14,7 @@ import tempfile
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 LAYOUTS = {
     "dp": "dp=2",
@@ -167,7 +168,7 @@ def _one_card(accumulate):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available()
+    not has_real_cuda()
     or torch.cuda.device_count() < 2
     or not torch.distributed.is_nccl_available(),
     reason = "needs two CUDA GPUs with NCCL",
