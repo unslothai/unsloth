@@ -57,6 +57,23 @@ def test_pp2_preference_trainers_match_one_process(trainer, family, tmp_path):
     _same_logs(two, one)
 
 
+def test_pp2_small_batches_run_whole_unless_asked(tmp_path):
+    # Every micro-batch launches every layer again: a small model gains nothing from overlapping stages.
+    pytest.importorskip("trl")
+    checkpoint("qwen3", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = "dpo", whole_passes = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    whole = train(str(tmp_path), "whole", path, "pp=2", 2, **kw)
+    stats = whole[1]["driver"]
+    assert stats["microbatches"] == stats["forwards"] > 0, stats
+    cut = train(str(tmp_path), "cut", path, "pp=2", 2, env = {"UNSLOTH_PP_MICROBATCHES": "2"}, **kw)
+    stats = cut[1]["driver"]
+    assert stats["microbatches"] == 2 * stats["forwards"] > 0, stats
+    same_training(whole, one)
+    same_training(cut, one)
+
+
 @pytest.mark.parametrize("family", ["llama", "gemma3_text", "qwen3_moe"])
 def test_pp2_grpo_matches_one_process(family, tmp_path):
     # Rollouts included: the stages generate together, and the same completions come out.

@@ -47,6 +47,9 @@ from datasets import Dataset
 from transformers import TrainerCallback
 cfg = json.loads(sys.argv[1])
 path, out, kind = cfg["path"], cfg["out"], cfg["trainer"]
+if not cfg.get("whole_passes"):
+    from unsloth.models import pp_driver
+    pp_driver._PIECE_WORK = 1e-6  # these models are too small to be cut into micro-batches by default
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 four, gpu = cfg.get("four", False), torch.cuda.is_available()
 if four and not gpu:

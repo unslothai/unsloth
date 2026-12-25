@@ -24,6 +24,7 @@ import collections
 import contextlib
 import datetime
 import itertools
+import os
 import types
 import weakref
 
@@ -56,6 +57,9 @@ _PACKED_AGAIN = (
     "cu_seqlens",
 )
 _WHOLE = ("cache_position",)  # one value for all rows
+# Every micro-batch launches every layer again (about 2 ms of processor time per layer and pass, more on older ones).
+# Below this many multiply-adds in one layer that costs more than the stages gain by overlapping.
+_PIECE_WORK = 4e10
 _DROPPED = ("return_dict", "output_attentions", "output_hidden_states", "causal_mask", "labels")
 
 
@@ -376,12 +380,23 @@ class PipelineDriver:
         self.kv = None
         self.broken = None  # why a forward or backward over the stages broke off on the driver
         self.decoder_forward = None
+        self.layer_work = None
+        self.decode_step = None
+        self.keeper = next(
+            (
+                level.__dict__["_unsloth_auto_skip"]
+                for level in self._levels()
+                if "_unsloth_auto_skip" in level.__dict__
+            ),
+            None,
+        )  # plans which checkpointed layers keep their activations
         self.stats = {
             "steps": 0,
             "forwards": 0,
             "microbatches": 0,
             "backwards": 0,
             "decode_steps": 0,
+            "fast_decode_steps": 0,
         }
         stage.__dict__["_unsloth_driver_stats"] = self.stats
         # A gloo group per pipeline for the messages, and one over the drivers (the data parallel world the
@@ -409,6 +424,10 @@ class PipelineDriver:
                 self.replica = drivers.index(self.driver_rank)
         self.previous = stage._global_ranks[stage.stage_index - 1] if not stage.is_first else None
         self.next = stage._global_ranks[stage.stage_index + 1] if not stage.is_last else None
+
+    def _levels(self):
+        from .pp_native import _model_chain
+        return _model_chain(self.model)
 
     # ------------------------------------------------------------------------ messages and sessions
 
@@ -562,6 +581,9 @@ class PipelineDriver:
             if op == "forward":
                 self._drop(message["drop"])
                 self._run_stage(message)
+            elif op == "decode":
+                self._drop(message["drop"])
+                self._decode_stage(message)
             elif op == "backward":
                 # Checkpointed layers run again in the backward: in the mode and adapters the driver has now, not
                 # in those of the last forward (a reference forward with the adapters off).
@@ -658,8 +680,13 @@ class PipelineDriver:
         if use_cache and cache is None:
             cache = pipeline_cache(self, next(self.numbers))
         rows, seq = ids.shape
+        if cache is not None and cache.length and seq == 1:
+            done = self._decode(cache, kwargs)
+            if done is not None:
+                return done
         grad = torch.is_grad_enabled()
-        parts = self.stage.n_microbatches if not use_cache else self.stage.num_stages
+        # A decode step is far too small to cut: one pass through the stages.
+        parts = 1 if use_cache else self._parts(rows * seq)
         # A cached sequence keeps the rows its prefill was cut into.
         if cache is not None and cache.length:
             cuts = cache.cuts
@@ -717,6 +744,39 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _parts(self, tokens):
+        """Micro-batches of a forward with `tokens` tokens: UNSLOTH_PP_MICROBATCHES when set, else as many as the work
+        in one layer pays for, at most the stage's default. The best count grows with the square root of that work."""
+        most = self.stage.n_microbatches
+        layout = getattr(self.stage, "env_layout", None)
+        if layout is None or layout.microbatches:
+            return most
+        if self.layer_work is None:
+            self.layer_work = self._layer_work()
+        if not self.layer_work:
+            return most
+        return min(max(int((tokens * self.layer_work / _PIECE_WORK) ** 0.5), 1), most)
+
+    def _layer_work(self):
+        """Multiply-adds per token of one of this stage's layers; of a mixture of experts, those a token visits."""
+        layer = self.parts.layers[self.stage.start]
+        work = 0
+        for name, module in layer.named_modules():
+            wide = getattr(module, "in_features", None), getattr(module, "out_features", None)
+            if all(isinstance(n, int) for n in wide) and not {
+                "lora_A",
+                "lora_B",
+                "experts",
+                "base_layer",
+            } & set(name.split(".")):
+                work += wide[0] * wide[1]
+        if self.ctx.moe is not None:
+            config = self.parts.decoder.config
+            visits = getattr(config, "num_experts_per_tok", None)
+            wide = getattr(config, "moe_intermediate_size", None) or config.intermediate_size
+            work += 3 * (visits or 1) * config.hidden_size * wide
+        return work
 
     @staticmethod
     def _taken(numbers):
@@ -795,6 +855,10 @@ class PipelineDriver:
             torch.autocast(kind, dtype = dtype, enabled = enabled),
             self._real_world(),
         ):
+            if grad and self.keeper is not None:
+                # Here, not in a hook on the model's forward: the serving stages never call that one.
+                shape = parts[0].get("input_ids").shape
+                self.keeper.pipeline_pass(len(parts), shape[0], shape)
             for index, part in enumerate(parts):
                 received = None
                 if not self.stage.is_first:
@@ -955,6 +1019,114 @@ class PipelineDriver:
 
     # ------------------------------------------------------------------------------ generate
 
+    def _decode_step(self):
+        """Unsloth's one-token step over a list of layers, or None: this model runs its whole forward for a token."""
+        if self.decode_step is None:
+            from .llama import running_forward
+
+            step = getattr(running_forward(self.parts.inner), "_unsloth_decode_step", None)
+            supported = (
+                self.fast_decoder
+                and getattr(step, "_unsloth_graph_attention", None) is not None
+                and self.tp_group is None
+                and self.stage.carry is None
+                and self.ctx.ple is None
+                and getattr(self.parts.layers, "_unsloth_block_swap", None) is None
+                and os.environ.get("UNSLOTH_PP_FAST_DECODE", "1") != "0"
+            )
+            self.decode_step = step if supported else False
+        return self.decode_step or None
+
+    def _decode(self, cache, kwargs):
+        """One token for every row through the stages, or None when the whole forward has to run it."""
+        given = {k for k, v in kwargs.items() if v is not None}
+        mask = kwargs.get("attention_mask")
+        if (
+            not given <= {"input_ids", "attention_mask", "position_ids"}
+            or torch.is_grad_enabled()
+            or (mask is not None and mask.dim() != 2)
+            or self._decode_step() is None
+        ):
+            return None
+        ids, positions = kwargs["input_ids"], kwargs.get("position_ids")
+        if positions is None:
+            positions = torch.full_like(ids, cache.length)
+        positions = positions.reshape(-1, positions.shape[-1])[:, -1:].expand(ids.shape[0], 1)
+        # One copy to the processor for everything the stages need.
+        table = [ids, positions] if mask is None else [ids, positions, mask]
+        message = {
+            "op": "decode",
+            "number": next(self.numbers),
+            "drop": (self._taken(self.dropped_records), self._taken(self.dropped_caches)),
+            "table": torch.cat([t.to(torch.int64) for t in table], dim = 1).cpu(),
+            "inference": torch.is_inference_mode_enabled(),
+            "adapters": self._adapters(),
+            "autocast": self._autocast(),
+            "cache": (cache.number, cache.length),
+        }
+        self._tell(message)
+        self._drop(message["drop"])
+        self.stats["forwards"] += 1
+        self.stats["microbatches"] += 1
+        self.stats["decode_steps"] += 1
+        self.stats["fast_decode_steps"] += 1
+        with self._one_pass():
+            hidden = self._decode_stage(message)
+        cache.length += 1
+        from transformers.modeling_outputs import BaseModelOutputWithPast
+
+        return BaseModelOutputWithPast(last_hidden_state = hidden, past_key_values = cache)
+
+    def _decode_stage(self, message):
+        """This stage's layers for one token, by the one-process decode step: it gets the hidden states of the stage
+        before where it would embed the token, and on the last stage alone the final norm."""
+        dist, stage, device = _dist(), self.stage, self.stage.device
+        table = message["table"].to(device, non_blocking = True)
+        ids, positions = table[:, :1], table[:, 1:2]
+        mask = table[:, 2:] if table.shape[1] > 2 else None
+        if not self.is_driver and message["adapters"] != self._adapters():
+            self._set_state({"training": self.model.training, "adapters": message["adapters"]})
+        inner, held = self.parts.inner, self.caches[message["cache"][0]][0]
+        own = list(self.parts.layers[stage.start : stage.end])
+        enabled, dtype = message["autocast"]
+
+        def received(ids):
+            from ._utils import _get_dtype, dtype_from_config
+
+            hidden = torch.empty(
+                (*ids.shape, inner.config.hidden_size),
+                dtype = _get_dtype(dtype_from_config(inner.config)),
+                device = device,
+            )
+            dist.recv(hidden, src = self.previous, group = stage.group)
+            return hidden
+
+        decoder = self.parts.decoder
+        view = types.SimpleNamespace(
+            config = inner.config,
+            max_seq_length = getattr(inner, "max_seq_length", 1),
+            model = types.SimpleNamespace(
+                embed_tokens = decoder.embed_tokens if stage.is_first else received,
+                layers = own,
+                norm = decoder.norm if stage.is_last else None,
+                rotary_emb = getattr(decoder, "rotary_emb", None),
+            ),
+        )
+        with (
+            torch.inference_mode(message["inference"]),
+            torch.no_grad(),
+            torch.autocast(device.type, dtype = dtype, enabled = enabled),
+            self._real_world(),
+        ):
+            out = self._decode_step()(
+                view, ids, held.value[stage.start : stage.end], positions, attention_mask = mask
+            )
+            held.advance_fast(out.past_key_values)
+            if not stage.is_last:
+                for work, _ in self._send((out.last_hidden_state,), self.next):
+                    work.wait()
+        return out.last_hidden_state
+
     def _watch_kv(self, on):
         """Unsloth's decoder forward returns each layer's keys and values in a tuple: hooks collect this stage's."""
         if on and self.kv is None:
@@ -1082,6 +1254,15 @@ class _StagePast:
             )
             kv.clear()
         return self
+
+    def advance_fast(self, owned):
+        """After one token by the decode step: `owned` is the keys and values of this stage's layers."""
+        self.length += 1
+        empty = torch.empty(0, 0, self.length, 0)
+        held = iter(owned)
+        self.value = tuple(
+            next(held) if i in self.owned else (empty, empty) for i in range(self.layers)
+        )
 
 
 def _causal_forward(forward, driver):

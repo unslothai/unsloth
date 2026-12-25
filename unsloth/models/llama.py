@@ -2312,6 +2312,11 @@ def _LlamaModel_fast_forward_inference(
                 block_swap.leave(idx)
 
             next_decoder_cache.append(present_key_value)
+        if self.model.norm is None:
+            # A pipeline stage before the last (pp_driver): the residual stream goes on to the next stage.
+            return BaseModelOutputWithPast(
+                last_hidden_state = X.add_(residual), past_key_values = next_decoder_cache
+            )
         # A split map can put the final norm on another card than the last layer.
         _norm_weight = getattr(self.model.norm, "weight", None)
         if isinstance(_norm_weight, torch.Tensor) and _norm_weight.device.type != "meta":
@@ -2776,6 +2781,7 @@ def CausalLM_fast_forward(fast_forward_inference):
     # hidden-state fallback wrapper (unsloth/models/rl.py) must not wrap this forward. The marker is the
     # function itself: a replacement that copied it with functools.wraps does not inherit the capability.
     _CausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = _CausalLM_fast_forward
+    _CausalLM_fast_forward._unsloth_decode_step = fast_forward_inference
     return _CausalLM_fast_forward
 
 
