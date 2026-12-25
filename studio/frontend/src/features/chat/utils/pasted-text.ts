@@ -278,7 +278,14 @@ export function splitInlinePastes(text: string): DraftPart[] {
   }
   const parts: DraftPart[] = [];
   let at = 0;
-  for (const { start, end } of merged) {
+  for (let { start, end } of merged) {
+    // A code fence typed around a paste stays with it.
+    const open = /(?:^|\n)([^\S\n]*(`{3,}|~{3,})[^\n]*\n\s*)$/.exec(text.slice(at, start));
+    const close = /^\s*\n[^\S\n]*(`{3,}|~{3,})[^\S\n]*(?=\n|$)/.exec(text.slice(end));
+    if (open && close && open[2][0] === close[1][0]) {
+      start -= open[1].length;
+      end += close[0].length;
+    }
     if (start > at) parts.push({ text: text.slice(at, start), pasted: false });
     parts.push({ text: text.slice(start, end), pasted: true });
     at = end;

@@ -254,7 +254,7 @@ export async function enhanceTyped(
 ): Promise<string> {
   const typed = parts.filter(isTypedPart);
   const pastes = parts.filter((part) => part.pasted);
-  if (typed.length === 1) {
+  if (typed.length === 1 && parts.every((part) => part.pasted || part === typed[0] || !part.text.trim())) {
     const own = typed[0].text.trim();
     const inPlace = (rewrite: string) =>
       parts.map((part) => (part === typed[0] ? part.text.replace(own, () => rewrite) : part.text)).join("");

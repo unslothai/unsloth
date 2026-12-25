@@ -349,6 +349,22 @@ test("a paste never lands under another one's words, nor behind an indent the mo
   assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
 });
 
+test("a code fence typed around a paste stays with it, and other wrappers keep both ends", async () => {
+  const code = "def total(prices):\n    return sum(prices) if prices else 0\n\nprint(total([1.5, 2.5, 4.0]))";
+  pastedText.rememberInlinePaste?.(`${code}\n`);
+  for (const block of [`\`\`\`python\n${code}\n\`\`\``, `~~~\n${code}\n\n~~~`]) {
+    const { requests, text } = await enhance(`explane this\n${block}\n`, ["Explain this:"]);
+    assert.deepEqual([requests[0].draft, text], ["explane this", `Explain this:\n${block}\n`]);
+    const alone = await enhance(block, ["Better code."]);
+    assert.equal(alone.requests[0].draft, block);
+  }
+  const twice = `\`\`\`\n${code}\n\`\`\``;
+  const both = await enhance(`compare\n${twice}\nto\n${twice}`, ["Compare:\n[pasted text 1]\nwith:\n[pasted text 2]"]);
+  assert.equal(both.text, `Compare:\n${twice}\nwith:\n${twice}`);
+  const quoted = await enhance(`explane "${code}"`, ['Explain "[pasted text 1]"']);
+  assert.deepEqual([quoted.requests[0].draft, quoted.text], ['explane "[pasted text 1]"', `Explain "${code}"`]);
+});
+
 test("a second rewrite does not mix up the names the first one left in the text", async () => {
   for (const paste of [RECIPE, LETTER]) pastedText.rememberInlinePaste?.(paste);
   const draft = `wich is longer\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`;
