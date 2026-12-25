@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -45,6 +46,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
     tv._CACHE.clear()
+    getattr(tv, "_FAILED", set()).clear()
     tv.STATS.update(decoded = 0, fallback = 0)
     yield
     tv._CACHE.clear()
@@ -450,6 +452,59 @@ def test_an_unloadable_decoder_skips_the_latent_request(tmp_path):
     b._generate_server(state, **_kwargs())
     assert server.calls == ["png"]
     assert tv.STATS == {"decoded": 0, "fallback": 1}
+
+
+def test_the_decoder_loads_while_the_server_renders(tmp_path, monkeypatch):
+    # The first picture must not wait for the decoder before its first step.
+    rendering, real = threading.Event(), tv._load_decoder
+
+    def _load(*args):
+        assert rendering.wait(10), "the decoder was loaded before the render was submitted"
+        return real(*args)
+
+    class _Rendering(_Server):
+        def img_gen_latents(self, payload, **_kw):
+            rendering.set()
+            deadline = time.monotonic() + 30
+            while not tv._CACHE and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.loaded_while_rendering = bool(tv._CACHE)
+            return super().img_gen_latents(payload, **_kw)
+
+    monkeypatch.setattr(tv, "_load_decoder", _load)
+    server = _Rendering([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    images, _seeds = b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent"] and server.loaded_while_rendering
+    assert len(images) == 1 and tv.STATS == {"decoded": 1, "fallback": 0}
+
+
+def test_a_decoder_that_fails_after_the_render_costs_one_render_per_load(tmp_path, monkeypatch):
+    def _broken(*_args):
+        raise RuntimeError("size mismatch")
+
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    monkeypatch.setattr(tv, "_load_decoder", _broken)
+    for _ in range(3):
+        images, _seeds = b._generate_server(state, **_kwargs())
+        assert images[0].getpixel((0, 0)) == (255, 0, 0)
+    assert server.calls == ["latent", "png", "png", "png"]
+    tv.release()
+    b._generate_server(state, **_kwargs())
+    assert server.calls[4:] == ["latent", "png"]
+
+
+def test_a_preload_that_starts_after_an_unload_keeps_nothing(tmp_path):
+    _vae, path = _tiny_vae_file(tmp_path)
+    epoch = tv._EPOCH[0]
+    tv.release()
+    assert tv._load_decoder(path, epoch) is None and not tv._CACHE
+    tv.preload(path)
+    deadline = time.monotonic() + 30
+    while not tv._CACHE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert tv._CACHE
 
 
 def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, monkeypatch):

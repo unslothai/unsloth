@@ -6223,9 +6223,11 @@ class SdCppDiffusionBackend:
         }
 
         def _torch_decoder_ready() -> bool:
-            # Load the decoder before asking for a latent: a bad file then costs no re-render.
+            # A bad file must not cost a re-render: its header is read before asking for a latent.
+            # The decoder itself loads while the server renders.
             try:
-                sd_cpp_torch_vae.prepare(state.files.vae)
+                sd_cpp_torch_vae.check(state.files.vae)
+                sd_cpp_torch_vae.preload(state.files.vae)
                 return True
             except Exception as exc:  # noqa: BLE001 -- sd.cpp's own decode is the fallback
                 torch_vae["on"] = False
