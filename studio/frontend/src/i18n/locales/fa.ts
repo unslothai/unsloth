@@ -8724,8 +8724,6 @@ export const fa = {
     loadingSelectedGguf: "در حال بارگذاری مدل GGUF محلی انتخاب‌شده.",
     loadingDroppedGguf: "در حال بارگذاری مدل GGUF محلی رهاشده.",
     replacingWithDroppedGguf: "در حال جایگزینی با مدل GGUF محلی رهاشده.",
-    imageSnippet: "تصویر",
-    audioSnippet: "صدا",
     project: {
       newChatIn: "گفتگوی جدید در {name}",
       chats: "گفتگوها",
