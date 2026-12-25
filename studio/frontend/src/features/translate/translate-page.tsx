@@ -133,10 +133,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { chatAboutTranslations } from "./chat-handoff";
 import { TranslateHistoryList } from "./history-list";
-import {
-  ImageOverlayDialog,
-  type ImageOverlaySource,
-} from "./image-overlay-dialog";
+import { ImageOverlayDialog } from "./image-overlay-dialog";
 import { isImageTextBlock } from "./translate-image-overlay";
 import {
   TranslateSettingsButton,
@@ -177,6 +174,7 @@ import {
   translatePromptKind,
   translatePromptModel,
 } from "./models";
+import { offerUndo } from "./offer-undo";
 import {
   type TranslatePhase,
   sharedCachedModelsListing,
@@ -187,7 +185,9 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  replaceText,
   samplingKey,
+  textWasPutBack,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -1277,12 +1277,15 @@ export function TranslatePage() {
   );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
-  // Names a downloaded subtitle file after the one it came from.
-  const [sourceFile, setSourceFile] = useState<string | null>(null);
-  // An image Tesseract read, while the box still holds its text.
-  const [imageSource, setImageSource] = useState<
-    (ImageOverlaySource & { text: string }) | null
-  >(null);
+  const sourceFile = useTranslateStore((state) => state.sourceFile);
+  const imageSource = useTranslateStore((state) => state.imageSource);
+  const setImageSource = (next: typeof imageSource) =>
+    useTranslateStore.setState({ imageSource: next });
+  useEffect(
+    () => () =>
+      useTranslateStore.setState({ sourceFile: null, imageSource: null }),
+    [],
+  );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
   const wholeSelected = useRef(false);
@@ -1329,6 +1332,7 @@ export function TranslatePage() {
   // getState: a hand-picked target sticks until detection changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
+    if (textWasPutBack()) return;
     const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
       translatesLanguage(code, dedicatedLanguages),
     );
@@ -1475,8 +1479,12 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text, true);
-    setSourceFile(fileName);
+    offerUndo(
+      replaceText(() => {
+        setSource(text, true);
+        useTranslateStore.setState({ sourceFile: fileName });
+      }),
+    );
   };
 
   const [readingFile, setReadingFile] = useState<string | null>(null);
@@ -2107,7 +2115,7 @@ export function TranslatePage() {
                       icon={ArrowLeft02Icon}
                       iconClassName="size-5"
                       label={t("translate.useAsSource")}
-                      onClick={outputToSource}
+                      onClick={() => offerUndo(replaceText(outputToSource))}
                       className={cn(FOOTER_ICON, "rtl:rotate-180")}
                     />
                   )}
