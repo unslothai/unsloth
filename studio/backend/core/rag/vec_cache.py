@@ -585,6 +585,8 @@ def _build_ann(np, conn, key: tuple, epoch: tuple) -> None:
         blk = np.frombuffer(b"".join(r[1] for r in rows), dtype = np.float32).reshape(len(rows), dim)
         vec_ann.add(np, index, [r[0] for r in rows], blk, _ann_threads())
     conn.rollback()
+    # Commits no longer sync: after a power cut the saved index must not be ahead of rag.db.
+    conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
     os.makedirs(_ann_dir(key[0]), exist_ok = True)
     base = os.path.join(_ann_dir(key[0]), f"{_ann_prefix(key)}-{epoch[0]}-{epoch[1]}-{epoch[2]}")
     meta = {"dim": dim, "n": len(index), "epoch": list(epoch), "scope": scope}

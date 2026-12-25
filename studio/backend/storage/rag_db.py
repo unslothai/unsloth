@@ -453,6 +453,12 @@ def reuse_connections():
         slot.discard()
 
 
+def _apply_wal_synchronous(conn: sqlite3.Connection, db_path: Path) -> None:
+    # As for studio.db: every archived turn is a commit, and each one waited for the disk.
+    key = sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None
+    sqlite_gate.apply_wal_synchronous(conn, key)
+
+
 def get_connection() -> sqlite3.Connection:
     """Open rag.db (WAL + sqlite-vec loaded, schema created once). Raises if the extension is unavailable."""
     global _extension_loaded
@@ -499,11 +505,7 @@ def get_connection() -> sqlite3.Connection:
                     raise
     try:
         if opened:
-            # As for studio.db: every archived turn is a commit, and each one waited for the disk.
-            sqlite_gate.apply_wal_synchronous(
-                conn,
-                sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None,
-            )
+            _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
@@ -519,6 +521,7 @@ def get_metadata_connection() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     try:
+        _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()

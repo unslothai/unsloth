@@ -166,3 +166,11 @@ def test_a_commit_does_not_wait_for_the_disk(db):
         for _ in range(2):
             with closing(rag_db.get_connection()) as conn:
                 assert conn.execute("PRAGMA synchronous").fetchone()[0] == normal
+    with closing(rag_db.get_metadata_connection()) as conn:
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == normal
+
+
+def test_a_file_not_in_wal_mode_still_waits_for_the_disk(db):
+    with closing(rag_db.get_metadata_connection()) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2

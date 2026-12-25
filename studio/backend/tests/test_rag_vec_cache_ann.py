@@ -5,6 +5,9 @@
 deletes, re-embeds and a missing wheel."""
 
 import os
+import shutil
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -155,6 +158,16 @@ def test_a_restart_catches_up_appends_made_while_it_was_down(rag_conn, monkeypat
     assert len(entry.ann.delta_keys) == 4
     hits, scanned = _dense(rag_conn, new[1], 3)
     assert not scanned and hits[0][0] == "e:1"
+
+
+def test_a_saved_generation_is_never_ahead_of_the_synced_database(rag_conn, tmp_path):
+    _add(rag_conn, "kb", "d", _vectors(300))
+    entry = _warm(rag_conn, _vectors(1)[0])
+    # Without the WAL: what a power cut is sure to leave.
+    synced = tmp_path / "synced.db"
+    shutil.copyfile(rag_conn.execute("PRAGMA database_list").fetchone()[2], synced)
+    with closing(sqlite3.connect(synced)) as conn:
+        assert vec_cache.read_epoch(conn, "kb") == entry.epoch
 
 
 def test_superseded_generations_are_deleted(rag_conn):
