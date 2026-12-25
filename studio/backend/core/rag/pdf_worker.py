@@ -206,7 +206,7 @@ def _serve() -> None:
     os.environ.setdefault("PYMUPDF_SUGGEST_LAYOUT_ANALYZER", "0")
     logging.basicConfig(format = "%(levelname)s: %(message)s")
     jobs, answers = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
-    nowhere = open(os.devnull, "w")
+    nowhere = open(os.devnull, "wb")
     # MuPDF prints there.
     os.dup2(2, 1)
     page_seconds = finish = 0.0
