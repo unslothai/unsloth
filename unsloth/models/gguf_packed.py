@@ -1024,6 +1024,8 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
+    # FastLanguageModel's fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
+    _unsloth_fp8_dgrad = True
 
     def __init__(self, module):
         self.module = module
@@ -1065,8 +1067,10 @@ class GgufPackedState:
         X,
         W,
         out = None,
+        delta = None,
     ):
-        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
+        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it. `delta` [M, N]: added in the
+        epilogue of the base GEMM, so the sum is rounded once (forward orientation only)."""
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
@@ -1075,7 +1079,7 @@ class GgufPackedState:
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif shared is not None:
-            y = _shared_matmul(shared, X, None, transposed)
+            y = _shared_matmul(shared, X, delta, transposed)
         elif (
             not transposed
             and _reuse_recompute_weight()
@@ -1087,7 +1091,7 @@ class GgufPackedState:
             )
             self.__dict__["_unsloth_recompute_weight"] = weight
             _count_kept_weight(X.device, weight.numel() * weight.element_size())
-            y = torch.matmul(X, weight.t())
+            y = torch.nn.functional.linear(X, weight, delta)
         else:
             y = _cached_matmul(
                 X,
@@ -1095,13 +1099,58 @@ class GgufPackedState:
                 self.ggml_type,
                 self.shape,
                 inverse,
-                None,
+                delta,
                 transposed,
                 not transposed and _keeps_output(self.module, self.packed),
             )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
+
+    def lora_first(
+        self,
+        X,
+        W,
+        XA,
+        Bt,
+        alpha,
+        out = None,
+    ):
+        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels keep short prompts, which take no
+        `delta`: base product first, LoRA after it."""
+        if not self.module.training:
+            return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
+        delta = X.new_empty((X.shape[0], Bt.shape[1]))
+        _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
+        if W is not None and _is_transposed(W):
+            result = self.dgrad_accum(X, W.t(), delta)
+        else:
+            result = GgufPackedState.matmul(self, X, W, delta = delta)
+        return out.copy_(result) if out is not None and out.shape == result.shape else result
+
+    def _dx_weight(self, dY, W):
+        """The dense weight [N, K] for dX: a replay's kept decode, the dequant cache's, or a fresh one."""
+        kept = _pop_kept_weight(self)
+        if kept is not None and kept.dtype == dY.dtype:
+            return kept
+        if _compiling():
+            return self.dequantize(W.t(), dY.dtype).t()
+        inverse = self.module._inverse_permutation()
+        return _cached_weight(self.packed, self.ggml_type, self.shape, dY.dtype, inverse, _rows(dY))
+
+    def dgrad_accum(self, dY, W, delta):
+        """delta += dY @ D(W), rounded once."""
+        return _int8_kernels_utils().addmm_(delta, dY, self._dx_weight(dY, W))
+
+    def dgrad(
+        self,
+        dY,
+        W = None,
+    ):
+        shape = dY.shape
+        W = self.packed if W is None else W
+        result = self.matmul(dY.reshape(-1, shape[-1]), W.t())
+        return result.view(*shape[:-1], result.shape[-1])
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
@@ -1995,6 +2044,15 @@ class GgufInt8PackedState(GgufPackedState):
         # A misshapen caller buffer (a narrower MLP's scratch) is ignored, as on the packed path.
         return out.copy_(y) if out is not None and out.shape == y.shape else y
 
+    def _packed_lora_first(self, X, W, XA, Bt, alpha, out):
+        if not self.offloaded:
+            return GgufPackedState.lora_first(self, X, W, XA, Bt, alpha, out = out)
+        # Blocks in host RAM: one dense device copy of the weight.
+        result = X.new_empty((X.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = alpha, beta = 0)
+        weight = self.module.dequantize_weight(X.dtype)
+        result.addmm_(X, weight if W is not None and _is_transposed(W) else weight.t())
+        return out.copy_(result) if out is not None and out.shape == result.shape else result
+
     def lora_first(
         self,
         X,
@@ -2014,17 +2072,17 @@ class GgufInt8PackedState(GgufPackedState):
             else:
                 result = i8.int8_lora_fwd(X, wq, ws, delta)
         else:
-            # The packed route's order and rounding: base product, then the LoRA term accumulated by addmm.
-            result = self._packed_matmul(X, W).addmm_(XA, Bt, alpha = alpha)
+            return self._packed_lora_first(X, W, XA, Bt, alpha, out)
         return out.copy_(result) if out is not None and out.shape == result.shape else result
 
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
             wq, ws = self._codes()
             return _int8_kernels().int8_lora_dgrad(dY, wq, ws, self._codes_t(), delta)
+        if not self.offloaded:
+            return GgufPackedState.dgrad_accum(self, dY, W, delta)
         if _compiling():
             return delta.add_(self._packed_matmul(dY, W.t()))
-        # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
         return delta.addmm_(dY, self.dequantize(W.t(), dY.dtype).t())
 
     def dgrad(
