@@ -7996,7 +7996,7 @@ def _trains_shifted_causal_labels(trainer):
 
 
 def eval_rows_kept(trainer):
-    """How many rows of this rank's last evaluation batch evaluate() keeps: the sampler fills that batch with rows from the
+    """(rows evaluate() keeps, rows held) of this rank's last evaluation batch: the sampler fills it with rows from the
     start of the dataset, whose results are dropped. None for every other batch, and on one rank."""
     accelerator = getattr(trainer, "accelerator", None)
     state = getattr(accelerator, "gradient_state", None)
@@ -8008,11 +8008,13 @@ def eval_rows_kept(trainer):
     ):
         return None
     rank = torch.distributed.get_rank()
-    mine = torch.full((trainer.args.eval_batch_size,), rank, device = accelerator.device)
-    return int((accelerator.gather_for_metrics(mine) == rank).sum())
+    ranks = accelerator.gather(torch.tensor([rank], device = accelerator.device)).tolist()
+    # Not args.eval_batch_size: split_batches shares one such batch between the ranks.
+    rows = state.active_dataloader.total_batch_size // len(ranks)
+    return min(max(state.remainder - ranks.index(rank) * rows, 0), rows), rows
 
 
-def score_kept_eval_rows(trainer, inputs, kept):
+def score_kept_eval_rows(inputs, kept, rows):
     """`inputs` without the targets of the rows evaluate() drops. Rows flattened into one (padding-free) cannot be told
     apart, so those are dropped together or not at all."""
     inputs = dict(inputs)
@@ -8020,7 +8022,7 @@ def score_kept_eval_rows(trainer, inputs, kept):
         targets = inputs.get(key)
         if not isinstance(targets, torch.Tensor) or targets.dim() < 2:
             continue
-        if kept == 0 or targets.shape[0] == trainer.args.eval_batch_size:
+        if kept == 0 or targets.shape[0] == rows:
             inputs[key] = targets.clone()
             inputs[key][kept:] = -100
     return inputs
