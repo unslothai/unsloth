@@ -34,30 +34,33 @@ export function remarkTypedLineBreaks() {
 
 const FLOW_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
 
-/** The name of this message's stand-ins, one that nothing typed in it can be mistaken for. */
-export function heldHtmlName(markdown: string): string {
-  let name = "typedhtml";
-  while (markdown.includes(name)) name += "z";
-  return name;
+/** Typed HTML taken out of a message: `<qza>` or `<!--qza-->` stands for `html[0]`, `qzb` for `html[1]`, and so on. */
+export type HeldHtml = { name: string; html: string[] };
+
+// The LaTeX passes keep what is inside these as it is, so their tags stay recognizable.
+const LITERAL_TAG = /^<(\/?)(code|pre|textarea|script|style|xmp|iframe|noembed|noframes)(?=[\s/>])\s*(\/?>$)?/i;
+
+// Short, and only letters: the LaTeX pass tells prices and shell variables from formulas by the length of the text
+// after a `$` and by its digits, lone letters and signs, and must not find any that were not typed.
+const encode = (index: number): string =>
+  index.toString(16).replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
+const decode = (letters: string): number =>
+  Number.parseInt(letters.replace(/./g, (letter) => (letter.charCodeAt(0) - 97).toString(16)), 16);
+
+function standIn(html: string, flow: boolean, held: HeldHtml): string {
+  const [, closing, tag, bare] = flow ? [] : (LITERAL_TAG.exec(html) ?? []);
+  if (closing || bare) return html;
+  const id = held.name + encode(held.html.push(html) - 1);
+  if (flow) return `<!--${id}-->`;
+  return tag ? `<${tag} ${id}${html.endsWith("/>") ? "/" : ""}>` : `<${id}>`;
 }
 
-// One long word of letters: the LaTeX pass tells prices from formulas by the digits, spaces, lone
-// letters and signs after a `$`, and must not find any that were not typed.
-const encode = (html: string): string =>
-  Array.from({ length: html.length }, (_, at) =>
-    html.charCodeAt(at).toString(16).padStart(4, "0")
-      .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))),
-  ).join("");
-const decode = (held: string): string =>
-  held.replace(/[a-p]{4}/g, (unit) =>
-    String.fromCharCode(
-      Number.parseInt(unit.replace(/./g, (letter) => (letter.charCodeAt(0) - 97).toString(16)), 16),
-    ),
-  );
-const releaseFrom = (name: string) => {
-  const held = new RegExp(`<${name}([a-p]+)>|<!--${name}([a-p]+)-->`, "g");
+const releaseFrom = ({ name, html }: HeldHtml) => {
+  const standIns = new RegExp(`<(?:[a-z]+ )?${name}([a-p]+)/?>|<!--${name}([a-p]+)-->`, "gi");
   return (value: string): string =>
-    value.replace(held, (_, inline?: string, flow?: string) => decode(inline ?? flow ?? ""));
+    html.length === 0
+      ? value
+      : value.replace(standIns, (typed, inline?: string, flow?: string) => html[decode(inline ?? flow ?? "")] ?? typed);
 };
 
 // Same length as the `<` it covers, so positions still fit the original text.
@@ -77,8 +80,11 @@ function coverFormulas(markdown: string): string {
 
 /** The LaTeX pass writes Markdown escapes, which would show in HTML kept as text. This hides each piece of HTML from
  *  it in a stand-in that parses the same way: a tag inside a line, a comment for a block. `remarkLiteralHtml` undoes it. */
-export function holdTypedHtml(markdown: string): string {
-  if (!markdown.includes("<") || !/[$\\]/.test(markdown)) return markdown;
+export function holdTypedHtml(markdown: string): { markdown: string; held: HeldHtml } {
+  const held: HeldHtml = { name: "qz", html: [] };
+  if (!markdown.includes("<") || !/[$\\]/.test(markdown)) return { markdown, held };
+  // Nothing typed can be mistaken for a stand-in.
+  while (markdown.toLowerCase().includes(held.name)) held.name += "z";
   const found: { node: Html; flow: boolean }[] = [];
   const visit = (node: Nodes): void => {
     if (!("children" in node)) return;
@@ -97,25 +103,23 @@ export function holdTypedHtml(markdown: string): string {
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     }),
   );
-  const name = heldHtmlName(markdown);
   const parts: string[] = [];
   let last = 0;
   for (const { node, flow } of found) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    const held = encode(node.value.replaceAll(COVERED, "<"));
-    parts.push(markdown.slice(last, start), flow ? `<!--${name}${held}-->` : `<${name}${held}>`);
+    parts.push(markdown.slice(last, start), standIn(node.value.replaceAll(COVERED, "<"), flow, held));
     last = end;
   }
   parts.push(markdown.slice(last));
-  return parts.join("");
+  return { markdown: parts.join(""), held };
 }
 
-/** Typed HTML stays readable text: rendered, its tags would vanish from the message. `name` is the message's
- *  `heldHtmlName`. */
-export function remarkLiteralHtml({ name }: { name: string }) {
-  const release = releaseFrom(name);
+/** Typed HTML stays readable text: rendered, its tags would vanish from the message. `held` is what
+ *  `holdTypedHtml` took out of the message. */
+export function remarkLiteralHtml(held: HeldHtml) {
+  const release = releaseFrom(held);
   // The LaTeX pass can turn what was held as HTML into something else: a `<` pair ends up inside a formula, or
   // the line break it adds after one makes indented code of the rest of the line.
   const releaseIn = (node: unknown): void => {

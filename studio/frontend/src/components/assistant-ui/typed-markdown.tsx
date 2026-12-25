@@ -11,7 +11,7 @@ import { preprocessLaTeX } from "@/lib/latex";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { openLink } from "@/lib/open-link";
 import {
-  heldHtmlName,
+  type HeldHtml,
   holdTypedHtml,
   remarkLiteralHtml,
   remarkTypedLineBreaks,
@@ -26,9 +26,9 @@ type Components = NonNullable<StreamdownProps["components"]>;
 
 const REHYPE_PLUGINS = withLiteralUnknownTags();
 const DRAFT_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTypedLineBreaks];
-const sentRemarkPlugins = (name: string): NonNullable<StreamdownProps["remarkPlugins"]> => [
+const sentRemarkPlugins = (held: HeldHtml): NonNullable<StreamdownProps["remarkPlugins"]> => [
   ...Object.values(defaultRemarkPlugins),
-  [remarkLiteralHtml, { name }],
+  [remarkLiteralHtml, held],
   remarkTypedLineBreaks,
 ];
 const PLUGINS = {
@@ -71,14 +71,13 @@ export const TypedMarkdown = memo(function TypedMarkdown({
   text: string;
   sent?: boolean;
 }) {
-  const rendered = useMemo(
-    () => preprocessLaTeX(normalizeEscapedInlineMath(sent ? holdTypedHtml(text) : text)),
-    [sent, text],
-  );
-  const remarkPlugins = useMemo(
-    () => (sent ? sentRemarkPlugins(heldHtmlName(text)) : DRAFT_REMARK_PLUGINS),
-    [sent, text],
-  );
+  const { rendered, remarkPlugins } = useMemo(() => {
+    const { markdown, held } = sent ? holdTypedHtml(text) : { markdown: text, held: null };
+    return {
+      rendered: preprocessLaTeX(normalizeEscapedInlineMath(markdown)),
+      remarkPlugins: held ? sentRemarkPlugins(held) : DRAFT_REMARK_PLUGINS,
+    };
+  }, [sent, text]);
   return (
     <Streamdown
       mode="static"

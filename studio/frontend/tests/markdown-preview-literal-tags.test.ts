@@ -230,7 +230,7 @@ test("a formula with a tag-like body still ends where it was closed once sent", 
   for (const formula of ["$$\n<p> = 0\n$$", "\\[\n<p> = 0\n\\]", "> $$\n> <p> = 0\n> $$"]) {
     const html = SURFACES.sentMessage(`${formula}\n\nExplain <b>this</b> for $5.`);
     assert.match(html, /class="katex/, formula);
-    assert.doesNotMatch(html, /typedhtml|katex-error/, formula);
+    assert.doesNotMatch(html, /qz|katex-error/, formula);
     const prose = html.slice(html.lastIndexOf("<p"));
     assert.match(prose, /Explain &lt;b&gt;this&lt;\/b&gt; for \$5\./, formula);
   }
@@ -260,27 +260,27 @@ test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
   assert.match(mixed, /&lt;u&gt;Note&lt;\/u&gt;/);
   const formula = SURFACES.sentMessage("Let $a <b> c$ hold.");
   assert.match(formula, /class="katex"/);
-  assert.doesNotMatch(formula, /typedhtml/);
+  assert.doesNotMatch(formula, /qz/);
 });
 
 test("HTML that ends up as code after a formula is shown as typed", () => {
   for (const typed of ["Equation: \\[x\\]    <b>answer</b>", "Equation: \\[x\\]    Vec<T> is `a<b>` for $5"]) {
     const html = SURFACES.sentMessage(typed);
     assert.match(html, /class="katex/, typed);
-    assert.doesNotMatch(html, /typedhtml/, typed);
+    assert.doesNotMatch(html, /qz/, typed);
     assert.ok(html.replace(/<[^>]*>/g, "").includes(typed.includes("answer") ? "&lt;b&gt;answer&lt;/b&gt;" : "Vec&lt;T&gt;"), html);
   }
 });
 
 test("a message that spells a stand-in itself is shown as typed", () => {
-  for (const typed of ["<typedhtml>", "<!--typedhtml-->", "<typedhtmlaaga>", "`<typedhtmlaaga>`", "<typedhtmlzaaga>"]) {
+  for (const typed of ["<qz>", "<!--qz-->", "<qza>", "`<QZa>`", "<qzza>", "<code qza>"]) {
     for (const rest of ["", " costs $5 or <b>$6</b>"]) {
       const text = SURFACES.sentMessage(`Tag ${typed}${rest}`).replace(/<[^>]*>/g, "");
       const shown = `Tag ${typed.replaceAll("`", "")}${rest}`.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       assert.ok(text.includes(shown), `${typed}${rest} -> ${text}`);
     }
   }
-  assert.match(SURFACES.sentMessage("<!--typedhtml-->"), /&lt;!--typedhtml--&gt;/);
+  assert.match(SURFACES.sentMessage("<!--qza-->"), /&lt;!--qza--&gt;/);
 });
 
 test("HTML between a price and a formula does not join them once sent", () => {
@@ -289,6 +289,27 @@ test("HTML between a price and a formula does not join them once sent", () => {
     assert.equal(html.match(/class="katex"/g)?.length, 1, tag);
     assert.match(html, /Price \$5 for &lt;/, tag);
     assert.match(html, /<annotation encoding="application\/x-tex">x<\/annotation>/, tag);
+  }
+});
+
+test("dollars around typed HTML mean the same once sent as in the draft", () => {
+  const formulas = (html: string) =>
+    [...html.matchAll(/<annotation encoding="application\/x-tex">([^<]*)</g)].map((match) => match[1]);
+  for (const [typed, expected] of [
+    ['$HOME <span title="home directory">and</span> $USER', []],
+    ["$HOME <b>and</b> <i>also</i> <u>then</u> $USER", []],
+    ["Use <code>\\$x_1\\$</code> after \\$y_2\\$", ["y_2"]],
+    ['Use <code class="a_b">\\$x_1\\$</code> after \\$y_2\\$', ["y_2"]],
+    ['<PRE title="$5">\\$x_1\\$</PRE> after \\$y_2\\$', []],
+    ['Use <Code title="$5">\\$x_1\\$</Code> after \\$y_2\\$', ["y_2"]],
+  ] as const) {
+    const html = SURFACES.sentMessage(typed);
+    assert.deepEqual(formulas(html), expected, typed);
+    assert.deepEqual(formulas(SURFACES.composerDraft(typed)), expected, typed);
+    const text = html.replace(/<annotation[\s\S]*?<\/annotation>/g, "").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"');
+    for (const [tag] of typed.matchAll(/<[^>]+>/g)) {
+      assert.ok(text.includes(tag.replace("<", "&lt;").replace(">", "&gt;")), `${tag} in ${text}`);
+    }
   }
 });
 
