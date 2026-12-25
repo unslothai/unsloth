@@ -1070,7 +1070,7 @@ _SAME_PASS_NEIGHBOURS = 3
 
 
 def _installed_by_studio(last_pass_ms: float, wanted: set, asked: set) -> set:
-    """*asked*: what every pass installed if it was missing, so an older one is Studio's without a burst around it."""
+    """*asked*: what every pass installs when missing, so an older one is Studio's without a burst."""
     from bisect import bisect_left, bisect_right
     from importlib.metadata import distributions
 
@@ -1174,9 +1174,8 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
 
 
 def _torchcodec_needs_npp(version: str) -> bool:
-    """A CUDA build below 0.13 does not load without nvidia-npp, which its metadata does not say."""
+    """CUDA builds below 0.13 need nvidia-npp, which their metadata omits; untagged PyPI builds are CUDA on ARM64 and 0.11.0."""
     release, _, build = version.partition("+")
-    # PyPI's have no tag: CUDA builds on ARM64, and 0.11.0 on x86_64 too.
     cuda = build.startswith("cu") or (
         not build and (release == "0.11.0" or platform.machine().lower() in ("aarch64", "arm64"))
     )
@@ -1206,13 +1205,11 @@ def dropped_packages(
     left = [name for name in names if name in index]
     if last_pass_ms is None or not left:
         return [], gone
-    # NPP was the last install of a pass, and pywin32 (for mcp) is often the last of its burst.
     asked = {"pywin32"}.union(NPP_PACKAGES if "+cu" in index.get("torch", ("",))[0] else ())
     studio = _installed_by_studio(last_pass_ms, wanted, asked)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
-    # Every pass renews or links unsloth, so its time never shows it as ours. Studio asks for none of its
-    # extras, and studio-windows-limits names pywin32 and contourpy only to limit them.
+    # Every pass renews or links unsloth, so its time never marks it as ours; Studio asks for none of its extras.
     needed_by = _needed_by(index, wanted | studio | {"unsloth"}, alone)
     if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
         for name in NPP_PACKAGES:

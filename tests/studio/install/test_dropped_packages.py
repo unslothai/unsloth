@@ -81,12 +81,12 @@ def test_a_package_and_what_only_it_brought_are_removed(venv):
         ("1.0.0+cpu", "x86_64", False),
         ("1.0.0+cu130", "x86_64", False),
         ("0.13.0+cu130", "aarch64", False),
-        ("0.10.0", "x86_64", False),  # the cpu index has no tag before 0.11
+        ("0.10.0", "x86_64", False),
         ("0.11.1", "x86_64", False),
-        ("0.11.0", "x86_64", True),  # PyPI's is a CUDA build
-        ("0.12.0+cu130", "x86_64", True),  # the codec step failed, for example offline
+        ("0.11.0", "x86_64", True),
+        ("0.12.0+cu130", "x86_64", True),
         ("0.11.1+cu130", "aarch64", True),
-        ("0.11.1", "aarch64", True),  # from PyPI
+        ("0.11.1", "aarch64", True),
     ],
 )
 def test_npp_stays_while_the_installed_torchcodec_needs_it(
@@ -455,7 +455,6 @@ def test_npp_and_pywin32_leave_once_and_the_next_update_changes_nothing(venv, st
 
 @pytest.mark.parametrize("linked", [False, True])
 def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
-    """Renewed by this pass from PyPI, or linked to a checkout by `studio update --local`."""
     venv.add("pywin32")
     venv.add("aiohttp")
     limits = [f'{name}; extra == "studio-windows-limits"' for name in ("pywin32", "aiohttp")]
@@ -471,8 +470,8 @@ def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
 @pytest.mark.parametrize(
     "how, leaves",
     [
-        ({"when": LAST_PASS - 5}, True),  # the last package of a pass: none of Studio's follow
-        ({"when": BEFORE - 9000}, True),  # an earlier pass, whose other packages were updated since
+        ({"when": LAST_PASS - 5}, True),
+        ({"when": BEFORE - 9000}, True),
         ({"when": AFTER}, False),
         ({"when": LAST_PASS - 5, "installer": "pip"}, False),
     ],
@@ -494,7 +493,6 @@ def test_npp_without_a_cuda_torch_was_not_asked_for(venv):
 
 @pytest.mark.skipif(os.name == "nt", reason = "makes a link")
 def test_npp_linked_to_the_notebooks_stays_in_our_docker_image(venv, tmp_path):
-    """docker/Dockerfile.studio replaces nvidia/npp/lib by a link."""
     info = venv.add("nvidia-npp")
     (info / "RECORD").write_text("nvidia/npp/lib/libnppc.so.12,,\n")
     os.utime(info / "RECORD", (BEFORE, BEFORE))
