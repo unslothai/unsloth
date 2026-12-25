@@ -239,6 +239,11 @@ import {
   reconcileOrdinarySavedMessagesInView,
   subscribeThreadSwitchRecovery,
 } from "./utils/saved-history-reconciliation";
+import {
+  TRAILING_PUBLISH,
+  createStreamPublishGate,
+  withTrailingPublish,
+} from "./utils/stream-pacing";
 import { watchRemoteHistory } from "./utils/remote-history-watch";
 import { createGenerationToolRecovery } from "./utils/generation-tool-recovery";
 import { providerCompactionConnectionKey } from "./utils/provider-compaction";
@@ -1629,7 +1634,12 @@ function scheduleGenerationRecovery(
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     let pendingHandoff = false;
+    // Text alone is paced as on the live stream: one publish per frame, then a trailing one.
+    const canPublish = createStreamPublishGate();
+    let heldRun: ChatGenerationRun | null = null;
     const publish = async (run: ChatGenerationRun) => {
+      heldRun = null;
+      canPublish.published();
       const status = run.status;
       const runModel = useChatRuntimeStore
         .getState()
@@ -1696,9 +1706,14 @@ function scheduleGenerationRecovery(
       // Catch the follower's no-progress deadline throw here, or the message stays running forever.
       let followStalled = false;
       try {
-        for await (const update of followChatGenerationRun(runId, {
-          replayFrom: toolRecovery.replayFrom,
-        })) {
+        for await (const update of withTrailingPublish(
+          followChatGenerationRun(runId, { replayFrom: toolRecovery.replayFrom }),
+          canPublish,
+        )) {
+          if (update === TRAILING_PUBLISH) {
+            if (heldRun && canPublish(raw.length)) await publish(heldRun);
+            continue;
+          }
           if (!identityValidated) {
             if (
               update.run.id !== runId ||
@@ -1751,6 +1766,7 @@ function scheduleGenerationRecovery(
             typeof toolRecovery.apply
           >;
           const handedOff = researchQuestion !== null;
+          const receivedChars = raw.length;
           if (update.event?.type === "chunk") {
             recoveredProviderCompaction = toolRecovery.apply(
               update.event.payload,
@@ -1920,7 +1936,16 @@ function scheduleGenerationRecovery(
                 cursor,
                 update.run.lastEventSeq,
               ));
-          if (shouldPublish) {
+          // Only a text delta grows `raw`; anything else publishes at once, held text included.
+          if (
+            shouldPublish &&
+            raw.length > receivedChars &&
+            update.run.status === lastPublishedStatus &&
+            !isTerminalChatGenerationRun(update.run) &&
+            !canPublish(raw.length)
+          ) {
+            heldRun = update.run;
+          } else if (shouldPublish) {
             lastPublishedStatus = update.run.status;
             await publish(update.run);
           }
@@ -1930,6 +1955,7 @@ function scheduleGenerationRecovery(
           }
         }
       } catch (error) {
+        if (heldRun) await publish(heldRun);
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
