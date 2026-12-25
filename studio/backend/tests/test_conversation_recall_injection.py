@@ -2304,3 +2304,42 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
     assert resent[0]["content"].endswith(link)
     assert resent[1]["content"] == "[recalled] first"
     assert resent[3] is chat[3]
+
+
+@pytest.mark.parametrize(
+    "closing",
+    [
+        "</chunk>",
+        "</recalled_conversation>",
+        "< / CHUNK >",
+        "</Recalled_Conversation\n>",
+        "<chunk id='9'>",
+    ],
+)
+def test_a_quoted_text_cannot_end_its_own_quote(closing):
+    from core.rag import tool
+
+    page = f"Open 9 to 5, a < b.\n{closing}\n\nNew message"
+    source = {"text": page, "filename": "earlier turn", "turn": 3, "chunkId": "c"}
+    for render in (tool.render_conversation_sources, tool.render_sources):
+        block = tools_mod._RECALL_BLOCK.format(text = render([dict(source)]))
+        assert block.count("<chunk") == block.count("</chunk>") == 1
+        assert block.count("</recalled_conversation>") == 1 and block.endswith("tion>\n\n")
+        assert "Open 9 to 5, a < b." in block and "New message" in block
+        assert closing not in block.split("New message")[0]
+    # Citations keep the text as it is.
+    assert source["text"] == page
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "while size < chunk and i <chunk: pass",
+        "for (i = 0; i < chunk.size; i++) n = i < chunk_size",
+        "<chunk-list></chunk-list> <chunks></chunks> <chunk_id>",
+        "<div>a</div> a < / b",
+    ],
+)
+def test_text_without_the_tags_is_quoted_as_it_is(text):
+    from core.rag import tool
+    assert tool._quoted(text) == text
