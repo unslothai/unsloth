@@ -364,7 +364,8 @@ def _room(layer: Any, name: str, scale: float) -> float:
     """The scale an adapter's columns are made for: strength 1, or the one in use when that is higher."""
     r = layer.r[name]
     rslora = getattr(layer, "use_rslora", {}).get(name)
-    return max(abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r)), abs(scale))
+    full = abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r))
+    return abs(scale) if abs(scale) > full * (1 + 1e-6) else full  # 1.0 in float32 can round above
 
 
 def make_group(

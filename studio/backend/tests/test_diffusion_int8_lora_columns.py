@@ -234,7 +234,11 @@ def _close_rows(
     return (x[None] * K**0.5).to(BF)
 
 
-def _pinned(m, monkeypatch):
+def _pinned(
+    m,
+    monkeypatch,
+    base = 1.0,
+):
     """A pipe whose LoRA scales were pinned at load, for the engine's own in-place strength change."""
     from core.inference import diffusion
 
@@ -244,7 +248,7 @@ def _pinned(m, monkeypatch):
     setattr(
         pipe,
         diffusion._PINNED_LORA_SCALES_ATTR,
-        tuple((layer, "style", 1.0) for layer in m.modules_),
+        tuple((layer, "style", base) for layer in m.modules_),
     )
     return lambda strength: diffusion._set_pinned_lora_scales(pipe, {"style": strength})
 
@@ -275,9 +279,38 @@ def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
 
 
-def test_a_strength_up_to_the_loads_own_writes_no_column(monkeypatch):
+def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeypatch):
     m = _attn()
-    set_strength = _pinned(m, monkeypatch)
+    x, set_strength = _close_rows(m, 0.45), _pinned(m, monkeypatch)
+    real, calls = cols.quantize, []
+
+    def full(*args, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise torch.OutOfMemoryError("no memory")
+        return real(*args, **kw)
+
+    with torch.no_grad():
+        cols.install(m)
+        monkeypatch.setattr(cols, "quantize", full)
+        assert not set_strength(2.0) and len(calls) == 2
+        for t in QKV:  # what set_adapters does next
+            getattr(m, t).scaling["style"] = 2.0
+        linears = tuple(getattr(m, t) for t in QKV)
+        assert cols.group_of(linears) is None
+        assert _err([layer(x) for layer in linears], _exact(m, x, ("style",), 2.0)) < 0.003
+    assert not set_strength(1.0)
+
+
+@pytest.mark.parametrize("rslora", [False, True])
+def test_a_strength_up_to_the_loads_own_writes_no_column(monkeypatch, rslora):
+    m = _attn(rank = 9)
+    set_strength = _pinned(m, monkeypatch, 1 / 9**0.5 if rslora else 1.0)
+    if rslora:
+        for t in QKV:
+            layer = getattr(m, t)
+            layer.use_rslora["style"], layer.lora_alpha["style"] = True, 1
+            layer.scaling["style"].fill_(STRENGTH / 9**0.5)
     with torch.no_grad():
         cols.install(m)
         group = cols.group_of(tuple(getattr(m, t) for t in QKV))
