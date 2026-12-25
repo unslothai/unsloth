@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Studio is installed without these packages. Code that needs one adds it; with Smart App Control on only
-contourpy, since it always refuses the others."""
 
 from __future__ import annotations
 
@@ -23,9 +21,8 @@ from utils.code_integrity import smart_app_control_is_on
 logger = get_logger(__name__)
 
 _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
-# matplotlib needs contourpy for contour plots only. Smart App Control accepted 1.4.0 on some PCs, so it is tried.
+# Smart App Control accepted 1.4.0 on some PCs, so that version is tried.
 _PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0"}
-# The two scikit-learn plots call contourf themselves; tricontour does not need contourpy.
 _CONTOUR = re.compile(
     r"\.contourf?(?:3D)?\b|\bcontourf?\(|\b(?:DecisionBoundary|PartialDependence)Display\b"
 )

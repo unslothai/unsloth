@@ -83,7 +83,6 @@ class TestFilterRequirements:
         assert non_blank == [], f"Expected empty, got: {non_blank}"
 
     def test_prefix_match_catches_extensions(self, tmp_path):
-        """Prefix matching catches torchaudio-extra (correct for pip names)."""
         req = self._write_req(
             tmp_path,
             """\
@@ -160,7 +159,6 @@ class TestFilterRequirements:
         ], f"Expected only numpy after stacked filters, got: {non_blank}"
 
     def test_vcs_url_with_skip_package_name(self, tmp_path):
-        """VCS URLs like git+https://...torchaudio should also be filtered (startswith matches)."""
         req = self._write_req(
             tmp_path,
             """\

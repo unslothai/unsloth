@@ -73,7 +73,6 @@ def test_packages_nothing_uses_are_not_installed(platform):
 
 
 def test_what_a_removed_package_used_to_bring_is_named():
-    """inflect brought more-itertools, which `import whisper` needs; torch-stoi brought torchaudio."""
     assert "more-itertools" in _names("extras.txt", "win32")
     assert "openai-whisper" in _names("extras.txt", "linux"), "it brings more-itertools itself"
     for platform in ("linux", "darwin"):
@@ -87,7 +86,6 @@ def test_windows_gets_matplotlib_without_contourpy():
     assert "pillow" in _names(
         "studio.txt", "win32"
     ), "the backend needs it, and only matplotlib brought it"
-    # What matplotlib imports at the start; NumPy, packaging and python-dateutil come with others.
     assert {"cycler", "kiwisolver", "pyparsing", "fonttools"} <= with_dependencies
 
 
@@ -146,7 +144,7 @@ def test_windows_gets_no_scipy_scikit_learn_or_numba():
     with_dependencies = _names("extras.txt", "win32") | _names(
         "single-env/data-designer-deps.txt", "win32"
     )
-    # Each would pull in scipy, scikit-learn, numba or librosa, so these two install without dependencies.
+    # Each would pull in scipy, scikit-learn, numba or librosa, so these install without dependencies.
     alone = {"pyloudnorm", "openai-whisper"}
     assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
     assert alone <= _names("extras-no-deps.txt", "win32")
