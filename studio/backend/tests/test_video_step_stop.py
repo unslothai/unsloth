@@ -241,16 +241,17 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
     )
     groups = dm._offload_groups(denoiser)
 
+    def copied(group):
+        return any(
+            tensor.data_ptr() != group.cpu_param_dict[tensor].data_ptr()
+            for tensor in _group_tensors(group)
+            if tensor in group.cpu_param_dict
+        )
+
+    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # the "card" of this test is the CPU
+
     def on_card():
-        return [
-            group
-            for group in groups
-            if any(
-                tensor.data_ptr() != group.cpu_param_dict[tensor].data_ptr()
-                for tensor in _group_tensors(group)
-                if tensor in group.cpu_param_dict
-            )
-        ]
+        return [group for group in groups if copied(group)]
 
     # Outside the loop's own check, so both errors come from inside a block.
     def fail(*_):
@@ -268,30 +269,47 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
     h3._assert_same(expected, again)
 
 
-@pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
-def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch, error):
-    from core.inference import diffusion_offload_prefetch as prefetch
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_a_failed_render_only_touches_what_is_on_the_card(monkeypatch, prefetched):
+    """An error before the denoiser ran leaves its weights alone; one inside it returns the top-level group, which
+    Studio's prefetcher does not drive."""
+    from core.inference import diffusion_memory as dm
+
+    class _Group:
+        stream = None
+
+        def __init__(self, module):
+            self.modules, self.offloads = [module], 0
+
+        def offload_(self):
+            self.offloads += 1
 
     denoiser = _Denoiser()
-    order = [id(b) for b in denoiser.blocks]
-    fetcher = types.SimpleNamespace(order = list(order))
-    setattr(denoiser, prefetch.PREFETCHER_ATTR, fetcher)
-    ran = []
+    top, *blocks = groups = [_Group(torch.nn.Linear(1, 1)) for _ in range(3)]
+    if prefetched:
+        for group in blocks:
+            group._unsloth_prefetcher = object()
+    on_card = []
+    monkeypatch.setattr(dm, "_offload_groups", lambda _module: groups)
+    monkeypatch.setattr(stop_pacing, "_on_card", lambda group: group in on_card)
+    with pytest.raises(ValueError), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        raise ValueError("the text encoder failed")
+    assert [g.offloads for g in groups] == [0, 0, 0]
+    on_card += groups
+    with pytest.raises(ValueError), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        raise ValueError("a block failed")
+    assert [g.offloads for g in groups] == ([1, 0, 0] if prefetched else [1, 1, 1])
+    with stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        pass
+    assert sum(g.offloads for g in groups) == (1 if prefetched else 3)
 
-    def check():
-        if len(ran) == 2:
-            raise error("cut")
 
-    def end(_module, _args, _out):
-        fetcher.order = order[: len(ran)]  # what the prefetcher keeps of a pass: the blocks it saw
-
-    denoiser.register_forward_hook(end, always_call = True)
-    for block in denoiser.blocks:
-        block.register_forward_hook(lambda *_: ran.append(1))
-    with pytest.raises(error):
-        with stop_pacing.stop_between_blocks([denoiser], check):
-            denoiser(torch.zeros(1))
-    assert len(ran) == 2 and fetcher.order == order
+def test_on_card_reads_every_tensor_of_a_group():
+    module = torch.nn.Linear(1, 1)
+    group = types.SimpleNamespace(modules = [module], parameters = [], buffers = [])
+    assert not stop_pacing._on_card(group)
+    module.bias = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    assert stop_pacing._on_card(group)
 
 
 def test_a_pipeline_that_replays_cuda_graphs_is_left_alone():
