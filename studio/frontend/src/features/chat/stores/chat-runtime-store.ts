@@ -363,7 +363,11 @@ function loadInstallationMcpChatServerIds(
 }
 
 function installationMcpDefaultsReady(): boolean {
-  return threadScopedSettingsThreadId !== null && pendingPairingThreadId === null;
+  return (
+    !useChatRuntimeStore.getState().incognito &&
+    threadScopedSettingsThreadId !== null &&
+    pendingPairingThreadId === null
+  );
 }
 
 function persistInstallationMcpChatServerIds(ids: readonly string[]): void {
@@ -1157,17 +1161,25 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const checkpoint = state.params.checkpoint;
   const remembered = loadModelPills()[checkpoint];
-  const defaultEnabled = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
-  const defaultIds = loadInstallationMcpChatServerIds();
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
-    mcpChatServerIds: defaultIds,
     mcpChatEpoch: state.mcpChatEpoch + 1,
-    mcpEnabledForChat: defaultEnabled,
-    deepResearchEnabled: !defaultEnabled && state.permissionMode !== "full" &&
-      !isPillClampedOff(state, "deepResearchEnabled") &&
-      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled")),
   };
+  if (state.incognito) {
+    cleared.mcpChatServerIds = undefined;
+    cleared.mcpEnabledForChat = false;
+    cleared.deepResearchEnabled = state.permissionMode !== "full" &&
+      !isPillClampedOff(state, "deepResearchEnabled") &&
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+    return cleared;
+  }
+  const defaultEnabled = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+  const defaultIds = loadInstallationMcpChatServerIds();
+  cleared.mcpChatServerIds = defaultIds;
+  cleared.mcpEnabledForChat = defaultEnabled;
+  cleared.deepResearchEnabled = !defaultEnabled && state.permissionMode !== "full" &&
+    !isPillClampedOff(state, "deepResearchEnabled") &&
+    (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
   return cleared;
 }
 
