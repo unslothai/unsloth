@@ -154,3 +154,38 @@ def test_a_layer_shared_under_two_names_is_decoded_under_both(loaded):
     assert set(dense) == set(want) | {"alias.weight"}
     assert dense["alias.weight"].dtype == torch.bfloat16
     assert torch.equal(dense["alias.weight"], dense[Q_PROJ])
+
+
+def test_a_torchao_config_quantizes_the_16bit_weights(loaded, tmp_path, monkeypatch):
+    model, want = loaded
+    model = _merge(model, want)
+    staged = []
+
+    class Tokenizer:
+        padding_side = "left"
+
+        def save_pretrained(self, *args, **kwargs):
+            pass
+
+    def reload(cls, folder, **kwargs):
+        _check(folder, want)
+        staged.append(folder)
+        raise KeyboardInterrupt
+
+    class TorchAoConfig:
+        pass
+
+    monkeypatch.setattr(transformers, "TorchAoConfig", TorchAoConfig)
+    monkeypatch.setattr(
+        transformers.AutoTokenizer, "from_pretrained", lambda *args, **kwargs: Tokenizer()
+    )
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", classmethod(reload))
+    monkeypatch.setattr(save, "_offload_model_for_quantize_subprocess", lambda model: None)
+    monkeypatch.setattr(
+        save, "_restore_model_after_quantize_subprocess", lambda model, restore: None
+    )
+    with pytest.raises(KeyboardInterrupt):
+        save.unsloth_save_pretrained_torchao(
+            model, str(tmp_path / "out"), Tokenizer(), torchao_config = TorchAoConfig()
+        )
+    assert staged
