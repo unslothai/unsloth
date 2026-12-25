@@ -110,7 +110,7 @@ def test_final_pass_answers_are_unchanged(monkeypatch, text):
 CODE_CALL = '{"name": "python", "parameters": {"code": "print(1)"}}'
 
 
-@pytest.mark.parametrize("text", [CODE_CALL, f"{CODE_CALL}; {CODE_CALL}"])
+@pytest.mark.parametrize("text", [CODE_CALL, CODE_CALL[:-1], f"{CODE_CALL}; {CODE_CALL}"])
 @pytest.mark.parametrize("step", [1, 3])
 def test_a_bare_call_of_a_code_tool_as_the_final_answer_is_asked_again(monkeypatch, text, step):
     payloads: list[dict] = []

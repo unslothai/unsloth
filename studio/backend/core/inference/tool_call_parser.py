@@ -3905,7 +3905,10 @@ def strip_leading_bare_json_call(
             return _out(sep + probe)
         end = _balanced_brace_end(probe, 0)
         if end is None:
-            return _out(sep + probe) if blocked else ""
+            is_call = not blocked or (
+                blocked_too and ('"parameters"' in probe or '"arguments"' in probe)
+            )
+            return "" if is_call else _out(sep + probe)
         # A closed object must have the call shape, or it is content and stays visible.
         try:
             obj = json.loads(probe[: end + 1])

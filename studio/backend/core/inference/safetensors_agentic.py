@@ -944,16 +944,18 @@ def run_safetensors_tool_loop(
             )
             return cleaned if len(cleaned) > len(last_emitted) else ""
 
-        def _only_bare_calls(text: str) -> bool:
+        def _only_bare_calls(text: str, *, at_end: bool = True) -> bool:
             """The last answer is nothing but bare-JSON calls, also of the code tools that never run from one."""
-            return bool(
-                final_attempt_done
-                and auto_heal_tool_calls
-                and _enabled_names_gate
-                and text.strip()
-                and not strip_leading_bare_json_call(
-                    text, _enabled_names_gate, blocked_too = True
-                ).strip()
+            if not (
+                final_attempt_done and auto_heal_tool_calls and _enabled_names_gate and text.strip()
+            ):
+                return False
+            rest = strip_llama3_leading_sentinels(
+                strip_leading_bare_json_call(text, _enabled_names_gate, blocked_too = True).lstrip()
+            )
+            # While it streams, an object still open may become one.
+            return not rest or (
+                not at_end and rest.startswith("{") and _balanced_brace_end(rest, 0) is None
             )
 
         detect_state = _state_buffering
@@ -1228,13 +1230,7 @@ def run_safetensors_tool_loop(
                     continue
 
             # The last answer: hold what may be only a call, it is explained at the end instead of shown.
-            if (
-                final_attempt_done
-                and auto_heal_tool_calls
-                and bare_probe.startswith("{")
-                and len(stripped) < _MAX_BARE_JSON_BUFFER
-                and (_balanced_brace_end(bare_probe, 0) is None or _only_bare_calls(stripped))
-            ):
+            if len(stripped) < _MAX_BARE_JSON_BUFFER and _only_bare_calls(stripped, at_end = False):
                 continue
 
             # Gemma call:NAME{...} has no signal entry, so buffer it or it streams raw until end-of-turn; (?<!\w) keeps recall: out.

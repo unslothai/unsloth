@@ -258,7 +258,18 @@ def test_safetensors_loop_runs_lfm_calls_and_explains_a_call_only_final_turn():
     [
         ('{"name": "python", "arguments": {"code": "print(1)"}}', True),
         ('{"name": "web_search", "parameters": {"query": "x"}}', True),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}; {"name": "python", "arguments": {}}',
+            True,
+        ),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}\n{"name": "web_search", "arguments": {}}',
+            True,
+        ),
+        ('{"name": "python", "arguments": {"code": "print(1)"}', True),
         ('{"name": "python", "arguments": {"code": "print(1)"}} prints 1.', False),
+        ('{"name": "python", "arguments": {"code": "1"}}; {"answer": 4}', False),
+        ('{"name": "python", "version": 3', False),
         ('{"answer": 4, "unit": "apples"}', False),
         ('{"answer": [1, 2', False),
     ],
