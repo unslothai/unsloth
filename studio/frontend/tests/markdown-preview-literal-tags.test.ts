@@ -273,7 +273,7 @@ test("HTML that ends up as code after a formula is shown as typed", () => {
 });
 
 test("a message that spells a stand-in itself is shown as typed", () => {
-  for (const typed of ["<qz>", "<!--qz-->", "<qza>", "`<QZa>`", "<qzza>", "<code qza>"]) {
+  for (const typed of ["<qz>", "<!--qz-->", "<qza>", "`<QZa>`", "<qzza>", "<qrqa> <qza>", "<code qza>"]) {
     for (const rest of ["", " costs $5 or <b>$6</b>"]) {
       const text = SURFACES.sentMessage(`Tag ${typed}${rest}`).replace(/<[^>]*>/g, "");
       const shown = `Tag ${typed.replaceAll("`", "")}${rest}`.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -281,6 +281,12 @@ test("a message that spells a stand-in itself is shown as typed", () => {
     }
   }
   assert.match(SURFACES.sentMessage("<!--qza-->"), /&lt;!--qza--&gt;/);
+});
+
+test("a stand-in stays short whatever the message spells", () => {
+  const { markdown, held } = typedMarkdown.holdTypedHtml(`q${"z".repeat(49_000)} $5 ${"<b>x</b>".repeat(100)}`);
+  assert.equal(held.html.length, 200);
+  assert.ok(markdown.length < 52_000, String(markdown.length));
 });
 
 test("HTML between a price and a formula does not join them once sent", () => {

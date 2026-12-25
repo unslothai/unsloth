@@ -53,6 +53,15 @@ function isComparison(html: string, before: string, closed: Set<string>): boolea
   return !!letter && !/[a-z]/i.test(before) && !closed.has(letter.toLowerCase());
 }
 
+/** A name that is nowhere in the text, so nothing typed can be mistaken for a stand-in: `qz`, `qrq`, `qrr` and so on.
+ *  Counting keeps it a few letters long whatever the text holds, and `encode` uses none of these letters. */
+function unusedName(text: string): string {
+  for (let count = 9; ; count += 1) {
+    const name = `q${String(count).replace(/\d/g, (digit) => String.fromCharCode(113 + Number(digit)))}`;
+    if (!text.includes(name)) return name;
+  }
+}
+
 function standIn(html: string, flow: boolean, held: HeldHtml): string {
   const [, closing, tag, bare] = flow ? [] : (LITERAL_TAG.exec(html) ?? []);
   if (closing || bare) return html;
@@ -87,10 +96,9 @@ function coverFormulas(markdown: string): string {
 /** The LaTeX pass writes Markdown escapes, which would show in HTML kept as text. This hides each piece of HTML from
  *  it in a stand-in that parses the same way: a tag inside a line, a comment for a block. `remarkLiteralHtml` undoes it. */
 export function holdTypedHtml(markdown: string): { markdown: string; held: HeldHtml } {
-  const held: HeldHtml = { name: "qz", html: [] };
+  const held: HeldHtml = { name: "", html: [] };
   if (!markdown.includes("<") || !/[$\\]/.test(markdown)) return { markdown, held };
-  // Nothing typed can be mistaken for a stand-in.
-  while (markdown.toLowerCase().includes(held.name)) held.name += "z";
+  held.name = unusedName(markdown.toLowerCase());
   const found: { node: Html; flow: boolean }[] = [];
   const visit = (node: Nodes): void => {
     if (!("children" in node)) return;
