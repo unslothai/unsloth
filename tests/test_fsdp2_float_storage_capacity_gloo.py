@@ -119,14 +119,14 @@ _SAME = (
 def test_short_packed_weights_shard_save_and_resume():
     bnb = pytest.importorskip("bitsandbytes")
     q = harness._load("fsdp2_qlora")
-    if not q._quantize_4bit_underallocates():
+    # Unsloth's stand-in allocates enough by itself: no guard, the same results.
+    needs_guard = not getattr(bnb, "__unsloth_shim__", False)
+    if needs_guard and not q._quantize_4bit_underallocates():
         pytest.skip(f"bitsandbytes {bnb.__version__} sizes float storage itself")
     if not q.float_storage_survives_wrap(native = True):
         pytest.skip("this torch's FSDP2 upcasts float packed storage")
     results = _run(guard = True)
     all_true = [True] * len(_LAYERS)
-    # Unsloth's stand-in allocates enough by itself: no guard, the same results.
-    needs_guard = not getattr(bnb, "__unsloth_shim__", False)
     for rank, r in results.items():
         assert r["guarded"] == needs_guard and r["storage"] == ["torch.bfloat16"] * len(_LAYERS), r
         assert r["byte_storage_dequant_bitwise"] == all_true, r
