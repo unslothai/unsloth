@@ -31,7 +31,7 @@ type Language = {
 
 // [line, ordinal ending, to, and]: "line 90", "90th line", "lines 12 to 40", "lines 12 and 40".
 const SPACED_LANGUAGES = [
-  ["lines?|l(?=\\d\\d)", "st|nd|rd|th", "to|through|thru|until|till", "and|or"],
+  ["lines?", "st|nd|rd|th", "to|through|thru|until|till", "and|or"],
   ["zeilen?(?:nummer)?", "\\.", "bis(?: zur)?", "und|oder"],
   ["l[ií]neas?|linee|rengl[oó]n(?:es)?|rig(?:a|he)", "\\.?ª", "a(?: la|l|lla)?|hasta(?: la)?|fino a(?:lla)?", "y|ed?|o"],
   ["lignes?", "e|è?me|i[eè]me", "[àa]|jusqu['’]à(?: la)?", "et|ou"],
@@ -57,12 +57,14 @@ const SPACED_LANGUAGES = [
   and: `(?:${and})(?!\\p{L})`,
   spaced: true,
 }));
+// 실행 (run), 여행 (travel) and 행사 (event) hold the word for line, so only a particle may follow it.
+const KOREAN_LINE = "(?:줄|행|라인)(?=[은는이가을를의에과와도만]|부터|까지|\\P{L}|$)";
 // [word before the number, before each number, after each number, after the last number, to, and]
 const UNSPACED_LANGUAGES = [
   ["บรรทัด", "", "", "", "ถึง", "และ|หรือ"],
   ["行番号", "第?", "行目", "行目", "から", "と|及び|および"],
   ["行[号號]", "第", "行", "行", "[到至]", "[和与與及跟或]"],
-  ["(?:줄|행|라인)", "", "번째?(?: ?(?:줄|행|라인))?|행", "번째? ?(?:줄|행|라인)|행", "부터|에서", "[과와]|및|이랑|하고"],
+  ["(?<!\\p{L})(?:줄|행|라인)", "", "번째?(?: ?(?:줄|행|라인))?|행", `번째? ?${KOREAN_LINE}|${KOREAN_LINE}`, "부터|에서", "[과와]|및|이랑|하고"],
 ].map(([line, before, between, after, to, and]): Language => ({ line, before, between, after, to, and, spaced: false }));
 const LANGUAGES = [...SPACED_LANGUAGES, ...UNSPACED_LANGUAGES];
 
@@ -275,7 +277,8 @@ function filesOf(mentions: Mention[], named: (Placed & { file: TextFile })[], fi
   return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? [...new Set(fileRuns[index])] : files] as const)));
 }
 
-function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<TextFile, Range[]> {
+// `elsewhere`: the lines of the longest snippet or code block since the file, which an unnamed line may be about.
+function namedLines(typed: string, files: TextFile[], current: TextFile[], elsewhere: number): Map<TextFile, Range[]> {
   const text = plainText(typed);
   const wanted = new Map<TextFile, Range[]>();
   const want = (targets: TextFile[], ranges: Range[]) => {
@@ -301,7 +304,9 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<
     const own = mentions.filter((mention) => !namesAnotherFile(line, mention, beside));
     const targets = beside.length > 0 ? [...new Set(beside.map(({ file }) => file))] : named.length > 0 ? named : current;
     const owners = filesOf(own, beside, targets);
-    for (const mention of own) want(owners.get(mention)!, mention.ranges);
+    for (const mention of own) {
+      want(owners.get(mention)!, named.length > 0 ? mention.ranges : mention.ranges.filter(([, last]) => last > elsewhere));
+    }
   }
   return wanted;
 }
@@ -346,6 +351,9 @@ export type MessageWithFiles = {
   readonly createdAt?: Date;
 };
 
+const longestCodeBlock = (text: string) =>
+  Math.max(0, ...text.split(/^[ \t]*```.*$/m).flatMap((block, index) => (index % 2 ? [block.split("\n").length - 2] : [])));
+
 const textsOf = (parts: readonly unknown[] | undefined) =>
   (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
 
@@ -353,6 +361,7 @@ const textsOf = (parts: readonly unknown[] | undefined) =>
 export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier: readonly MessageWithFiles[] = []) {
   let files: TextFile[] = [];
   let current: TextFile[] = [];
+  let elsewhere = 0;
   const readFiles = (message: MessageWithFiles) => {
     const documents = ((message.attachments ?? []) as { type?: string; content?: readonly unknown[] }[])
       .filter(({ type }) => type === "document")
@@ -365,16 +374,30 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const attached = own.filter((file) => !file.pasted);
     // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
     current = attached.length > 0 || read.includes(null) ? attached : own;
+    elsewhere = 0;
+  };
+  const readText = (message: MessageWithFiles) => {
+    if (files.length === 0) return "";
+    const text = textsOf(message.content).join("\n");
+    const typed = text.trim().split("\n").length;
+    elsewhere = Math.max(elsewhere, message.role !== "user" ? longestCodeBlock(text) : typed > 1 ? typed : 0);
+    return text;
   };
   let next = 0;
   for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") continue;
+    if (message.role !== "user") {
+      readText(message);
+      continue;
+    }
     // A file sent later must not change what an answered question was about.
-    while (next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) readFiles(earlier[next++]);
+    while (next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
+      readFiles(earlier[next]);
+      readText(earlier[next++]);
+    }
     readFiles(message);
-    const typed = textsOf(message.content).join("\n");
-    if (files.length === 0 || !/\p{Nd}/u.test(typed)) continue;
-    const text = excerpts(namedLines(typed, files, current));
+    const typed = readText(message);
+    if (!/\p{Nd}/u.test(typed)) continue;
+    const text = excerpts(namedLines(typed, files, current, elsewhere));
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
     messages[index] = { ...message, attachments: [...(message.attachments ?? []), lines] };

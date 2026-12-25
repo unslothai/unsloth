@@ -37,7 +37,6 @@ test("a named line reaches the model beside its number, in every language of the
     "I get an error at line 90, column 5. Why?",
     "Explain line no. 90",
     "What does the 90th line do?",
-    "What does L90 do?",
     "Why app.py:90?",
     "app.py#L90 looks wrong",
     "Was macht Zeile 90?",
@@ -162,6 +161,25 @@ test("a follow-up reads the file sent before", () => {
     side.map(({ attachments }) => attachments[0].content[0].text.split("\n")[2]),
     ["row_12", "new_13"],
   );
+});
+
+test("a line that may be of a snippet or a code block since the file is left alone", () => {
+  const first = user("What is this?", code);
+  const snippet = `\`\`\`python\n${rows("mine", 12)}\n\`\`\``;
+  const said = (text: string) => ({ ...user(text), role: "assistant" });
+  for (const chat of [
+    [first, user(`Now this:\n${snippet}\nWhat does line 4 do?`)],
+    [first, user(snippet), user("What does line 4 do?")],
+    [first, said(`Here it is:\n${snippet}`), user("What does line 12 do?")],
+  ]) {
+    assert.deepEqual(added(...chat), []);
+  }
+  assert.deepEqual(added(first, said(snippet), user("What does line 13 do?")), lines(row(13)));
+  assert.deepEqual(added(first, said(snippet), user("What does line 5 of app.py do?")), lines(row(5)));
+  assert.deepEqual(added(first, said(snippet), user("And this one? Line 5", code)), lines(row(5)));
+  const aside = [user("What does line 4 do?")];
+  addNamedLines(aside, [first, said(snippet)]);
+  assert.deepEqual(aside[0].attachments, []);
 });
 
 test("with several files, the line comes from the file the question names, else from each that has it", () => {
@@ -291,6 +309,10 @@ test("a question that names no line is sent as it was", () => {
       "写90行代码",
       "40줄로 요약해줘",
       "Does it use L2 loss? Will it run on an L40S?",
+      "Is an L40 GPU enough?",
+      "이 코드 실행 3번 해줘",
+      "부산 여행 3박 4일 일정 짜줘",
+      "2025 행사 계획 써줘",
       "Is the deadline 2024? Radeon 7900, pipeline 3, multi-line 5",
       "Plot a line 3D chart",
       "the outline 12",
