@@ -519,14 +519,38 @@ def test_text_only_names_and_saved_record():
     assert reloaded.__dict__[mo._FP8_TABLES_ATTR] == saved
 
 
-def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
+def test_saved_base_is_16bit_with_the_table_scaled(ckpt, tmp_path):
     path, ref, _ = ckpt
     model, _ = _load(path)
     model.save_pretrained(str(tmp_path))
     config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    assert getattr(config, "quantization_config", None) is None
+    assert getattr(config, mo.FP8_TABLES_SAVED_ATTR, None) is None
+    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    emb = again.model.embed_tokens
+    assert type(emb).__name__ == "Embedding"
+    want = ref["model.embed_tokens"]
+    assert ((emb.weight.float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+@pytest.mark.parametrize("pass_config", [True, False])
+def test_a_quantized_saved_base_reloads_the_fp8_table_scaled(
+    ckpt, tmp_path, monkeypatch, pass_config
+):
+    """Folders from before the 16-bit save keep the FP8 table, and only their config names it."""
+    from unsloth.models import quantized_base_export as export
+
+    path, ref, _ = ckpt
+    model, _ = _load(path)
+    with monkeypatch.context() as before:
+        before.setattr(export, "quantized_base_format", lambda model: None)
+        model.save_pretrained(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
+    kwargs = {"config": config} if pass_config else {}
     again = transformers.AutoModelForCausalLM.from_pretrained(
-        str(tmp_path), config = config, dtype = torch.bfloat16
+        str(tmp_path), dtype = torch.bfloat16, **kwargs
     )
     emb = again.model.embed_tokens
     assert type(emb).__name__ == "FP8Embedding"
@@ -591,20 +615,6 @@ def test_serialized_globs_use_the_portable_end_anchor(monkeypatch):
     entries = mo._ct_ignore(["model.layers.*.self_attn"], None)
     assert any(e.startswith("re:") for e in entries)
     assert all(not e.endswith("\\z") for e in entries)
-
-
-def test_saved_base_reloads_scaled_without_a_config_argument(ckpt, tmp_path):
-    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
-    path, ref, _ = ckpt
-    model, _ = _load(path)
-    model.save_pretrained(str(tmp_path))
-    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
-    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
-    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
-    emb = again.model.embed_tokens
-    assert type(emb).__name__ == "FP8Embedding"
-    want = ref["model.embed_tokens"]
-    assert ((emb(torch.arange(V)).float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
 
 
 def test_stale_fp8_record_is_dropped_when_no_table_stays_resident():
