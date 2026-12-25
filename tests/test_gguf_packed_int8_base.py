@@ -499,6 +499,18 @@ def test_auto_on_consumer_blackwell_keeps_the_memory_margin(
     )
 
 
+@pytest.mark.parametrize("offload, short, prepared", [("1", 0, 1), ("1", 1, 0), ("0", 0, 0)])
+def test_auto_counts_the_blocks_that_leave_the_card(monkeypatch, fake, offload, short, prepared):
+    # The blocks move to host RAM once the codes exist, so training needs the margin beyond codes minus blocks.
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", offload)
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: 1 << 40)
+    base = _packed_linear(prepared = False)
+    out_features, in_features = base.shape
+    codes, blocks = out_features * (in_features + 4), base._parameters["weight_packed"].numel()
+    _auto(monkeypatch, (12, 0), codes - blocks + (8 << 30) - short, total = 32 << 30)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == prepared
+
+
 @pytest.mark.parametrize(
     "capability, name, ok",
     [

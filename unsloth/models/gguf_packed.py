@@ -1690,7 +1690,12 @@ def prepare_gguf_int8(model):
         bases = measured
         if not bases:
             return 0
-    need, peak = {}, {}
+    need, peak, leaving = {}, {}, {}
+    if auto and _gguf_offload_wanted():
+        packed = [b._parameters["weight_packed"] for b in bases]
+        if _gguf_offload_host_ok(sum(p.numel() for p in packed), quiet = True):
+            for p in packed:
+                leaving[p.device] = leaving.get(p.device, 0) + p.numel()
     for base in bases:
         out_features, in_features = base.shape
         device = base._parameters["weight_packed"].device
@@ -1704,12 +1709,19 @@ def prepare_gguf_int8(model):
     for device, nbytes in need.items():
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
-        if free is None or free < nbytes + peak[device] + margin:
+        needed = nbytes + peak[device] + margin
+        if auto and leaving.get(device):
+            # The packed blocks go to host RAM once every layer has its codes: training keeps the margin beyond the
+            # codes alone, and both fit side by side until then.
+            needed = max(
+                nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN, nbytes - leaving[device] + margin
+            )
+        if free is None or free < needed:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
             if auto:
                 print(
-                    f"Unsloth: the int8 GGUF LoRA base would need {nbytes / 2**30:.1f} GiB more on {device} and "
-                    f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
+                    f"Unsloth: the int8 GGUF LoRA base needs {needed / 2**30:.1f} GiB free on {device}, with room to "
+                    f"train ({have} free): the packed GGUF base stays as is "
                     "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
                 )
                 for base in bases:
