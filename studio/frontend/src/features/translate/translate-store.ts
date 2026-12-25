@@ -1011,7 +1011,6 @@ const ENTRY_PREFS = [
 ] as const satisfies readonly (keyof TranslatePrefs)[];
 
 let putBack: Pick<TranslateState, "source" | "prefs"> | null = null;
-// A target picked by hand stays with this text, although its language is detected anew.
 export function textWasPutBack(): boolean {
   const { source, prefs } = useTranslateStore.getState();
   return putBack?.source === source && putBack.prefs === prefs;
