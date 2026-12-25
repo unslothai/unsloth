@@ -26,6 +26,7 @@ import {
 } from "../src/features/chat/api/mcp-server-mutation-tracker.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
 
 const MCP_SERVERS_API = readSrc("features/chat/api/mcp-servers-api.ts");
 const SERVER_FORM = readSrc("features/connectors/server-form.tsx");
@@ -109,6 +110,38 @@ test("command, order, value, and intentional empty argument changes require enco
       arguments: [...arguments_],
     });
   }
+});
+
+/** What the form's own save() sends for a saved server. */
+async function savedEdit(wasOn: boolean, useOauth: boolean): Promise<Record<string, unknown>> {
+  const save = ts.transpileModule(
+    sourceBetween(SERVER_FORM, "  async function save(", "\n  return (\n"),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const url = "https://app.example/mcp";
+  let sent: Record<string, unknown> = {};
+  const ignore = () => undefined;
+  const scope: Record<string, unknown> = {
+    server: { id: "app", url, use_oauth: wasOn },
+    address: url, name: "New name", useOauth,
+    pairs: [], folder: "", images: [], local: false, edited: false,
+    clientId: "", clientSecret: "", callbackHost: "127.0.0.1",
+    updateMcpServer: async (_id: string, edit: Record<string, unknown>) => { sent = edit; },
+    changedImageMappings: ignore, onSaved: ignore, setSaving: ignore, setError: ignore,
+    errorText: String,
+  };
+  await new Function(...Object.keys(scope), `${save}\nreturn save(false);`)(...Object.values(scope));
+  return sent;
+}
+
+test("a saved server is only taken off sign-in when the form showed it on", async () => {
+  // Off in the form because the page is older than the server's switch to sign-in.
+  const renamed = await savedEdit(false, false);
+  assert.equal(renamed.displayName, "New name");
+  assert.equal("useOauth" in renamed, false);
+  assert.equal((await savedEdit(true, false)).useOauth, false);
+  assert.equal((await savedEdit(true, true)).useOauth, true);
+  assert.equal((await savedEdit(false, true)).useOauth, true);
 });
 
 test("the helper never parses, splits, joins, trims, or quotes commands", () => {
@@ -195,11 +228,11 @@ test("composer applies new presets and keeps existing app choices local to the c
 
 test("MCP configuration remains reachable when the loaded model lacks tools", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /aria-disabled=\{true\}/);
-  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use tools/);
+  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use MCP tools/);
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ chatEpoch \}\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ tab: "apps", chatEpoch \}\);/,
   );
 });
 

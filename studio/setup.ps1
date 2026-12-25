@@ -7951,7 +7951,10 @@ function Get-TritonRuntimeState {
     # Paired = healthy, a final 3.8.x release (no dev / rc) and make_block_ptr present, not 3.9's raise-only stub
     # (its message is a constant of the function body; a docstring that mentions the removal does not count).
     # A failing import exits non-zero, which reads as neither. No double quotes: the probe helper wraps $Code in them.
-    $code = "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
+    # Smart App Control refuses Triton's rocm-sdk.exe with an error Triton does not catch: ask rocm_sdk via Python instead.
+    $code = "import subprocess as s, sys; o = s.check_output; " +
+        "s.check_output = lambda c, *a, **k: o([sys.executable, '-m', 'rocm_sdk', *c[1:]] if c[0] == 'rocm-sdk' else c, *a, **k); " +
+        "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
         "v = getattr(t, '__version__', '') or ''; " +
         "h = getattr(tl, '__file__', None) is not None and callable(getattr(t, 'jit', None)) and callable(getattr(tl, 'program_id', None)); " +
         "f = getattr(tl, 'make_block_ptr', None); c = getattr(inspect.unwrap(f), '__code__', None) if callable(f) else None; " +
@@ -9404,7 +9407,7 @@ function Repair-SidecarTiktoken {
     Invoke-MirrorFallback
     # Cleared first, or a stale nonzero would retire the sidecar.
     $global:LASTEXITCODE = 0
-    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken 2>&1 | Out-String
+    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken --only-binary tiktoken 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         if (Remove-SidecarTiktoken -TargetDir $TargetDir) {
             substep "Could not install tiktoken into $DirName/ -- Qwen tokenizers may fail" "Yellow"
@@ -9489,12 +9492,13 @@ function Install-T5Sidecar {
             Exit-SetupFailure "Could not install $pkg into $DirName"
         }
     }
+    # Wheel only, so setup never compiles it: PyPI has none for Windows on ARM.
     if ($script:UnslothVerbose) {
-        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken
+        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken
         $tiktokenInstallExit = $LASTEXITCODE
         $output = ""
     } else {
-        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken | Out-String
+        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken | Out-String
         $tiktokenInstallExit = $LASTEXITCODE
     }
     if ($tiktokenInstallExit -ne 0) {
@@ -10003,6 +10007,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 } elseif ($env:UNSLOTH_SKIP_WHISPER_INSTALL -eq "1") {
     substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    try { Set-Content -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Value "skipped" -Encoding ascii -ErrorAction Stop } catch {}
 } elseif ($RuntimeRootIsCustom -and (Test-Path -LiteralPath $WhisperInstaller) -and
         (Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -NonFatal -IsCustom $RuntimeRootIsCustom) -eq "Denied") {
     # Never fatal: only the denial is caught here; an unowned tree still stops.
@@ -10012,6 +10018,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     if ($RuntimeRootIsCustom) {
         Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -IsCustom $RuntimeRootIsCustom
     }
+    Remove-Item -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Force -ErrorAction SilentlyContinue
     $whisperArgs = @($WhisperInstaller, "--install-dir", $WhisperCppDir)
     if ($env:UNSLOTH_WHISPER_RELEASE_TAG) {
         $whisperArgs += @("--published-release-tag", $env:UNSLOTH_WHISPER_RELEASE_TAG)

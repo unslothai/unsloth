@@ -271,7 +271,14 @@ async def add_item_to_project(
 
     def _copy() -> dict:
         with library.project_item(body.id) as item:
-            copied = copy_into_project(item.handle, body.projectId, item.folder, item.project_name)
+            copied = copy_into_project(
+                item.handle,
+                body.projectId,
+                item.folder,
+                item.project_name,
+                # Uploads, notes and chat files can change after they were added; gallery items cannot.
+                new_versions = item.folder == "files",
+            )
         library.invalidate_listing()
         return copied
 

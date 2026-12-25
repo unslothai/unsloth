@@ -60,6 +60,7 @@ def _trainer_class(
 
         def _generate(self, prompts):
             calls.append(len(prompts))
+            assert [prompt for prompt, _ in self._unsloth_batch_tools] == list(prompts)
             prompt_ids = [[len(p)] for p in prompts]
             completion_ids = []
             for i, prompt in enumerate(prompts):
@@ -171,6 +172,7 @@ def _worker(rank, world, init_file, queue):
                 cp.patch_rl_trainer(Trainer, "grpo_trainer")
                 trainer = Trainer(_args())
                 assert trainer._context_parallel_manager is manager
+                trainer._unsloth_batch_tools = [(prompt, None) for prompt in prompts]
                 out = trainer._generate(list(prompts))
                 results[layout, split] = (
                     out,

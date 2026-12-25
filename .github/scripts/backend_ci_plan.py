@@ -12,13 +12,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "studio" / "backend"
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
-SHARD = "a-f"
+SHARD = "a-d"
 AREAS = {
     "frontend": ("studio/frontend/", "studio/src-tauri/"),
     "unsloth": ("unsloth/",),
     "tests": ("tests/",),
 }
-NOWHERE = ("tests/test_studio_api.py",)
 # studio/backend/tests/conftest.py loads tests/_shared for every file.
 EVERY_FILE = ("tests/_shared/",)
 NAMES = {
@@ -36,14 +35,14 @@ UNNAMED = {
     "unsloth": (),
     "tests": ("tests/multi_account/test_perf_gate.py",),
 }
-# The backend loads these through other files, so tests that never name them still depend on them: a change runs
-# every shard, like one to a file loaded_by_the_backend() finds by itself.
+# The backend loads these through other files, so a change to one runs every shard.
 LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
         "_cpu_allocator_env",
         "_gpu_init",
         "_import_gc",
+        "_triton_off",
         "_version",
         "bnb_shim/__init__",
         "fsdp2_launch",
@@ -106,6 +105,11 @@ def serial_files() -> list[str]:
     return re.findall(r"^\s+(tests/\S+\.py)", step.split("- name:")[0], re.M)
 
 
+def run_elsewhere() -> set[str]:
+    ignored = re.findall(r"--ignore=(tests/\S+\.py)", WORKFLOW.read_text(encoding = "utf-8"))
+    return set(ignored) - set(serial_files())
+
+
 def changed_files() -> list[str]:
     out = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
@@ -121,7 +125,8 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     if found is None:
         return {}
     # Every shard works out the list, so a failure runs all of them, not only the one that uses it.
-    selected, serial = [p for p in readers(found) if p not in NOWHERE], serial_files()
+    elsewhere, serial = run_elsewhere(), serial_files()
+    selected = [p for p in readers(found) if p not in elsewhere]
     if not all(re.fullmatch(r"[\w./-]+", path) for path in selected):
         raise ValueError("a test file name the shell would split")
     out = {
@@ -131,8 +136,6 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     }
     if not serial or not out["tests"]:
         raise ValueError("no serial files, or no test file reads what changed: the scan is wrong")
-    if "unsloth" in found:
-        out["zoo"] = "true"
     return out if shard == SHARD else {"skip": "true"}
 
 

@@ -214,6 +214,15 @@ def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
     return None
 
 
+def _settle_mkl_vector_math(torch: Any) -> None:
+    """One element, so one thread, makes oneMKL's first vector math call: made from several, it can run a low accuracy kernel (pytorch/pytorch#188792, fixed in torch 2.16). The server does not import unsloth, hence this copy of unsloth.import_fixes."""
+    try:
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
+    except Exception:
+        pass
+
+
 def _has_torch() -> bool:
     """True if PyTorch is importable. Any failure counts as "no torch": ensure_hardware_detected() re-runs while DEVICE is None, so an escaping OSError would make every request retry the import. The error is recorded, or the host is told to install the torch it already has."""
     global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH, _TORCH_IMPORT_BLOCK_HINT
@@ -226,6 +235,7 @@ def _has_torch() -> bool:
     try:
         import torch
 
+        _settle_mkl_vector_math(torch)
         TORCH_IMPORT_ERROR = None
         _TORCH_IMPORT_FAILED_EPOCH = None
         _TORCH_IMPORT_BLOCK_HINT = None

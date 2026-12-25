@@ -138,6 +138,7 @@ from .grpo import (
 from .preference import (
     PreferenceConfigError,
     build_preference_dataset,
+    fit_rows_with_tools,
     is_preference_log,
     method_label,
     preference_config_kwargs,
@@ -809,12 +810,13 @@ class UnslothTrainer:
     def _remember_model_source(self, load_name, revision, local_files_only) -> None:
         self._model_source = (load_name, revision, bool(local_files_only))
 
-    def _load_gguf_tokenizer(self) -> None:
+    def _load_gguf_tokenizer(self, hf_token = None) -> None:
         """Tokenizer: the folder's own, else the GGUF's metadata (the rule Unsloth's loader applies)."""
-        from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+        from unsloth._gguf_load import cache_original_tokenizer, load_gguf_tokenizer_if_missing
         from transformers import AutoTokenizer
 
         folder, name = os.path.split(self.gguf_file)
+        cache_original_tokenizer(self.gguf_file, hf_token)
         self._audio_type, self._audio_type_known = None, True
         self.is_audio = self.is_audio_vlm = self.is_vlm = False
         self._model_accepts_audio_input = False
@@ -949,7 +951,7 @@ class UnslothTrainer:
         self.max_seq_length = max_seq_length
         self.trust_remote_code = trust_remote_code
         if self.gguf_file:
-            self._load_gguf_tokenizer()
+            self._load_gguf_tokenizer(hf_token)
             return
         lookup_name = _metadata_lookup_name(
             model_name,
@@ -3849,7 +3851,7 @@ class UnslothTrainer:
         # This worker lacks the API process's torchcodec shim; install it before Audio decode.
         try:
             ensure_audio_decoding()
-        except Exception:  # noqa: BLE001 - never let a broken librosa stop a text run
+        except Exception:  # noqa: BLE001 - never let a broken audio library stop a text run
             pass
 
         # Every map below and TRL's / Unsloth's tokenization hash the tokenizer to name cache files.
@@ -4356,7 +4358,7 @@ class UnslothTrainer:
                     raise RuntimeError(
                         "This host cannot decode audio datasets: torchcodec cannot load its "
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
-                        "librosa. Install an FFmpeg full-shared build, or install both."
+                        "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
@@ -6393,6 +6395,17 @@ class UnslothTrainer:
 
             # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
             tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
+            if "tools" in (getattr(train_dataset, "column_names", None) or ()):
+                with tool_call_rendering(tokenizer, train_dataset):
+                    train_dataset, too_long = fit_rows_with_tools(
+                        train_dataset, tokenizer, config_args, preference.get("max_prompt_length")
+                    )
+                if too_long:
+                    self._record_warning(
+                        f"Left out {too_long:,} rows: their tools, prompt and answer are longer than the context "
+                        f"length ({self.max_seq_length:,} tokens) or the maximum prompt length. Raise it to train "
+                        "on them."
+                    )
             trainer_kwargs = {
                 "model": self.model,
                 "args": build_training_args(config_cls, **config_args),

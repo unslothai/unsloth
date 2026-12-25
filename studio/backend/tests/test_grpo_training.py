@@ -152,6 +152,37 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_grades_the_value_of_a_root_or_pi():
+    spec = {"type": "numeric_match"}
+    gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]
+    correct = ["1.41421356", "1.57079633", "6.28318531", "2.12132034", "3.14159265"]
+    assert _score(spec, correct, gold) == [1] * len(gold)
+    assert _score(spec, ["2", "2", "2", "2", "0"], gold) == [0] * len(gold)
+    assert _score(spec, [_chat(r"<answer>√2</answer>"), r"\boxed{\pi/2}"], correct[:2]) == [1, 1]
+    assert _score(
+        spec,
+        [r"\frac{1}{\pi}", r"−2\sqrt{9}", r"\sqrt{-4}", r"\frac{\pi}{0}"],
+        ["0.31830989", "-6", "-4", "0"],
+    ) == [1, 1, 0, 0]
+    assert _score(spec, [r"Try \sqrt{8}. Final answer: 7", "spin 4", "2 + 3"], ["7", "4", "3"]) == [
+        1,
+        1,
+        1,
+    ]
+    assert _score(spec, [r"2\sqrt{5} \text{ cm}", "0"], [r"2\sqrt{5}", r"\sqrt{0}"]) == [1, 1]
+    assert _score(spec, ["spin 2", "half pi is about 1.57079633"], gold[:2]) == [0, 1]
+    assert _score(spec, [r"Try \sqrt{8}. Final answer: 2", "pi"], [gold[0], correct[-1]]) == [0, 1]
+    closing = [
+        "\\[\n\\sqrt{2}\n\\]",
+        "It is $\\frac{\\pi}{2}$.",
+        "Answer: $2\\pi$.\n\nHope this helps!",
+    ]
+    assert _score(spec, closing, gold[:3]) == [1, 1, 1]
+    assert _score({**spec, "tolerance": 0}, ["1.414214"], [gold[0]]) == [0]
+    assert _score(spec, ["√-1"], ["-1"]) == [0]
+    assert _score({"type": "exact_match"}, ["2"], [r"\sqrt{4}"]) == [0]
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
@@ -592,6 +623,38 @@ def test_validate_rewards(rewards, message):
 def _dataset(rows):
     datasets = pytest.importorskip("datasets")
     return datasets.Dataset.from_list(rows)
+
+
+def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    reply = [{"role": "assistant", "content": "#### 14"}]
+    for question, answer in (("Double 7", "#### 14"), (prompt, reply)):
+        rows = _dataset([{"prompt": question, "completion": answer}])
+        host = _prepare_harness()
+        result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+        assert result is not None, host.progress
+        info, held = result
+        for data in (info["dataset"], held):
+            assert data[0] == {"prompt": prompt, "answer": "#### 14"}
+            assert _score({"type": "numeric_match"}, ["14", "7"], data["answer"][:] * 2) == [1, 0]
+        assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+        labeled = rows.add_column("answer", ["42"])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == "answer"
+        explicit, _, _ = g.build_prompt_dataset(labeled, answer_column = "completion")
+        assert explicit[0]["answer"] == "#### 14"
+
+    numbers = _dataset([{"prompt": "Double 7", "completion": 14}])
+    mapped, _, _ = g.build_prompt_dataset(numbers, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["14"]
+
+    turns = (reply, prompt, reply + prompt)
+    rows = _dataset([{"prompt": prompt, "completion": turn} for turn in turns])
+    mapped, _, _ = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["#### 14", "", ""]
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        graded = rows.add_column("reward_model", [{"style": "model"}] * 3)
+        g.build_prompt_dataset(graded, rewards = GSM8K_REWARDS)
 
 
 def test_openmath_expected_answer_is_the_reference():
@@ -1770,6 +1833,50 @@ def test_prepare_grpo_dataset_keeps_qa_context():
     assert g.build_prompt_dataset(structured)[1] == "question"
     with pytest.raises(g.GRPOConfigError, match = "context and question"):
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
+
+
+def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    g = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    for source, extra, suffix in (
+        ("passage", {}, ""),
+        ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+    ):
+        rows = dataset(
+            [
+                {source: text, "question": "Did it rain?", "answer": key, **extra}
+                for text, key in [("It rained.", "A"), ("It was dry.", "B")]
+            ]
+        )
+        info, held = _prepare_harness()._prepare_grpo_dataset(
+            rows, _grpo(rewards = rewards), eval_dataset = rows.select([1, 0])
+        )
+        expected = [f"{text}\n\nDid it rain?{suffix}" for text in ("It rained.", "It was dry.")]
+        for data, order in ((info["dataset"], 1), (held, -1)):
+            assert [p[-1]["content"] for p in data["prompt"]] == expected[::order]
+            assert list(data["answer"]) == ["A", "B"][::order]
+        assert g.build_prompt_dataset(rows, "question")[1] == "question"
+        _, selector, answer = g.build_prompt_dataset(rows)
+        with pytest.raises(g.GRPOConfigError, match = source):
+            g.build_prompt_dataset(rows.remove_columns(source), selector, answer)
+
+    for row, expected in (
+        ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
+        ({"passage": ["metadata"]}, "Who?"),
+        ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
+    ):
+        source = dataset([{"question": "Who?", "answer": "B", **row}])
+        assert g.build_prompt_dataset(source)[0][0]["prompt"][-1]["content"] == expected
+    urls = dataset(
+        [{"article": "one\ntwo", "question": "Which?", "options": ["one", "two"], "answer": "A"}]
+    )
+    assert g.build_prompt_dataset(urls)[0][0]["prompt"][-1]["content"] == (
+        "one\ntwo\n\nWhich?\n\nA. one\nB. two"
+    )
+    source = dataset([{"question": "Who?", "passage": "B"}])
+    assert g.build_prompt_dataset(source, answer_column = "passage")[1] == "question"
 
 
 def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():

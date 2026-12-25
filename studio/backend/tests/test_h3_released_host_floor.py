@@ -258,6 +258,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     host(total_gb = 32.0, available_gb = 28.0)
     for name in ("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", "UNSLOTH_H3_TE_STREAM"):
         monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_H3_DIFFUSERS_12GB_TIER", "0")
     usual = vmh3.h3_diffusers_fit_tiers()
     (row,) = vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :]
     gib = 1024**3 / GB

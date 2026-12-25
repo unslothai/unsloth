@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
@@ -153,45 +154,180 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
-def outgoing_host_mib(image_pipe: Any = None) -> int:
-    """Host RAM the chat and video models still hold that an image load unloads first (0 once they are gone), for a
-    download plan made before it. Only with one model at a time: the other modes may keep them. Never raises.
-    ``image_pipe``: a loaded pipeline the caller counts itself, with the staging pool both engines share."""
+def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
+    """Host RAM the other models still hold that an image or video load (``owner``) unloads first (0 once they are
+    gone), for a download plan made before it. Only with one model at a time: the other modes may keep them. Never
+    raises. ``own_pipe``: ``owner``'s loaded pipeline, which the caller counts itself, with the staging pool both
+    engines share (a video caller its server processes too)."""
     if current_policy() != "off":
         return 0
     try:
         held = arb.residents()
         total = 0
-        # Another image engine's server; the diffusers pipeline is the caller's own to count.
-        servers = [getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)]
-        if arb.VIDEO in held:
+        other = arb.VIDEO if owner == arb.DIFFUSION else arb.DIFFUSION
+        if other in held:
             from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
-
-            pipe = getattr(getattr(_media_engine(arb.VIDEO), "_state", None), "pipe", None)
-            total += pipeline_host_mib(pipe)
-            if image_pipe is not None:
+            total += pipeline_host_mib(_media_pipe(other))
+            if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
-            servers.append(getattr(pipe, "_unsloth_ltx25_encoder", None))
-        h3 = sys.modules.get("core.inference.video_minimax_h3")
-        servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
-        routes = sys.modules.get("routes.inference")
-        if arb.CHAT in held and routes is not None:
-            servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
-        return total + sum(map(_private_host_mib, servers))
+        if owner == arb.DIFFUSION:
+            # An idle H3 server ends as well when an image model loads.
+            return total + server_host_mib({*held, owner}, idle_h3 = True)
+        return total + server_host_mib({*held} - {owner})
     except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
         return 0
 
 
+# Held while a poll walks a loaded pipeline's weights: its references would keep them through the unload's empty_cache().
+_sizing_lock = threading.Lock()
+
+
+def wait_for_sizing() -> None:
+    """For an unload that already dropped its state: returns once no poll holds the model's weights."""
+    with _sizing_lock:
+        pass
+
+
+def media_load_frees_host_mib() -> int:
+    """Host RAM an image or video load picked now gives back before it loads, for the model list. Nothing while several
+    models may stay loaded. Never raises; imports no engine."""
+    with _sizing_lock:
+        return _media_load_frees_host_mib()
+
+
+def _media_load_frees_host_mib() -> int:
+    try:
+        own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+        others = outgoing_host_mib(own)
+        if own is None or current_policy() != "off":
+            return others
+        from core.inference.diffusion_memory import pipeline_host_mib
+
+        return others + pipeline_host_mib(own)
+    except Exception as exc:  # noqa: BLE001 - unsized: the list judges by what is free now, as before
+        logger.debug("gpu_residency: could not size what a media load frees: %s", exc)
+        return 0
+
+
+# Rough CUDA context cost, paid on whichever card loads; uncounted, two identical cards would take turns.
+_CUDA_CONTEXT_MIB = 400
+
+
+def media_load_frees_vram_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} an image/video load frees first. Never raises; imports no engine, opens no CUDA context."""
+    freed: dict[int, int] = {}
+
+    def add(report: Any, scale: int = 1) -> None:
+        for gpu, amount in (report or {}).items():
+            if amount > 0:
+                freed[int(gpu)] = freed.get(int(gpu), 0) + int(float(amount) * scale)
+
+    try:
+        held = arb.residents()
+        if not held or current_policy() != "off":
+            return {}
+        routes = sys.modules.get("routes.inference")
+        if arb.CHAT in held and routes is not None:
+            slots = list(getattr(sys.modules.get("core.inference.model_slots"), "slots", ()))
+            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in slots)]
+            for llama in {id(llama): llama for llama in llamas}.values():
+                if llama.is_loaded:
+                    add(llama.gpu_footprint_gb(), 1024)
+        if any(owner in held for owner in MEDIA_OWNERS):
+            add(_own_cuda_mib())
+        for owner in MEDIA_OWNERS:
+            state = getattr(_media_engine(owner), "_state", None) if owner in held else None
+            server = getattr(state, "server", None)
+            if server is not None:
+                card = getattr(state, "physical_gpu_id", None)
+                if card is None:
+                    card = getattr(state, "split_physical_gpu_id", None)
+                add(server.reclaimable_params_vram_gb(card), 1024)
+        return {gpu: mib + _CUDA_CONTEXT_MIB for gpu, mib in freed.items()}
+    except Exception as exc:  # noqa: BLE001 - unsized: rank by what is free now, as before
+        logger.debug("gpu_residency: could not size the VRAM a media load frees: %s", exc)
+        return {}
+
+
+def _own_cuda_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} this process reserves for image/video models, less the document embedder (always loaded)."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return {}
+    from utils.hardware import hardware as hw
+
+    cards = hw.get_parent_visible_gpu_ids()[: int(torch.cuda.device_count())]
+    kept: dict[int, int] = {}
+    embedder = getattr(sys.modules.get("core.rag.embeddings"), "_model", None)
+    for weight in embedder.parameters() if embedder is not None else ():
+        if weight.device.type == "cuda":
+            kept[weight.device.index] = kept.get(weight.device.index, 0) + weight.nbytes
+    return {
+        int(card): max(0, int(torch.cuda.memory_reserved(o)) - kept.get(o, 0)) >> 20
+        for o, card in enumerate(cards)
+    }
+
+
+def outgoing_server_host_bytes() -> int:
+    """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
+    at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
+    added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
+    alone = current_policy() == "off"
+    try:
+        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
+    except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
+        logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
+        return 0
+
+
+def _media_pipe(owner: str) -> Any:
+    return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
+
+
+def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
+    """Private RAM of the server processes that end with the ``owners``' loaded models, each process once."""
+    servers = []
+    if arb.DIFFUSION in owners:
+        servers.append(
+            getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)
+        )
+    if arb.VIDEO in owners:
+        servers.append(getattr(_media_pipe(arb.VIDEO), "_unsloth_ltx25_encoder", None))
+    if arb.VIDEO in owners or idle_h3:
+        h3 = sys.modules.get("core.inference.video_minimax_h3")
+        servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
+    routes = sys.modules.get("routes.inference")
+    if arb.CHAT in owners and routes is not None:
+        servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
+        slots = sys.modules.get("core.inference.model_slots")
+        for slot in list(getattr(slots, "slots", ())):
+            servers += [slot.llama, slot.orchestrator]
+    return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
+
+
+def _server_pid(server: Any) -> Optional[int]:
+    return getattr(getattr(server, "_process", None) or getattr(server, "_proc", None), "pid", None)
+
+
 def _private_host_mib(server: Any) -> int:
     """MiB of RAM the exit of ``server``'s process frees. Not its file pages: those already count as available."""
-    pid = getattr(getattr(server, "_process", None) or getattr(server, "_proc", None), "pid", None)
+    pid = _server_pid(server)
     if not pid:
         return 0
     try:
         if sys.platform.startswith("linux"):
+            # RssShmem has the weights the driver page-locked (measured: a llama-server without memory mapping).
             with open(f"/proc/{pid}/status", encoding = "utf-8") as status:
-                return next(int(ln.split()[1]) >> 10 for ln in status if ln.startswith("RssAnon:"))
+                rss = {
+                    ln.split(":")[0]: int(ln.split()[1]) for ln in status if ln.startswith("Rss")
+                }
+            shared = rss.get("RssShmem", 0)
+            try:
+                shared -= _ram_disk_kib(pid) if shared else 0
+            except Exception:  # noqa: BLE001 - the maps are unreadable: count only what is surely its own
+                shared = 0
+            return (rss["RssAnon"] + max(0, shared)) >> 10
         import psutil
 
         info = psutil.Process(pid).memory_info()
@@ -200,6 +336,25 @@ def _private_host_mib(server: Any) -> int:
         return min(int(info.rss), int(getattr(info, "private", 0))) >> 20
     except Exception:  # noqa: BLE001 - gone or unreadable
         return 0
+
+
+def _ram_disk_kib(pid: int) -> int:
+    """KiB of files on a RAM disk that ``pid`` maps: they count as its shared memory and stay when it ends."""
+    from core.inference.diffusion_small_host import _RAM_FILESYSTEMS, _fs_type
+
+    sizes: dict[str, int] = {}
+    with open(f"/proc/{pid}/maps", encoding = "utf-8", errors = "replace") as maps:
+        for line in maps:
+            parts = line.split(None, 5)
+            path = parts[5].rstrip("\n") if len(parts) == 6 else ""
+            # "/dev/zero (deleted)" is page-locked memory, no file.
+            if not path.startswith("/") or path.endswith(" (deleted)"):
+                continue
+            if not path.startswith("/dev/") or path.startswith("/dev/shm/"):
+                start, end = parts[0].split("-")
+                sizes[path] = sizes.get(path, 0) + (int(end, 16) - int(start, 16) >> 10)
+    big = {path: kib for path, kib in sizes.items() if kib >= 16 << 10}
+    return sum(kib for path, kib in big.items() if _fs_type(path) in _RAM_FILESYSTEMS)
 
 
 def _media_engine(owner: str) -> Any:
@@ -661,6 +816,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
@@ -670,6 +826,21 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     fam = detect_family_for_pick(repo, name, request.family_override)
     if fam is None:
         return None
+    blocker = mlx_load_blocker(
+        transformer_quant = getattr(request, "transformer_quant", None),
+        text_encoder_quant = getattr(request, "text_encoder_quant", None),
+    )
+    outgrows_mac = gguf_outgrows_mac(
+        fam,
+        repo,
+        name,
+        model_kind = kind,
+        base_repo = request.base_repo,
+        with_loras = has_active_loras(getattr(request, "loras", None)),
+        load_blocker = blocker,
+        allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
+        allow_network = False,
+    )
     engine = predict_engine(
         fam,
         model_kind = kind,
@@ -677,10 +848,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         gguf_filename = name,
         engine = getattr(request, "engine", None),
         with_loras = has_active_loras(getattr(request, "loras", None)),
-        mlx_blocker = mlx_load_blocker(
-            transformer_quant = getattr(request, "transformer_quant", None),
-            text_encoder_quant = getattr(request, "text_encoder_quant", None),
-        ),
+        mlx_blocker = blocker,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
     )
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)

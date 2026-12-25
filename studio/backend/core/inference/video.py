@@ -81,7 +81,14 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
+from . import (
+    diffusion_gc_settle,
+    diffusion_memory,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    page_read_ahead,
+)
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -197,6 +204,7 @@ from .diffusion_memory import (
     _unified_oversize_override,
     reclaim_host_memory,
     reclaim_offload_host_memory,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     applied_plan,
     defer_late_expert_pins,
@@ -216,6 +224,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
+from .rocm_card_room import give_up as give_up_card_room, lift_for_decode, render_room
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -337,6 +346,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .family_name_match import model_identity
 from .video_families import (
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
@@ -410,11 +420,12 @@ from .video_minimax_h3_te import (
 )
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
-from .stop_pacing import StopRequested, stop_before_calls
+from .stop_pacing import StopRequested, stop_before_calls, stop_between_blocks, stoppable_export
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .video_stream_encode import (
     claim_stream,
+    h3_decode_streams_to_host,
     offer_stream,
     open_h3_stream_encode,
     open_stream_encode,
@@ -843,7 +854,10 @@ def assert_video_precision_available(
                 if _h3_unified_pool_holds_whole_set(fam, target, **request):
                     shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
                 elif released_gb := _h3_load_released_gb(fam, target, **request):
-                    shortfall = _h3_preload_host_shortfall(target, released_gb = released_gb)
+                    from .gpu_residency import outgoing_server_host_bytes
+                    shortfall = _h3_preload_host_shortfall(
+                        target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
+                    )
         if shortfall is not None:
             logger.error("video.h3_host_ram: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
@@ -1742,7 +1756,12 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
-def h3_gguf_host_shortfall(
+def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
+    fit = h3_gguf_host_fit(*args, **kwargs)
+    return fit.refusal if fit else None
+
+
+def h3_gguf_host_fit(
     repo_id: str,
     gguf_filename: Optional[str],
     *,
@@ -1751,9 +1770,9 @@ def h3_gguf_host_shortfall(
     hf_token: Optional[str] = None,
     local_files_only: bool = False,
     sizes: Optional[dict[str, int]] = None,
-) -> Optional[str]:
-    """Why a MiniMax-H3 GGUF load would be refused for host RAM once its ~34 GB are on disk (``h3_native_memory_fit``,
-    the loader's own rule), or None. Runs before anything is evicted, installed or fetched, so every reading is the
+) -> Any:
+    """The loader's own rule (``h3_native_memory_fit``) for a MiniMax-H3 GGUF load: a host-RAM refusal, or a disk read
+    (``notice``); else None. Runs before anything is evicted, installed or fetched, so every reading is the
     best the load could meet, and whatever cannot be read lets the load go on. ``sizes`` are file sizes the caller
     already has; the rest come from disk, else from one Hub listing per repo. Never raises."""
     try:
@@ -1766,8 +1785,14 @@ def h3_gguf_host_shortfall(
         from . import video_minimax_h3 as h3
         from .diffusion_engine_router import _install_accelerator_for
         from .gpu_residency import _cached_pick
-        from .sd_cpp_args import forces_cpu_backend, offload_flags
+        from .sd_cpp_args import (
+            forces_cpu_backend,
+            gpu_offload_maps_weights,
+            metal_maps_weights,
+            offload_flags,
+        )
         from .sd_cpp_backend import (
+            _pin_moved,
             h3_gpu_build_expected,
             h3_install_accelerator,
             preferred_accelerator,
@@ -1819,8 +1844,7 @@ def h3_gguf_host_shortfall(
         if total_mib is None:
             return None
         ram, swap = total_mib << 20, int(psutil.swap_memory().total)
-        # The load evicts a loaded model and its memory comes back (pinned pages are in no RSS): then only the whole
-        # RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
+        # A loaded model is outside Studio's RSS and the load evicts it: only the whole RAM and swap are certain.
         if not (
             arbiter.residents()
             or arbiter._chat_occupied()
@@ -1831,22 +1855,35 @@ def h3_gguf_host_shortfall(
             if live is not None:
                 ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
 
-        def refusal(te_bytes: int, ram_bytes: int) -> Optional[str]:
-            return h3.h3_native_memory_fit(
-                offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False),
-                # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
-                accelerator = "cuda" if target.backend == "cuda" else "vulkan",
-                pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
-                pageable_offload = target.backend != "cuda",
+        offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
+
+        if target.backend == "mps":
+            kept = None if binary and _pin_moved(binary, accelerator) else binary
+            mappable = metal_maps_weights(kept, to_install = True)
+        else:
+            mappable = target.backend == "cuda" and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
+        amd = target.backend not in ("cuda", "mps")
+
+        def judge(te_bytes: int, ram_bytes: int) -> Any:
+            fit = h3.h3_native_memory_fit(
+                offload,
+                # AMD: RAM + swap only; what a build pins is known once installed.
+                accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
+                pinned_free_bytes = 1 << 62 if amd else None,
+                pageable_offload = amd,
+                mappable = mappable,
                 memory_mode = mode,
                 dit_bytes = dit,
                 te_bytes = te_bytes,
                 vae_bytes = vae,
                 host_ram_bytes = ram_bytes,
                 host_swap_bytes = swap,
-            ).refusal
+            )
+            return fit if fit.refusal or fit.notice else None
 
-        if refusal(te, ram) is None:
+        if judge(te, ram) is None:
             return None
         # No GPU build for this host, or one that finds no GPU: the loader renders on the CPU. It never asks on a Mac.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
@@ -1861,9 +1898,9 @@ def h3_gguf_host_shortfall(
                 te = 0
         # Idle helpers (prompt upsampler, sidecars) may be released by the load too.
         helpers = sum(p.memory_info().rss for p in psutil.Process().children(recursive = True))
-        found = refusal(te, min(ram + helpers, total_mib << 20))
-        if found:
-            logger.error("video.h3_host_ram: refusing load: %s", found)
+        found = judge(te, min(ram + helpers, total_mib << 20))
+        if found and found.refusal:
+            logger.error("video.h3_host_ram: refusing load: %s", found.refusal)
         return found
     except Exception as exc:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         logger.debug("video.h3_host_ram: not checked before the download: %s", exc)
@@ -2388,29 +2425,52 @@ def _video_stop_enabled() -> bool:
     )
 
 
+@contextlib.contextmanager
 def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     """Checks a Stop before each prompt or picture encode, each part of the VAE decode, and the soundtrack."""
     if not _video_stop_enabled() or fam.modular_workflow:  # MiniMax-H3 has its own checks
-        return contextlib.nullcontext()
+        yield
+        return
+    from .video_vae_multigpu import stop_scope
+
     names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
     vae = getattr(pipe, "vae", None)
     parts = [getattr(pipe, name, None) for name in names]
+    from .video_ltx25_lowram import widened_layers
+
+    # read from RAM or disk layer by layer: over 30 s in one call on a T4
+    parts += widened_layers(getattr(pipe, "connectors", None))
     parts += [getattr(vae, "encoder", None)]
     parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
-    # A two-card split retries on its own worker; a hook would break the graph of a compiled decode.
-    if not (
-        getattr(vae, "_unsloth_vae_multigpu", None)
-        or getattr(vae, "_unsloth_compiled_decode", False)
-    ):
+    # A hook would break the graph of a compiled decode.
+    hookable = not getattr(vae, "_unsloth_compiled_decode", False)
+    if hookable:
         decoder = getattr(vae, "decoder", None)
         parts += [decoder]
         # Wan calls its decoder per latent frame; the others put a whole clip or tile (28 s on a T4) in one call.
         if type(vae).__name__ != "AutoencoderKLWan":
             for block in getattr(decoder, "up_blocks", None) or ():
                 parts += list(getattr(block, "resnets", None) or ())
-    return stop_before_calls(
-        parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5
-    )
+    with (
+        stop_before_calls(parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5),
+        # the hooks do not reach the copy of the VAE that a two-card split decodes with
+        stop_scope(vae if hookable else None, check_cancel),
+    ):
+        yield
+
+
+def _export_stop(cancel: Any):
+    return stoppable_export(cancel) if _video_stop_enabled() else contextlib.nullcontext()
+
+
+def _step_stop(pipe: Any, check_cancel: Any):
+    """Checks a Stop between the blocks of a denoiser step. Not on a pipeline whose steps replay as CUDA graphs: those are
+    short, and an error during a capture costs the graph."""
+    if not _video_stop_enabled() or getattr(pipe, "_unsloth_cuda_graphs", None):
+        return contextlib.nullcontext()
+    names = ("transformer", "transformer_2", "transformer_ref")
+    denoisers = {id(m): m for m in (getattr(pipe, name, None) for name in names) if m is not None}
+    return stop_between_blocks(denoisers.values(), check_cancel, record_event = _record_device_event)
 
 
 class _CompletedStepTicker:
@@ -3008,6 +3068,8 @@ class _VideoLoadState:
     te_streamed: bool = False
     # Unified memory too small for the whole set: conditioner read from its file per prompt.
     te_from_file: bool = False
+    # LTX-2.5 on a Mac that fits only with its encoder streamed: memory left for a clip beside the weights.
+    clip_room_mib: Optional[int] = None
     # MiniMax-H3: video_minimax_h3_residency.H3Residency of a streamed denoiser, re-fitted per request.
     h3_residency: Any = None
     resolved: Optional[dict] = None
@@ -3392,9 +3454,10 @@ def _h3_offloaded_render_flags(
         and live is not None
         and "--offload-to-cpu" in live[2]
         and _h3_server_admits(slot, inputs, live[2], compute_bytes)
+        and not _h3_ram_is_back(inputs, live[2], memory_mode, compute_bytes)
     ):
         # A reading now would count the server's own weights; check only the per-render host RAM.
-        _h3_check_render_overhead()
+        _h3_check_render_overhead(from_disk = inputs.mappable and "--mmap" in live[2])
         return list(live[2])
     released = "none"
     if live is not None:
@@ -3426,6 +3489,20 @@ def _h3_server_admits(
     )
 
 
+def _h3_ram_is_back(
+    inputs: Any,
+    live_flags: "Sequence[str]",
+    memory_mode: Optional[str],
+    compute_bytes: Optional[int],
+) -> bool:
+    from .video_minimax_h3 import h3_native_live_fit
+
+    if not (inputs.mappable and "--mmap" in live_flags):
+        return False
+    fit = h3_native_live_fit(inputs, memory_mode or "auto", compute_bytes)
+    return not fit.refusal and "--mmap" not in fit.flags
+
+
 def _h3_record_admitted_launch(
     runtime: Any, flags: "Sequence[str]", compute_bytes: Optional[int]
 ) -> None:
@@ -3438,9 +3515,9 @@ def _h3_record_admitted_launch(
         pass
 
 
-def _h3_check_render_overhead(hint: str = "") -> None:
+def _h3_check_render_overhead(hint: str = "", *, from_disk: bool = False) -> None:
     from .video_minimax_h3 import H3NativeMemoryRefusal, h3_native_render_overhead_refusal
-    refusal = h3_native_render_overhead_refusal()
+    refusal = h3_native_render_overhead_refusal(from_disk)
     if refusal:
         raise H3NativeMemoryRefusal(refusal + hint)
 
@@ -3480,8 +3557,11 @@ def _h3_launch_flags(
     if fit.note:
         logger.info("video.h3_native_memory_fit (launch): %s", fit.note)
     if mode != "auto":
-        # The placement is the mode's; only a UMA device's --max-vram reserve is applied.
         out = h3_native_with_max_vram(render_flags, fit.max_vram)
+        if inputs.mappable:
+            out = [f for f in out if f != "--mmap"]
+            if "--mmap" in fit.flags:
+                out.append("--mmap")
     else:
         flags = tuple(fit.flags)
         split = getattr(inputs, "split", None)
@@ -3510,13 +3590,20 @@ def _h3_budgeted_launch_flags(
         with_max_vram_budget,
     )
 
-    out = list(flags)
+    out = [f for f in flags if f != "--sage-attn" or not getattr(runtime, "sage_refused", False)]
     # Never replace a UMA pinned-weight reserve (-17.05): it would hand sd.cpp the memory those weights take.
     if not max_vram_is_placeholder(max_vram_value(out)):
         return out
     if not explicit_vram_budget_enabled():
         return _h3_spare_user_reserve(runtime, out, read_free = True)
     probe = getattr(runtime, "vram_free_probe", None)
+    if getattr(getattr(runtime, "fit_inputs", None), "accelerator", None) == "metal":
+        # "-1" is Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
+        probe = (
+            functools.partial(_h3_metal_unified_free_bytes, offloaded = True)
+            if "--offload-to-cpu" in out
+            else None
+        )
     try:
         free = probe() if probe is not None else None
     except Exception:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own reading
@@ -3766,6 +3853,43 @@ def _pairs(flags: "Sequence[str]") -> "list[tuple[str, str]]":
     return [(items[i], items[i + 1]) for i in range(len(items) - 1) if items[i].startswith("--")]
 
 
+H3_SAGE_UNAVAILABLE = (
+    "SageAttention (Speed Max) is not available on this device in this sd.cpp build"
+)
+_SAGE_REFUSED = re.compile(r"SageAttention\S* (?:is unavailable on|requires) ")
+
+
+def _h3_sage_refused(runtime: Any, flags: "Optional[Sequence[str]]", error_text: str) -> bool:
+    """True once when the engine refused ``--sage-attn`` on this device; every later launch then leaves it out."""
+    if (
+        "--sage-attn" not in (flags or ())
+        or getattr(runtime, "sage_refused", False)
+        or not _SAGE_REFUSED.search(error_text)
+    ):
+        return False
+    object.__setattr__(runtime, "sage_refused", True)
+    logger.warning(
+        "video.h3_native_sage_refused: this device has no SageAttention in sd.cpp; continuing with flash attention: %s",
+        error_text[-300:],
+    )
+    return True
+
+
+def _h3_settle_refused_sage(state: Any) -> None:
+    """The status names what ran: flash attention instead of the SageAttention the load planned."""
+    if not getattr(state.pipe, "sage_refused", False) or state.attention_backend != "sage":
+        return
+    object.__setattr__(state, "attention_backend", "flash")
+    object.__setattr__(state, "speed_mode", SPEED_OFF)
+    resolved = dict(getattr(state, "resolved", None) or {})
+    for key, value in (("attention_backend", "flash"), ("speed_mode", SPEED_OFF)):
+        if isinstance(resolved.get(key), dict):
+            resolved[key] = {**resolved[key], "value": value, "reason": H3_SAGE_UNAVAILABLE}
+            if resolved[key].get("source") == "explicit":
+                resolved[key]["status"] = RESOLVED_FELL_BACK
+    object.__setattr__(state, "resolved", resolved)
+
+
 def _h3_one_shot_with_vram_retry(
     runtime: Any,
     run: "Callable[[list[str]], Any]",
@@ -3786,6 +3910,10 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
+            # Refuses when RAM cannot hold the encoder, now loaded instead of mapped.
+            _h3_launch_flags(runtime, list(render_flags), None)
+            return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
+        if _h3_sage_refused(runtime, launch, str(exc)):
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         cap = _h3_retry_vram_cap(launch, str(exc))
         if cap is None:
@@ -4543,6 +4671,39 @@ def _h3_request_vae_gb(state: Any) -> Optional[float]:
     return _h3_vae_device_gb(getattr(state, "pipe", None))
 
 
+def _h3_sink_decode_vae_gb(
+    state: Any,
+    fps: int,
+    *,
+    references: Any = None,
+    rows: int = 1,
+) -> Optional[float]:
+    """Built VAE GB when this request's decode streams into a host uint8 clip, else None: the full-clip price.
+    References keep that price too: the smaller one was not measured with them."""
+    from .video_minimax_h3 import h3_sink_decode_floor_enabled
+
+    pipe = getattr(state, "pipe", None)
+    if rows != 1 or references or pipe is None or not h3_sink_decode_floor_enabled():
+        return None
+    try:
+        import torch
+
+        from utils.hardware import trusted_mem_get_info
+
+        from .diffusion_memory import _torch_is_rocm
+        from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
+
+        # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
+        total = trusted_mem_get_info(torch.device(state.device))[1]
+        if _torch_is_rocm(torch) or total >= H3_12GB_TIER_GPU_GIB * 1024**3:
+            return None
+        if not h3_decode_streams_to_host(pipe, fps):
+            return None
+    except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
+        return None
+    return _h3_vae_device_gb(pipe)
+
+
 def _h3_dense_denoiser_resident_bytes(
     fam: Any,
     *,
@@ -4728,15 +4889,16 @@ def _h3_card_free_bytes(
 H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
 
 
-def _h3_metal_unified_free_bytes(credit_bytes: int = 0) -> Optional[int]:
-    """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
-    one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
-    None off Metal (paravirtual GPU, Intel Mac, another OS), with the kill switch, or when either reading fails."""
+def _h3_metal_unified_free_bytes(
+    credit_bytes: int = 0, *, offloaded: bool = False
+) -> Optional[int]:
+    """What a resident Metal render can hold: free unified RAM less sd.cpp's overhead, capped at Metal's working set;
+    None off Metal, when a reading fails, or with the kill switch unless ``offloaded``."""
     import sys
 
     if sys.platform != "darwin":
         return None
-    if os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
+    if not offloaded and os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
         "0",
         "false",
         "no",
@@ -4956,7 +5118,12 @@ def _h3_place_whole_set(
             share_pipeline_mapped_weights(pipe, log if log is not None else logger)
         except Exception:  # noqa: BLE001 - the private views upload as before
             pass
-    pipe.to(device)
+    from .diffusion_fast_load import mapped_upload
+
+    components = getattr(pipe, "components", None)
+    modules = list(components.values()) if isinstance(components, dict) else []
+    with mapped_upload(modules, device, logger = log if log is not None else logger):
+        pipe.to(device)
 
 
 def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Optional[int]) -> bool:
@@ -5144,11 +5311,13 @@ def _h3_residency_budget_bytes(
     width: int,
     height: int,
     frames: int,
+    reference_volume: float = 0.0,
     te_streamed: bool,
     te_scheme: Optional[str],
     fragmentation: bool = True,
     top_gb: float = 0.0,
     pipe: Any = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> int:
     """Device bytes the resident set may occupy for this request."""
     try:
@@ -5178,9 +5347,11 @@ def _h3_residency_budget_bytes(
             width,
             height,
             frames,
+            reference_volume = reference_volume,
             te_streamed_gb = te_gb,
             fragmentation = fragmentation,
             top_gb = top_gb,
+            sink_vae_gb = sink_vae_gb,
         )
         return available - int(need * 1e9)
     except Exception:  # noqa: BLE001
@@ -6702,7 +6873,11 @@ def _auto_offline_keeps_cached_seed(
         return False
 
 
-def _auto_dense_load_exceeds_host_ram(fam: Any, scheme: Optional[str]) -> bool:
+def _auto_dense_load_exceeds_host_ram(
+    fam: Any,
+    scheme: Optional[str],
+    reclaimable_host_mib: int = 0,
+) -> bool:
     """An AUTO load whose dense bf16 pipeline would not fit host RAM keeps the hosted int8 ``scheme`` checkpoint.
 
     Only families whose hosted int8 file replaces the dense shards (``native_offload_from_hosted_int8``: Wan2.2-T2V-A14B
@@ -6721,6 +6896,8 @@ def _auto_dense_load_exceeds_host_ram(fam: Any, scheme: Optional[str]) -> bool:
             return False
         dense_mib = int(sum(float(x) for x in sizes) * 1000.0**3 / 2**20)
         total, available = small_host.host_ram_mib()
+        if available is not None:
+            available += reclaimable_host_mib
         engaged, why = decide(
             dense_mib, available_mib = available, reserve_mib = small_host.host_reserve_mib(total)
         )
@@ -6885,7 +7062,13 @@ def video_fp8_stream_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-def _video_torchao_seed_placement(fam: Any, scheme: Optional[str], target: Any, plan: Any) -> Any:
+def _video_torchao_seed_placement(
+    fam: Any,
+    scheme: Optional[str],
+    target: Any,
+    plan: Any,
+    reclaimable_host_mib: int = 0,
+) -> Any:
     """The streaming placement a hosted torchao ``scheme`` denoiser takes under an offloaded ``plan``, else None.
 
     The rule the image path's seeded and single-file fp8 loads follow (``torchao_offload_plan``): group or
@@ -6915,13 +7098,14 @@ def _video_torchao_seed_placement(fam: Any, scheme: Optional[str], target: Any, 
             != scheme
         ):
             return None
-        placed = torchao_offload_plan(plan, scheme)
+        placed = torchao_offload_plan(plan, scheme, reclaimable_host_mib = reclaimable_host_mib)
         if placed is not None and getattr(placed, "offload_policy", None) == OFFLOAD_MODEL:
             # Whole-module hooks move a Float8Tensor by storage swap, which it does not survive: stream instead.
             from .diffusion_memory import _torchao_stream_pinnable, torchao_scheme_streams
             placed = (
                 torchao_streaming_plan(placed)
-                if torchao_scheme_streams(scheme) and _torchao_stream_pinnable(placed)
+                if torchao_scheme_streams(scheme)
+                and _torchao_stream_pinnable(placed, reclaimable_host_mib)
                 else None
             )
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps today's decline
@@ -7168,6 +7352,7 @@ def _video_fp16_card_hosted_pick(
     transformer_quant: Optional[str],
     target: Any,
     speed_mode: Optional[str] = None,
+    reclaimable_host_mib: int = 0,
 ) -> Optional[str]:
     """``int8`` when this load on an fp16-only card reads the hosted int8 pair (``_video_fp16_card_hosted_int8``): an
     explicit int8 pick, or unset / AUTO when the dense load would not fit host RAM (Speed "off" keeps it dense). Else
@@ -7180,7 +7365,9 @@ def _video_fp16_card_hosted_pick(
         )
         if requested == TQ_INT8:
             return TQ_INT8
-        if requested == TQ_AUTO and _auto_dense_load_exceeds_host_ram(fam, TQ_INT8):
+        if requested == TQ_AUTO and _auto_dense_load_exceeds_host_ram(
+            fam, TQ_INT8, reclaimable_host_mib
+        ):
             return TQ_INT8
         return None
     except Exception:  # noqa: BLE001
@@ -7468,6 +7655,7 @@ def _video_offload_vram_floor_mib(
         seen: set[int] = set()
         from .diffusion_memory import CARD_BYTES_ATTR
         from .video_ltx2 import ltx2_vae_encoder_parks
+        from .video_ltx25_lowram import connectors_widen_from_host, widened_layers
 
         def _bytes(tensor: Any) -> int:
             return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
@@ -7516,11 +7704,26 @@ def _video_offload_vram_floor_mib(
             )
             if bool(getattr(plan, "stream_text_encoders", False)):
                 streamed |= encoders
-            from .diffusion_memory import run_once_companions
+            from .diffusion_memory import (
+                group_run_once_companions,
+                host_pinning_allowed,
+                run_once_companions,
+            )
 
-            # Run-once companions count resident before placement: _apply_group_offload streams them only when the
-            # host can pin them. ``applied`` reads their hooks, so a streamed placement records the lower floor.
-            encoders |= {n for n in run_once_companions(pipe) if n in sizes}
+            # Run-once companions count resident before placement unless they widen per layer from host RAM:
+            # _apply_group_offload otherwise streams them only when the host can pin them.
+            run_once = {n for n in run_once_companions(pipe) if n in sizes}
+            encoders |= run_once
+            if (
+                getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
+                and host_pinning_allowed()
+                and group_run_once_companions(
+                    pipe,
+                    stream_transformer = bool(getattr(plan, "stream_transformer", True)),
+                    use_stream = True,
+                )
+            ):
+                streamed |= {n for n in run_once if connectors_widen_from_host(modules[n])}
         elif policy == OFFLOAD_STREAMING:
             from .diffusion_memory import run_once_companions
             encoders |= {n for n in run_once_companions(pipe) if n in sizes}
@@ -7540,6 +7743,15 @@ def _video_offload_vram_floor_mib(
         def _size(tensor: Any) -> int:
             return 0 if getattr(tensor, "is_meta", False) else _bytes(tensor)
 
+        def _widened(tensor: Any) -> int:
+            return tensor.numel() * 4 if tensor.dtype == torch.bfloat16 else _size(tensor)
+
+        def _widens(name: str) -> bool:
+            module = modules[name]
+            return name not in denoisers and (
+                bool(widened_layers(module)) if applied else connectors_widen_from_host(module)
+            )
+
         # streamed modules run one after another, so only the largest onloaded unit joins the residents
         held += max(
             (
@@ -7547,7 +7759,7 @@ def _video_offload_vram_floor_mib(
                     modules[name],
                     "block_level" if name in denoisers else "leaf_level",
                     prefetch = prefetch,
-                    size = _size,
+                    size = _widened if _widens(name) else _size,
                 )
                 for name in streamed
             ),
@@ -7562,6 +7774,8 @@ def _video_offload_vram_floor_mib(
 _VIDEO_SIDECAR_ENCODER_FAMILIES = frozenset({"ltx-2.5"})
 # "0" keeps LTX-2.5 on one card under a multi-GPU selection.
 LTX25_MULTI_GPU_ENV = "UNSLOTH_LTX25_MULTI_GPU"
+# "0" keeps LTX-2.5's text encoder beside the denoiser when a second card is free.
+LTX25_TE_OWN_CARD_ENV = "UNSLOTH_LTX25_TE_OWN_CARD"
 
 
 def _video_sidecar_multigpu(fam: Any) -> bool:
@@ -7580,6 +7794,33 @@ def _video_sidecar_worker_card(fam: Any, plan: Any) -> Optional[int]:
     if secondary is None or not _video_sidecar_multigpu(fam):
         return None
     return int(secondary)
+
+
+def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
+    """The card the encoder worker may hold between prompts: of the primary's model, and one no part of the placed
+    pipeline uses. Asked last, after every split was refused, so the encoder never takes a card a split could use."""
+    if not _video_sidecar_multigpu(fam):
+        return None
+    if (os.environ.get(LTX25_TE_OWN_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    from .diffusion_multigpu import (
+        best_secondary,
+        current_selection,
+        placement_decision,
+        same_model_secondaries,
+    )
+    from .video_ltx25 import encoder_resident_for_plan
+
+    try:
+        decision = placement_decision(pipe)
+        if encoder_resident_for_plan(plan) or getattr(decision, "chosen", None) != "offload":
+            return None
+        selection = current_selection()
+        cards = same_model_secondaries(selection)
+        return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None
+    except Exception as exc:  # noqa: BLE001 - the encoder then stays beside the denoiser
+        logger.warning("video.ltx25_te: no own card for the text encoder: %s", exc)
+        return None
 
 
 def _video_single_card_for_sidecar(
@@ -7959,10 +8200,16 @@ _LTX25_OUTSIDE_TORCH_MIB = 640
 
 def _memory_levers_key(state: Any) -> dict[str, str]:
     from .video_ltx2 import ltx2_memory_levers
+
     levers = ltx2_memory_levers(
         getattr(state, "pipe", None), getattr(state, "offload_policy", None)
     )
-    return {"memory_levers": levers} if levers else {}
+    key = {"memory_levers": levers} if levers else {}
+    # Kept beside a GGUF, a LoRA streams with its blocks: a peak covers only loads with the same ones.
+    loras = video_lora.baked_lora_specs(getattr(state, "pipe", None))
+    if loras and getattr(state, "kind", None) == "gguf":
+        key["loras"] = "|".join(sorted(str(spec["id"]) for spec in loras))
+    return key
 
 
 _LTX25_MEASURED_FPS = 24
@@ -8063,6 +8310,8 @@ def _ltx25_denoise_price_mib(
 VIDEO_WAN_TI2V_DENOISE_PRICE_ENV = "UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE"
 # Measured on a T4 at 1280x704x121 (27,280 tokens), above the floor: one branch per call 2,859 MiB, a paired CFG step 5,456 MiB.
 _WAN_TI2V_BRANCH_KIB_PER_TOKEN = 98.0
+# Of those, the timestep table and embedding (7 x 3072 numbers a token), gone with video_wan_time_rows.
+_WAN_TI2V_TIMESTEP_KIB_PER_TOKEN = 42.0
 _WAN_TI2V_FIXED_MIB = 256
 _WAN_TI2V_PRICE_MARGIN = 1.15
 
@@ -8088,11 +8337,15 @@ def wan_ti2v_denoise_mib(
     tokens: int,
     branches: str = "plain",
     compute_bytes: int = 2,
+    frame_rows: bool = False,
 ) -> int:
     import math
 
     held = 1 if branches == "plain" else 2
-    per_branch = _WAN_TI2V_BRANCH_KIB_PER_TOKEN * int(tokens) / 1024.0
+    per_token = _WAN_TI2V_BRANCH_KIB_PER_TOKEN
+    if frame_rows:
+        per_token -= _WAN_TI2V_TIMESTEP_KIB_PER_TOKEN
+    per_branch = per_token * int(tokens) / 1024.0
     widen = max(1.0, int(compute_bytes or 2) / 2.0)
     return int(math.ceil(held * per_branch * widen * _WAN_TI2V_PRICE_MARGIN)) + _WAN_TI2V_FIXED_MIB
 
@@ -8137,10 +8390,11 @@ def _wan_ti2v_request_plan(
             if armed
             else "plain"
         )
-        plain_mib = wan_ti2v_denoise_mib(tokens = tokens, compute_bytes = compute_bytes)
-        guided_mib = wan_ti2v_denoise_mib(
-            tokens = tokens, branches = guided, compute_bytes = compute_bytes
-        )
+        from .video_wan_time_rows import holds_frame_rows
+
+        price = dict(tokens = tokens, compute_bytes = compute_bytes, frame_rows = holds_frame_rows(pipe))
+        plain_mib = wan_ti2v_denoise_mib(**price)
+        guided_mib = wan_ti2v_denoise_mib(branches = guided, **price)
         # Not the recorded peak: a plain render's one-branch peak under this key would wave the next pair through.
         plain_cfg = guided != "plain" and int(floor_mib) + guided_mib > int(available_mib)
         return {
@@ -8809,11 +9063,42 @@ def _leaves_load_assembly(run_load: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
+def _release_render_on_unload(method):
+    """A stopped render's traceback can outlive the teardown's collection: drop its frames, then collect again."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        teardowns = self._teardown_epoch
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException as exc:
+            from .diffusion_failed_load_cleanup import (
+                clear_exception_frames,
+                forget_exception_frames,
+            )
+            if str(exc) == VIDEO_CANCELLED_MSG:
+                forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the log
+                clear_exception_frames(exc)
+            raise
+        finally:
+            if self._teardown_epoch != teardowns:
+                try:
+                    clear_gpu_cache()
+                    from .diffusion_cuda_graph import release_when_capture_idle
+                    release_when_capture_idle(release_pinned_host_memory)
+                except Exception as exc:  # noqa: BLE001 - never masks the render's own outcome
+                    logger.debug("video.generate: cache release after unload failed: %s", exc)
+
+    return wrapped
+
+
 class VideoBackend:
     """One loaded video pipeline; loads swap it atomically (same model as images)."""
 
     # (token, thread) of the load reading weights; the next load and Stop wait for it.
     _assembly_owner: Optional[tuple[Optional[int], int]] = None
+    _teardown_epoch = 0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -8839,6 +9124,7 @@ class VideoBackend:
         self._last_request_shape: Optional[dict[str, Any]] = None
         # True from begin_generate() to the worker's terminal state; a second generate is refused meanwhile.
         self._generate_job_active = False
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         # Identifies the job owning the flag; compared by identity.
         self._generate_job_token: Optional[object] = None
         self._generate_job_account: Optional[str] = None
@@ -8860,6 +9146,15 @@ class VideoBackend:
         self._encode_tail_free = threading.Semaphore(1)
         # Bumped by every begin_generate, so a tail that ends after a successor started never takes its record.
         self._slot_epoch = 0
+
+    def _gc_settle_busy(self) -> bool:
+        """A load or a clip runs; a failed load stays in ``_loading`` with its error."""
+        loading = self._loading
+        return (
+            self._generate_job_active
+            or self._generate_lock.locked()
+            or (loading is not None and loading.error is None)
+        )
 
     def _device_target(self, ordinal: Optional[int] = None) -> DiffusionDeviceTarget:
         """Pins the device per thread: torch.cuda.set_device is thread-local, not set at load."""
@@ -9198,6 +9493,7 @@ class VideoBackend:
 
     @pauses_background_embedding
     @vram_budget_scope("video", load = True)
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -9383,6 +9679,13 @@ class VideoBackend:
                 asset_repos = claimed_assets,
             )
 
+        # As asked: the automatic card and precision can settle differently next to the resident model.
+        lora_request = (
+            (repo_id, resolve_video_model_kind(gguf_filename, model_kind), family_override),
+            (h3_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
+            (transformer_quant, text_encoder_quant, attention_backend, int8_policy),
+            (transformer_cache, transformer_cache_threshold),
+        )
         account_thread(
             target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
@@ -9410,7 +9713,11 @@ class VideoBackend:
                 _gpu_ordinals = gpu_ordinals,
                 _nvfp4_route = nvfp4_route,
                 # Only when sent, so a plain load runs exactly as before.
-                **({"loras": loras} if video_lora.has_active(loras) else {}),
+                **(
+                    {"loras": loras, "_lora_request": lora_request}
+                    if self._keeps_loras(loras)
+                    else {}
+                ),
             ),
             daemon = True,
         ).start()
@@ -9482,6 +9789,7 @@ class VideoBackend:
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
+    @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         diffusion_memory.wsl2_pins_for(video = True)
         token = kwargs.get("_load_token")
@@ -9516,6 +9824,12 @@ class VideoBackend:
                 allow_network = not local_files_only,
             )
             kind = resolve_video_model_kind(kwargs.get("gguf_filename"), kwargs.get("model_kind"))
+            # Before the plan below settles, or downloads, anything for a new build.
+            if self._change_lora_strength(fam, kwargs, token, cancel_event):
+                with self._lock:
+                    if self._load_token == token:
+                        self._loading = None
+                return
             baking_loras = video_lora.has_active(kwargs.get("loras"))
             if baking_loras:
                 lora_refusal = video_lora.load_refusal(
@@ -9523,6 +9837,8 @@ class VideoBackend:
                 )
                 if lora_refusal:
                     raise ValueError(lora_refusal)
+                if not local_files_only:
+                    video_lora.refuse_other_model(fam, kwargs.get("loras"), kwargs.get("hf_token"))
                 # Planned as the load will run: the dense denoiser the adapters merge into.
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
@@ -9539,6 +9855,7 @@ class VideoBackend:
                 )
             else:
                 kwargs.pop("loras", None)
+                kwargs.pop("_lora_request", None)
             ltx25_dev = _ltx25_dev_load(
                 fam,
                 kind,
@@ -10325,6 +10642,7 @@ class VideoBackend:
             _accelerator_fingerprint,
             _install_allowed,
             _installed_accelerator_of,
+            _server_binary_runnable,
             ACCELERATOR_FALLBACK_CLEAR_HINT,
             accelerator_fallback_reason,
             accelerator_probe_failure_is_decisive,
@@ -10337,11 +10655,13 @@ class VideoBackend:
             windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
             preferred_accelerator,
+            refused_build_reason,
             selected_card_identity,
             sd_cpp_accelerator_device_verdict,
             sd_cpp_device_name_for_ordinal,
             sd_cpp_graph_cut_options,
             sd_cpp_listed_device,
+            sage_cuda_card_ok,
             sd_cpp_supports_sage_attn,
             sd_cpp_vulkan_device_is_uma,
         )
@@ -10497,6 +10817,10 @@ class VideoBackend:
             raise RuntimeError(
                 "stable-diffusion.cpp could not be installed or started for MiniMax-H3."
             )
+        # An engine that did not start here fails the load now, not after the multi-GB download.
+        refused = refused_build_reason(_installed_accelerator_of(binary))
+        if refused and not _server_binary_runnable(binary):
+            raise RuntimeError(f"MiniMax-H3 cannot run: {refused}.")
         # The class too: two builds can both enumerate a GPU, so the boolean re-vet cannot tell them apart.
         if decided_accelerator is _UNREAD_ACCELERATOR:
             decided_accelerator = _installed_accelerator_of(binary)
@@ -10614,14 +10938,6 @@ class VideoBackend:
             graph_cut_options = (
                 sd_cpp_graph_cut_options(binary) if native_device != "cpu" else frozenset()
             )
-            # Lossy (INT8 QK^T), so only on an explicit speed_mode="max".
-            h3_sage = (
-                native_device != "cpu"
-                and str(speed_mode or "").strip().lower() == "max"
-                and os.environ.get("UNSLOTH_H3_SAGE_ATTN", "").strip().lower()
-                not in ("0", "false", "no", "off")
-                and sd_cpp_supports_sage_attn(binary)
-            )
             native_ordinal = None if native_device == "cpu" else gpu_ordinal
             # Under the claim like every other probe here; None on the CPU fallback
             native_device_name = (
@@ -10657,6 +10973,22 @@ class VideoBackend:
                 if native_device != "cpu"
                 else (None, None)
             )
+            # The build's own listing first: the install record names only builds Studio installed.
+            native_class = (
+                native_listed_class
+                or (decided_accelerator if isinstance(decided_accelerator, str) else None)
+                or accelerator
+            )
+            # Lossy (INT8 QK^T), so only on an explicit speed_mode="max".
+            h3_sage_asked = (
+                native_device != "cpu"
+                and str(speed_mode or "").strip().lower() == "max"
+                and os.environ.get("UNSLOTH_H3_SAGE_ATTN", "").strip().lower()
+                not in ("0", "false", "no", "off")
+            )
+            h3_sage = h3_sage_asked and sd_cpp_supports_sage_attn(
+                binary, "metal" if native_device == "mps" else native_class
+            )
         requested_mode = normalize_memory_mode(memory_mode) or "auto"
         policy = {
             "auto": "none" if native_device == "cpu" else "group",
@@ -10675,8 +11007,6 @@ class VideoBackend:
             if "--offload-to-cpu" in native_offload and "--stream-layers" in graph_cut_options:
                 native_offload += GRAPH_CUT_STREAM_FLAGS
         native_env: tuple[tuple[str, str], ...] = ()
-        if h3_sage:
-            native_offload += ("--sage-attn",)
         if native_device != "cpu":
             from .video_minimax_h3 import h3_quant_cublas_env
             native_env += h3_quant_cublas_env(native_cuda_cc, sage = h3_sage)
@@ -10737,6 +11067,15 @@ class VideoBackend:
         if h3_split is not None:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
+        if h3_sage:
+            # The denoiser's card: a split moves only the encoder, and unpinned runs on CUDA0, not on the lowest card.
+            sage_cc = sd_cpp_cuda_compute_capability(
+                binary, native_device_name or "CUDA0", probe = False
+            )
+            h3_sage = sage_cuda_card_ok(native_class, sage_cc or native_cuda_cc)
+        if h3_sage:
+            native_offload += ("--sage-attn",)
+        h3_max_declined = h3_sage_asked and not h3_sage
         # Before the pin, so a CPU-moved text encoder is pinned there; Auto commits nothing (a render may go resident).
         native_fit_note: Optional[str] = None
         native_fit_flags: Optional[tuple[str, ...]] = None
@@ -10759,12 +11098,7 @@ class VideoBackend:
                 except OSError:
                     return 0
 
-            # The build's own listing first: the install record names only builds Studio installed.
-            fit_accelerator = (
-                native_listed_class
-                or (decided_accelerator if isinstance(decided_accelerator, str) else None)
-                or accelerator
-            )
+            fit_accelerator = "metal" if native_device == "mps" else native_class
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
@@ -10785,6 +11119,10 @@ class VideoBackend:
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                mappable = sd_cpp_args_mod.metal_maps_weights(binary)
+                if fit_accelerator == "metal"
+                else fit_accelerator == "cuda"
+                and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
@@ -10963,19 +11301,22 @@ class VideoBackend:
                                 "speed_mode": (
                                     speed_mode,
                                     SPEED_MAX if h3_sage else SPEED_OFF,
-                                    {
+                                    (f"{H3_SAGE_UNAVAILABLE}; " if h3_max_declined else "")
+                                    + {
                                         (True, True): "sd.cpp SageAttention + BF16 cuBLAS",
                                         (True, False): "sd.cpp SageAttention",
                                         (False, True): "sd.cpp BF16 cuBLAS matmuls",
                                         (False, False): "sd.cpp exact kernels",
                                     }[(bool(h3_sage), bool(h3_quant_cublas))],
+                                    RESOLVED_FELL_BACK if h3_max_declined else None,
                                 ),
                                 "attention_backend": (
                                     None,
                                     "sage" if h3_sage else "flash",
                                     "sd.cpp SageAttention (speed_mode=max)"
                                     if h3_sage
-                                    else "sd.cpp diffusion flash attention",
+                                    else "sd.cpp diffusion flash attention"
+                                    + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
                                 ),
                                 **(
                                     {
@@ -10999,6 +11340,8 @@ class VideoBackend:
             # Committed to the CPU build, so drop the stale VIDEO claim; release_if keeps the token check atomic.
             from .gpu_arbiter import VIDEO, release_if
             release_if(VIDEO, lambda: token is None or token == self._load_token)
+        page_read_ahead.note(resolved)
+        page_read_ahead.loaded("video")
 
     def _start_int8_check_builds(self, spec: Optional[dict], target: Any, token: int) -> None:
         """``start_prebuild`` for an offloaded INT8 ConvRot denoiser. Never raises."""
@@ -11358,6 +11701,18 @@ class VideoBackend:
         )
         return held + (_evictable_before_video_load_mib(target) if before_eviction else 0)
 
+    def _outgoing_host_mib(self, before_eviction: bool) -> int:
+        """``_outgoing_device_mib`` for host RAM."""
+        from .diffusion_memory import pipeline_host_mib
+        from .gpu_residency import outgoing_host_mib, server_host_mib
+
+        pipe = getattr(self._state, "pipe", None)
+        return (
+            pipeline_host_mib(pipe)
+            + server_host_mib(("video",))
+            + (outgoing_host_mib(pipe, owner = "video") if before_eviction else 0)
+        )
+
     def _ltx25_te_bf16_auto(
         self,
         fam: Any,
@@ -11538,7 +11893,10 @@ class VideoBackend:
                     # The loader promotes fp16 to float32 here, so read the dtype the load will.
                     return None
                 # fp16-only card (T4): int8 reads the hosted pair as float16 native Linears, not the dense experts.
-                hosted = _video_fp16_card_hosted_pick(fam, transformer_quant, target, speed_mode)
+                reclaimable_host = self._outgoing_host_mib(before_eviction)
+                hosted = _video_fp16_card_hosted_pick(
+                    fam, transformer_quant, target, speed_mode, reclaimable_host
+                )
                 if native_hosted is not None and hosted is not None:
                     native_hosted.append(hosted)
                     logger.info(
@@ -11624,7 +11982,7 @@ class VideoBackend:
                     and not _auto_offline_keeps_cached_seed(
                         fam, scheme, base, hf_token = hf_token, local_files_only = local_files_only
                     )
-                    and not _auto_dense_load_exceeds_host_ram(fam, scheme)
+                    and not _auto_dense_load_exceeds_host_ram(fam, scheme, reclaimable_host)
                 ) and _video_seed_stays_resident(
                     fam,
                     target = target,
@@ -11654,7 +12012,9 @@ class VideoBackend:
                     plan_out = seed_plans,
                 ):
                     seed_plan = seed_plans[0] if seed_plans else None
-                    streamed = _video_torchao_seed_placement(fam, scheme, target, seed_plan)
+                    streamed = _video_torchao_seed_placement(
+                        fam, scheme, target, seed_plan, reclaimable_host
+                    )
                     if streamed is not None:
                         logger.info(
                             "video.denoiser_prequant: an artifact-sized plan for %s offloads on this "
@@ -12498,8 +12858,9 @@ class VideoBackend:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
             if lora_refusal:
                 raise ValueError(lora_refusal)
+            video_lora.refuse_other_model(fam, loras, hf_token)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
-            # Cache only (a plan downloads nothing); an adapter not cached yet plans the released denoiser.
+            # From the adapters' headers on the Hub: a plan downloads nothing.
             transformer_quant = video_lora.planned_side_branch_quant(
                 fam, transformer_quant, loras, hf_token = hf_token
             )
@@ -12512,7 +12873,7 @@ class VideoBackend:
             )
             # Reported, not raised: the page stages this plan first and answers a failed one with the load itself.
             if allow_device_probe and load_kwargs.get("memory_verdict", True):
-                shortfall = h3_gguf_host_shortfall(
+                fit = h3_gguf_host_fit(
                     repo_id,
                     gguf_filename,
                     memory_mode = load_kwargs.get("memory_mode"),
@@ -12520,8 +12881,16 @@ class VideoBackend:
                     local_files_only = True,
                     sizes = sizes,
                 )
-                if shortfall:
-                    plan["incompatible_reason"] = shortfall
+                if fit and fit.refusal:
+                    plan["incompatible_reason"] = fit.refusal
+                else:
+                    from .video_minimax_h3 import h3_mac_speed_notice
+                    notices = [
+                        fit.notice if fit else None,
+                        h3_mac_speed_notice() if plan["entries"] else None,
+                    ]
+                    if any(notices):
+                        plan["memory_notice"] = " ".join(n for n in notices if n)
             return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
@@ -13039,7 +13408,7 @@ class VideoBackend:
 
         if repo_id.strip().lower() == LTX23_EXTRAS_REPO.lower():
             return True
-        text = f"{repo_id} {gguf_filename or ''}".lower()
+        text = f"{model_identity(repo_id)} {gguf_filename or ''}".lower()
         return "2.3" in text or "2_3" in text or "23b" in text
 
     def _fetch_te_prequant(
@@ -13578,6 +13947,7 @@ class VideoBackend:
         # auto runs this load as an int8 one: the status says so
         _int8_auto: bool = False,
         loras: Any = None,
+        _lora_request: tuple = (),
     ) -> dict[str, Any]:
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
 
@@ -13612,7 +13982,7 @@ class VideoBackend:
             # The adapters merge into the dense denoiser, so no pre-quantized one may stand in for it.
             _video_auto_denoiser_planned = DENOISER_SEED_DECLINED
             _video_native_hosted_planned = None
-            _h3_auto_denoiser_planned = None
+            # _h3_auto_denoiser_planned stays: planned with these adapters, and read only while the precision is unset.
             # Resolved (and downloaded) before teardown, so a bad pick leaves the resident model alone.
             baked_loras = video_lora.resolve(
                 lora_specs,
@@ -13847,6 +14217,7 @@ class VideoBackend:
                 transformer_cache = transformer_cache,
                 baked_loras = baked_loras,
                 lora_specs = lora_specs,
+                lora_request = _lora_request,
             )
 
         transformer_quant_requested = None if _int8_auto else transformer_quant
@@ -13925,6 +14296,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 fetch = _checkpoint_fetch,
             )
+            page_read_ahead.note((checkpoint_path,))
             # Admitted per file from an untrusted repo: prove each file is a safetensors container before any probe.
             untrusted_single_file = kind == "single_file" and not _is_trusted_video_repo(repo_id)
             if untrusted_single_file:
@@ -13986,6 +14358,12 @@ class VideoBackend:
                 return mib, scan
 
             transformer_mib, comfy_scan = _price_checkpoint(checkpoint_path)
+            if baked_loras and transformer_mib is not None:
+                from .video_gguf_lora import resident_mib
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                lora_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                transformer_mib += resident_mib([e[1] for e in baked_loras], lora_dtype)
             if getattr(fam, "is_moe", False):
                 # Both experts stay loaded, so price the pair; the planner splits the total per expert.
                 partner_path = self._resolve_moe_partner_path(
@@ -14417,6 +14795,28 @@ class VideoBackend:
         # The DiT as planned: a resident load that would widen it into under the host reserve stores fp8 instead.
         comfy_widened_mib = transformer_mib if comfy_scan is not None else None
         settled_te_scale = te_scale
+        ltx25_te_staged = ltx25_staged_only = False
+        ltx25_clip_room_mib: Optional[int] = None
+        if fam.name == "ltx-2.5" and components is not None:
+            from .video_ltx25 import (
+                LTX25_STAGED_TE_GB,
+                stage_encoder_on_apple,
+                staged_clip_room_mib,
+            )
+            ltx25_te_staged = stage_encoder_on_apple(plan, te_scale, text_encoder_quant_requested)
+            if ltx25_te_staged:
+                # Only the staged price admits this load: no dense fallback, and no clip past the memory left.
+                ltx25_staged_only = unified_memory_shortfall_message(plan) is not None
+                settled_te_scale = LTX25_STAGED_TE_GB / components[1]
+                plan, bf16_plan, quant_replanned = _plan_for_te_scale(
+                    settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
+                )
+                if ltx25_staged_only:
+                    ltx25_clip_room_mib = staged_clip_room_mib(plan)
+                logger.info(
+                    "video.ltx25_te: tight unified memory, the encoder streams from its file for each new prompt "
+                    "instead of staying in GPU memory"
+                )
 
         # Unified memory has no offload: oversize is an OS kill; refuse after eviction, before weights load.
         raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
@@ -14485,7 +14885,7 @@ class VideoBackend:
                 worker_budget = (getattr(plan, "estimates", None) or {}).get(
                     "safe_device_budget_mib"
                 )
-            resident = encoder_resident_for_plan(plan)
+            resident = encoder_resident_for_plan(plan) and not ltx25_te_staged
             ltx25_encoder_on_card = resident and worker_card is None
             ltx25_client = start_text_encoder(
                 repo = _base_local_dir or fetch_base,
@@ -14502,6 +14902,7 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                **({"hosted_only": True} if ltx25_staged_only else {}),
             )
             # Install if current: overwriting a newer worker orphans it from token cleanup.
             with self._lock:
@@ -15235,7 +15636,9 @@ class VideoBackend:
             raise RuntimeError("Video load was cancelled or superseded.")
 
         if baked_loras:
-            self._bake_video_loras(pipe, baked_loras, lora_specs, fam = fam, target = target)
+            self._bake_video_loras(
+                pipe, baked_loras, lora_specs, fam = fam, target = target, packed = kind == "gguf"
+            )
 
         # Dual-DiT MoE: sites cover BOTH experts (``views`` = pipe, _SecondDiTView(pipe)); single: (pipe,).
         views = _views_for(pipe, fam)
@@ -15713,11 +16116,19 @@ class VideoBackend:
             )
 
         connectors_mib = 0
+        lowram_connectors_host = False
         if lowram_target is not None:
-            from .video_ltx25_lowram import eager_target, upcast_compute_
+            from .video_ltx25_lowram import (
+                eager_target,
+                lowram_connectors_host_enabled,
+                upcast_compute_,
+            )
 
             # Before placement, patches and compile: they read the compute dtype off the modules.
             kept = upcast_compute_(pipe, torch.float32)
+            lowram_connectors_host = (
+                bool(kept.get("connectors")) and lowram_connectors_host_enabled()
+            )
             dtype = torch.float32
             target = eager_target(lowram_target)
             logger.info(
@@ -15790,6 +16201,9 @@ class VideoBackend:
                 logger = logger,
             ).get("wan_fused")
         )
+        from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
+
+        wan_frame_rows = install_wan_time_rows(pipe, logger)
         # "off"/"fbcache" pinned; unset/"auto" only on max, by FBCACHE_MIN_STEPS. Run per expert.
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
@@ -15917,13 +16331,13 @@ class VideoBackend:
         if effective_speed != SPEED_OFF:
             from .video_ltx25_qk_rope import install_ltx2_fused_qk_rope
             ltx2_qk_rope_engaged = install_ltx2_fused_qk_rope(pipe, logger = logger) > 0
-        # LTX-2.5 GGUF on Turing / Volta: float16 matmuls and attention in the float32 DiT. Off keeps the exact float32
+        # LTX-2.x GGUF on Turing / Volta: float16 matmuls and attention in the float32 DiT. Off keeps the exact float32
         # render; every load first puts the shared attention dispatch back.
         from . import diffusion_fp16_attention, diffusion_gguf_fp16
 
         diffusion_fp16_attention.uninstall()
         gguf_fp16_engaged = False
-        if fam.name == "ltx-2.5" and kind == "gguf" and effective_speed != SPEED_OFF:
+        if fam.name in ("ltx-2", "ltx-2.5") and kind == "gguf" and effective_speed != SPEED_OFF:
             gguf_fp16_engaged = (
                 diffusion_gguf_fp16.install_gguf_fp16(pipe, target.torch_device, logger = logger) > 0
             )
@@ -16005,6 +16419,9 @@ class VideoBackend:
                     speed_optims += ("gguf_fp16",)
                 if wan_fused_engaged:
                     speed_optims += ("wan_fused_adaln",)
+                if wan_frame_rows:
+                    # Also keys the recorded request peaks: those with one row per token are up to 2 GiB higher.
+                    speed_optims += ("wan_frame_rows",)
                 if lowram_target is not None:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
@@ -16072,6 +16489,12 @@ class VideoBackend:
             # the streamed modules pin after the load returns, overlapping the first encode and compile
             request_background_pins(pipe)
             request_fast_pins(pipe)
+            if ltx25_client is not None:
+                from .diffusion_memory import request_background_module_pins
+                from .video_ltx25 import encoder_host_copy_mib
+
+                encoder = getattr(ltx25_client, "config", None)
+                request_background_module_pins(pipe, encoder_host_copy_mib(encoder))
             offload_policy, vae_tiling = apply_memory_plan(
                 pipe,
                 plan,
@@ -16080,10 +16503,10 @@ class VideoBackend:
                 placement_device = target.torch_device,
                 logger = logger,
             )
-            if connectors_mib:
+            if connectors_mib or lowram_connectors_host:
                 from .video_ltx25_lowram import widen_from_host_
                 try:
-                    widen_from_host_(pipe)
+                    widen_from_host_(pipe, unpinned_only = not connectors_mib)
                 except Exception as exc:  # noqa: BLE001 - the layers stream as placed, with a higher peak
                     logger.debug("video.ltx2: connector layers not widened from RAM (%s)", exc)
             # a transient OOM during setup may have re-planned to lower residency
@@ -16135,6 +16558,8 @@ class VideoBackend:
                         del pipe
                         clear_gpu_cache()
                         raise RuntimeError(shortfall)
+            if getattr(pipe, "_unsloth_ltx25_encoder", None) is not None:
+                pipe._unsloth_ltx25_encoder.own_card = _video_spare_worker_card(fam, pipe, plan)
             # apply_memory_plan covers every DiT; a second pass would duplicate-hook.
             if not vae_tiling:
                 try:
@@ -16210,6 +16635,9 @@ class VideoBackend:
             install_vae_sync(pipe, target, logger = logger)
             # Before compile / graph capture, so activations map expandable segments.
             _engage_video_expandable(target)
+            from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+            shift_weights_for_short_sums(pipe, logger)
             if _video_denoiser_hooked(pipe):
                 # Below the offload hooks (as the image backend), whether the speed layer planned the offload or a split
                 # fell back to a hooked placement: compiled through them, each block splits at the hook's
@@ -16511,6 +16939,7 @@ class VideoBackend:
                         applied = True,
                         phase = "decode",
                     ),
+                    clip_room_mib = ltx25_clip_room_mib,
                     resolved = resolved,
                     bg_compile = load_bg_compile,
                 )
@@ -16540,6 +16969,7 @@ class VideoBackend:
                     diffusion_vae_prebuild.maybe_kick_video(pipe, logger)
                 except Exception:  # noqa: BLE001 - a prebuild, never a failed load
                     pass
+        page_read_ahead.loaded("video")
         logger.info(
             "video.loaded: %s (%s, %s, offload=%s, speed=%s, quant=%s)",
             repo_id,
@@ -16579,9 +17009,11 @@ class VideoBackend:
         fam: Any,
         target: Any = None,
         component: str = "transformer",
+        packed: bool = False,
     ) -> int:
         """Merge the resolved adapters into the dense denoiser in place and record them on ``pipe``. A two-expert
-        pair's second file (``path_2``) merges into ``transformer_2``, the low-noise expert."""
+        pair's second file (``path_2``) merges into ``transformer_2``, the low-noise expert. ``packed``: a GGUF
+        denoiser keeps them beside its weights instead."""
         name = getattr(fam, "label", None) or getattr(fam, "name", "video")
         device = (
             getattr(target, "torch_device", None)
@@ -16615,6 +17047,7 @@ class VideoBackend:
                 family = getattr(fam, "name", None),
                 connectors = connectors if attr == component else None,
                 connectors_label = f"{name} text connectors",
+                packed = packed,
             )
             for attr, label, files in targets
         )
@@ -16628,9 +17061,10 @@ class VideoBackend:
         if sampler:
             apply_scheduler_overrides(pipe, sampler, logger)
         logger.info(
-            "video.lora_bake: %d adapter(s), %d layer(s) merged into the bf16 %s",
+            "video.lora_bake: %d adapter(s), %d layer(s) %s %s",
             len(baked),
             merged,
+            "beside the packed weights of the" if packed else "merged into the bf16",
             " + ".join(labels),
         )
         return merged
@@ -16712,6 +17146,72 @@ class VideoBackend:
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
         return bool(from_file)
 
+    def _keeps_loras(self, loras: Any) -> bool:
+        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        return video_lora.has_active(loras) or video_lora.names_side_branch(
+            getattr(self._state, "pipe", None), loras
+        )
+
+    def _change_lora_strength(
+        self,
+        fam: Any,
+        asked: dict,
+        token: Optional[int],
+        cancel_event: Any = None,
+    ) -> bool:
+        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
+        state = self._state
+        loras = asked.get("loras")
+        if state is None or not video_lora.names_side_branch(state.pipe, loras):
+            return False
+        specs = video_lora.active_specs(loras)
+        baked = specs and video_lora.resolve(
+            specs,
+            family = getattr(fam, "name", None),
+            hf_token = asked.get("hf_token"),
+            cancel_event = cancel_event,
+            local_files_only = bool(asked.get("local_files_only")),
+        )
+        files = video_lora.strength_change_files(
+            state.pipe, asked.get("_lora_request"), loras, baked
+        )
+        if not files:
+            return False
+        with self._lock:
+            if token is not None and token != self._load_token:
+                raise RuntimeError("Video load was cancelled or superseded.")
+            if self._active_generate_cancel is not None:
+                self._active_generate_cancel.set()
+            self._teardown_waiters += 1
+        try:
+            with self._generate_lock:
+                with self._lock:
+                    if token is not None and token != self._load_token:
+                        raise RuntimeError("Video load was cancelled or superseded.")
+                    if self._state is not state:
+                        return False
+                start = time.monotonic()
+                try:
+                    layers = video_lora.rescale_side_branch_(
+                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
+                        files,
+                        family = state.family.name,
+                    )
+                except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
+                    logger.warning("video.lora_strength: loading the model instead: %s", exc)
+                    return False
+                video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+            logger.info(
+                "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
+                len(files),
+                layers,
+                time.monotonic() - start,
+            )
+            return True
+        finally:
+            with self._lock:
+                self._teardown_waiters -= 1
+
     def _load_h3_modular_pipeline(
         self,
         *,
@@ -16747,6 +17247,7 @@ class VideoBackend:
         gguf_filename: Optional[str] = None,
         baked_loras: tuple = (),
         lora_specs: Any = None,
+        lora_request: tuple = (),
     ) -> dict[str, Any]:
         """Load MiniMax-H3 through its official Modular Diffusers workflow.
 
@@ -17282,6 +17783,13 @@ class VideoBackend:
                 family = getattr(fam, "name", None),
             )
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked_loras), lora_specs)
+            setattr(
+                pipe,
+                video_lora.SIDE_BRANCH_SOURCE_ATTR,
+                video_lora.side_branch_source(
+                    lora_request, lora_specs, [e[1] for e in baked_loras]
+                ),
+            )
             logger.info(
                 "video.lora_side_branch: %d adapter(s) on %d layer(s) of the %s denoiser, weights unmerged",
                 len(baked_loras),
@@ -18132,6 +18640,9 @@ class VideoBackend:
         stop_check()
         # Must precede the first forward and any graph capture.
         _engage_video_expandable(target)
+        from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+        shift_weights_for_short_sums(pipe, logger)
         # H3 declines graphs; this only acts when a family override forces them.
         graph_applied = arm_graphs_after_placement(
             speed_view, {"cuda_graph": "cuda_graph" in speed_optims}, logger
@@ -18435,6 +18946,7 @@ class VideoBackend:
             )
             commit_load_budget_fraction("video")
             self._precommit_globals = None
+        page_read_ahead.loaded("video")
         logger.info(
             "video.loaded: %s (%s, modular diffusers, speed=%s%s, transformer_quant=%s, "
             "text_encoder_quant=%s)",
@@ -19791,6 +20303,8 @@ class VideoBackend:
     @holds_inference
     @vram_budget_scope("video")
     @_encode_after_return
+    @_release_render_on_unload
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
@@ -19831,7 +20345,7 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock:
+        with self._generate_lock, render_room(self._state, logger = logger, clip = True):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
@@ -19941,6 +20455,18 @@ class VideoBackend:
                     continuation = _resolved_inputs.continuation
                     shift = _resolved_inputs.flow_shift
                     audio_shift = _resolved_inputs.audio_flow_shift
+                from .video_ltx2_frame_rows import (
+                    frame_rows,
+                    frame_rows_apply,
+                    frame_rows_enabled,
+                )
+
+                ltx2_rows = (
+                    first_pil is not None
+                    and fam.name in ("ltx-2", "ltx-2.5")
+                    and frame_rows_enabled()
+                    and frame_rows_apply(getattr(state.pipe, "transformer", None))
+                )
                 frames = snap_num_frames(fam, num_frames or fam.default_num_frames)
                 validate_video_fps(fam, fps)
                 out_fps = (
@@ -20034,16 +20560,21 @@ class VideoBackend:
                     from .video_minimax_h3 import (
                         H3_TEXT_ENCODER_BF16_GB,
                         estimate_h3_diffusers_vram_gb,
+                        h3_reference_mpixel_frames,
                     )
                     from .video_minimax_h3_te import h3_bf16_te_gb
 
                     device_obj = torch.device(state.device)
                     device_module = getattr(torch, device_obj.type, None)
                     if device_module is not None and hasattr(device_module, "mem_get_info"):
+                        reference_volume = h3_reference_mpixel_frames(references, frames)
                         # Windows ROCm's free half is an over-report and this is a hard refusal, so cap it against the
                         # allocator (#8403).
                         available_vram_gb = (
                             _request_available_bytes(device_obj, device_module) / 1_000_000_000
+                        )
+                        sink_vae_gb = _h3_sink_decode_vae_gb(
+                            state, out_fps, references = references, rows = batch_rows
                         )
                         # Size the floor from the components this load ACTUALLY holds, not from the released bfloat16
                         # pair. Both fields are the ENGAGED schemes (a declined or failed request is recorded as None at
@@ -20052,6 +20583,7 @@ class VideoBackend:
                             width,
                             height,
                             frames,
+                            reference_volume = reference_volume,
                             text_encoder_gb = h3_te_resident_gb(
                                 state.text_encoder_quant,
                                 bf16_gb = h3_bf16_te_gb(H3_TEXT_ENCODER_BF16_GB, pipe = state.pipe),
@@ -20061,6 +20593,7 @@ class VideoBackend:
                             transformer_streamed = bool(getattr(state, "denoiser_streamed", False)),
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                             vae_gb = _h3_request_vae_gb(state),
+                            sink_vae_gb = sink_vae_gb,
                         )
 
                         def check_host_ram(released_bytes: int) -> None:
@@ -20103,6 +20636,7 @@ class VideoBackend:
                                 width = width,
                                 height = height,
                                 frames = frames,
+                                reference_volume = reference_volume,
                                 te_streamed = bool(getattr(state, "te_streamed", False)),
                                 te_scheme = state.text_encoder_quant,
                                 pipe = state.pipe,
@@ -20112,6 +20646,7 @@ class VideoBackend:
                                 state.device,
                                 fragmentation = False,
                                 top_gb = residency.top_bytes / 1_000_000_000,
+                                sink_vae_gb = sink_vae_gb,
                                 **fit_kwargs,
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
@@ -20152,11 +20687,20 @@ class VideoBackend:
                             ):
                                 required_vram_gb = rotation_gb
                         if available_vram_gb + 0.25 < required_vram_gb:
+                            from .video_minimax_h3_residency import h3_references_set_floor
+                            with_references = (
+                                " with these references (fewer or shorter ones need less)"
+                                if getattr(state, "denoiser_streamed", False)
+                                and getattr(state, "te_streamed", False)
+                                and h3_references_set_floor(width, height, frames, reference_volume)
+                                else ""
+                            )
                             raise RuntimeError(
                                 f"MiniMax-H3 needs about {required_vram_gb:.1f} GB available "
-                                f"VRAM for {width}x{height} at {frames} frames; "
+                                f"VRAM for {width}x{height} at {frames} frames{with_references}; "
                                 f"{max(0.0, available_vram_gb):.1f} GB is available. Lower the resolution "
-                                "or duration, or load the GGUF artifact."
+                                "or duration, or load the GGUF artifact. Closing other programs that use the "
+                                "GPU also helps."
                             )
 
                         check_host_ram(int(getattr(residency, "released_bytes", 0) or 0))
@@ -20245,7 +20789,8 @@ class VideoBackend:
                         text_encoder_quant = getattr(state, "text_encoder_quant", None),
                         fps = out_fps if getattr(fam, "has_audio", False) else None,
                         conditioning = conditioning,
-                        first_frame = first_pil is not None,
+                        # "rows": the peaks recorded with one row per token are up to 2 GiB higher
+                        first_frame = "rows" if ltx2_rows else first_pil is not None,
                         last_frame = last_pil is not None,
                         references = len(references or ()),
                         cfg = bool(getattr(fam, "supports_cfg", True))
@@ -20474,6 +21019,17 @@ class VideoBackend:
                         ltx25_fused, "the split placement's planner does not price the 4-row call"
                     )
 
+                if state.clip_room_mib is not None:
+                    from .video_ltx25 import staged_clip_refusal
+                    shortfall = staged_clip_refusal(
+                        state.clip_room_mib, width, height, int(frames) * batch_rows
+                    )
+                    if shortfall is not None:
+                        if batch_rows > 1:
+                            from .video_batch import BatchDoesNotFit
+                            raise BatchDoesNotFit(shortfall)
+                        raise RuntimeError(shortfall)
+
                 # diffusers reproduces a Metal seed only with a CPU generator.
                 generator_device = (
                     "cpu" if fam.modular_workflow or str(state.device) == "mps" else state.device
@@ -20528,6 +21084,8 @@ class VideoBackend:
                     if bg_eager:
                         # LTX-2 i2v passes a per-token timestep (t2v: per sample), so it must not seed the compile.
                         i2v_swap.enter_context(bg_compile.no_record())
+                if ltx2_rows:
+                    i2v_swap.enter_context(frame_rows(getattr(state.pipe, "transformer", None)))
                 if fam.name in COSMOS3_FAMILIES:
                     from .video_cosmos3 import seam_safe_tile_strides
                     from .video_i2v import offload_vae_after_encode
@@ -20817,6 +21375,10 @@ class VideoBackend:
                     from .video_stream_residency import prepare_decode
 
                     prepare_decode(state.pipe, logger = logger)
+                    try:
+                        lift_for_decode(state)
+                    except Exception as exc:  # noqa: BLE001 - decode under the limit
+                        logger.warning("video.rocm_room: not lifted for the decode (%s)", exc)
                     if carry_by_scheduler:
                         logger.info(
                             "video.h3_stream_carry: %d carried copies read across forwards so far",
@@ -21027,13 +21589,17 @@ class VideoBackend:
                     conditioned = bool(first_pil is not None or last_pil is not None or references)
                     auto_unmeasured = conditioned and static_skip_is_auto(_skip_pipe(state, pipe))
                     # Without a step callback (HunyuanVideo-1.5) steps count per CFG branch from cache_context names.
-                    reset_static_step_skip(
-                        _skip_pipe(state, pipe),
-                        steps,
-                        step_signal = has_step_callback,
-                        owner = current_account_id(),
-                        compute_all = auto_unmeasured,
-                    )
+
+                    def _arm_static_skip() -> None:
+                        reset_static_step_skip(
+                            _skip_pipe(state, pipe),
+                            steps,
+                            step_signal = has_step_callback,
+                            owner = current_account_id(),
+                            compute_all = auto_unmeasured,
+                        )
+
+                    _arm_static_skip()
                 elif state.transformer_cache:
                     self._reset_step_cache(pipe)
                 # torchao weights fail a hooked weight move under inference_mode (see _render_under_no_grad).
@@ -21071,7 +21637,7 @@ class VideoBackend:
                     # Only while a visible page polls this render's progress for its preview.
                     watch = "video",
                 )
-                render_call = (
+                pipe_call = (
                     ltx25_render_call
                     if ltx25_render_call is not None
                     else (
@@ -21079,9 +21645,58 @@ class VideoBackend:
                     )
                 )
 
-                def _render_streamed_after_oom() -> Any:
+                def render_call() -> Any:
+                    if fam.name == "minimax-h3" and not check_h3_boundaries:
+                        return pipe_call()
+                    # On the render's own thread: only its loops over the blocks are checked.
+                    with _step_stop(pipe, _check_cancel):
+                        return pipe_call()
+
+                def _restart_render() -> None:
+                    offload_after_failed_render(pipe, state.offload_policy, logger)
+                    from .diffusion_nvfp4_protect import restart_protect_generation
+
+                    restart_protect_generation(pipe)
+                    if static_skip:
+                        _arm_static_skip()
+                    elif state.transformer_cache:
+                        self._reset_step_cache(pipe)
+                    seeded = kwargs.get("generator")
+                    if isinstance(seeded, torch.Generator):
+                        seeded.manual_seed(int(seed))
+                    elif isinstance(seeded, list):
+                        # A batch: each row's generator back to its own clip's seed, so the retry draws its solo noise.
+                        for row_generator, row_seed in zip(seeded, row_seeds):
+                            row_generator.manual_seed(int(row_seed))
+
+                def _render_on_whole_card_after_oom() -> Any:
                     try:
                         return render_call()
+                    except Exception as exc:  # noqa: BLE001
+                        if (
+                            cancel.is_set()
+                            or not is_oom_error(exc)
+                            or not give_up_card_room(state.device)
+                        ):
+                            raise
+                    # outside the handler so the failed attempt's tensors are freed
+                    import gc
+
+                    from . import diffusion_cuda_graph, video_stream_residency
+
+                    logger.warning("video.rocm_room: out of memory; once more on the whole card")
+                    diffusion_cuda_graph.reset_all(
+                        getattr(state.pipe, "_unsloth_cuda_graphs", ()) or ()
+                    )
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    video_stream_residency.restart_pending_peak(state.pipe)
+                    _restart_render()
+                    return render_call()
+
+                def _render_streamed_after_oom() -> Any:
+                    try:
+                        return _render_on_whole_card_after_oom()
                     except Exception as exc:  # noqa: BLE001
                         if static_skip or cancel.is_set() or not is_oom_error(exc):
                             raise
@@ -21119,18 +21734,7 @@ class VideoBackend:
                         gc.collect()
                         torch.cuda.empty_cache()
                         video_stream_residency.restart_pending_peak(state.pipe)
-                    from .diffusion_nvfp4_protect import restart_protect_generation
-
-                    restart_protect_generation(pipe)
-                    if state.transformer_cache:
-                        self._reset_step_cache(pipe)
-                    seeded = kwargs.get("generator")
-                    if isinstance(seeded, torch.Generator):
-                        seeded.manual_seed(int(seed))
-                    elif isinstance(seeded, list):
-                        # A batch: each row's generator back to its own clip's seed, so the retry draws its solo noise.
-                        for row_generator, row_seed in zip(seeded, row_seeds):
-                            row_generator.manual_seed(int(row_seed))
+                    _restart_render()
                     return render_call()
 
                 try:
@@ -21150,6 +21754,9 @@ class VideoBackend:
                         except Exception:  # noqa: BLE001 -- cleanup is best-effort
                             pass
                     raise RuntimeError(VIDEO_CANCELLED_MSG) from None
+                except Exception:
+                    offload_after_failed_render(pipe, state.offload_policy, logger)
+                    raise
                 finally:
                     # A guarded block that failed to compile runs eager; status must stop reporting it compiled.
                     if previewer is not None:
@@ -21212,14 +21819,20 @@ class VideoBackend:
                         if batch_audio is not None and len(batch_audio) > index
                         else None
                     )
-                    rider_results.append(
-                        {
-                            "mp4_bytes": self._encode_mp4(
+                    try:
+                        with _export_stop(rider.cancel):
+                            rider_mp4 = self._encode_mp4(
                                 output.frames[index],
                                 out_fps,
                                 rider_audio,
                                 pipe if rider_audio is not None else None,
-                            ),
+                            )
+                    except StopRequested:
+                        rider_results.append(None)
+                        continue
+                    rider_results.append(
+                        {
+                            "mp4_bytes": rider_mp4,
                             "seed": int(rider.seed),
                             "negative_prompt": rider.negative_prompt,
                             "num_frames": len(output.frames[index]),
@@ -21250,7 +21863,7 @@ class VideoBackend:
                     )
                 else:
                     # Encoded during the decode when its frames (and soundtrack) are exactly these (_encode_mp4 claims it).
-                    with offer_stream(stream_session):
+                    with offer_stream(stream_session), _export_stop(cancel):
                         if audio_sample_rate is None:
                             mp4_bytes = self._encode_mp4(
                                 video_frames, out_fps, audio_track, pipe if fam.has_audio else None
@@ -21374,7 +21987,8 @@ class VideoBackend:
 
         def finish(owns_slot: bool) -> bytes:
             try:
-                mp4_bytes = self._encode_mp4(*held[0], **encode_kwargs)
+                with _export_stop(cancel):
+                    mp4_bytes = self._encode_mp4(*held[0], **encode_kwargs)
                 if owns_slot:
                     self._gen = {"active": False}
                 # Deregister under cancel_generate's lock, or a late Stop is answered true wrongly.
@@ -21762,6 +22376,10 @@ class VideoBackend:
                     if retry_cap is not None and is_device_oom_text(str(exc)):
                         slot.stop("render failed")
                         raise
+                    if _h3_sage_refused(runtime, render_flags, str(exc)) and _h3_restart_for_retry(
+                        slot, "SageAttention is not available on this device"
+                    ):
+                        continue
                     # A start-time device OOM gets one smaller retry instead of disabling the server.
                     cap = _h3_retry_vram_cap(getattr(slot, "attempted_flags", None), str(exc))
                     if cap is not None and _h3_restart_for_retry(
@@ -21817,6 +22435,10 @@ class VideoBackend:
                     if retry_cap is not None and is_device_oom_text(str(exc)):
                         slot.stop("render failed")
                         raise
+                    if _h3_sage_refused(runtime, render_flags, str(exc)) and _h3_restart_for_retry(
+                        slot, "SageAttention is not available on this device"
+                    ):
+                        continue
                     if (
                         not server.is_alive()
                         and metal_te_cpu_rung(
@@ -22160,6 +22782,7 @@ class VideoBackend:
                     "baked_loras": video_lora.baked_lora_names(state.pipe),
                 }
             finally:
+                _h3_settle_refused_sage(state)
                 output_path.unlink(missing_ok = True)
 
     @staticmethod
@@ -22341,6 +22964,7 @@ class VideoBackend:
         in flight) AND _lock, so the whole teardown is one atomic step: a generation
         cannot observe a half-torn-down backend."""
         release_load_budget_fraction("video")
+        self._teardown_epoch += 1
         state, self._state = self._state, None
         self._float_seeds = None
         # No MiniMax-H3 condition latent outlives the VAE that encoded it.
@@ -22430,7 +23054,11 @@ class VideoBackend:
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
-            del state
+            # The loop's last model too (Wan 2.2 A14B's second expert): kept bound, clear_gpu_cache() cannot free it.
+            del state, model
+            from .gpu_residency import wait_for_sizing
+
+            wait_for_sizing()
             try:
                 clear_gpu_cache()
             finally:
@@ -22625,6 +23253,7 @@ class VideoBackend:
             "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
+            "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

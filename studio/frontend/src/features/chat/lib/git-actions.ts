@@ -3,6 +3,7 @@
 
 import "../../../i18n/en/surfaces.ts";
 import type { TranslationKey, useT } from "@/i18n";
+import type { ProjectChangeScope, ProjectChanges } from "../api/chat-api";
 import type { GitState } from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
@@ -28,6 +29,28 @@ export function syncStep(state: GitState): SyncStep | null {
   return ahead ? "push" : null;
 }
 
+export type FolderRead = {
+  projectId: string;
+  scope: ProjectChangeScope;
+  /** Unset after a failed read, whose empty list must not count as fresh. */
+  refresh?: string;
+  data: ProjectChanges;
+  failed?: boolean;
+};
+
+/** A repository stays one after a failed read, so another list can be picked. */
+export function afterFailedRead(
+  last: FolderRead | null,
+  projectId: string,
+  scope: ProjectChangeScope,
+): FolderRead {
+  const known = last?.projectId === projectId ? last : null;
+  if (known?.scope === scope) return known;
+  const { repo = false, branch = null, base } = known?.data ?? {};
+  const data = { repo, branch, base, changes: [], truncated: false };
+  return { projectId, scope, data, failed: true };
+}
+
 const GITHUB =
   /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
 
@@ -41,10 +64,32 @@ export function pullRequestUrl(state: GitState): string | null {
   return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
+export type Unticked = {
+  branch: string | null;
+  head: string | null;
+  paths: readonly string[];
+};
+
+const isListed = (files: readonly { path: string }[], path: string) =>
+  files.some((file) => file.path === path);
+
+export function stillUnticked(
+  last: Unticked,
+  { branch, head }: GitState,
+  files: readonly { path: string }[],
+): Unticked {
+  const committed = branch === last.branch && head !== last.head;
+  return {
+    branch,
+    head,
+    paths: last.paths.filter((path) => !committed || isListed(files, path)),
+  };
+}
+
 export function commitChoice<File extends { path: string; oldPath?: string }>(
   state: GitState,
   files: readonly File[],
-  ticked: Readonly<Record<string, boolean>>,
+  ticked: Readonly<Record<string, boolean | undefined>>,
   truncated: boolean,
 ): {
   chosen: File[];
@@ -57,7 +102,11 @@ export function commitChoice<File extends { path: string; oldPath?: string }>(
   const chosen = files.filter(isTicked);
   const everything =
     truncated &&
-    files.every((file) => isTicked(file) !== leftOut.has(file.path));
+    files.every((file) => isTicked(file) !== leftOut.has(file.path)) &&
+    Object.keys(ticked).every(
+      (path) =>
+        ticked[path] !== false || leftOut.has(path) || isListed(files, path),
+    );
   return {
     chosen,
     count: everything ? state.changed - state.leftOut : chosen.length,

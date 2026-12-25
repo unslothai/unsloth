@@ -2,10 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
-installed libraries read each switch; 2048 prompt batches only where the one-bit selection mask pays for them."""
+installed libraries read each switch, on gfx1200 with the automatic expert cache, and on Strix Halo (gfx1151)."""
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 
@@ -87,6 +88,231 @@ def test_whole_qwen4_on_one_rdna4_card(tmp_path):
     assert _run(binary) == ALL
     assert _run(binary, gfx = "GFX1201:sramecc-:xnack-") == ALL
     assert _run(binary, [*RESIDENT, "--spec-type", "draft-mtp"]) == ALL
+
+
+CACHED = ["--parallel", "2", "--fit", "on", "--moe-cache-mib", "auto"]
+CACHED_ALL = {k: v for k, v in {**KERNELS, **UPMIX, **FUSE}.items() if k != "GGML_HIP_MOE_FFN_WMMA"}
+
+
+def test_an_rx_9060_xt_with_the_expert_cache(tmp_path):
+    binary = _build(tmp_path, hip = (*HIP, *FUSE))
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == CACHED_ALL
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1201") == {}
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200", arch = "gemma4") == {}
+    assert _run(binary, RESIDENT, env = {}, gfx = "gfx1200") == {}
+
+
+def test_kill_switches_of_the_rx_9060_xt(tmp_path, monkeypatch):
+    binary = _build(tmp_path, hip = (*HIP, *FUSE))
+    monkeypatch.setenv("UNSLOTH_HIP_HC_PROMPT_FUSE", "off")
+    left = {k: v for k, v in CACHED_ALL.items() if k not in (*FUSE, *UPMIX)}
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == left
+    monkeypatch.setenv(GROUP, "0")
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == {}
+
+
+GFX11 = {"GGML_HIP_PROMPT_GFX11": "1"}
+STRIX_ALL = {**GFX11, **KERNELS, **UPMIX, "GGML_HIP_FA_256_GROUP": "1"}
+STRIX_HIP = (*HIP, *GFX11)
+STRIX = [
+    *("--parallel", "4", "--flash-attn", "on", "-c", "1048576", "--ubatch-size", "1024"),
+    *("-ngl", "-1", "--fit", "off", "--kv-unified", "--spec-type", "draft-mtp"),
+]
+
+
+def _strix(
+    binary,
+    args = STRIX,
+    env = FUSE,
+    backend = "unified",
+    gfx = "gfx1151",
+    **kw,
+):
+    return _run(binary, args, env, backend = backend, gfx = gfx, **kw)
+
+
+@pytest.mark.parametrize("backend", ["rocm", "unified"])
+@pytest.mark.parametrize("n_gpus", [None, 1])
+def test_strix_halo(tmp_path, backend, n_gpus):
+    binary = _build(tmp_path, hip = STRIX_HIP)
+    assert _strix(binary, backend = backend, n_gpus = n_gpus) == STRIX_ALL
+    assert _strix(binary, gfx = "GFX1151:xnack-") == STRIX_ALL
+    assert _strix(binary, RESIDENT) == STRIX_ALL
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        *({"gfx": g} for g in ("gfx1150", "gfx1152", "gfx1153", "gfx1100", "gfx1030", "", None)),
+        *({"backend": b} for b in ("cuda", "vulkan", "cpu", "unknown")),
+        *({"arch": a} for a in ("gemma4", "inkling2", "nemochonk", "qwen35")),
+        {"n_gpus": 2},
+    ],
+)
+def test_strix_halo_only_as_measured(tmp_path, kw):
+    assert _strix(_build(tmp_path, hip = STRIX_HIP), **kw) == {}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--fit", "on"],
+        ["--moe-cache-mib", "auto"],
+        ["-ngl", "0"],
+        ["-ngl", "20"],
+        ["-ot", "exps=CPU"],
+        ["--n-cpu-moe", "4"],
+        ["--no-kv-offload"],
+        ["--device", "none"],
+        ["--flash-attn", "off"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--cache-type-v", "q8_0"],
+    ],
+)
+def test_strix_halo_needs_the_whole_model_and_f16_kv(tmp_path, extra):
+    assert _strix(_build(tmp_path, hip = STRIX_HIP), [*STRIX, *extra]) == {}
+
+
+@pytest.mark.parametrize("missing", STRIX_HIP)
+def test_strix_halo_library_without_one_switch(tmp_path, missing):
+    got = _strix(_build(tmp_path, hip = [k for k in STRIX_HIP if k != missing]))
+    left = {k: v for k, v in STRIX_ALL.items() if k != missing}
+    assert got == ({} if missing in GFX11 else left)
+
+
+def test_strix_halo_read_kernel_needs_the_fusion(tmp_path):
+    left = {k: v for k, v in STRIX_ALL.items() if k not in UPMIX}
+    assert _strix(_build(tmp_path, hip = STRIX_HIP), env = {}) == left
+
+
+def test_strix_halo_kill_switches(tmp_path, monkeypatch):
+    binary = _build(tmp_path, hip = STRIX_HIP)
+    for name in (GROUP, "UNSLOTH_HIP_PROMPT_GFX11"):
+        monkeypatch.setenv(name, "0")
+        assert _strix(binary) == {}
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("UNSLOTH_HIP_FA_256_GROUP", "off")
+    left = {k: v for k, v in STRIX_ALL.items() if k != "GGML_HIP_FA_256_GROUP"}
+    assert _strix(binary) == left
+
+
+@pytest.mark.parametrize("name", STRIX_ALL)
+def test_strix_halo_user_value_wins(tmp_path, name):
+    got = _strix(_build(tmp_path, hip = STRIX_HIP), env = {**FUSE, name: "0"})
+    assert got == ({} if name in GFX11 else {k: v for k, v in STRIX_ALL.items() if k != name})
+
+
+def test_strix_halo_on_windows_stays_off(tmp_path, monkeypatch):
+    binary = _build(tmp_path, hip = STRIX_HIP, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
+    assert _strix(binary) == STRIX_ALL
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _strix(binary) == {}
+
+
+def test_strix_halo_keeps_its_micro_batch(tmp_path, monkeypatch):
+    assert not _raise(
+        _build(tmp_path, hip = STRIX_HIP), monkeypatch, gfx = "gfx1151", backend = "unified"
+    )
+
+
+def _gguf(path, arch, n_embd, n_expert):
+    def text(s):
+        return struct.pack("<Q", len(s)) + s.encode()
+
+    keys = [text("general.architecture") + struct.pack("<I", 8) + text(arch)]
+    for name, value in (("embedding_length", n_embd), ("expert_count", n_expert)):
+        keys.append(text(f"{arch}.{name}") + struct.pack("<II", 4, value))
+    path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, len(keys)) + b"".join(keys))
+    return ["-m", str(path)]
+
+
+MOE = {
+    "qwen35moe": (
+        256,
+        {
+            **GFX11,
+            "GGML_HIP_MOE_FFN_WMMA": "1",
+            "GGML_HIP_GDN_CHUNK16": "1",
+            "GGML_HIP_MM_F32_WMMA": "1",
+            "GGML_HIP_FA_256_GROUP": "1",
+        },
+    ),
+    "lfm2moe": (64, {**GFX11, "GGML_HIP_MOE_FFN_WMMA": "1", "GGML_HIP_MM_F32_WMMA": "1"}),
+}
+MOE_ARGS = ["--parallel", "4", "--flash-attn", "on", "-c", "131072", "-ngl", "-1", "--fit", "off"]
+
+
+def _moe(
+    tmp_path,
+    arch,
+    extra = (),
+    *,
+    n_embd = 2048,
+    n_expert = None,
+    hip = STRIX_HIP,
+    env = {},
+    **kw,
+):
+    n_expert = MOE[arch][0] if n_expert is None else n_expert
+    model = _gguf(tmp_path / "moe.gguf", arch, n_embd, n_expert)
+    binary_scan.clear()
+    args = [*MOE_ARGS, *model, *extra]
+    return _strix(_build(tmp_path, hip = hip), args, env, arch = arch, **kw)
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_two_more_moe_models(tmp_path, arch):
+    assert _moe(tmp_path, arch) == MOE[arch][1]
+    assert _moe(tmp_path, arch, backend = "rocm", n_gpus = None) == MOE[arch][1]
+    assert _moe(tmp_path, arch, env = FUSE) == MOE[arch][1]
+
+
+@pytest.mark.parametrize("arch", MOE)
+@pytest.mark.parametrize(
+    "kw",
+    [
+        *({"gfx": g} for g in ("gfx1150", "gfx1100", "gfx1200", "gfx1201", "", None)),
+        *({"backend": b} for b in ("cuda", "vulkan", "cpu", "unknown")),
+        {"n_gpus": 2},
+        {"n_embd": 3072},
+        {"n_expert": 32},
+        {"extra": ["--fit", "on"]},
+        {"extra": ["--moe-cache-mib", "auto"]},
+        {"extra": ["-ngl", "20"]},
+        {"extra": ["-ot", "exps=CPU"]},
+        {"extra": ["--no-kv-offload"]},
+        {"extra": ["--flash-attn", "off"]},
+        {"extra": ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]},
+        {"extra": ["-m", "gone.gguf"]},
+    ],
+    ids = str,
+)
+def test_strix_halo_moe_only_as_measured(tmp_path, arch, kw):
+    assert _moe(tmp_path, arch, **kw) == {}
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
+    want = MOE[arch][1]
+    for name in want:
+        left = {} if name in GFX11 else {k: v for k, v in want.items() if k != name}
+        assert _moe(tmp_path, arch, env = {name: "0"}) == left
+        assert _moe(tmp_path, arch, hip = [k for k in STRIX_HIP if k != name]) == left
+        switch = name.replace("GGML_", "UNSLOTH_")
+        monkeypatch.setenv(switch, "off")
+        assert _moe(tmp_path, arch) == left
+        monkeypatch.delenv(switch)
+    monkeypatch.setenv(GROUP, "0")
+    assert _moe(tmp_path, arch) == {}
+    monkeypatch.delenv(GROUP)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _moe(tmp_path, arch) == {}
+
+
+def test_the_gfx11_switch_leaves_the_rdna4_cards_as_they_are(tmp_path):
+    binary = _build(tmp_path, hip = (*STRIX_HIP, *FUSE))
+    assert _run(binary) == ALL
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == CACHED_ALL
 
 
 def test_the_read_kernel_needs_the_fusion(tmp_path):

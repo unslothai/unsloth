@@ -297,6 +297,9 @@ def _storage_cast_hook_class():
         def initialize_hook(self, module: Any) -> Any:
             return module  # already at its storage dtype; no copy
 
+        def deinitalize_hook(self, module: Any) -> Any:  # diffusers' spelling
+            return module
+
         def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
             return args, kwargs
 
@@ -369,6 +372,62 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
 
 # "0" keeps the text connectors at float32 in host RAM.
 CONNECTORS_BF16_ENV = "UNSLOTH_LTX2_CONNECTORS_BF16"
+# "0" restores prior low-RAM / short-pin-budget connector placement without host-side widening.
+LOWRAM_CONNECTORS_HOST_ENV = "UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST"
+
+
+def lowram_connectors_host_enabled() -> bool:
+    import os
+    return (os.environ.get(LOWRAM_CONNECTORS_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def connectors_widen_from_host(module: Any) -> bool:
+    """Whether ``module`` is an ``LTX2TextConnectors`` carrying bf16 CPU weights behind ``_CAST_HOOK``. Not with a LoRA
+    baked in: merged weights are anonymous memory, 6 GB a short host only gets back by moving them to the card."""
+    from .video_lora import LORAS_BAKED_ATTR
+
+    if (
+        not lowram_connectors_host_enabled()
+        or type(module).__name__ != "LTX2TextConnectors"
+        or getattr(module, LORAS_BAKED_ATTR, False)
+    ):
+        return False
+    try:
+        import torch
+        for sub in module.modules():
+            if not isinstance(sub, torch.nn.Linear):
+                continue
+            weight = sub._parameters.get("weight")
+            registry = getattr(sub, "_diffusers_hook", None)
+            if (
+                weight is not None
+                and weight.dtype == torch.bfloat16
+                and weight.device.type == "cpu"
+                and registry is not None
+                and registry.get_hook(_CAST_HOOK) is not None
+            ):
+                return True
+    except Exception:  # noqa: BLE001 -- unreadable module keeps default companion placement
+        return False
+    return False
+
+
+def widened_layers(module: Any) -> list:
+    """The layers ``widen_from_host_`` switched: each reads its weights from RAM or disk inside its own call."""
+    if type(module).__name__ != "LTX2TextConnectors":
+        return []
+    out = []
+    for sub in module.modules():
+        registry = getattr(sub, "_diffusers_hook", None)
+        hook = registry.get_hook(_CAST_HOOK) if registry is not None else None
+        if getattr(hook, "card", None) is not None:
+            out.append(sub)
+    return out
 
 
 def _exact_bf16(tensor: Any) -> Optional[Any]:
@@ -431,9 +490,10 @@ def keep_connectors_bf16_(pipe: Any) -> int:
     return kept // (1024 * 1024)
 
 
-def widen_from_host_(pipe: Any) -> int:
+def widen_from_host_(pipe: Any, *, unpinned_only: bool = False) -> int:
     """After placement: group-offloaded bf16 connector layers stay in RAM and their call widens them on the card. The
-    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. Returns the count."""
+    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. ``unpinned_only`` leaves
+    page-locked layers (a copy stream) as placed. Returns the count."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
@@ -450,6 +510,7 @@ def widen_from_host_(pipe: Any) -> int:
             or weight.dtype != torch.bfloat16
             or weight.device.type != "cpu"
             or getattr(group, "offload_to_disk_path", None)
+            or (unpinned_only and getattr(group, "stream", None) is not None)
         ):
             continue
         hook = modules[0]._diffusers_hook.get_hook(_CAST_HOOK)
