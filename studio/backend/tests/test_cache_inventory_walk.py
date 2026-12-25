@@ -496,10 +496,17 @@ def _count_walks(monkeypatch, size = lambda key: 1) -> list:
     return walked
 
 
+def _walked_a_second_ago() -> None:
+    """These walks take no time, and Windows may tick once in 16 ms: a forced read would take one as its own."""
+    for key, (begun, stored, entry, seconds) in list(cache_inventory._size_cache.items()):
+        cache_inventory._size_cache[key] = (begun - 1, stored, entry, seconds)
+
+
 def test_a_changed_model_walks_only_the_model_caches(monkeypatch, clean_memo):
     sizes: dict = {}
     walked = _count_walks(monkeypatch, lambda key: sizes.get(key, 1))
     cache_inventory.cache_inventory()
+    _walked_a_second_ago()
     walked.clear()
     # Nothing forgot the hub size here: the read itself must not trust it.
     sizes["hf_hub"] = 7
@@ -508,6 +515,7 @@ def test_a_changed_model_walks_only_the_model_caches(monkeypatch, clean_memo):
     assert {row["key"]: row["size_bytes"] for row in answer["caches"]}["hf_hub"] == 7
     assert [row["key"] for row in answer["caches"]] == list(cache_inventory.CACHE_KEYS)
     assert answer["refreshing"] is False
+    _walked_a_second_ago()
     walked.clear()
     cache_inventory.cache_inventory(refresh = True)
     assert walked == list(cache_inventory.CACHE_KEYS), "Recheck still walks everything"
@@ -565,6 +573,7 @@ def test_pip_and_npm_are_asked_together(monkeypatch, clean_memo):
     cache_inventory.cache_inventory()
     assert sorted(asked) == ["npm", "pip"]
     assert cache_inventory._probed_cache_dirs == {"pip": base / "pip", "npm": base / "npm"}
+    _walked_a_second_ago()
     cache_inventory.cache_inventory(refresh = True)
     assert len(asked) == 2 and len(walked) == 2 * len(cache_inventory.CACHE_KEYS)
 
