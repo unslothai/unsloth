@@ -43,11 +43,11 @@ def _infer_studio_home_from_venv_uncached() -> Path | None:
     if prefix.name != "unsloth_studio":
         return None
     candidate = prefix.parent
-    shim_name = "unsloth.exe" if os.name == "nt" else "unsloth"
+    shims = ("unsloth.exe", "unsloth.cmd") if os.name == "nt" else ("unsloth",)
     try:
-        has_sentinel = (candidate / "share" / "studio.conf").is_file() or (
-            candidate / "bin" / shim_name
-        ).is_file()
+        has_sentinel = (candidate / "share" / "studio.conf").is_file() or any(
+            (candidate / "bin" / name).is_file() for name in shims
+        )
     except OSError:
         return None
     if not has_sentinel:
@@ -1159,6 +1159,11 @@ def _setup_cache_env() -> None:
             if key in _TOOLCHAIN_PATH_KEYS and not _usable_dir(value):
                 logger.debug("leaving %s unset: %s is not a usable directory", key, value)
                 os.environ.pop(key, None)
+    try:
+        from utils.cpu_threads import seed_cuda_build_threads
+        seed_cuda_build_threads()
+    except Exception as exc:  # noqa: BLE001 -- a speed default must never stop a start
+        logger.debug("GPU code build threads not set: %s", exc)
 
 
 def setup_cache_env() -> None:

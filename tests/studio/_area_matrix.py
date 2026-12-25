@@ -49,6 +49,7 @@ from urllib.parse import urlparse
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
 MODEL_TS = SRC / "features" / "chat-background" / "model.ts"
+EN_TS = SRC / "i18n" / "locales" / "en.ts"
 CUSTOM_TS = SRC / "features" / "settings" / "stores" / "appearance-custom-store.ts"
 SHORTCUTS_TS = SRC / "features" / "settings" / "lib" / "keyboard-shortcuts.ts"
 SETTINGS_STORE_TS = SRC / "features" / "settings" / "stores" / "settings-dialog-store.ts"
@@ -106,6 +107,10 @@ RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
+
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
 
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
@@ -367,16 +372,26 @@ PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
 PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
 
 
-def pane_tab(name: str) -> dict:
+def surface_title(key: str) -> str:
+    surfaces = re.search(
+        r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
+    )
+    return json.loads(re.search(rf'^      {key}: (".*"),$', surfaces[1], re.M)[1])
+
+
+def pane_tab(key: str, *older: str) -> dict:
+    """`older`: titles of earlier builds, which long_thread_ab.py still compares against."""
+    names = [surface_title(key), *older]
+    tab = f"{PANE} [role=\"tab\"]:is({', '.join(f'[title={json.dumps(n)}]' for n in names)})"
     return {
         "setup": ("click", PANE_OPEN),
         "open": (
             "click",
-            f"js|[...document.querySelectorAll('section button')].find((b) => b.textContent.trim() === '{name}')",
+            f"js|[...document.querySelectorAll('section button')].find((b) => {json.dumps(names)}.includes(b.textContent.trim()))",
         ),
-        "ready": ("sel", f'{PANE} [role="tab"][title="{name}"]'),
+        "ready": ("sel", tab),
         "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
-        "gone": ("gone", f'{PANE} [role="tab"][title="{name}"]'),
+        "gone": ("gone", tab),
         "teardown": ("click", PANE_CLOSE),
         "covers": [],
     }
@@ -496,9 +511,9 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Steps"),
-    "pane_files": pane_tab("Files"),
-    "pane_side_chat": pane_tab("Side chat"),
+    "pane_activity": pane_tab("activity", "Steps"),
+    "pane_files": pane_tab("files"),
+    "pane_side_chat": pane_tab("side"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -1182,6 +1197,19 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1292,6 +1320,17 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        self.quiet = wait_quiet(
+            lambda: next(
+                1000 * m["value"]
+                for m in metrics.send("Performance.getMetrics")["metrics"]
+                if m["name"] == "ScriptDuration"
+            ),
+            page.wait_for_timeout,
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
@@ -1760,7 +1799,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(

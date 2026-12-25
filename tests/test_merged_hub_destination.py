@@ -151,6 +151,7 @@ def saving(monkeypatch, tmp_path):
             return records.get("commit_info", "commit-info")
 
     env = dict(
+        IS_KAGGLE_ENVIRONMENT = False,
         os = os,
         json = json,
         sys = sys,
@@ -190,6 +191,7 @@ def saving(monkeypatch, tmp_path):
         _refuse_merged_4bit_on_quantized_base = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
+        raise_if_merging_nemochonk = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
         is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
@@ -215,6 +217,8 @@ def saving(monkeypatch, tmp_path):
         "_refuse_unsaveable_text_core",
         "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
+        "_in_ram",
+        "_temporary_merge_parent",
         "_requests_float32",
         "_collect_garbage",
         # Real code: a non-LFM3-Audio save leaves config.json alone and pushes nothing extra.

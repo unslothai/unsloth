@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Optional
-
-from .diffusion_fp8_triton_gemm import weight_written
 
 MERGE_ENV = "UNSLOTH_DIFFUSION_LORA_QUANT_MERGE"
 _MERGED_ATTR = "_unsloth_lora_quant_merged"
@@ -21,6 +20,10 @@ _INT8_MAX = 127.0
 
 # "0": a weight change restores and re-merges every merged layer, not only those of the adapters it changes.
 INCREMENTAL_ENV = "UNSLOTH_DIFFUSION_LORA_INCREMENTAL_REMERGE"
+
+
+class LoraMergeError(ValueError):
+    """The LoRA does not fit the quantized model it is merged into."""
 
 
 def enabled() -> bool:
@@ -65,7 +68,7 @@ def _weight_kind(weight: Any) -> Optional[str]:
     import torch
 
     name = type(weight).__name__
-    if name in ("Float8Tensor", "Int8Tensor"):
+    if name in ("Float8Tensor", "Int8Tensor", "HostedInt8Parts"):
         qdata, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
         # Per-row symmetric (ComfyUI fp8 / int8 layout); anything else keeps its adapters.
         if (
@@ -180,6 +183,7 @@ def _requant_(
     weight.qdata.copy_(codes.to(weight.qdata.device))
     weight.scale.copy_(scale.to(weight.scale))
     if kind == "fp8":
+        from .diffusion_fp8_triton_gemm import weight_written
         weight_written(weight)
 
 
@@ -324,6 +328,7 @@ def _restore(layers: list, only: Optional[set] = None) -> None:
             for key, live in _tensors(entry.module.weight, kind).items():
                 live.copy_(entry.backup[key])
             if kind == "fp8":
+                from .diffusion_fp8_triton_gemm import weight_written
                 weight_written(entry.module.weight)
 
 
@@ -377,6 +382,49 @@ def merge(
     return True
 
 
+def _check_terms(name: str, terms: list, shape: tuple) -> None:
+    """Raises LoraMergeError unless every (A, B, scale) of ``terms`` multiplies to a weight of ``shape``."""
+    for a, b, _scale in terms:
+        if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
+            raise LoraMergeError(
+                f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
+            )
+        if (b.shape[0], a.shape[1]) != tuple(shape):
+            raise LoraMergeError(
+                f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is {tuple(shape)}"
+            )
+
+
+def merge_parts_(parts: dict, deltas: dict, groups: dict, device: Any, home: Any) -> int:
+    """``merge_deltas_`` for a hosted int8 file read without torchao: ``parts`` maps ``<module>.weight`` to its
+    HostedInt8Parts, ``groups`` a rotated module to its ConvRot group. One layer at a time on ``device``; a merged layer
+    gets its own memory on ``home``, every other one stays a view of the file."""
+    import torch
+
+    layers = []
+    for name, terms in deltas.items():
+        part = parts.get(name + ".weight")
+        if part is None:
+            raise LoraMergeError(f"LoRA layer {name} names no quantized Linear of this model")
+        _check_terms(name, terms, part.qdata.shape)
+        layers.append(
+            _Layer(
+                SimpleNamespace(weight = part),
+                groups.get(name, 0),
+                name,
+                terms = [_Term("", "lora", a, b, s) for a, b, s in terms],
+            )
+        )
+    for index, entry in enumerate(layers):
+        part = entry.module.weight
+        # clone first: a card copy straight from the private file mapping turns its pages into process memory
+        part.qdata = part.qdata.clone().to(device)
+        part.scale = part.scale.clone().to(device, torch.float32).reshape(-1, 1)
+        _apply(layers, {"": 1.0}, device, only = {index})
+        part.qdata, part.scale = part.qdata.to(home), part.scale.to(home)
+    return len(layers)
+
+
 def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
     """Merge ``{module: [(A, B, scale), ...]}`` into the quantized ``root`` before placement; nothing is backed up."""
     layers = []
@@ -390,17 +438,8 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
             or not _mergeable_module(module)
             or _weight_kind(module.weight) in (None, "dense")
         ):
-            raise ValueError(f"LoRA layer {name} names no quantized Linear of this model")
-        for a, b, _scale in terms:
-            if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
-                raise ValueError(
-                    f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
-                )
-            if (b.shape[0], a.shape[1]) != (module.out_features, module.in_features):
-                raise ValueError(
-                    f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is "
-                    f"{(module.out_features, module.in_features)}"
-                )
+            raise LoraMergeError(f"LoRA layer {name} names no quantized Linear of this model")
+        _check_terms(name, terms, (module.out_features, module.in_features))
         layers.append(
             _Layer(
                 module,

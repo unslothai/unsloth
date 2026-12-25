@@ -300,6 +300,41 @@ def test_a_stored_password_is_reported_at_once(tmp_path: Path):
     assert "reset-password" in res.stdout
 
 
+def _mount_check(home: Path, *mounts: str) -> None:
+    source = REPO_ROOT / "studio/backend/utils/docker_data.py"
+    table = home / "mountinfo"
+    table.write_text(
+        "\n".join(["1 0 0:1 / / rw - overlay overlay rw", *mounts]) + "\n", encoding = "utf-8"
+    )
+    target = home / "src/studio/backend/utils/docker_data.py"
+    target.parent.mkdir(parents = True)
+    text = source.read_text(encoding = "utf-8")
+    assert '"/proc/self/mountinfo"' in text
+    target.write_text(text.replace('"/proc/self/mountinfo"', repr(str(table))), encoding = "utf-8")
+
+
+@behavioural
+def test_the_summary_warns_when_the_data_goes_with_the_container(tmp_path: Path):
+    _mount_check(tmp_path)
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert "WARNING: accounts, chats, projects and trained models are lost" in res.stdout
+    assert f"-v unsloth-studio:{tmp_path}\n" in res.stdout, res.stdout
+    assert res.stdout.rstrip().endswith("=" * 72)
+
+
+@behavioural
+def test_the_summary_does_not_warn_when_the_data_is_on_a_volume_or_unknown(tmp_path: Path):
+    unknown = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    volume = "/var/lib/docker/volumes/unsloth-studio/_data"
+    _mount_check(tmp_path, f"2 1 8:1 {volume} {os.path.realpath(tmp_path)} rw - ext4 /dev/sda1 rw")
+    kept = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    for res in (unknown, kept):
+        assert res.returncode == 0, res.stderr
+        assert "Unsloth container ready" in res.stdout
+        assert "WARNING" not in res.stdout + res.stderr, res.stdout + res.stderr
+
+
 def _run_wrapper(
     home: Path,
     *,

@@ -243,3 +243,13 @@ def test_gemma4_with_zoo_decode_block_mask(flex, monkeypatch):
     assert all(s["flex"] == 39 and not s["fallback"] for s in FD.stats(model).values())
     assert torch.equal(seq, ref_seq)
     assert (logits - ref_logits).abs().max().item() < 1e-9
+
+
+@pytest.mark.parametrize("kind,auto", [("e2b", True), ("26b", False)])
+def test_gemma4_without_shared_kv_layers_keeps_dense_masks_by_default(
+    flex, monkeypatch, kind, auto
+):
+    model = _gemma4(kind)
+    assert FD.routable(model, model.config)  # UNSLOTH_FLEX_DECODE=1 still takes both
+    monkeypatch.setenv(FD.ENV, "auto")
+    assert FD.routable(model, model.config) is auto

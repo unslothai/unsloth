@@ -1135,6 +1135,67 @@ def _row_order(packed, source, rows, config, name):
     return _eliminate_row_orders(candidates, [(0, source.to(packed.device))], packed, name)
 
 
+# Rows that show whether a tensor's LoRA survives round to nearest, as in unsloth_zoo's 16-bit merge.
+_SAMPLE_ROWS = 256
+
+
+def _rounds_by_chance(
+    packed,
+    info,
+    layer,
+    adapters,
+    columns = None,
+):
+    """Whether base + LoRA is rounded on the base's own scales by chance. A base in its own type sits on the grid: round
+    to nearest would drop a LoRA below half a step. A LoRA large enough to survive that is quantized as any weight."""
+    from . import lora_rounding
+
+    ggml_type = info["type"]
+    if (
+        _out_type(info) != ggml_type
+        or ggml_type not in lora_rounding.GGUF_CODE_TYPES
+        or not lora_rounding.keep_lora_enabled()
+    ):
+        return False
+    device, rows = packed.device, packed.shape[0]
+    index = torch.arange(0, rows, max(1, rows // _SAMPLE_ROWS), device = device)
+    with _float32_math(device):
+        delta = _lora_delta(
+            layer, adapters, device, index.to(layer.lora_B[adapters[0]].weight.device)
+        )
+        if columns is not None:
+            delta = delta.index_select(1, columns)
+        return not lora_rounding.nearest_keeps_gguf(packed[index], ggml_type, delta)
+
+
+def _merged_rows(
+    packed,
+    info,
+    layer,
+    adapters,
+    rows,
+    tile_rows,
+    cols,
+    by_chance,
+    columns = None,
+):
+    """The file's blocks for some `rows` of base + LoRA. `packed` are the base's own blocks of them."""
+    from .gguf_packed import _effective_weight
+    from .gguf_requant import quantize_rows
+    from .lora_rounding import merge_gguf_rows
+
+    shape, ggml_type = (packed.shape[0], cols), info["type"]
+    if by_chance:
+        delta = torch.zeros(shape, dtype = torch.float32, device = packed.device)
+        _add_lora_delta(delta, layer, adapters, packed.device, rows, tile_rows, columns)
+        _check_encodable(delta, info)
+        return merge_gguf_rows(packed, ggml_type, delta, info["name"], rows.start)
+    weight = _effective_weight(packed, ggml_type, shape, torch.float32, None)
+    _add_lora_delta(weight, layer, adapters, packed.device, rows, tile_rows, columns)
+    _check_encodable(weight, info)
+    return quantize_rows(weight, _out_type(info))
+
+
 def _write_rotary_tensor(
     dst,
     src,
@@ -1145,8 +1206,7 @@ def _write_rotary_tensor(
     resident = None,
     owner = None,
 ):
-    from .gguf_packed import _effective_weight, _resident_packed
-    from .gguf_requant import quantize_rows
+    from .gguf_packed import _resident_packed
 
     if resident is not None:
         resident.hold(owner)
@@ -1187,17 +1247,14 @@ def _write_rotary_tensor(
         inverse[order] = torch.arange(rows, dtype = order.dtype, device = order.device)
         del order
     base = dst.tell()
+    by_chance = _rounds_by_chance(packed, info, layer, adapters)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
             n = part.stop - part.start
-            weight = _effective_weight(
-                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            blocks = _merged_rows(
+                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance
             )
-            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
-            _check_encodable(weight, info)
-            blocks = quantize_rows(weight, out_type)
-            del weight
             if tuple(blocks.shape) != (n, out_row_bytes):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             blocks = blocks.cpu()
@@ -1241,8 +1298,7 @@ def _write_merged_tensor(
         if layer.get_base_layer().input_permutation is not None:
             raise StreamMergeFallback(f"{info['name']}: permuted rows and columns")
         return _write_rotary_tensor(dst, src, info, layer, adapters, config, resident, owner)
-    from .gguf_packed import _effective_weight, _resident_packed
-    from .gguf_requant import quantize_rows
+    from .gguf_packed import _resident_packed
 
     if resident is not None:
         resident.hold(owner)
@@ -1264,6 +1320,7 @@ def _write_merged_tensor(
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
+    by_chance = _rounds_by_chance(packed, info, layer, adapters, columns)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
@@ -1278,13 +1335,9 @@ def _write_merged_tensor(
                 raise StreamMergeFallback(
                     f"{info['name']}: the loaded blocks are not the source tensor's rows"
                 )
-            weight = _effective_weight(
-                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            blocks = _merged_rows(
+                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance, columns
             )
-            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows), columns)
-            _check_encodable(weight, info)
-            blocks = quantize_rows(weight, out_type)
-            del weight
             if tuple(blocks.shape) != (n, out_nbytes // rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())

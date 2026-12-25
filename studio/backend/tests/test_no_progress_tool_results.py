@@ -136,14 +136,19 @@ def _tool_results(events: list[dict]) -> list[str]:
     return [e.get("result", "") for e in events if e.get("type") == "tool_end"]
 
 
-def test_a_tool_repeating_one_answer_is_told_so(monkeypatch):
+@pytest.mark.parametrize("seconds", [0, 60])
+def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, tool_clock, seconds):
     """The arguments vary every time, so only the RESULT can reveal the dead end."""
+
+    def search(*_args, **_kwargs):
+        tool_clock[0] += seconds
+        return _TRUNCATION_NOTICE
 
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS)]
     streams.append([_sse({"content": "I will work from what I have."}), _done()])
     payloads: list[dict] = []
     backend = _make_backend(monkeypatch, streams, payloads)
-    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: _TRUNCATION_NOTICE)
+    monkeypatch.setattr("core.inference.tools.execute_tool", search)
 
     results = _tool_results(_run(backend))
 

@@ -52,6 +52,9 @@ type ApiObject = Record<string, unknown>;
 const INSTALL_SOURCE_KEY = "install_source";
 const DOCKER_IMAGE_KEY = "docker_image";
 const DOCKER_UPDATER_KEY = "docker_updater";
+const DOCKER_EPHEMERAL_HOME_KEY = "docker_ephemeral_home";
+const DOCKER_EPHEMERAL_PROJECTS_KEY = "docker_ephemeral_projects";
+const DOCKER_EPHEMERAL_SKILLS_KEY = "docker_ephemeral_skills";
 
 const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "pypi",
@@ -100,13 +103,24 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
     const dockerImage = data[DOCKER_IMAGE_KEY];
+    const projects = data[DOCKER_EPHEMERAL_PROJECTS_KEY];
+    const folder = (key: string) => {
+      const path = data[key];
+      return typeof path === "string" ? path : undefined;
+    };
     return {
       installSource: isUpdateInstallSource(installSource)
         ? installSource
         : "unknown",
       docker:
         typeof dockerImage === "string"
-          ? { image: dockerImage, updater: data[DOCKER_UPDATER_KEY] === true }
+          ? {
+              image: dockerImage,
+              updater: data[DOCKER_UPDATER_KEY] === true,
+              ephemeralHome: folder(DOCKER_EPHEMERAL_HOME_KEY),
+              ephemeralProjects: Array.isArray(projects) ? projects : undefined,
+              ephemeralSkills: folder(DOCKER_EPHEMERAL_SKILLS_KEY),
+            }
           : null,
     };
   } catch {

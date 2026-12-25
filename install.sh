@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_INSTALL_LAUNCHD, UNSLOTH_LAUNCHD_HOST, UNSLOTH_LAUNCHD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
+# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_INSTALL_LAUNCHD, UNSLOTH_LAUNCHD_HOST, UNSLOTH_LAUNCHD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --skip-autostart, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -e
@@ -75,6 +75,7 @@ for arg in "$@"; do
         --tauri) TAURI_MODE=true ;;
         --python) _next_is_python=true ;;
         --no-torch) _NO_TORCH_FLAG=true ;;
+        --skip-autostart) _SKIP_AUTOSTART=true ;;
         --isolated-uv-cache) _ISOLATE_UV_CACHE=true ;;
         --no-rollback) _NO_ROLLBACK=true ;;
         --verbose|-v) _VERBOSE=true ;;
@@ -90,6 +91,11 @@ case "${UNSLOTH_INSTALL_NO_ROLLBACK:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_ROLLBA
 case "${UNSLOTH_INSTALL_SYSTEMD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_SYSTEMD=true ;; esac
 case "${UNSLOTH_INSTALL_LAUNCHD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_LAUNCHD=true ;; esac
 [ -z "$_USER_PYTHON" ] && [ -n "${UNSLOTH_PYTHON:-}" ] && _USER_PYTHON="$UNSLOTH_PYTHON"
+# Input from /dev/null: nobody answers, even where a terminal is attached (`curl | sh` has a pipe here).
+# The WSL reroute pipes the script into another distro and sets the variable instead.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
+if [ /dev/stdin -ef /dev/null ]; then _UNATTENDED=true; fi
 
 if [ "$_VERBOSE" = true ]; then
     export UNSLOTH_VERBOSE=1
@@ -1438,7 +1444,7 @@ _apt_distro_description() {
 # `test -r` passes in containers where open() fails with ENXIO, so probe with a real open.
 # Subshell required: in dash a failed redirection on `:` exits the script.
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "${_UNATTENDED:-false}" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _resolve_systemd_install_script() {
@@ -3092,6 +3098,7 @@ _maybe_reroute_strixhalo_to_2404() {
     [ -n "${UNSLOTH_TORCH_INDEX_FAMILY:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_FAMILY=$(_rr_q "$UNSLOTH_TORCH_INDEX_FAMILY")"
     [ -n "${UNSLOTH_MIRROR_FALLBACK:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_MIRROR_FALLBACK=$(_rr_q "$UNSLOTH_MIRROR_FALLBACK")"
     [ "$_SKIP_AUTOSTART" = true ] && _rr_exports="$_rr_exports; export UNSLOTH_SKIP_AUTOSTART=1"
+    [ "${_UNATTENDED:-false}" = true ] && _rr_exports="$_rr_exports; export _UNSLOTH_UNATTENDED=true"
     if [ "$_INSTALL_SYSTEMD" = true ]; then
         _rr_exports="$_rr_exports; export UNSLOTH_INSTALL_SYSTEMD=1"
         [ -n "${UNSLOTH_SYSTEMD_HOST:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_SYSTEMD_HOST=$(_rr_q "$UNSLOTH_SYSTEMD_HOST")"
@@ -3255,14 +3262,35 @@ _check_linux_deps() {
 # Keep in step with os_sandbox._BWRAP_APPARMOR_FIX.
 _BWRAP_APPARMOR_FIX="sudo apt-get install -y apparmor-profiles && sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
 
+# Arch's own image ships no package databases; with any present, -Sy would be a partial upgrade.
+_pacman_lists_missing() {
+    _pac_root="${_BW_PACMAN_ROOT:-/var/lib/pacman}"
+    [ -d "$_pac_root" ] || return 1
+    for _pac_db in "$_pac_root"/sync/*.db; do
+        if [ -e "$_pac_db" ]; then return 1; fi
+    done
+}
+
 # The command that installs bubblewrap here; keep in step with os_sandbox._BWRAP_INSTALL_COMMANDS.
 _bwrap_install_command() {
-    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get install -y bubblewrap"
+    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get update; sudo apt-get install -y bubblewrap"
     elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install -y bubblewrap"
+    elif command -v pacman >/dev/null 2>&1 && _pacman_lists_missing; then echo "sudo pacman -Sy --needed bubblewrap"
     elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S --needed bubblewrap"
     elif command -v zypper >/dev/null 2>&1; then echo "sudo zypper install -y bubblewrap"
     elif command -v apk >/dev/null 2>&1; then echo "sudo apk add bubblewrap"
     fi
+}
+
+_bwrap_install_as_root() {
+    [ "$(id -u 2>/dev/null)" = 0 ] || return 1
+    if command -v dnf >/dev/null 2>&1; then dnf install -y bubblewrap
+    elif command -v pacman >/dev/null 2>&1 && _pacman_lists_missing; then pacman -Sy --needed --noconfirm bubblewrap
+    elif command -v pacman >/dev/null 2>&1; then pacman -S --needed --noconfirm bubblewrap
+    elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install bubblewrap
+    elif command -v apk >/dev/null 2>&1; then apk add bubblewrap
+    else return 1
+    fi </dev/null >/dev/null 2>&1
 }
 
 # Optional: without bubblewrap, tool calls run with software safeguards. Never elevates.
@@ -3274,6 +3302,8 @@ _check_linux_tool_sandbox() {
     if [ -r "$_bw_sysctl" ]; then read -r _bw_restrict <"$_bw_sysctl" 2>/dev/null || true; fi
     if ! command -v bwrap >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
         ( _SMART_APT_OPTIONAL=true; _smart_apt_install bubblewrap ) || true
+    elif ! command -v bwrap >/dev/null 2>&1; then
+        _bwrap_install_as_root || true
     fi
     if ! command -v bwrap >/dev/null 2>&1; then
         step "sandbox" "bubblewrap not installed: tool calls run with software safeguards" "$C_WARN"
@@ -3293,10 +3323,11 @@ _check_linux_tool_sandbox() {
         step "sandbox" "bubblewrap works: tool calls run in an OS sandbox"
         return 0
     fi
-    if [ "$_bw_restrict" = 1 ]; then
+    # Without apt-get this is another distribution in a container on an Ubuntu host: the profile cannot be loaded here.
+    if [ "$_bw_restrict" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         step "sandbox" "AppArmor blocks bubblewrap: tool calls run with software safeguards" "$C_WARN"
         substep "To enable it, load Ubuntu's own bwrap profile:"
-        substep "  $_BWRAP_APPARMOR_FIX"
+        substep "  sudo apt-get update; $_BWRAP_APPARMOR_FIX"
     else
         step "sandbox" "bubblewrap cannot create a sandbox here: tool calls run with software safeguards" "$C_WARN"
         substep "Containers usually block user namespaces; outside one, check user.max_user_namespaces."
@@ -6630,7 +6661,8 @@ _persist_rocm_wsl_dropin() {
     if [ "$(id -u)" = "0" ]; then
         printf '%s\n' "$_rw_dropin" > /etc/profile.d/unsloth-rocm-wsl.sh 2>/dev/null || true
     elif command -v sudo >/dev/null 2>&1; then
-        printf '%s\n' "$_rw_dropin" | sudo tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
+        _rw_n=""; [ "${_UNATTENDED:-false}" != true ] || _rw_n="-n"
+        printf '%s\n' "$_rw_dropin" | sudo $_rw_n tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
     fi
 }
 
@@ -6713,6 +6745,12 @@ _maybe_bootstrap_rocm_wsl() {
     if [ "${TAURI_MODE:-false}" = "true" ] && [ "${UNSLOTH_ROCM_WSL_AUTO:-0}" != "1" ]; then
         tauri_log "ROCM_WSL_AVAILABLE" "strixhalo"
         substep "Enable the GPU from the desktop app (or set UNSLOTH_ROCM_WSL_AUTO=1)." "$C_WARN"
+        _rw_go=0
+    fi
+    # sudo asks on the terminal whatever our input is, so the helper would wait there for a password.
+    if [ "$_rw_go" = "1" ] && [ "${_UNATTENDED:-false}" = true ] && [ "$(id -u)" != "0" ] &&
+        ! sudo -n -k true </dev/null >/dev/null 2>&1; then
+        substep "Nobody is there to type the sudo password it needs; using CPU fallback. Re-run in a terminal to enable this GPU." "$C_WARN"
         _rw_go=0
     fi
 
@@ -8069,8 +8107,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.15}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.12"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.16}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.13"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -8799,6 +8837,7 @@ if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 else
     # Reset STUDIO_LOCAL_* so a stale value cannot flip a normal install onto the local-dev path.
@@ -8811,6 +8850,7 @@ else
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 fi
 

@@ -1692,8 +1692,8 @@ def test_a_long_timestamp_gap_is_refused_even_when_the_rate_hides_it(monkeypatch
             self._container = container
             self.streams = types.SimpleNamespace(video = [_Stream(container.streams.video[0])])
 
-        def decode(self, **kwargs):
-            return self._container.decode(**kwargs)
+        def demux(self, stream):
+            return self._container.demux(stream._stream)
 
         def __enter__(self):
             return self

@@ -194,6 +194,7 @@ export interface McpPasteServer {
   disabled_tools: string[];
   allowed_tools: string[] | null;
   turned_off: boolean;
+  from_env: boolean;
   exists: boolean;
 }
 

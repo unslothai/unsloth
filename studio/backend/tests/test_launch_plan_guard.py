@@ -41,6 +41,7 @@ MIN_CTX = 4096
 
 @pytest.fixture(scope = "module")
 def plan(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("launch_plan")
     out = root / "plan.json"
     # CPUs this process may run on (affinity / cpuset), not the host's count.
@@ -53,6 +54,7 @@ def plan(tmp_path_factory):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -69,6 +71,13 @@ def plan(tmp_path_factory):
         data = json.load(f)
     data["facts"] = {m: H.model_facts(data["models_dir"], m) for m in H.load_manifest()["models"]}
     return data
+
+
+NGRAM_KNOBS = [
+    *("--spec-ngram-mod-n-match", "24"),
+    *("--spec-ngram-mod-n-min", "8"),
+    *("--spec-ngram-mod-n-max", "8"),
+]
 
 
 def _flag(argv, *names):
@@ -301,6 +310,26 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
         assert any("mtp" in t for t in kept), (vram, profile, kept)
 
 
+def test_short_chat_turns_on_strix_halo(plan):
+    res = plan["results"]
+    cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
+    want = {
+        cell.format("rocm-linux", "inkling2_mini_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen35_9b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "qwen4_35b_a3b_q4kxl", ""): "64",
+        cell.format("rocm-linux", "gemma4_26b_a4b_q4kxl", ""): None,
+        cell.format("rocm-linux", "qwen38_27b_q4kxl", "_off"): None,
+        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): "64",
+    }
+    got = {c: (res[c].get("env_added") or {}).get("LLAMA_SERVER_CKPT_MIN_SPAN") for c in want}
+    assert got == want
+    on = cell.format("rocm-linux", "qwen38_27b_q4kxl", "")
+    assert _flag(res[on]["argv"], "-c", "--ctx-size") == _flag(
+        res[on + "_off"]["argv"], "-c", "--ctx-size"
+    )
+
+
 def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
     """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
     Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
@@ -363,6 +392,8 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
         assert not kernels & added(f"{group}|qwen4_35b_a3b_q4kxl|v16|g4|r64|r9700_hip_torch_pk")
         gemma = added(f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700_hip_pk")
         assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
+        assert ("LLAMA_SWA_KV_MAX" in gemma) == linux
+        assert "LLAMA_SWA_KV_MAX" not in added(cell + "r9700_hip_pk")
 
 
 def test_strix_halo_prompt_kernels_change_nothing_else(plan):
@@ -395,6 +426,37 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
     linux = "rocm-linux|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
     assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
     assert not kernels & added("rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pk")
+    five = kernels - {"GGML_HIP_LI_WMMA", "GGML_HIP_HC_UPMIX"}
+    for group, want in (("rocm-linux", five), ("rocm-win", set())):
+        old = f"{group}|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
+        assert added(old + "_pk") - added(old) == want
+        assert (
+            H.summary(res[old + "_pk"], plan["models_dir"]).split(" env")[0]
+            == (H.summary(res[old], plan["models_dir"]).split(" env")[0])
+        )
+    linux = "rocm-linux|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
+    assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
+
+
+@pytest.mark.parametrize(
+    "args, want",
+    [
+        ([], "none"),
+        (["--spec-type", "none"], "none"),
+        (["--spec-default"], "ngram-mod:24/48/64+default"),
+        (["--spec-default", "--spec-ngram-mod-n-max", "8"], "ngram-mod:24/48/8+default"),
+        (["--spec-type", "ngram-mod"], "ngram-mod:-/-/-"),
+        (["--spec-type", "ngram-mod", *NGRAM_KNOBS], "ngram-mod:24/8/8"),
+        (
+            ["--spec-type", "ngram-mod,draft-mtp", *NGRAM_KNOBS, "--spec-draft-n-max", "3"],
+            "ngram-mod:24/8/8,mtp:3",
+        ),
+        (["--spec-type", "draft-dflash", "--model-draft", "d.gguf"], "dflash:dflt+md"),
+    ],
+)
+def test_the_table_shows_every_drafter(args, want):
+    assert H.spec_summary(["-m", "m.gguf", *args]) == want
+    assert f" spec={want} " in H.summary({"argv": ["llama-server", "-m", "m.gguf", *args]})
 
 
 def test_golden_launch_table(plan):
@@ -417,6 +479,7 @@ def test_golden_launch_table(plan):
 
 def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
     """UNSLOTH_MOE_PIN_AVAIL_EXPERTS=0 relaunches every cell the pinned-expert RAM pricing moves exactly as before."""
+    H.needs_fork()
     path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")
     with open(path, encoding = "utf-8") as f:
         want = dict(
@@ -445,6 +508,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

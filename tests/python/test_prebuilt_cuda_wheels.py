@@ -737,7 +737,7 @@ class TestWorkflow:
         for name, job in workflow["jobs"].items():
             for step in job["steps"]:
                 uses = step.get("uses")
-                if uses is None:
+                if uses is None or uses.startswith("./"):
                     continue
                 assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), (name, uses)
 
@@ -915,7 +915,7 @@ class TestWarmWiring:
             return {a for n in needs(name) for a in {n} | ancestors(n)}
 
         downstream = [name for name in jobs if "warm" in ancestors(name)]
-        assert set(downstream) == {"build", "gpu-smoke", "sign", "publish"}
+        assert set(downstream) == {"build", "gpu-smoke", "sign-windows", "sign", "publish"}
         for name in downstream:
             assert "!cancelled()" in jobs[name]["if"], name
             for parent in needs(name):

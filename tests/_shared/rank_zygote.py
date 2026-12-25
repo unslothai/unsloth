@@ -60,6 +60,12 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/utils/attention_dispatch.py:<module>",
     ),
+    # Whether expert outputs may stay in host RAM: never without exactly one CUDA device.
+    (
+        "WORLD_SIZE",
+        "unsloth_zoo/kept_outputs.py:measured_platform",
+        "unsloth_zoo/temporary_patches/moe_frozen_experts.py:_switch",
+    ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
 _DEVICE_MASKS = (
@@ -77,6 +83,7 @@ _PREFIX_SCANS = {
     "networkx/utils/backends.py:_set_configs_from_environment": "NETWORKX_",
     "fsspec/config.py:set_conf_env": "FSSPEC_",
     "unsloth/parallel_env.py:apply_parallel_env": "UNSLOTH_",
+    "unsloth_zoo/patching_utils.py:allow_sdpa_guards_in_aot_cache": "UNSLOTH_",
 }
 
 
@@ -133,6 +140,9 @@ def install() -> bool:
         return False  # the pytest process only: not the zygote's own conftest run, not a rank's
     from multiprocessing import popen_spawn_posix
 
+    import spawned_exit
+
+    spawned_exit.install()  # some ranks are spawned, not forked
     if _original_popen is None:
         global _OBSERVED, _ObservingPopen
         import tempfile
@@ -626,7 +636,8 @@ class _EnvRecorder:
         sites = []
         while f is not None and len(sites) < 2:
             name = f.f_code.co_filename
-            if not any(s in name for s in skip):
+            # A generator expression counts as the function that runs it: its own name says nothing.
+            if f.f_code.co_name != "<genexpr>" and not any(s in name for s in skip):
                 sites.append(f"{_short(name)}:{f.f_code.co_name}")
             f = f.f_back
         while len(sites) < 2:
@@ -1053,6 +1064,11 @@ def _exit_like_a_spawned_rank():
             pass
 
 
+def _leave(code):
+    _exit_like_a_spawned_rank()
+    os._exit(code & 0xFF)
+
+
 def _guard_env():
     """Re-execute the rank when it sets a variable the zygote's imports before the conftest read."""
     E = type(os.environ)
@@ -1318,7 +1334,7 @@ def _respawned(args_json: str):
     forkserver._forkserver._inherited_fds = args["inherited"]
     resource_tracker._resource_tracker._fd = args["tracker"]
     if not args.get("ranks"):
-        sys.exit(spawn._main(args["data"], args["sentinel"]))
+        _leave(spawn._main(args["data"], args["sentinel"]))
     seen = _Observer(args["ranks"], args["target"])
     with os.fdopen(args["data"], "rb", closefd = True) as from_parent:
         process.current_process()._inheriting = True
@@ -1329,7 +1345,7 @@ def _respawned(args_json: str):
             seen.loaded()
         finally:
             del process.current_process()._inheriting
-    sys.exit(self._bootstrap(args["sentinel"]))
+    _leave(self._bootstrap(args["sentinel"]))
 
 
 class _Observer:

@@ -241,17 +241,19 @@ export function createContinuationMerger(
   };
 }
 
-/** MLX reports finish_reason "stop" at the token cap, so infer truncation from the budget. */
+/** Infers a cut from the budget where no finish_reason came: a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
   completionTokens,
+  finishReason,
 }: {
   isMlx: boolean;
   maxTokens: number | undefined;
   completionTokens: number | undefined;
+  finishReason?: string | null;
 }): boolean {
-  if (!isMlx) {
+  if (!isMlx || finishReason) {
     return false;
   }
   return (
@@ -291,6 +293,21 @@ export function isContinuableContent(
     return false;
   }
   return hasText || (thought && hasReasoning) || replay;
+}
+
+export type ContinueBlocker = "tools" | "sources";
+
+/** Why a finished reply cannot be continued. Tools come first: a web search reply has sources too. */
+export function continueBlocker(
+  content: readonly unknown[] | undefined,
+): ContinueBlocker | null {
+  const has = (type: string) =>
+    content?.some((part) => (part as { type?: string })?.type === type) ?? false;
+  if (has("tool-call")) {
+    return "tools";
+  }
+  // The sibling carries no citations, and a continuation restarts their [N] numbering.
+  return has("source") ? "sources" : null;
 }
 
 export function readContinuationSource(

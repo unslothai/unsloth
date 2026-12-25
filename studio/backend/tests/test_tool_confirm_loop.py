@@ -135,13 +135,34 @@ def test_disabled_tool_is_not_prompted():
 
 
 def test_duplicate_call_is_not_prompted():
-    same = _tool_call("python", '{"code": "print(1)"}')
+    same = _tool_call("web_search", '{"query": "cats"}')
     events, calls = _drive([same, same, "final answer"], ["allow"])
     starts = _tool_starts(events)
     assert len(starts) == 1
     assert starts[0]["awaiting_confirmation"] is True
-    assert calls == [("python", {"code": "print(1)"})]
+    assert calls == [("web_search", {"query": "cats"})]
     assert len(_tool_ends(events)) == 1
+
+
+@pytest.mark.parametrize(("slow", "runs"), [("user", 3), ("tool", 4)])
+def test_a_repeated_command_asks_each_time_and_only_its_own_time_makes_it_a_poll(
+    monkeypatch, tool_clock, slow, runs
+):
+    def decide():
+        while True:
+            tool_clock[0] += 60 * (slow == "user")
+            yield "allow"
+
+    def execute(self, name, arguments, **_kwargs):
+        tool_clock[0] += 60 * (slow == "tool")
+        self.calls.append((name, arguments))
+        return "same"
+
+    monkeypatch.setattr(_FakeExecuteTool, "__call__", execute)
+    same = _tool_call("python", '{"code": "print(1)"}')
+    events, calls = _drive([same] * 4 + ["final answer"], decide())
+    assert [start["awaiting_confirmation"] for start in _tool_starts(events)] == [True] * runs
+    assert len(calls) == runs
 
 
 def test_denied_call_can_be_reissued_and_approved():

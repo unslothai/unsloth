@@ -8,7 +8,10 @@ import {
 } from "@/features/chat-background";
 import { ImageViewer } from "@/components/image-viewer";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { LazyImportFailure } from "@/components/lazy-import-boundary";
+import {
+  LazyImportBoundary,
+  LazyImportFailure,
+} from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
@@ -16,7 +19,7 @@ import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -90,6 +93,7 @@ import {
   redirect,
   useMatches,
   useNavigate,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
@@ -110,7 +114,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -423,10 +427,18 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location, preload }) => {
-    await fetchDeviceType({
+    if (!preload && routeNeedsHardware(location.pathname)) noteHardwarePageOpened();
+    const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
     });
+    // A cold check takes seconds: these pages open at once and wait for it themselves, not behind an empty screen.
+    const opensCold =
+      !preload &&
+      routeNeedsHardware(location.pathname) &&
+      usePlatformStore.getState().detectionDeferred;
+    if (opensCold) void verdictRead.catch(() => undefined);
+    else await verdictRead;
     const { isChatOnly, isTrainUnavailable, capabilitiesUnknown, detectionDeferred } =
       usePlatformStore.getState();
     const unmeasured = capabilitiesUnknown();
@@ -481,6 +493,7 @@ function RootLayout() {
   const windowsWallpaperPage = !isChatRoute && windowsTitlebar;
   const { pinned, setPinned, togglePinned } = useSidebarPin();
   const navigate = useNavigate();
+  const router = useRouter();
 
   const rawSearch = useRouterState({ select: (s) => s.location.search }) as
     | Record<string, unknown>
@@ -569,6 +582,7 @@ function RootLayout() {
 
   // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
@@ -607,15 +621,20 @@ function RootLayout() {
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
     chatRuntime.setIncognito(incognito);
-    const plain = () =>
+    const plain = (ignoreBlocker = false) =>
       void navigate({
         to: "/chat",
         search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+        ignoreBlocker,
       });
     if (
       !projectId &&
       !incognito &&
-      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+      newChatAsDefaultAssistant(
+        router.history,
+        (thread) => void navigate({ to: "/chat", search: { thread }, ignoreBlocker: true }),
+        () => plain(true),
+      )
     ) {
       return;
     }
@@ -701,7 +720,7 @@ function RootLayout() {
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",
@@ -908,9 +927,11 @@ function RootLayout() {
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
-        <Suspense fallback={null}>
-          <CreateImageDownloads />
-        </Suspense>
+        <LazyImportBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <CreateImageDownloads />
+          </Suspense>
+        </LazyImportBoundary>
       )}
     </>
   );

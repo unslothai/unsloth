@@ -51,6 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
@@ -103,6 +104,7 @@ from core.inference.tool_loop_controller import (
     strip_result_for_model,
 )
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import request_text
 from core.inference.tool_stream_exec import (
     TOOL_HEARTBEAT_INTERVAL_S,
     accepts_kwarg,
@@ -187,6 +189,10 @@ def _is_transient_provider_error(error: Any) -> bool:
 _TOOL_CHOICE_NONE = (
     "Unsloth did not execute this tool call because tool calls are turned off for this request "
     '(tool_choice is "none").'
+)
+
+_TOOL_ANSWER_PASS = (
+    "Unsloth did not run this call because the model had already been told to answer without tools."
 )
 
 # Card text for a skipped call: the client already drew its card; the long nudge stays in chat.
@@ -1391,6 +1397,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append({"role": "user", "content": content})
 
 
+async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
+    return call(**kwargs)
+
+
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
     try:
         return next(generator)
@@ -1576,6 +1586,7 @@ async def _stream_with_studio_tools(
     # search_conversation filters on this: the request plus every message the loop added, so a
     # result of this turn that a refit evicted stays findable (llama_cpp's _extend_live_branch).
     live_branch = list(restored)
+    request = request_text(live_branch)
     live_branch_ids = {id(message) for message in conversation}
 
     def extend_live_branch() -> list[dict]:
@@ -1751,7 +1762,11 @@ async def _stream_with_studio_tools(
             heal_gate(policy.auto_heal, turn_heal_tools, tool_choice) if loaded else heal_names
         )
         tools_available = (
-            tool_choice != "none" and bool(active_tools) and (unlimited or remaining > 0)
+            tool_choice != "none"
+            and bool(active_tools)
+            and (unlimited or remaining > 0)
+            # The last turn is always the answer.
+            and provider_turns < max_provider_turns
         )
         # Withdraw the catalog and pin "none" so the model cannot call a tool it was just denied.
         turn_tool_choice = tool_choice if tools_available else "none"
@@ -2037,6 +2052,8 @@ async def _stream_with_studio_tools(
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
+        elif controller.force_final_answer:
+            unrun_reason = _TOOL_ANSWER_PASS
         if unrun_reason is not None:
             # Close the relayed card via `calls` (runs nothing; mints ids for id-less calls).
             for raw_call in turn.calls(used_call_ids, painted_card_ids):
@@ -2114,7 +2131,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
-        controller.begin_batch()
+        controller.begin_batch(calls)
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
@@ -2207,7 +2224,10 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            needs_confirmation = needs_tool_confirmation(
+            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
+            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            needs_confirmation = await off_loop(
+                needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2242,7 +2262,7 @@ async def _stream_with_studio_tools(
                 note_host_access(approval_id, name, arguments)
 
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = decision.tool_start_event()
+            start_event = await off_loop(decision.tool_start_event)
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
@@ -2303,6 +2323,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
+                controller.record_refusal(denied_reason)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2357,6 +2378,8 @@ async def _stream_with_studio_tools(
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
+                if accepts_kwarg(execute_tool, "request_text"):
+                    kwargs["request_text"] = request
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(allowed_tool_names)
@@ -2392,7 +2415,7 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
-                return execute_tool(call.tool_name, call.arguments, **kwargs)
+                return call.run(execute_tool, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
             if tool_stream is not None and not (
@@ -2592,12 +2615,20 @@ async def _stream_with_studio_tools(
             reprompts = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
-        elif not (held and controller.release_mcp_listing):
+        elif (
+            not (held and controller.release_mcp_listing)
+            and not controller.retrying_wrong_name
+            and not controller.refused_unasked
+        ):
             fruitless_turns += 1
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS:
+            # A model told to answer in this round gets one pass for it.
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not controller.force_final_answer:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
-        if remaining <= 0 and not unlimited and not controller.force_final_answer:
+        out_of_turns = provider_turns == max_provider_turns - 1
+        if (
+            out_of_turns or (remaining <= 0 and not unlimited)
+        ) and not controller.force_final_answer:
             if spent_budget_passes:
                 # After the budget-gone nudge it asked for a tool anyway: allow one answer pass, then stop.
                 break

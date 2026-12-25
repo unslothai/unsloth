@@ -62,7 +62,7 @@ import {
 import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
-import { CardSelectionContext } from "./components/card-selection";
+import { CardSelectionProvider } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
@@ -187,7 +187,7 @@ function SectionHeading({ children }: { children: ReactNode }) {
 
 function LoadingGrid() {
   return (
-    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 4xl:grid-cols-[repeat(auto-fill,minmax(calc(225px*var(--ui-space-scale,1)),1fr))]">
       {Array.from({ length: 10 }, (_, index) => (
         <Skeleton key={index} className="aspect-square rounded-2xl" />
       ))}
@@ -811,7 +811,7 @@ function LibraryView({
       <Masonry
         items={visibleItems}
         getKey={(item) => item.id}
-        render={(item) => <ItemCard item={item} />}
+        render={(item, index) => <ItemCard item={item} order={index} />}
       />
     );
     if (folderId || tab === "all") {
@@ -906,16 +906,19 @@ function LibraryView({
               </div>
             ) : (
               <div className="mt-6">
-                <CardSelectionContext.Provider value={cardSelection}>
+                <CardSelectionProvider value={cardSelection}>
                   <Masonry
                     items={[
                       ...entries.cards,
-                      ...visibleItems.map((item) => ({ key: item.id, node: <ItemCard item={item} /> })),
+                      ...visibleItems.map((item, index) => ({
+                        key: item.id,
+                        node: <ItemCard item={item} order={index} />,
+                      })),
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
                   />
-                </CardSelectionContext.Provider>
+                </CardSelectionProvider>
               </div>
             ),
         }}
@@ -990,7 +993,7 @@ function LibraryView({
       );
     }
     return (
-      <CardSelectionContext.Provider value={cardSelection}>{renderCards()}</CardSelectionContext.Provider>
+      <CardSelectionProvider value={cardSelection}>{renderCards()}</CardSelectionProvider>
     );
   }
 
@@ -1063,7 +1066,7 @@ function LibraryView({
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
+        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}
