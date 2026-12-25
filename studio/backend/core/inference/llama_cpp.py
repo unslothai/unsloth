@@ -16529,7 +16529,7 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return (
         _x86_64_linux()
         and "ud-q4_k_xl" in os.path.basename(model).lower()
-        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) == "1536"
+        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) in ("1536", "1120")
         and _last_flag_value(cmd, frozenset(_PARALLEL_FLAGS)) == "1"
         and fit_is_effectively_on(cmd, env)
         and int(env.get("LLAMA_KV_LEND") or 0) > 0
@@ -42919,8 +42919,13 @@ class LlamaCppBackend:
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         rows = _PIN_OPT_INS
-        if margin is not None and margin < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB:
+        if (
+            margin is not None
+            and (_single_device_fit_margin(cmd, _env) or 0)
+            < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
+        ):
             # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
+            # Judged by what the card gets: Studio's own flag wins over the variable, and a list is per card.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         _set = _pin_opt_in_env(
             cmd,
