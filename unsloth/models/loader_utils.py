@@ -3572,6 +3572,14 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
+def _float8_tensor_linear(X, weight, bias):
+    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
+    from ..kernels.utils import Float8Tensor, float8_block_linear
+
+    out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
+    return torch.nn.functional.linear(X, weight, bias) if out is None else out
+
+
 class _Float8TensorLinear(torch.autograd.Function):
     """torchao's Float8Tensor linear has no backward, so a LoRA layer Unsloth's kernels do not take (a biased Qwen2 q_proj, FastModel's PEFT path) failed in backward."""
 
@@ -3579,7 +3587,7 @@ class _Float8TensorLinear(torch.autograd.Function):
     def forward(ctx, X, weight, bias):
         ctx.weight = weight
         ctx.bias_needs_grad = bias is not None and bias.requires_grad
-        return torch.nn.functional.linear(X, weight, bias)
+        return _float8_tensor_linear(X, weight, bias)
 
     @staticmethod
     def backward(ctx, dY):
@@ -3592,7 +3600,9 @@ def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's own (backward-less) path, so it errors instead of silently getting no gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
         return _Float8TensorLinear.apply(input, self.weight, self.bias)
-    return torch.nn.functional.linear(input, self.weight, self.bias)
+    if self.weight.requires_grad:
+        return torch.nn.functional.linear(input, self.weight, self.bias)
+    return _float8_tensor_linear(input, self.weight, self.bias)
 
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):

@@ -364,6 +364,26 @@ else:
     Float8Tensor = type(None)
 
 
+def float8_block_linear(
+    X,
+    W,
+    bias = None,
+):
+    """X @ W.t() for a torchao Float8Tensor with 128 x 128 scales (load_in_fp8 = "block") through fp8_linear, as for an
+    FP8 repository, else None. torchao's own kernel compiles and times 48 variants per weight shape and per power of
+    two of rows, minutes in the first step of a model with many layer shapes."""
+    if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
+        return None
+    codes, scale = W.qdata, W.scale
+    if _nvfp4_is_transposed_view(codes):
+        # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
+        scale = scale.t()
+    if X.dtype not in (torch_bfloat16, torch_float16):
+        X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
+    out = fp8_linear(X, codes, scale)
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def QUANT_STATE(W):
     return getattr(W, "quant_state", None)
 
@@ -3043,12 +3063,16 @@ def matmul_lora(
     )
     if isinstance(W, Float8Tensor):
         assert W.ndim == 2
-        if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
-            # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
-            W = W.dequantize()
+        block = float8_block_linear(X, W)
+        if block is not None:
+            out = block
         else:
-            W = W.contiguous()
-        out = torch_matmul(X, W.t(), out = out)
+            if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
+                # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
+                W = W.dequantize()
+            else:
+                W = W.contiguous()
+            out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
     elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:
