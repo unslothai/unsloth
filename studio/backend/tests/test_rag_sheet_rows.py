@@ -267,6 +267,7 @@ def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
         "Blue Garage | Moved from\nthe old\nRed Garage, last month | 7 | 8",
         "Red Garage | North | East | 7 | 8 | 9",
         "Red Garage | North | East | 7 | 8",
+        "Blue\nRed Garage | fine | 7 | 8 | 9",
     ],
 )
 def test_marks_inside_a_cell_do_not_shift_the_names(passage_with, row):
@@ -351,6 +352,22 @@ def test_missing_values_and_years_below_numbers_are_named(passage_with):
     text = "\n".join(["Sheet: Shops", "Shop | Orders | Returns | Weight", *rows])
     passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
     assert "Shop: shop150; Orders: 2039; Returns: n/a; Weight: 12 kg" in passage
+
+
+def test_a_later_table_with_one_column_of_numbers_ends_the_first(passage_with):
+    people = "\n".join(f"Ann{i} | ann{i}@x | {i}" for i in range(150))
+    goods = "\n".join(f"product{i} | SKU{i} | {i + 1000}" for i in range(150))
+    text = f"Sheet: S\nCustomer | Email | Age\n{people}\nProduct | SKU | Price\n{goods}"
+    row = "product90 | SKU90 | 1090"
+    assert row in passage_with("product90", "Price of product90?", "s.xlsx", text)
+
+
+def test_a_remark_that_other_rows_have_does_not_end_the_table(passage_with):
+    rows = [f"shop{i} | Porto | {i}" for i in range(200)]
+    rows[40], rows[90] = "shop40 | Porto | closed", "shop90 | Faro | closed"
+    text = "\n".join(["Sheet: Shops", "Shop | Town | Orders", *rows])
+    passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
+    assert "Shop: shop150; Town: Porto; Orders: 150" in passage
 
 
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):

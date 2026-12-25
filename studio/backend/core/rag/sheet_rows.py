@@ -117,16 +117,15 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
     return any(cell and cell == name for cell, name in zip(row, names))
 
 
-def _names_numbers(row: list[str], below: list[str], titled: bool) -> bool:
-    named = [cell.lower() for cell, value in zip(row, below) if cell and _is_number(value)]
+def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
+    named = [cell for cell, value in zip(row, below) if cell and _is_number(value)]
+    lowered = {cell.lower() for cell in named}
+    if len(lowered) < len(named) or lowered & _MISSING:
+        return []
     years = [int(cell) for cell in named if _YEAR.fullmatch(cell)]
     if len(years) < 2 or any(abs(a - b) != 1 for a, b in zip(years, years[1:])):
-        named = [cell for cell in named if not _YEAR.fullmatch(cell)]
-    return (
-        len(named) >= (1 if titled else 2)
-        and len(set(named)) == len(named)
-        and not any(cell in _MISSING for cell in named)
-    )
+        return [cell for cell in named if not _YEAR.fullmatch(cell)]
+    return named
 
 
 def _delimiter(lines: list[str], marks: str) -> str | None:
@@ -166,9 +165,10 @@ class _Sheet:
         end = rf" ?(?:{mark}|$)"
         cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*{end})[^{mark}\n]*"
         worded = re.compile(rf"^{cell}(?:{mark}{cell})*$", re.MULTILINE)
+        remarks: set[str] = set()
         for match in worded.finditer(text, self.tables[0].body):
             i = bisect_right(self.starts, match.start()) - 1
-            row, above = self._row(i) or [], self._row(i - 1)
+            row = self._row(i) or []
             if (
                 match.start() < self.tables[-1].body
                 or sum(map(bool, row)) < 2
@@ -178,14 +178,24 @@ class _Sheet:
             shared = _shares_name(row, names)
             if shared and self._add_table(i):
                 names = self.tables[-1].names
-            elif shared or _names_numbers(
-                row,
-                (self._row(i + 1) if i + 1 < len(self.lines) else None) or [],
-                above is not None and sum(map(bool, above)) < 2,
+            elif shared or (
+                self.tables[-1].names and self._ends_table(i, row, text, mark, remarks)
             ):
                 self.tables.append(
                     _Table(self.starts[i], self.starts[i + 1], "", [], 0, frozenset())
                 )
+
+    def _ends_table(self, i: int, row: list[str], text: str, mark: str, remarks: set[str]) -> bool:
+        below = self._row(i + 1) if i + 1 < len(self.lines) else None
+        named = _names_over_numbers(row, below or [])
+        if len(named) != 1:
+            return bool(named)
+        # One word over a number can be a remark such as "closed", which other rows have too.
+        if named[0] not in remarks:
+            cell = rf"(?:^|{mark}) ?{re.escape(named[0])} ?(?:{mark}|$)"
+            if len(re.findall(cell, text, re.MULTILINE)) > text.count(self.lines[i]):
+                remarks.add(named[0])
+        return named[0] not in remarks
 
     def _broken_lines(self) -> set[int]:
         broken: set[int] = set()
@@ -232,7 +242,7 @@ class _Sheet:
         most = max(table.width, len(table.names))
         above = len(self._row(i - 1)) if self.starts[i] > table.body else most
         # A line break in a cell leaves two short lines; " | " in one adds a column.
-        part = len(cells) < most and above < table.width and above + len(cells) - 1 <= most
+        part = above < table.width and above + len(cells) - 1 <= most
         return [] if part or len(cells) > most else cells
 
 
