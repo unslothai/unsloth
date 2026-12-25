@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A model split over several cards (device_map = "balanced"): accelerate puts a hook on every module inside a
-decoder layer, and the hook walks through all keyword arguments. Packed rows bring max_length_q, a number that
-changes with every batch, and torch cannot trace the walk over it: the layer fell apart into many small graphs."""
-
 import importlib.util
 import os
 
@@ -70,7 +66,7 @@ class _Model(torch.nn.Module):
 
 
 def _split_model(skip_keys):
-    """What accelerate's dispatch_model leaves behind: a hook on every module that holds weights."""
+    """What accelerate's dispatch_model leaves behind: a hook on each module except the ModuleList containers."""
     model = _Model().train()
     for module in model.layers.modules():
         if isinstance(module, torch.nn.ModuleList):

@@ -7929,14 +7929,11 @@ def _rebind_hooked_instances(model, cls, before):
     return rebound
 
 
-# A device_map over several cards puts a hook on every module inside a layer, and accelerate's hook looks for `.to` on
-# every keyword argument. Dynamo cannot trace that for a number that changes per batch (the longest document of a packed
-# row): the layer's compile stops there, and its pieces and the hooks themselves are compiled again and again instead.
+# Multi-card hooks make dynamo break on the per-batch packed max_length_q/k, so the layer compiles again and again.
 _HOOK_SKIPPED_NUMBERS = ("max_length_q", "max_length_k")
 
 
 def _hooks_leave_packed_numbers(layers):
-    """Accelerate's hooks inside `layers` pass the packed rows' plain numbers on without looking at them."""
     for layer in layers:
         for module in layer.modules():
             hook = module.__dict__.get("_hf_hook")
@@ -7947,7 +7944,7 @@ def _hooks_leave_packed_numbers(layers):
             )
             missing = [key for key in _HOOK_SKIPPED_NUMBERS if key not in keys]
             if missing:
-                # A new list: accelerate gives all hooks of a model the same one.
+                # Assign a new list: accelerate may share one skip_keys list across a model's hooks.
                 hook.skip_keys = keys + missing
 
 
