@@ -196,6 +196,7 @@ class _MLP(torch.nn.Module):
 @pytest.fixture
 def aside(route, monkeypatch):
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)
     return D._compiled_forward_steps_aside
 
 
@@ -266,6 +267,7 @@ def test_install_gives_unsloth_zoo_the_hook(monkeypatch):
 
     if not hasattr(zoo_utils, "EAGER_FORWARD_HOOK"):
         pytest.skip(reason = "older unsloth_zoo without EAGER_FORWARD_HOOK")
+    monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch_: False)
     monkeypatch.setattr(D.K, "_USE_NF4_KERNELS", True)
     monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda self, x, state: None)
     monkeypatch.setattr(zoo_utils, "EAGER_FORWARD_HOOK", [None])
