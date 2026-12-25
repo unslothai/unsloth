@@ -4,6 +4,7 @@
 over N micro-batches is one timed step, not 2N, and windows are never compared with single micro-batches."""
 
 import collections
+import inspect
 import os
 import sys
 import types
@@ -22,9 +23,22 @@ from unsloth.models import _decode_promote, _layer_major_ga, _utils
 GA = 4
 
 
+@pytest.fixture(autouse = True)
+def _one_copy_of_each_module(monkeypatch):
+    """Another test file may have imported unsloth again: its copies must not answer for the ones patched here."""
+    for module in (_utils, _decode_promote, _layer_major_ga, KO):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(_utils._dequant_cache, "_KEPT", KO)
+
+
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     before = dict(vars(transformers.Trainer))
+    for name in ("training_step", "get_batch_samples", "train"):
+        plain = inspect.unwrap(getattr(transformers.Trainer, name))
+        if plain.__name__ == "_unsloth_get_batch_samples":  # else the patch takes Trainer as done
+            plain = inspect.getclosurevars(plain).nonlocals["original"]
+        monkeypatch.setattr(transformers.Trainer, name, plain)
     monkeypatch.setattr(
         transformers.Trainer, "_unsloth_host_promotion_wrapped", False, raising = False
     )
