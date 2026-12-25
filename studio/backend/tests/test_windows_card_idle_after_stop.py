@@ -193,15 +193,96 @@ def test_one_finished_request_does_not_hide_another(_windows_nvidia):
     assert len(_windows_nvidia) == 1
 
 
-def test_an_embedding_server_ended_during_a_request_opens_the_card(_windows_nvidia):
+def _audio(child, port, tmp_path):
+    from core.inference.audio_cpp_server import AudioCppServer
+
+    engine = AudioCppServer.__new__(AudioCppServer)
+    engine.process, engine.port, engine._config_dir = child, port, tmp_path / "config"
+    return lambda: engine.request("POST", "/x"), engine.stop
+
+
+def _whisper(child, port, _tmp_path):
+    from core.inference.stt_ggml_sidecar import GgmlSttSidecar
+
+    engine = GgmlSttSidecar()
+    engine._process, engine._port = child, port
+    return lambda: engine._post_inference(b"", None, True), engine._release_locked
+
+
+def _speech_llama(child, port, _tmp_path):
+    from core.inference.stt_mtmd_sidecar import MTMD_STT_MODELS, MtmdSttSidecar
+
+    engine = MtmdSttSidecar()
+    engine._process, engine._port = child, port
+    payload = {"messages": [{"role": "user", "content": ""}]}
+    model = next(iter(MTMD_STT_MODELS))
+    return lambda: engine._post_transcribe(
+        port, model, b"", payload = payload
+    ), engine._release_locked
+
+
+def _prompt_enhancer(child, port, _tmp_path):
+    from core.inference import flux3_prompt_upsampler as upsampler
+
+    engine = upsampler.PromptUpsamplerSidecar()
+    engine._process, engine._port = child, port
+    return lambda: upsampler._post_chat(port, {}), engine._release_locked
+
+
+def _decisions(child, port, _tmp_path):
+    from core.systemone.native_worker import NativeClefAgent
+
+    engine = NativeClefAgent.__new__(NativeClefAgent)
+    engine._process, engine.port, engine.alias, engine._key = child, port, "m", "k"
+    engine._client, engine._lock = httpx.Client(trust_env = False), threading.Lock()
+    engine._key_file = engine._log_path = None
+    return lambda: engine.decide({}, {}), engine.close
+
+
+def _embedder(child, port, _tmp_path):
     from core.rag.embed_llama_server import LlamaServerBackend
 
-    embedder = LlamaServerBackend.__new__(LlamaServerBackend)
+    def _restart(_model):
+        raise RuntimeError("no restart here")
+
+    engine = LlamaServerBackend()
+    engine._process, engine._port = child, port
+    engine._ensure_ready, engine._restart = lambda _model: None, _restart
+    return lambda: engine._post_active("/v1/embeddings", {}), engine._kill_process
+
+
+@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize(
+    "engine", [_audio, _whisper, _speech_llama, _prompt_enhancer, _decisions, _embedder]
+)
+def test_a_server_ended_during_a_request_opens_the_card(
+    engine, answered, tmp_path, _windows_nvidia
+):
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if answered:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    embedder._process, embedder._stdout_thread = child, None
-    gpu_stop.begin_work(child.pid)
-    embedder._kill_process()
-    assert child.poll() is not None and len(_windows_nvidia) == 1
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as listener:
+        threading.Thread(target = listener.serve_forever, daemon = True).start()
+        request, stop = engine(child, listener.server_address[1], tmp_path)
+        try:
+            request()
+        except Exception:
+            pass
+        assert gpu_stop.any_working() is not answered
+        stop()
+        listener.shutdown()
+    assert child.wait(5) is not None
+    assert len(_windows_nvidia) == (0 if answered else 1)
 
 
 def test_an_image_server_ended_during_a_job_opens_the_card(_windows_nvidia):
