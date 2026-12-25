@@ -56,7 +56,6 @@ _PLAIN_FIELD = re.compile(
 
 
 def store_defaults(store: str, reducers: str) -> str:
-    """The store's own initial value of each plain field the sliced ``reducers`` read, one per line."""
     reads = set(re.findall(r"\bstate\.(\w+)", reducers))
     initial = slice_between(store, "create<ChatRuntimeStore>(", "\n  setCheckpoint: ")
     return "\n".join(m[0] for m in _PLAIN_FIELD.finditer(initial) if m[1] in reads)
