@@ -102,6 +102,27 @@ def _case_streamed(rank, world, tmp, arch):
     out["whole_bytes"] = whole.host_bytes() > training.host_bytes()
     FastLanguageModel.for_training(model)
     out["released"] = not tp_replica.replica_active(model) and not whole.blocks
+
+    def no_room(*args, **kwargs):
+        raise RuntimeError("no room")
+
+    plan, tp_replica._plan = tp_replica._plan, no_room
+    try:
+        base._generate(model, prompt, do_sample = False, max_new_tokens = 3)
+        out["refused"] = False
+    except RuntimeError as error:
+        out["refused"] = (
+            "no room" in str(error)
+            and layers._unsloth_block_swap is training
+            and bool(training.handles)
+            and all(p is sharded[n] for n, p in model.named_parameters())
+        )
+    finally:
+        tp_replica._plan = plan
+    # A refused generate leaves nothing behind: the next one works.
+    out["greedy"].append(
+        [base._generate(m, prompt, do_sample = False, max_new_tokens = 8) for m in (model, plain)]
+    )
     return out
 
 
@@ -115,7 +136,7 @@ def test_generate_streams_the_offloaded_layers_whole(arch):
         for got, want in res["greedy"]:
             assert got == want
         assert all(all(r.values()) for r in res["rounds"]), res["rounds"]
-        assert res["streams"] and res["whole_bytes"] and res["released"], res
+        assert res["streams"] and res["whole_bytes"] and res["released"] and res["refused"], res
 
 
 def _spawn(arch):
