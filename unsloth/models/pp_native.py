@@ -109,6 +109,7 @@ _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attent
 # tokens inside one layer, never across layers, so a stage boundary cuts nothing. transformers names the QSA layer
 # "qwen_sparse_attention" up to 5.2x and "indexed_attention" after.
 _PP_HYBRID_FAMILIES = {
+    "NemoChonkForCausalLM": {"linear_attention"},
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
     "Qwen4ExpForConditionalGeneration": {
         "linear_attention",
