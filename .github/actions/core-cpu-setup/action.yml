@@ -113,7 +113,7 @@ runs:
         pip install "$RESOLVED_TRL_SPEC"
         # bitsandbytes: hard import in unsloth/models/_utils.py.
         pip install 'bitsandbytes>=0.45'
-        # Without these two the unsloth_zoo suite skips its tests of quantized checkpoints and of LoftQ.
+        # Without these two, unsloth_zoo skips its quantized-checkpoint and LoftQ tests.
         pip install compressed-tensors scipy
         # --no-deps so pip does not replace the CPU torch installed above.
         pip install -e . --no-deps
