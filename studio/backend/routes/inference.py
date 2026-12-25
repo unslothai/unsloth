@@ -143,7 +143,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import context_refusal, hub_replay
+from core.inference import context_refusal, hub_replay, linked_instances
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.context_window import (
     _counted_overflow,
@@ -12162,6 +12162,7 @@ async def _refuse_ignored_alias_load_settings(
         request.url.path.rstrip("/").endswith("/embeddings")
         or connection_api.is_published_id(alias["model"])
         or _connection_model_ref(alias["model"]) is not None
+        or linked_instances.split_model(alias["model"]) is not None
     )
     if not ignored:
         from core.inference.local_model_resolver import local_target_is_gguf
@@ -38222,6 +38223,42 @@ class _DroppedFrameKeepalive:
         return True
 
 
+class _LinkedRun(linked_instances.LinkedRun):
+    def __init__(self) -> None:
+        super().__init__()
+        self._trackers: list[_TrackedCancel] = []
+
+    def track(self, *keys) -> None:
+        keys = [key for key in keys if isinstance(key, str)]
+        tracker = _TrackedCancel(self.cancelled, *keys, track_run = False)
+        tracker.__enter__()
+        self._trackers.append(tracker)
+
+    def close(self) -> None:
+        while self._trackers:
+            self._trackers.pop().__exit__(None, None, None)
+
+
+async def _forward_linked(request: Request, path: str, linked: tuple, subject: str):
+    run = _LinkedRun()
+    streaming = False
+    try:
+        response = await linked_instances.forward(
+            request,
+            path,
+            linked,
+            subject = subject,
+            via_api_key = _request_used_api_key(request),
+            run = run,
+        )
+        streaming = isinstance(response, StreamingResponse)
+        return response
+    finally:
+        # A stream closes its own run once it is over.
+        if not streaming:
+            run.close()
+
+
 def _chat_image_preflight(payload: ChatCompletionRequest, parsed_image_b64) -> dict:
     """The switch's ``image_preflight`` for a chat request carrying an image."""
     images_on_turn = _images_in_last_user_message(payload.messages)
@@ -38609,6 +38646,9 @@ async def openai_chat_completions(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
+    # Before the local tool policy, as on /responses and /messages: the linked server applies its own.
+    if linked := await linked_instances.resolve(request, payload.model):
+        return await _forward_linked(request, "chat/completions", linked, current_subject)
     _admit_tool_access(payload)
     granted = connection_api.uses_grant(payload)
     connection = (
@@ -45824,17 +45864,21 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
-async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
+async def _openai_catalog_with_aliases(
+    quant_pins: bool = False, linked_for: Optional[Request] = None
+) -> list[dict]:
+    """The catalog plus alias rows. ``linked_for`` adds the linked models that request may use."""
     from utils.model_aliases import alias_model_objects
 
-    if quant_pins:
-        objects = await _openai_catalog_objects(quant_pins = True)
-    else:
-        objects = await _openai_catalog_objects()
+    objects, linked = await asyncio.gather(
+        _openai_catalog_objects(quant_pins = True) if quant_pins else _openai_catalog_objects(),
+        linked_instances.catalog_objects(linked_for),
+    )
     # Add grants after the shared local scan. Never cache one key's models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
         objects = [*objects, *connected]
+    objects = [*objects, *linked]
     aliases = await asyncio.to_thread(
         lambda: [
             _alias_row_for_its_launch(row)
@@ -45855,21 +45899,24 @@ async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
 @router.get("/models")
 @in_scan_memo
 async def openai_list_models(
-    output_modalities: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    output_modalities: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
 ):
     """
     OpenAI-compatible model listing endpoint (``GET /v1/models``).
 
     Lists local models and the connected chat models granted to this API key.
     Only local models carry a ``loaded`` flag.
+    Models on linked instances follow as ``@<instance>/<id>``.
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
-    if not wanted & {"all", "decisions"}:
-        return {"object": "list", "data": await _openai_catalog_with_aliases(quant_pins = True)}
-    from routes.systemone import decision_model_objects
-
-    data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(quant_pins = True)
-    data += await asyncio.to_thread(decision_model_objects)
+    data: list = []
+    if wanted != {"decisions"}:
+        data = await _openai_catalog_with_aliases(quant_pins = True, linked_for = request)
+    if wanted & {"all", "decisions"}:
+        from routes.systemone import decision_model_objects
+        data += await asyncio.to_thread(decision_model_objects)
     return {"object": "list", "data": data}
 
 
@@ -45903,6 +45950,10 @@ def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
     )
     if listed is None:
         return None
+    if listed.get("linked_instance"):
+        # The remote lists each quant it can pin, or names the only one on its bare row.
+        only = str(listed.get("quant") or "").lower() == model_id[len(base) + 1 :].lower()
+        return {**listed, "id": f"{listed['id']}:{listed['quant']}"} if only else None
     variant = local_gguf_pinned_variant(f"{listed['id']}:{model_id[len(base) + 1:]}")
     if not variant:
         return None
@@ -45951,7 +46002,11 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
 
 
 @router.get("/models/{model_id:path}")
-async def openai_retrieve_model(model_id: str, current_subject: str = Depends(get_current_subject)):
+async def openai_retrieve_model(
+    model_id: str,
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
+):
     """
     OpenAI-compatible single-model retrieval endpoint (``GET /v1/models/{id}``).
 
@@ -45961,6 +46016,23 @@ async def openai_retrieve_model(model_id: str, current_subject: str = Depends(ge
     with slashes intact.
     """
     from core.inference.model_ids import model_id_matches
+
+    if linked_instances.split_model(model_id):
+        models = await linked_instances.catalog_objects(request)
+        for model in models:
+            if model["id"].lower() == model_id.lower():
+                return model
+        if pinned := _pinned_quant_object(model_id, models):
+            return pinned
+        raise HTTPException(
+            status_code = 404,
+            detail = openai_error_body(
+                f"The model '{model_id}' does not exist",
+                status = 404,
+                code = "model_not_found",
+                param = "model",
+            ),
+        )
 
     # Loaded models resolve without a catalog scan (the common case); only build
     # the full catalog -- which may hit the filesystem -- for unloaded ids. Match
@@ -45998,7 +46070,10 @@ async def openai_retrieve_model(model_id: str, current_subject: str = Depends(ge
         ):
             return _with_openai_residency({**entry, "loaded": True})
 
-    objects = await _openai_catalog_with_aliases()
+    # Linked servers are asked only for an alias of theirs: an offline one takes seconds to fail.
+    objects = await _openai_catalog_with_aliases(
+        linked_for = request if linked_instances.split_model(aliased) else None
+    )
     for model in objects:
         # Case-insensitive to match the resolver, which lowercases its index.
         mid = model.get("id")
@@ -46809,6 +46884,12 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
     Proxies to the running llama-server's ``/v1/completions`` when a GGUF model is
     loaded or to a managed vLLM/SGLang engine's, and serves an MLX model in process.
     """
+    try:
+        _linked_model = _raw_body_model(await request.json())
+    except (json.JSONDecodeError, ValueError):
+        _linked_model = None
+    if linked := await linked_instances.resolve(request, _linked_model):
+        return await _forward_linked(request, "completions", linked, current_subject)
     from utils.hardware import DeviceType, get_device
 
     try:
@@ -47770,6 +47851,8 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         requested_model = _raw_body_model(await request.json())
     except (json.JSONDecodeError, ValueError):
         requested_model = None
+    if linked := await linked_instances.resolve(request, requested_model):
+        return await _forward_linked(request, "embeddings", linked, current_subject)
     if connection_api.is_published_id(requested_model):
         raise HTTPException(status_code = 400, detail = "Connected chat models cannot embed text.")
     if model_slots.slots:
@@ -50639,6 +50722,8 @@ async def openai_responses(
     internally, and returns a response matching the Responses API schema
     (output array, input_tokens/output_tokens, named SSE events for streaming).
     """
+    if linked := await linked_instances.resolve(request, payload.model):
+        return await _forward_linked(request, "responses", linked, current_subject)
     _admit_tool_access(payload)
     connection = await _request_connection(payload.model)
     for history_param in ("previous_response_id", "conversation"):
@@ -53200,6 +53285,8 @@ async def anthropic_count_tokens(
     tokenizer, or a resident MLX model's through the chat count route, and returns
     ``{"input_tokens": int}`` only. Unlike /messages, max_tokens is NOT required here.
     """
+    if linked := await linked_instances.resolve(request, payload.model):
+        return await _forward_linked(request, "messages/count_tokens", linked, current_subject)
     _mark_claude_code_thinking(payload, request)
     if (
         connection_api.is_published_id(payload.model)
@@ -53938,6 +54025,8 @@ async def anthropic_messages(
     responses in Anthropic Messages API format (streaming SSE or non-streaming
     JSON).
     """
+    if linked := await linked_instances.resolve(request, payload.model):
+        return await _forward_linked(request, "messages", linked, current_subject)
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await _set_project_skill_scope(payload)
@@ -63178,6 +63267,57 @@ def _absolute_image_url(request: Request, image_id: str) -> str:
     return str(request.base_url).rstrip("/") + relative
 
 
+def _linked_images_as_local_urls(
+    request: Request, content: bytes, prompt: str, linked: tuple
+) -> Response:
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    instance, remote_model = linked
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code = 502,
+            detail = f"Linked instance '{instance['name']}' returned no image data.",
+        )
+    created = payload.get("created") or int(time.time())
+    for index, item in enumerate(payload.get("data") or []):
+        encoded = item.pop("b64_json", None) if isinstance(item, dict) else None
+        if not encoded:
+            continue
+        image = Image.open(io.BytesIO(base64.b64decode(encoded)))
+        image.load()
+        try:
+            recipe = json.loads(image.info.get("unsloth") or "{}")
+        except (TypeError, ValueError):
+            recipe = None
+        recipe = recipe if isinstance(recipe, dict) else {}
+        # The gallery serves only files that record these; the rest of a remote's recipe is not ours.
+        numbers = {
+            key: value if type(value := recipe.get(key)) in (int, float) else 0
+            for key in ("steps", "guidance", "seed")
+        }
+        record = image_gallery.save(
+            image,
+            {
+                "prompt": prompt,
+                "width": image.width,
+                "height": image.height,
+                **numbers,
+                "model": f"{linked_instances.MODEL_PREFIX}{instance['name']}/{remote_model}",
+                "model_kind": "connection",
+                "batch_index": index,
+                "created_at": float(created),
+            },
+        )
+        item["url"] = _absolute_image_url(request, record["id"])
+    return JSONResponse(payload)
+
+
 @studio_router.get("/images/gallery/{image_id}/file-signed")
 async def get_gallery_image_file_signed(image_id: str, token: str = Query(...)):
     """Serve one gallery PNG gated by the HMAC token instead of the bearer, for the
@@ -63243,6 +63383,22 @@ async def openai_image_generations(
 
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
+    if linked := await linked_instances.resolve(request, body.model):
+        if body.response_format == "b64_json" or body.stream or body.output_format != "png":
+            return await _forward_linked(request, "images/generations", linked, current_subject)
+        response = await linked_instances.forward(
+            request,
+            "images/generations",
+            linked,
+            subject = current_subject,
+            via_api_key = _request_used_api_key(request),
+            body_overrides = {"response_format": "b64_json"},
+        )
+        if response.status_code >= 400:
+            return response
+        return await asyncio.to_thread(
+            _linked_images_as_local_urls, request, response.body, body.prompt, linked
+        )
     if body.stream:
         raise HTTPException(
             status_code = 400,

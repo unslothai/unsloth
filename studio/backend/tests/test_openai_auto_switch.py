@@ -1293,6 +1293,7 @@ def _alias_request(
     [
         ("/v1/embeddings", _FAST, None),
         ("/v1/chat/completions", {**_FAST, "model": "external::provider::gpt"}, None),
+        ("/v1/chat/completions", {**_FAST, "model": "@colab/unsloth/a-gguf"}, None),
         ("/v1/chat/completions", _FAST, {"model": "unsloth/a-gguf", "provider_id": "provider"}),
         ("/v1/chat/completions", _FAST, {"model": "unsloth/a-gguf", "provider_type": "openai"}),
     ],

@@ -227,3 +227,17 @@ test("Read aloud sees a loaded chat decoder without removing it from chat", () =
   const dedicated = { ...chat, id: "org/TTS", task: "text-to-speech" };
   assert.equal(loadedSpeechModelId(audioModelsFromCatalog({ data: [chat, dedicated] })), dedicated.id);
 });
+
+test("a linked model and an alias of it are marked linked", () => {
+  const models = chatModelsFromCatalog({
+    data: [
+      { id: "local", loaded: true },
+      { id: "@colab/m", loaded: true, linked_instance: "colab" },
+      { id: "big", alias_for: "@colab/m", linked_instance: "colab" },
+    ],
+  });
+  assert.deepEqual(
+    models.filter((m) => !m.linked).map((m) => m.id),
+    ["local"],
+  );
+});

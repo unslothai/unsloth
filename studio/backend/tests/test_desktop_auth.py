@@ -817,6 +817,10 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     editor_preview_module.FRAME_UPLOAD_PATH = re.compile(r"(?!)")
     editor_preview_module.MAX_FRAME = 4 * 1024 * 1024
     editor_preview_module.adapter_upload_allowed = lambda *args: False
+    linked_instances_module = ModuleType("routes.linked_instances")
+    linked_instances_module.router = APIRouter()
+    colab_launch_module = ModuleType("routes.colab_launch")
+    colab_launch_module.router = APIRouter()
     npu_module = ModuleType("routes.npu")
     npu_module.router = APIRouter()
     video_restyle_module = ModuleType("routes.video_restyle")
@@ -870,6 +874,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.preview", preview_module)
     monkeypatch.setitem(sys.modules, "routes.whisper", whisper_module)
     monkeypatch.setitem(sys.modules, "routes.editor_preview", editor_preview_module)
+    monkeypatch.setitem(sys.modules, "routes.linked_instances", linked_instances_module)
+    monkeypatch.setitem(sys.modules, "routes.colab_launch", colab_launch_module)
     monkeypatch.setitem(sys.modules, "routes.npu", npu_module)
     monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)

@@ -6,6 +6,8 @@ export type OpenAIModel = {
   loaded?: boolean;
   // Ids stay bare for OpenAI compat; append `:quant` to pin one.
   quant?: string;
+  // Served by a linked instance; an alias of such a model has no "@" in its id.
+  linked?: boolean;
 };
 
 type ApiOpenAIModelList = {
@@ -17,6 +19,7 @@ type ApiOpenAIModelList = {
     audio_workflows?: unknown;
     audio_voices?: unknown;
     audio_family?: unknown;
+    linked_instance?: unknown;
   }[];
 };
 
@@ -81,6 +84,7 @@ export function chatModelsFromCatalog(body: unknown): OpenAIModel[] {
             id: entry.id,
             loaded: entry.loaded === true,
             quant: typeof entry.quant === "string" ? entry.quant : undefined,
+            ...(entry.linked_instance ? { linked: true } : {}),
           },
         ]
       : [],

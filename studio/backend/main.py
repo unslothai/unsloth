@@ -551,6 +551,8 @@ from routes.editor_preview import (
     adapter_upload_allowed,
     router as editor_preview_router,
 )
+from routes.linked_instances import router as linked_instances_router
+from routes.colab_launch import router as colab_launch_router
 from hub.routes import (
     inventory_router as hub_inventory_router,
     datasets_router as hub_datasets_router,
@@ -1325,6 +1327,15 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_http import aclose as _close_llama_http
 
     await _close_llama_http()
+
+    # Its own thread stops the VM: an embedded host lives on, and an exiting one waits at exit.
+    from core.colab_launcher import cancel_launch as _cancel_colab_launch
+
+    _cancel_colab_launch()
+
+    from core.inference.linked_instances import aclose as _close_linked_http
+
+    await _close_linked_http()
 
     from core.systemone.laya_runtime import shutdown as shutdown_decisions
 
@@ -2393,6 +2404,10 @@ from state.tool_policy import DirectLocalToolsMiddleware  # noqa: E402
 
 app.add_middleware(DirectLocalToolsMiddleware)
 
+from core.inference.linked_instances import LinkedToolsOffMiddleware  # noqa: E402
+
+app.add_middleware(LinkedToolsOffMiddleware)
+
 from utils.remote_access_settings import RemoteAccessStopResponseMiddleware  # noqa: E402
 
 app.add_middleware(RemoteAccessStopResponseMiddleware)
@@ -2442,6 +2457,12 @@ app.include_router(llama_compat_router, tags = ["openai-compat"])
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
+app.include_router(
+    linked_instances_router, prefix = "/api/linked-instances", tags = ["linked-instances"]
+)
+app.include_router(
+    colab_launch_router, prefix = "/api/linked-instances/colab", tags = ["linked-instances"]
+)
 
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
