@@ -233,10 +233,29 @@ def is_local_path(path: str) -> bool:
     except Exception:
         pass
 
-    if path.count("/") == 1 and not path.startswith(("/", ".", "~")):
+    if (
+        path.count("/") == 1
+        and not path.startswith(("/", ".", "~"))
+        and not _looks_windows_shaped(path)
+    ):
         return False
 
     return path.startswith(("/", ".", "~")) or ":" in path or "\\" in path or os.path.isabs(path)
+
+
+def local_path_is_missing(path: str) -> bool:
+    """True only when certain: a name:tag id, no permission or a stalled network share answers False."""
+    if not (path.startswith(("/", ".", "~")) or "\\" in path or _looks_windows_shaped(path)):
+        return False
+    for spelling in dict.fromkeys((path, normalize_path(path))):
+        try:
+            os.stat(Path(spelling).expanduser())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return False
+    return True
 
 
 def get_cache_path(model_name: str) -> Optional[Path]:

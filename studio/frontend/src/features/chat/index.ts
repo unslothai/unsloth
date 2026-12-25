@@ -484,7 +484,7 @@ export {
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
 export {
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 export {
@@ -733,6 +733,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,

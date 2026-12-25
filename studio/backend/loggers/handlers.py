@@ -74,6 +74,8 @@ _LIVENESS_POLL_PATHS = frozenset(
         "/api/inference/audio/stt/status",
     }
 )
+# Loaded-models card's speech poll: names no model, so it is plain too.
+_LIVENESS_POLL_QUERIES = frozenset({b"", b"check_transformers=false"})
 # Watchdog probe is out of _QUIET_POLL_PATHS: that window is narrower than the poll interval.
 _WATCHDOG_POLL_PATHS = {"/api/liveness"}
 # Bucket key for the group above; not a real (method, path, query, status), so it can never collide with one.
@@ -247,7 +249,7 @@ class LoggingMiddleware:
         if method != "GET" or not (200 <= status_code < 300):
             return False
         # A query makes the request more than the background poll, so it keeps its own bucket key.
-        is_liveness = path in _LIVENESS_POLL_PATHS and not query
+        is_liveness = path in _LIVENESS_POLL_PATHS and query in _LIVENESS_POLL_QUERIES
         # Bucketed by template, so four tabs polling four threads share one heartbeat.
         norm = normalize_poll_path(path) if not query else path
         if path in _WATCHDOG_POLL_PATHS:
