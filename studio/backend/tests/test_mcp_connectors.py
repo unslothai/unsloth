@@ -2597,7 +2597,8 @@ def test_provider_file_previews():
 def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monkeypatch):
     import io
     import zipfile
-    from core.inference import mcp_provider_files as files
+    from collections import OrderedDict
+    from core.inference import mcp_provider_files as files, tools
     from .fixtures.mcp_provider_api import http
 
     def workbook(word):
@@ -2620,12 +2621,10 @@ def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monk
             return http.Response(status, content = content)
         return original(request)
 
-    office_text, now = files._office_text, [1000.0]
+    office_text = files._office_text
     monkeypatch.setattr(provider_api, "handle", handle)
     monkeypatch.setattr(files, "_office_text", lambda a: parses.append(1) or office_text(a))
-    monkeypatch.setattr(files, "monotonic", lambda: now[0], raising = False)
-    if hasattr(files, "_OFFICE"):
-        files._OFFICE.clear()
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
 
     def read(offset = 0):
         return json.loads(_chat(server, "read_file", path = "/book.xlsx", offset = offset))
@@ -2641,13 +2640,10 @@ def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monk
     assert "Access denied" in _chat(server, "read_file", path = "/book.xlsx", offset = 0)
     status, content = 200, workbook("second")
     assert "A1 second 1" in read()["text"] and len(parses) == 2
-    now[0] += files._OFFICE_SECONDS
-    read()
-    assert len(parses) == 3 and len(files._OFFICE) == 1
-    for n in range(files._OFFICE_MAX + 1):
+    for n in range(tools._WEB_PDF_TEXTS_MAX + 1):
         content = workbook(f"file{n}")
         assert f"A1 file{n} 1" in read()["text"]
-    assert len(files._OFFICE) == files._OFFICE_MAX
+    assert len(tools._WEB_PDF_TEXTS) == tools._WEB_PDF_TEXTS_MAX
 
 
 def test_an_unreadable_office_file_fails_on_every_read():
