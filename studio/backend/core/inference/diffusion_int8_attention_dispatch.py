@@ -907,11 +907,7 @@ def settles_without_flash(
         if not geometries or _secondary_cards(index, dits):
             return False
         I8.int8_attention_op()
-        original = original_dispatch()
-
-        def native(q: Any, k: Any, v: Any) -> Any:
-            return original(q, k, v, backend = "native")
-
+        native = _incumbent_call(original_dispatch(), "native")
         for heads, head_dim in sorted(geometries):
             if I8.implementation(index, head_dim) is None:
                 return False

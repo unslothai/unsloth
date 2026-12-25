@@ -209,6 +209,7 @@ def test_the_int8_attention_is_checked_again_when_its_own_code_changes(update, f
     [
         (H3, "_GFX1151_VIDEO_ROWS = 15431", "_GFX1151_VIDEO_ROWS = 15000"),
         (H3, "return 0.85 * (", "return 0.9 * ("),
+        (H3, "_video_dispatch(q, k, v, native)", "_video_dispatch(q, k, v, None)"),
         (
             GUARDS,
             "def _rocm_flash_reroute_reason(query: Any",
@@ -235,6 +236,14 @@ def test_a_file_that_cannot_be_followed_counts_as_a_whole(update, text):
     assert update.answers()[0] == 3
     update.start(DISPATCH, "LTX2_MIN_TOKENS = 8192", "LTX2_MIN_TOKENS = 8000")
     assert update.answers()[0] is None
+
+
+def test_nothing_is_stored_when_the_code_cannot_be_read(update):
+    (update.folder / DISPATCH).unlink()
+    update.start()
+    assert not int8.persisted().put("cuda:0", "check", 3)
+    assert not h3._VIDEO_RACE_STORE.put(0, "race", 3)
+    assert update.answers() == (None, None)
 
 
 def test_an_answer_of_an_older_studio_is_not_read(studio):

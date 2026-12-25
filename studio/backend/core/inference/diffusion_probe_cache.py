@@ -123,17 +123,16 @@ def _definitions(file: str) -> dict:
     Comments, docstrings and line numbers are not part of a digest."""
     found: dict = {}
 
-    def add(name: str, code: str, nodes: tuple) -> None:
+    def add(name: str, code: str, node: ast.AST) -> None:
         digest, own, other = found.get(name) or ("", frozenset(), frozenset())
         names, attributes = set(), set()
-        for node in nodes:
-            for x in ast.walk(node):
-                if isinstance(x, ast.Name):
-                    names.add(x.id)
-                elif isinstance(x, ast.Attribute):
-                    attributes.add(x.attr)
-                elif isinstance(x, ast.ImportFrom):
-                    attributes.update(alias.name for alias in x.names)
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                names.add(x.id)
+            elif isinstance(x, ast.Attribute):
+                attributes.add(x.attr)
+            elif isinstance(x, ast.ImportFrom):
+                attributes.update(alias.name for alias in x.names)
         digest = hashlib.sha256(f"{digest}{code}".encode()).hexdigest()
         found[name] = (digest, own | names, other | attributes)
 
@@ -143,7 +142,7 @@ def _definitions(file: str) -> dict:
             origin = f"{node.level} {node.module}" if isinstance(node, ast.ImportFrom) else ""
             for a in node.names:  # one by one: a new name beside it changes nothing for the others
                 one = ast.ImportFrom(node.module, [a], node.level) if origin else ast.Import([a])
-                add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", (one,))
+                add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", one)
             continue
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue  # the file's docstring
@@ -157,7 +156,7 @@ def _definitions(file: str) -> dict:
             names = {_LOOSE}
         code = ast.dump(node)
         for name in names:
-            add(name, code, (node,))
+            add(name, code, node)
     return found
 
 
@@ -592,7 +591,7 @@ class Namespace:
         self._digest: Optional[str] = None
         self._tables: dict = {}  # (file, card) -> (slot key, fingerprint, table)
 
-    def _source_digest(self) -> str:
+    def _source_digest(self) -> Optional[str]:
         if self._digest is None and self.roots:
             try:
                 self._digest = code_digest(self.sources, self.roots)
@@ -606,6 +605,8 @@ class Namespace:
                     h.update(name.encode())
                     h.update((here / name).read_bytes())
                 except OSError:
+                    if self.roots:
+                        return None  # an update could not be seen: nothing is stored
                     h.update(b"<missing>")
             self._digest = h.hexdigest()
         return self._digest
@@ -626,7 +627,10 @@ class Namespace:
         fp = fingerprint(card)
         if fp is None:
             return None
-        fp = dict(fp, namespace = self.name, source = self._source_digest())
+        source = self._source_digest()
+        if source is None:
+            return None
+        fp = dict(fp, namespace = self.name, source = source)
         if not self.quant_sources:
             fp.pop("probe_source", None)
         if self.extra is not None:
