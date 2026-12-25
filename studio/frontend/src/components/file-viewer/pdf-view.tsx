@@ -172,8 +172,11 @@ function PdfPage({
       live = false;
     };
   }, [pdf, index]);
+  // A thumbnail's text cannot be selected, and laying out a dense page's text stops the app for seconds.
+  const readable = onGoTo !== undefined;
   const [selectable, setSelectable] = useState<number | null>(null);
   useEffect(() => {
+    if (!readable) return;
     let live = true;
     let reader: ReadableStreamDefaultReader<{ items: unknown[] }> | undefined;
     void (async () => {
@@ -190,7 +193,7 @@ function PdfPage({
     return () => {
       live = false;
     };
-  }, [pdf, index]);
+  }, [pdf, index, readable]);
   const [tooLong, setTooLong] = useState<number | null>(null);
   const markOverflow = useCallback(() => {
     const pages = overflowed.get(pdf) ?? new Set<number>();

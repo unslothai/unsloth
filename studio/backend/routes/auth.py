@@ -51,7 +51,6 @@ from auth.authentication import (
     get_current_subject_allow_password_change,
     is_keyless,
     new_refresh_token_value,
-    refresh_access_token,
     security,
 )
 

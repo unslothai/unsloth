@@ -355,10 +355,6 @@ export function isShortcutId(value: unknown): value is ShortcutId {
   return typeof value === "string" && SHORTCUT_IDS.has(value);
 }
 
-export function isShortcutSlot(value: unknown): value is ShortcutSlot {
-  return value === "primary" || value === "alternate";
-}
-
 export function defaultBindingFor(
   def: ShortcutDef,
   slot: ShortcutSlot,

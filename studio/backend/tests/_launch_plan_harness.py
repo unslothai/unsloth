@@ -599,6 +599,24 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+# Inkling 2 on Strix Halo with 128 and 64 GB of RAM and on an R9700, on a build that prices the banded reserve; _fa128: one that
+# also has the ROCm prompt kernels for it (_HIP_FA_128_BANDED_ENV).
+for _gb, _pool, _ram, _avail in ((128, 100575, 130000, 115836), (64, 48000, 64200, 57000)):
+    PROFILES[f"gfx1151_ink_{_gb}"] = {
+        "card": "AMD Radeon(TM) 8060S Graphics",
+        "total_mib": _pool,
+        "free_mib": _pool - 157,
+        "ram_mib": _ram,
+        "avail_mib": _avail,
+        "rocm_torch": "gfx1151",
+        "apu_pool_mib": (_pool - 157, _pool),
+        "large_apu": True,
+        "ink_banded_lib": "r15",
+        "disable_vision": True,
+    }
+PROFILES["r9700_ink"] = {"rocm_torch": "gfx1201", "ink_banded_lib": "r15", "disable_vision": True}
+for _n in ("gfx1151_ink_128", "gfx1151_ink_64", "r9700_ink"):
+    PROFILES[f"{_n}_fa128"] = {**PROFILES[_n], "hip_fa_128_lib": True}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -794,6 +812,7 @@ def cells(full = None):
     for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
     add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "qwen35_9b_q4kxl", 8, 4, 64, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for vram in (24, 32):
         add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
@@ -2565,6 +2584,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _pk_names or _pk_reads(
             d, g, name, *a, **k
         )
+    if prof.get("hip_fa_128_lib") and hasattr(L, "_HIP_FA_128_BANDED_ENV"):
+        _fa_reads, _fa_has = L._lib_reads_env, L._lib_has_bytes
+        _fa_names = (
+            L._HIP_FA_128_BANDED_ENV,
+            L._HIP_MOE_FFN_SITU_ENV,
+            L._HIP_PROMPT_GFX11_ENV,
+            L._HIP_MM_F32_ENV,
+            L._INKLING2_CAUSAL_SEQS_ENV,
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _fa_names or _fa_reads(
+            d, g, name, *a, **k
+        )
+        L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
+            d, g, m, *a, **k
+        )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("rocm_igpu"):
@@ -2583,6 +2617,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("apu_pool_mib"):
         B._get_gpu_memory_torch = staticmethod(lambda *x, **k: [(0, *prof["apu_pool_mib"])])
         B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {0})
+        if prof.get("large_apu"):
+            B._rocm_large_apu_gpu_ids = staticmethod(lambda: {0})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
