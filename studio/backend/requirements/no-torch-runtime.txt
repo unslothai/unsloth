@@ -24,7 +24,8 @@ pygments>=2.0
 # before this --no-deps file is applied, so pip resolves pydantic-core
 # to the exact version pydantic's _ensure_pydantic_core_version check
 # expects. Pinning both under --no-deps used to drift them apart.
-pyyaml==6.0.3
+pyyaml==6.0.3; sys_platform != "win32" or python_version < "3.12"
+pyyaml==6.0.5; sys_platform == "win32" and python_version >= "3.12"
 json5>=0.9.25
 nest-asyncio==1.6.0
 
@@ -41,7 +42,8 @@ numpy==2.0.2; python_version < "3.10"
 tqdm==4.70.0
 psutil==7.2.2
 # protobuf 7.x requires >=3.10.
-protobuf==7.35.1; python_version >= "3.10"
+protobuf==7.35.1; python_version >= "3.10" and (sys_platform != "win32" or python_version < "3.12")
+protobuf==7.37.1; sys_platform == "win32" and python_version >= "3.12"
 protobuf==6.33.6; python_version < "3.10"
 # 0.2.3 ships no Intel macOS wheels, so it builds from source there and needs cmake.
 sentencepiece>=0.2.0,<0.2.3; sys_platform == "darwin" and platform_machine == "x86_64"
@@ -66,7 +68,8 @@ hf_transfer==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # Without these, `from transformers import AutoConfig` fails at import time.
 # Where the newest release dropped 3.9, the pin splits on the same 3.10 marker
 # the transformers pins below already use.
-regex==2026.7.19; python_version >= "3.10"
+regex==2026.7.19; python_version >= "3.10" and (sys_platform != "win32" or python_version < "3.12")
+regex==2026.12.23; sys_platform == "win32" and python_version >= "3.12"
 regex==2026.1.15; python_version < "3.10"
 typing_extensions==4.16.0
 filelock==4.3.0; python_version >= "3.11"
@@ -128,4 +131,5 @@ python-docx==1.2.0
 # 6.0.2 has a known security bug, fixed in 6.1.0. Pinning the file made the
 # advisory visible to the nightly pip-audit in security-audit.yml, where a bare
 # entry had always resolved to whatever was current and so never reported.
-lxml==6.1.1
+lxml==6.1.1; sys_platform != "win32" or python_version < "3.12"
+lxml==6.2.1; sys_platform == "win32" and python_version >= "3.12"
