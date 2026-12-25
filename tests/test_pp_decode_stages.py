@@ -121,6 +121,7 @@ def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
     told = []
     driver = types.SimpleNamespace(
         _decode_step = lambda: object(),
+        told_slow = False,
         numbers = iter([1]),
         dropped_records = [],
         dropped_caches = [],
