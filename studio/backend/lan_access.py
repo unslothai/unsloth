@@ -10,6 +10,7 @@ import asyncio
 import functools
 import errno
 import ipaddress
+import os
 import platform
 import re
 import socket
@@ -37,6 +38,12 @@ _DRAIN_TIMEOUT = 300.0
 # networking mode rarely changes, but a failed wslinfo probe must eventually recover
 _WSL_MODE_CACHE_TTL = 60.0
 
+# the macOS firewall holds a connection while it asks the user, and closes it once denied
+_REACH_TIMEOUT = 3.0
+_REACH_TTL = 60.0
+# short, so the warning clears soon after the user allows Unsloth
+_REACH_SILENT_TTL = 3.0
+
 # uvicorn's own default, so a burst queues on the LAN socket as it does on loopback
 _LISTEN_BACKLOG = 2048
 
@@ -52,6 +59,9 @@ _error: Optional[str] = None
 _pending_drains = 0
 # rebound whole, never mutated: request_on_lan_listener reads it without the lock
 _bound_addresses: tuple[str, ...] = ()
+_reach_checking = False
+# (listener, checked at, silent addresses); keyed on the listener so a restart starts clean
+_reach_result: Optional[tuple[Any, float, tuple[str, ...]]] = None
 
 
 def detect_lan_addresses(ip_version: int = 4) -> list[str]:
@@ -484,6 +494,80 @@ def lan_listener_status() -> dict:
             "port": _port,
             "error": _error,
         }
+
+
+def _address_is_silent(address: str, port: int) -> bool:
+    """True when ``address`` takes a connection but returns no byte of a reply."""
+    request = f"GET /api/liveness HTTP/1.1\r\nHost: {address}:{port}\r\nConnection: close\r\n\r\n"
+    try:
+        probe = socket.create_connection((address, port), timeout = _REACH_TIMEOUT)
+    except OSError:
+        return False  # nothing accepted it: a stale address or a stopped listener, not a firewall
+    with probe:
+        try:
+            probe.sendall(request.encode("ascii"))
+            return not probe.recv(1)
+        except OSError:
+            return True
+
+
+def _loop_is_responsive(loop) -> bool:
+    """A busy server is silent too, so silence only counts while its loop still turns."""
+    turned = threading.Event()
+    try:
+        loop.call_soon_threadsafe(turned.set)
+    except RuntimeError:
+        return False
+    return turned.wait(0.5)
+
+
+def _check_reach(server, loop, addresses: tuple[str, ...], port: int) -> None:
+    global _reach_checking, _reach_result
+
+    silent = None
+    if _loop_is_responsive(loop):
+        found = tuple(a for a in addresses if _address_is_silent(a, port))
+        if not found or _loop_is_responsive(loop):
+            silent = found
+    with _lock:
+        _reach_checking = False
+        # no verdict, or the listener was stopped or replaced while this ran
+        if silent is None or _server is not server or not _bound_addresses:
+            return
+        changed = silent != (_reach_result[2] if _reach_result else ())
+        _reach_result = (server, time.monotonic(), silent)
+    if silent and changed:
+        logger.warning(
+            "LAN access gets no reply from its own address %s; the macOS firewall may be blocking %s",
+            ", ".join(f"{a}:{port}" for a in silent),
+            os.path.realpath(sys.executable),
+        )
+
+
+def silent_lan_addresses() -> list[str]:
+    """Bound addresses that accept connections but never reply, which is how the macOS firewall treats
+    a program it was not told to allow. Checked off-thread, so this returns the last finding."""
+    global _reach_checking, _reach_result
+
+    if sys.platform != "darwin":
+        return []
+    with _lock:
+        if _server is None or not _bound_addresses:
+            return []
+        if _reach_result is not None and _reach_result[0] is not _server:
+            _reach_result = None
+        silent = _reach_result[2] if _reach_result else ()
+        ttl = _REACH_SILENT_TTL if silent else _REACH_TTL
+        due = _reach_result is None or time.monotonic() - _reach_result[1] >= ttl
+        if due and not _reach_checking:
+            _reach_checking = True
+            threading.Thread(
+                target = _check_reach,
+                args = (_server, _serve_loop, _bound_addresses, _port),
+                name = "lan-access-reach",
+                daemon = True,
+            ).start()
+        return list(silent)
 
 
 def clear_lan_listener_error() -> None:
