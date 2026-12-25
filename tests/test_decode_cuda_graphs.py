@@ -5,6 +5,8 @@
 (greedy tokens and raw logits, 16-bit and 4-bit, batch 1 and a left-padded batch), graphs are
 re-captured when LoRA weights change between generate() calls, and the KV cache may grow."""
 
+import types
+
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
@@ -206,6 +208,67 @@ def test_shift_labels_decode_loss(monkeypatch):
     eager, graph = losses(False), losses(True)
     assert all(l is not None for l in graph)
     assert all(torch.equal(a, b) for a, b in zip(eager, graph))
+
+
+QUANT_TENSORS = ("absmax", "code", "offset", "state2.absmax", "state2.code")
+
+
+def _quant_owner(state, field):
+    return (state.state2 if field.startswith("state2.") else state), field.rpartition(".")[2]
+
+
+@pytest.mark.parametrize("field", QUANT_TENSORS)
+def test_every_quant_state_tensor_is_part_of_the_graph_key(field):
+    """Tensor parallel rollouts gather a new 4-bit copy: any one of these can move while the others do not."""
+    nested = types.SimpleNamespace(absmax = torch.ones(2), code = torch.ones(256))
+    state = types.SimpleNamespace(
+        absmax = torch.ones(8), code = torch.ones(16), offset = torch.ones(1), state2 = nested
+    )
+    before = G._quant_ident(state)
+    assert G._quant_ident(state) == before
+    owner, name = _quant_owner(state, field)
+    old = getattr(owner, name)
+    setattr(owner, name, old.clone())
+    assert G._quant_ident(state) != before
+
+
+def test_a_moved_fp8_scale_is_part_of_the_graph_key():
+    scale = torch.ones(8)
+    assert G._quant_ident(scale) == G._quant_ident(scale) != G._quant_ident(scale.clone())
+
+
+def test_int8_codes_are_part_of_the_graph_key():
+    state = types.SimpleNamespace(wq = torch.ones(8, dtype = torch.int8), ws = torch.ones(8), _key = (1, 2))
+    before = G._quant_ident(state)
+    state._key = (3, 4)  # bookkeeping: no new capture
+    assert G._quant_ident(state) == before
+    state.wq = state.wq.clone()
+    assert G._quant_ident(state) != before
+
+
+def test_a_state_without_tensors_is_keyed_by_identity():
+    state = types.SimpleNamespace(shape = (4, 4))
+    assert G._quant_ident(state) == id(state) and G._quant_ident(None) == id(None)
+
+
+@cuda
+@pytest.mark.parametrize("field", QUANT_TENSORS)
+def test_moved_quant_state_recaptures(field, monkeypatch):
+    model, tok = _load(MODELS[1], True)
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    eager = _manual_loop(model, ids, False, monkeypatch)
+    assert torch.equal(eager, _manual_loop(model, ids, True, monkeypatch))
+    states = [getattr(p, "quant_state", None) for p in model.parameters()]
+    owners = [_quant_owner(state, field) for state in states if state is not None]
+    old = [getattr(owner, name) for owner, name in owners]
+    assert old
+    for (owner, name), tensor in zip(owners, old):
+        setattr(owner, name, tensor.clone())
+    for tensor in old:  # freed, and written by someone else
+        tensor.fill_(float("nan"))
+    captures = G.stats(_causal(model))["captures"]
+    assert torch.equal(eager, _manual_loop(model, ids, True, monkeypatch))
+    assert G.stats(_causal(model))["captures"] > captures
 
 
 @cuda

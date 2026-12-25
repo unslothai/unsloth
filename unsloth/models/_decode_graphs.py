@@ -1435,6 +1435,24 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
+def _held_tensors(value, depth = 3):
+    if isinstance(value, torch.Tensor):
+        yield value
+    elif depth and not isinstance(value, (type, torch.nn.Module)):
+        inner = (
+            value if isinstance(value, (list, tuple)) else getattr(value, "__dict__", {}).values()
+        )
+        for item in inner:
+            yield from _held_tensors(item, depth - 1)
+
+
+def _quant_ident(state):
+    """The address of every tensor a weight's quant state holds: scales, codebooks, the second level of a double
+    quantized weight, int8 / fp8 codes. A weight that is rebuilt between rollouts (a tensor parallel replica) can
+    land on its old address while one of these does not. A state without tensors: its identity."""
+    return tuple(_ident(t) for t in _held_tensors(state)) or id(state)
+
+
 def _host_embedding(model):
     """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
     if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
@@ -1503,7 +1521,6 @@ def _fingerprint(
                 ):
                     return None
                 W, W_quant, A, B, S, bias = K.get_lora_parameters_bias(proj)
-                absmax = getattr(W_quant, "absmax", None)
                 cast = getattr(A, "_fast_lora", None) if A is not None else None
                 if refresh and cast is not None:
                     K._fast_lora_weights(A, B, cast[1].dtype)
@@ -1511,7 +1528,7 @@ def _fingerprint(
                 items.append(
                     (
                         W.data_ptr(),
-                        absmax.data_ptr() if isinstance(absmax, torch.Tensor) else id(W_quant),
+                        _quant_ident(W_quant),
                         _ident(A),
                         _ident(B),
                         S,
