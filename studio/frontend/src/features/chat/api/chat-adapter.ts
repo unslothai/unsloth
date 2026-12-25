@@ -6734,7 +6734,7 @@ export function createOpenAIStreamAdapter(
         ...roleplayCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
-      // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
+      // Where MLX gave no finish_reason, an exhausted budget is the only truncation signal.
       let requestedMaxTokens: number | undefined;
       // Served window: null if unknown, Infinity if only the output cap can bind.
       let servedContextLength: number | null = null;
@@ -9786,6 +9786,7 @@ export function createOpenAIStreamAdapter(
             isMlx: isMlxRequest,
             maxTokens: requestedMaxTokens,
             completionTokens: meta?.usage?.completion_tokens,
+            finishReason: lastFinishReason,
           })
         ) {
           incompleteReason = "length";
