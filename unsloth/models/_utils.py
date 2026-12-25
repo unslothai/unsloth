@@ -14215,12 +14215,8 @@ class _AutoCheckpointSkip:
         self.oom_seen = False
         self.recompute_next = False
         self.given_shape = self.plan_shape = None
-        self.counting = False
         self.whole = 1
-        self.cells, self.measured_cells = (
-            {},
-            {},
-        )  # batch x tokens per layer: a whole forward, the measured call
+        self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -14317,6 +14313,7 @@ class _AutoCheckpointSkip:
             handle = register_optimizer_step_pre_hook(_optimizer_pre_hook)
             self.handles.append(handle)
             weakref.finalize(self, handle.remove)
+        self._watch_relayout(True)
         model._unsloth_auto_skip = self
         return self
 
@@ -14324,6 +14321,7 @@ class _AutoCheckpointSkip:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        self._watch_relayout(False)
         if getattr(self.model, "_unsloth_auto_skip", None) is self:
             del self.model._unsloth_auto_skip
 
@@ -14395,9 +14393,31 @@ class _AutoCheckpointSkip:
     def _document_rows(self):
         return getattr(self.model, "_unsloth_packed_rows_per_document", False)
 
+    def _watch_relayout(self, on):
+        for module in self.model.modules():
+            if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+                module.__dict__.pop("_unsloth_on_relayout", None)
+                if on:
+                    module._unsloth_on_relayout = self._on_relayout
+
+    def _on_relayout(self, cells):
+        """This forward splits its packed rows into document groups of `cells` padded tokens, before any layer runs."""
+        if torch.compiler.is_compiling() or not (self.model.training and torch.is_grad_enabled()):
+            return
+        if self.layer_bytes is None:
+            self.given_shape = (1, cells)
+        elif self.sizing is not None:
+            usual, count = self.last_forward[1], self.count_for(1, cells)
+            self.last_forward = ((1, cells), min(usual, count))
+            if count < usual:
+                self._apply(count)
+                self.forward_count = count
+                self._recount_offload()
+
     def _size_whole_forward(self):
-        """Documents of mixed lengths run in several groups, and only the last (shortest) was measured."""
-        self.whole = max([1, *(self.cells.get(i, n) / n for i, n in self.measured_cells.items())])
+        """Documents of mixed lengths run in several groups, and only one group was measured."""
+        given = math.prod(self.given_shape or (0,))
+        self.whole = max([1, *(given / n for n in self.measured_cells.values())])
         if self.whole > 1:
             self.layer_bytes = int(self.layer_bytes * self.whole)
             self.layer_bytes_min = int(self.layer_bytes_min * self.whole)
@@ -14407,7 +14427,7 @@ class _AutoCheckpointSkip:
         """(batch, tokens) of a layer input: [batch, tokens, hidden], [tokens, hidden] when packed, or
         [batch, tokens, streams, hidden] with several residual streams."""
         if self.given_shape is not None and self._document_rows():
-            # Packed documents run on rows of their own there: count what the model was given, as later forwards do.
+            # Packed documents run on rows of their own there, in several groups: count the whole forward.
             return self.given_shape
         shape = hidden.shape[:-1]
         if len(shape) == 3:
@@ -14427,15 +14447,13 @@ class _AutoCheckpointSkip:
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
         if torch.compiler.is_compiling():
             return
-        self.counting = module.training and torch.is_grad_enabled()
-        if not self.counting:
+        if not module.training or not torch.is_grad_enabled():
             return
         device = self._plan_device()
         if device is None:
             return
         if self.layer_bytes is None:
             self.given_shape = self._input_shape(args, kwargs)
-            self.cells.clear()
         if self.started is None:
             # Step-local peak: a model-loading spike must not count as activations. The quiet default leaves the
             # user's peak statistics alone and sizes from the all-time peak instead (never lower: conservative).
@@ -14475,8 +14493,6 @@ class _AutoCheckpointSkip:
             # one set of activations per call. Forward calls are the reentrant checkpoint's no-grad pass, or grad
             # calls outside backward under non-reentrant checkpointing; recomputes are neither.
             self.calls[index] = self.calls.get(index, 0) + 1
-            if self.counting and self._document_rows() and args and torch.is_tensor(args[0]):
-                self.cells[index] = self.cells.get(index, 0) + math.prod(args[0].shape[:2])
         if self.started is None or index in self.measured or not module.training:
             return
         if not torch.is_grad_enabled():
@@ -14829,6 +14845,7 @@ class _AutoCheckpointSkip:
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
             self._install_step_hooks(device)
+            self._watch_relayout(True)
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
         if multi is None:

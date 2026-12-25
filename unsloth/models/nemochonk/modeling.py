@@ -790,13 +790,15 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         inputs_embeds,
         output_hidden_states = None,
     ):
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         b, t, d = inputs_embeds.shape
         flat = inputs_embeds.reshape(b * t, d)
         lengths = [length for _, _, length in segments]
         where, parts = [], []
-        for group in relayout_groups(lengths, b * t):
+        groups = relayout_groups(lengths, b * t)
+        report_relayout(self, lengths, groups)
+        for group in groups:
             index = torch.full((len(group), max(lengths[g] for g in group)), -1, dtype = torch.long)
             for j, g in enumerate(group):
                 row, start, length = segments[g]

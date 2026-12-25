@@ -1890,36 +1890,47 @@ def test_every_document_group_of_a_packed_row_is_counted(monkeypatch, reentrant)
     ns, found = _load()
     cell = 1 << 20
     memory = _fake_cuda(monkeypatch, ns, usable = 6 * 1024 * cell)
-    model = _FakeModel([0] * 8, memory)
+    model = _FakeModel([0] * 8, memory, trainable = True)
     model._unsloth_packed_rows_per_document = True
     model.max_seq_length = 1024
     ns["skip_checkpointing"](model, "auto")
     planner, layers = model._unsloth_auto_skip, model.model.layers
 
-    def run(group):
-        for layer in layers if grad is None else reversed(layers):
+    def forward(cells):
+        model(torch.zeros(1, 1024, 4))
+        model._unsloth_on_relayout(cells)
+
+    def run(group, order):
+        for layer in order:
             layer.cost = cell * group[0] * group[1]
             held = memory["allocated"]
             layer(torch.zeros(*group, 4))
             if layer.gradient_checkpointing:
                 memory["allocated"] = held
 
-    groups, grad = [(1, 1000), (12, 2)], None
-    model(torch.zeros(1, 1024, 4))
+    groups = [(1, 1000), (12, 2)]
+    forward(1024)
     with torch.set_grad_enabled(not reentrant):
         for group in groups:
-            run(group)
-    with torch.no_grad():  # a reference model's pass is not part of what a kept layer holds
-        model(torch.zeros(1, 1024, 4))
-        run((1, 1024))
+            run(group, layers)
+    with torch.no_grad():  # a reference model's pass is not what a kept layer holds
+        forward(4096)
     if reentrant:
-        grad = True
         for group in reversed(groups):
-            run(group)
-    model(torch.zeros(1, 1024, 4))
+            run(group, reversed(layers))
+    forward(1024)
     assert planner.layer_bytes == 1024 * cell
     assert (planner.layer_batch, planner.layer_rows) == (1, 1024)
-    assert 0 < len(planner.kept) < 6
+    usual = len(planner.kept)
+    assert 0 < usual < 6
+
+    # The same row, other documents: 8 x 512 and 505 x 1 cells hold over four times as much.
+    _backward(model)
+    forward(4601)
+    assert planner.last_forward == ((1, 4601), 0) and planner.kept == []
+    _backward(model)
+    forward(1024)
+    assert len(planner.kept) == usual
     monkeypatch.undo()
 
 
