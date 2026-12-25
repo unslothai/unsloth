@@ -53,7 +53,7 @@ def test_template_mapping_trains_the_squad_answer_not_the_dict():
 
 
 def test_race_question_keeps_labeled_options_in_the_user_turn():
-    from utils.datasets import check_dataset_format
+    from hub.utils.dataset_format import check_dataset_format
 
     for name in ("options", "choices"):
         rows = Dataset.from_list(
