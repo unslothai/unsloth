@@ -10396,6 +10396,18 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
+# Studio (or the user) sets these where torch would otherwise crash or return wrong numbers, so torch in a tool call
+# needs them too.
+_TORCH_SAFETY_ENV = (
+    "ONEDNN_MAX_CPU_ISA",  # broken AMX on virtual machines: unsloth/_onednn_amx_env.py
+    "DNNL_MAX_CPU_ISA",
+    "GPU_PINNED_MIN_XFER_SIZE",  # Ryzen AI, Linux: unsloth/_rocm_shared_ram_copies.py
+    "UNSLOTH_ROCM_PIN_COPIES",
+    "PAL_DISABLE_SDMA",  # ROCm on Windows: utils/rocm_pal_env.py
+    "AMD_SERIALIZE_COPY",
+)
+
+
 def _build_safe_env(
     workdir: str,
     shell: "str | None" = None,
@@ -10423,6 +10435,7 @@ def _build_safe_env(
         # Read by sandbox_site: refuses connects to cloud-metadata addresses at runtime.
         "_UNSLOTH_SANDBOX_BLOCK_METADATA": "1",
     }
+    env.update((name, os.environ[name]) for name in _TORCH_SAFETY_ENV if name in os.environ)
     if venv:
         env["VIRTUAL_ENV"] = venv
     if private_temp_dir is not None or sys.platform == "win32":
@@ -12651,14 +12664,18 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
 def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
     """Directory in root whose marker names this chat, so a later launch finds the fallback."""
     name = _sandbox_name(session_id)
-    # Only names derived from this id: tools can write any owner into the marker.
-    candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
-    # Listed once rather than a scan per candidate (33 names).
+    # Every candidate starts with the chat's name, so no such entry means no folder; folded, as some volumes ignore case.
+    start = name.casefold()
     try:
-        entries = sorted(os.listdir(root))
+        entries = sorted(e for e in os.listdir(root) if e.casefold().startswith(start))
+        if not entries:
+            return None
+    except FileNotFoundError:
+        return None
     except OSError:
         entries = []
-    for candidate in candidates:
+    # Only names derived from this id: tools can write any owner into the marker.
+    for candidate in [os.path.join(root, name), *_fallback_candidates(root, session_id)]:
         base = os.path.basename(candidate)
         prefix = f"{base}{_STAGING_SUFFIX}"
         staged = [os.path.join(root, e) for e in entries if e.startswith(prefix)]
@@ -16784,6 +16801,8 @@ def execute_tool(
             cancel_event = cancel_event,
             output_callback = output_callback,
             session_id = session_id,
+            # Project chats share session_id but may each run another model.
+            chat_id = thread_id or session_id,
             website_policy = website_policy,
             timeout = effective_timeout,
         )
@@ -17624,7 +17643,8 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
     # On, the search has no budget of its own, which would charge turns the prompt has dropped.
-    scope = {**(rag_scope or {}), "autoinject": True}
+    # The passages are looked up in the document by their stored text.
+    scope = {**(rag_scope or {}), "autoinject": True, "column_names": False}
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
@@ -18107,6 +18127,8 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        # A long document may be shortened later, by the stored text of its passages.
+                        column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -18124,6 +18146,8 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
+        if rag_scope.get("column_names") is False:
+            scope["column_names"] = False
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
@@ -18618,7 +18642,7 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+# PDF and Office texts by a hash of the downloaded bytes: a hit is only ever a file this caller just fetched.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
 _WEB_PDF_TEXTS_MAX = 8
@@ -19916,12 +19940,16 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, "document")
             try:
-                document = document_text(
-                    raw_bytes,
-                    _MAX_FETCH_BYTES,
-                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
-                )
+                document = _kept_web_pdf_text(text_key)
+                if document is None:
+                    document = document_text(
+                        raw_bytes,
+                        _MAX_FETCH_BYTES,
+                        lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                    )
+                    _kept_web_pdf_text(text_key, document)
             except Exception as exc:
                 logger.debug("web document text extraction failed (%s)", type(exc).__name__)
                 unreadable = "(document could not be read; not readable as text)"

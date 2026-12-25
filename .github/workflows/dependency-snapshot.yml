@@ -5,6 +5,7 @@
 
 name: Dependency snapshot
 
+# The daily run finds what other .py files install: nearly every merge changes a .py file.
 on:
   push:
     branches: [main, pip]
@@ -12,7 +13,9 @@ on:
       - 'pyproject.toml'
       - 'install.sh'
       - 'install.ps1'
-      - '**.py'
+      - 'scripts/install_*.sh'
+      - 'scripts/dependency_snapshot.py'
+      - 'studio/install_*.py'
       - 'studio/setup.sh'
       - 'studio/setup.ps1'
       - 'studio/hnsw_prebuilt.txt'
