@@ -129,6 +129,13 @@ def _heading(
     columns = [
         [cell for cell in column if cell] for column in zip_longest(*rows[end:], fillvalue = "")
     ]
+    # Years above a column of years are values too: the list has no heading.
+    if any(
+        _YEAR.fullmatch(name)
+        and sum(bool(_YEAR.fullmatch(cell)) for cell in cells) * 2 > len(cells)
+        for name, cells in zip(names, columns)
+    ):
+        return None
     kinds = []
     for cells in columns:
         kind, count = Counter(map(_kind, cells)).most_common(1)[0] if cells else ("", 0)

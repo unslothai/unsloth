@@ -496,6 +496,12 @@ def test_a_csv_of_amounts_with_units_is_named(passage_with):
     assert "Beam: beam150; Weight: 151 kg; Length: 4 m" in passage
 
 
+def test_a_first_row_of_years_is_no_heading(passage_with):
+    rows = "\n".join(f"firm{i} | {1950 + i % 60} | {1951 + i % 60}" for i in range(200))
+    text = f"Sheet: Firms\n{rows}"
+    assert passage_with("firm150", "When was firm150 sold?", "s.xlsx", text) in text
+
+
 def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
     rows = "\n".join(f"shop{i} | 2026-03-{i % 28 + 1:02} | {i} | {i * 2}" for i in range(200))
     text = f"Sheet: S\nShop | Opened | 2026-01-01 | 2026-02-01\n{rows}"
