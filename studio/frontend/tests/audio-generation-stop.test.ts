@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const source = readAudioWorkspaceSource();
 
@@ -39,42 +40,33 @@ test("generation exposes Stop only while the request controller can abort", () =
   );
   assert.match(
     source,
-    /generationPresentation\?\.canStop\s*\?\s*handleStopGeneration\s*:\s*handleGenerate/,
+    /onStop: generationPresentation\.canStop\s*\?\s*handleStopGeneration\s*:\s*null/,
   );
   assert.match(
     source,
-    /disabled=\{[\s\S]*generationPresentation[\s\S]*!generationPresentation\.canStop/,
+    /disabled=\{running\.onStop === null\}\s*onClick=\{\(\) => running\.onStop\?\.\(\)\}/,
   );
 });
 
-test("generation renders one accessible indeterminate task indicator", () => {
+test("a run says what it is doing once, and its ring turns while there is nothing to count", () => {
   assert.match(
     source,
-    /import \{ Progress \} from "@\/components\/ui\/progress"/,
+    /<output[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>\s*\{generationPresentation\.status\}/,
   );
-  assert.match(
-    source,
-    /busy === "generating" && generationPresentation[\s\S]*<Progress[\s\S]*indeterminate[\s\S]*aria-label="Audio task in progress"/,
-  );
-  assert.match(
-    source,
-    /<output[\s\S]*aria-live="polite"[\s\S]*aria-atomic="true"[\s\S]*generationPresentation\.status[\s\S]*<\/output>/,
-  );
-  const generationBar = source.match(
-    /<Progress\b[^>]*aria-label="Audio task in progress"[^>]*\/>/,
-  );
-  assert.ok(generationBar);
-  assert.doesNotMatch(generationBar[0], /aria-valuenow|value=/);
+  assert.match(source, /generationPresentation\.actionLabel,\s*progress: null,/);
+  const ring = readSrc("features/create/composer.tsx");
+  assert.match(ring, /progress === null && "create-ring-spin"/);
+  assert.match(ring, /size-5 place-items-center"\s*aria-hidden="true"/);
 });
 
-test("transcription fills its bar only from measured audio progress", () => {
+test("transcription fills its ring only from measured audio progress", () => {
   assert.match(
     source,
     /const progressPercent = running \? transcriptProgressPercent\(progress\) : null;/,
   );
   assert.match(
     source,
-    /<Progress\s+value=\{progressPercent \?\? undefined\}\s+indeterminate=\{progressPercent === null\}\s+aria-label="Transcription in progress"/,
+    /progress:\s*progressPercent === null \? null : progressPercent \/ 100/,
   );
 });
 

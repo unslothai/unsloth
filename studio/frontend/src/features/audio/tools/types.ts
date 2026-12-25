@@ -78,6 +78,14 @@ export interface AudioToolPanel<V> {
   families: readonly string[];
   workflows: readonly AudioWorkflowId[];
   title: string;
+  /** Stays in the form, under what it goes with; the rest are chips on the prompt bar. */
+  inline?: boolean;
+  /** The value in a word or two, for its chip; the title when there is none. */
+  summary?: (
+    value: V,
+    specs: readonly AudioOptionSpec[],
+    ctx: AudioModelContext,
+  ) => string | null;
   claims: readonly string[];
   appliesTo?: (ctx: AudioModelContext) => boolean;
   initial: (specs: AudioOptionSpec[]) => V;

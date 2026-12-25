@@ -74,9 +74,10 @@ test("a model gets the instruction field it always got, and nothing else", () =>
   assert.deepEqual(shown("speak", ctx({ audioType: "audiocpp_music" })), []);
 });
 
-test("the panels keep the rail's exact copy", () => {
-  assert.match(panels, /\? "Scene description"/);
-  assert.match(panels, /"Voice or style description"/);
+test("the written panels stay in the form, named in a word or two", () => {
+  assert.match(panels, /\? "Scene"/);
+  assert.match(panels, /\? "Voice and style"/);
+  assert.match(registry, /title,\s*inline: true,/);
   assert.match(
     panels,
     /instructionsKind === "music"\s*\? musicNeedsDescription/,

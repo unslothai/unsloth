@@ -167,7 +167,7 @@ test("Audio sends model-specific duration and instruction payloads", () => {
     audioPageSource,
     /instructionsKind !== null && instructions[\s\S]*audio_instructions: instructions/,
   );
-  assert.match(audioPageSource, /\? "Scene description"/);
+  assert.match(audioPageSource, /\? "Scene"/);
 });
 
 test("Mac rejects safetensors-only TTS and redirects sibling families", () => {
@@ -370,7 +370,10 @@ test("routed picks wait in the URL until Audio is idle", () => {
 });
 
 test("picking a file cannot overlap a recording on the same card", () => {
-  assert.match(audioSourceInput, /disabled=\{disabled \|\| recording\}/);
+  assert.match(
+    audioSourceInput,
+    /\{recording \? \(\s*<Button[\s\S]*?source\.stopRecording\(\)[\s\S]*?\) : \(\s*<span[\s\S]*?fileRef\.current\?\.click\(\)/,
+  );
 });
 
 test("gallery refresh preserves fallback selection and pagination identity", () => {
@@ -529,7 +532,7 @@ test("Record is offered only where the browser can capture audio", () => {
   );
   assert.match(
     audioSourceInput,
-    /\.\.\.\(recordingSupported\(\) \? \[\{ value: "record", label: "Record" \}\] : \[\]\)/,
+    /\{recordingSupported\(\) \? \(\s*<Button[\s\S]*?aria-label="Start recording"/,
   );
   assert.match(audioPageSource, /<AudioSourceInput/);
 });

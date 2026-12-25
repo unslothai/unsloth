@@ -10,6 +10,7 @@ import type { AudioToolPanel } from "./types";
 export const EDIT_TOOL_PANELS: readonly AudioToolPanel<null>[] =
   EDIT_PANEL_LOGIC.map((logic) => ({
     ...logic,
+    inline: true,
     Component: ({ core }) => {
       const edit = core?.edit;
       const changes = !edit

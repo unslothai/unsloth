@@ -14,7 +14,7 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { pastPrompts, tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -214,17 +214,37 @@ test("Enhance finishes a draft with the words it was drawn from, never a second 
   assert.match(page, /\{ prompt: exact, saved_prompt: prompt\.trim\(\) \}/);
 });
 
-test("each Create page lists its tools down the side, so the sidebar repeats them only on a phone", () => {
+test("each Create page lists its tools along its prompt bar, so the sidebar repeats them only on a phone", () => {
   for (const page of ["images/images", "video/video", "audio/audio"]) {
     const src = readSrc(`features/${page}-page.tsx`);
-    assert.match(src, /TOOL_RAIL_PANE[,)]/, page);
-    assert.match(src, /<ToolRail \{\.\.\.tools\} dataTour=/, page);
-    assert.match(src, /<ToolBar \{\.\.\.tools\} dataTour=/, page);
-    assert.match(src, /model=\{modelPicker\}/, page);
+    assert.match(
+      src,
+      /className=\{(?:cn\()?COMPOSER_CARD[\s\S]{0,400}<ComposerTools \{\.\.\.tools\} dataTour=/,
+      page,
+    );
+    assert.match(src, /modelPicker/, page);
   }
-  // Both sides of one width, or a pane in between would show two lists or none.
-  const layout = readSrc("features/create/create-layout.tsx");
-  assert.match(layout, /hidden items-center py-2 @\[44rem\]:flex/);
-  assert.match(layout, /rounded-full p-1 @\[44rem\]:hidden/);
-  assert.match(layout, /@\[44rem\]:\[--tool-rail:/);
+});
+
+test("up in an empty prompt walks back through what was made, each prompt once", () => {
+  const made = (id: string, prompt: string, createdAt: number) =>
+    item(id, { createdAt, media: { prompt } } as Partial<LibraryItem>);
+  assert.deepEqual(
+    pastPrompts(
+      [
+        made("image:1", "a fox", 1),
+        made("image:3", " a fox ", 3),
+        made("image:2", "a barn", 2),
+        made("video:4", "a wave", 4),
+        item("image:5", { createdAt: 5 }),
+        item("image:6", {
+          createdAt: 6,
+          source: "uploaded",
+          media: { prompt: "not made here" },
+        } as Partial<LibraryItem>),
+      ],
+      "image",
+    ),
+    ["a fox", "a barn"],
+  );
 });

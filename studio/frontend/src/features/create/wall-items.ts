@@ -26,6 +26,21 @@ export function wallRatio(item: LibraryItem): number {
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || item.name.replace(/\.[a-z0-9]{2,4}$/i, "");
 
+export function pastPrompts(
+  items: readonly LibraryItem[],
+  kind: WallMedia,
+): string[] {
+  const made = items
+    .filter(
+      (item) =>
+        wallMedia(item.id) === kind &&
+        item.source === "generated" &&
+        Boolean(item.media?.prompt?.trim()),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return [...new Set(made.map((item) => wallPrompt(item).trim()))];
+}
+
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
 

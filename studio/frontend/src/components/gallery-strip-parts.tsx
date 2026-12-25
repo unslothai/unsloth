@@ -10,10 +10,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import {
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -71,6 +68,7 @@ export function StripMenu<T extends string>({
   toggles,
   onSelect,
   onOpenArchive,
+  children,
 }: {
   active: boolean;
   noun: string;
@@ -84,6 +82,7 @@ export function StripMenu<T extends string>({
   toggles: readonly { label: string; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect: () => void;
   onOpenArchive: () => void;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const byKeyboard = useRef(false);
@@ -91,7 +90,7 @@ export function StripMenu<T extends string>({
   const label = shown ? `Options for ${noun}, showing ${shown.toLowerCase()}` : `Options for ${noun}`;
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
-      <ToolbarTip label={shown ?? "Filter and select"}>
+      <ToolbarTip label={shown ?? "View and select"}>
         <DropdownMenuTrigger asChild={true}>
           <button
             type="button"
@@ -114,6 +113,12 @@ export function StripMenu<T extends string>({
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
         className="unsloth-plus-menu sidebar-row-menu w-60"
       >
+        {children && (
+          <>
+            {children}
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem onClick={onSelect}>
           <HugeiconsIcon icon={CheckListIcon} strokeWidth={1.75} className="size-icon" />
           Select {noun}

@@ -2,12 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  Download01Icon,
+  Edit03Icon,
   FlimSlateIcon,
   ImageIcon,
   PauseIcon,
   PlayIcon,
+  TextIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   type DragEvent,
   type MouseEvent,
@@ -27,9 +31,13 @@ import {
   TileTick,
   TileVersions,
 } from "@/components/gallery-strip-parts";
-import { Spinner } from "@/components/ui/spinner";
+import { Button } from "@/components/ui/button";
 import { stackMoves } from "@/features/images/lib/edit-stacks";
-import { downloadLibraryItems } from "@/features/library/actions";
+import {
+  downloadLibraryItems,
+  editLibraryImage,
+  makeVideoFromLibraryImage,
+} from "@/features/library/actions";
 import {
   type LibraryItem,
   fetchLibraryStreamUrl,
@@ -62,6 +70,7 @@ import {
 } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
+import { StopRing } from "./composer";
 import { useCreateView } from "./create-store";
 import { useWallStacks } from "./use-wall-stacks";
 import {
@@ -92,8 +101,9 @@ export interface WallPending {
 }
 
 const GAP = 8;
+const NOTHING: ReadonlySet<string> = new Set();
 const TILE_ACTION =
-  "pointer-events-auto h-7 w-fit rounded-full bg-white px-3 text-ui-12 font-medium text-black outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";
+  "pointer-events-auto grid size-8 place-items-center rounded-full bg-black/45 text-white outline-none backdrop-blur-md transition-colors hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white";
 const HOVER_PLAY_MS = 180;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
@@ -102,34 +112,30 @@ const formatClock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
 
 function PendingTile({ tile }: { tile: WallPending }) {
+  const done = tile.progress ?? 0;
   return (
     <div
       data-testid="wall-pending"
-      className="absolute inset-0 overflow-hidden rounded-2xl bg-muted"
+      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-2xl"
     >
-      {tile.preview ? (
-        <img src={tile.preview} alt="" className="size-full object-cover" />
-      ) : (
-        <span className="absolute inset-0 animate-pulse bg-wash-10 motion-reduce:animate-none" />
+      {tile.preview && (
+        <img
+          src={tile.preview}
+          alt=""
+          style={{ filter: `blur(${Math.round((1 - done) * 10)}px)` }}
+          className="size-full scale-105 object-cover transition-[filter] duration-500"
+        />
       )}
       <div
         className={cn(
-          "absolute inset-x-3.5 bottom-3 grid gap-1.5 text-ui-12 font-medium",
+          "absolute inset-x-4 bottom-3.5 flex items-center gap-2 text-ui-12 font-medium",
           tile.preview
             ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
             : "text-foreground",
         )}
       >
-        <span className="flex items-center gap-1.5 tabular-nums">
-          {tile.progress === null && <Spinner className="size-3" />}
-          {tile.label}
-        </span>
-        <span className="h-[3px] overflow-hidden rounded-full bg-current/25">
-          <span
-            className="block h-full rounded-full bg-current transition-[width] duration-300"
-            style={{ width: `${Math.round((tile.progress ?? 0) * 100)}%` }}
-          />
-        </span>
+        <StopRing progress={tile.progress} square={false} />
+        <span className="min-w-0 truncate tabular-nums">{tile.label}</span>
       </div>
     </div>
   );
@@ -247,12 +253,15 @@ const WallTile = memo(function WallTile({
   ticked,
   active,
   onPress,
+  fresh,
   onUsePrompt,
   onEnhance,
+  quickActions,
   menuItems,
 }: {
   item: LibraryItem;
   versions: number;
+  fresh: boolean;
   favorite: boolean;
   picking: boolean;
   ticked: boolean;
@@ -260,6 +269,7 @@ const WallTile = memo(function WallTile({
   onPress: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
   onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
+  quickActions: (item: LibraryItem) => WallAction[];
   menuItems?: (item: LibraryItem) => ReactNode;
 }) {
   const media = wallMedia(item.id);
@@ -287,7 +297,7 @@ const WallTile = memo(function WallTile({
   );
   return (
     <div
-      className="group group/tile absolute inset-0"
+      className={cn("group group/tile absolute inset-0", fresh && "create-pop")}
       onPointerEnter={(event) =>
         event.pointerType === "mouse" && setHovered(true)
       }
@@ -337,7 +347,14 @@ const WallTile = memo(function WallTile({
       )}
       {open}
       {picking ? (
-        <TileTick ticked={ticked} />
+        <>
+          <TileTick ticked={ticked} />
+          {versions > 1 && (
+            <span className="pointer-events-none absolute right-2 top-2 text-ui-11 font-medium tabular-nums [&>*]:static">
+              <TileVersions count={versions} />
+            </span>
+          )}
+        </>
       ) : (
         <>
           <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1 text-ui-11 font-medium tabular-nums [&>*]:static [&>span]:pointer-events-none">
@@ -365,26 +382,45 @@ const WallTile = memo(function WallTile({
               <p className="line-clamp-2 text-ui-13 leading-snug text-white">
                 {prompt}
               </p>
-              <span className="flex flex-wrap gap-1.5">
+              {/* Only pressed once shown: a tap on a phone opens the picture. */}
+              <span className="invisible flex flex-wrap items-center gap-1.5 group-focus-within/tile:visible group-hover/tile:visible">
                 {onEnhance && item.media?.draft && (
                   <button
                     type="button"
                     title="Finish this draft at full size"
                     onClick={() => onEnhance(item)}
-                    className={TILE_ACTION}
+                    className="pointer-events-auto h-8 rounded-full bg-white px-3.5 text-ui-12 font-medium text-black outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                   >
                     Enhance
                   </button>
                 )}
-                {onUsePrompt && prompt && (
+                {[
+                  ...quickActions(item),
+                  ...(onUsePrompt && prompt
+                    ? [
+                        {
+                          label: "Use this prompt",
+                          icon: TextIcon,
+                          run: onUsePrompt,
+                        },
+                      ]
+                    : []),
+                ].map(({ label, icon, run }) => (
                   <button
+                    key={label}
                     type="button"
-                    onClick={() => onUsePrompt(item)}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => run(item)}
                     className={TILE_ACTION}
                   >
-                    Use prompt
+                    <HugeiconsIcon
+                      icon={icon}
+                      strokeWidth={1.75}
+                      className="size-4"
+                    />
                   </button>
-                )}
+                ))}
               </span>
             </div>
           )}
@@ -435,6 +471,12 @@ const WallTile = memo(function WallTile({
   );
 });
 
+export interface WallAction {
+  label: string;
+  icon: IconSvgElement;
+  run: (item: LibraryItem) => void;
+}
+
 /** Generated media, newest first: the page's own kind, or all of it. */
 export function MediaWall({
   active,
@@ -442,6 +484,7 @@ export function MediaWall({
   pending: running,
   onUsePrompt,
   onEnhance,
+  actions,
   menuItems,
   empty,
 }: {
@@ -450,6 +493,7 @@ export function MediaWall({
   pending: readonly WallPending[];
   onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
+  actions?: (item: LibraryItem) => WallAction[];
   /** Entries only the owning page can offer. */
   menuItems?: (item: LibraryItem) => ReactNode;
   empty: ReactNode;
@@ -525,6 +569,14 @@ export function MediaWall({
 
   const stacks = useWallStacks(active, kind);
   const items = useMemo(() => stacks.map((stack) => stack.item), [stacks]);
+  const [seen, setSeen] = useState<ReadonlySet<string>>(NOTHING);
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(NOTHING);
+  const unseen = items.filter(({ id }) => !seen.has(id));
+  if (unseen.length > 0) {
+    // The first ones are the wall itself, not news.
+    setFresh(seen.size > 0 ? new Set(unseen.map(({ id }) => id)) : NOTHING);
+    setSeen(new Set([...seen, ...unseen.map(({ id }) => id)]));
+  }
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
     if (!active) return;
@@ -534,6 +586,34 @@ export function MediaWall({
   useEffect(
     () => (active ? () => setPicked(NO_SELECTION) : undefined),
     [active, setPicked],
+  );
+  const navigate = useNavigate();
+  const pageActions = useRef(actions);
+  pageActions.current = actions;
+  const quickActions = useCallback(
+    (item: LibraryItem): WallAction[] => [
+      ...(pageActions.current?.(item) ?? []),
+      ...(wallMedia(item.id) === "image"
+        ? [
+            {
+              label: "Edit",
+              icon: Edit03Icon,
+              run: () => void editLibraryImage(navigate, item),
+            },
+            {
+              label: "Make a video",
+              icon: FlimSlateIcon,
+              run: () => void makeVideoFromLibraryImage(navigate, item),
+            },
+          ]
+        : []),
+      {
+        label: "Download",
+        icon: Download01Icon,
+        run: () => void downloadLibraryItems([item]),
+      },
+    ],
+    [navigate],
   );
   const press = useCallback(
     (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
@@ -680,17 +760,20 @@ export function MediaWall({
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
-            <p className="pt-[18vh] text-center text-sm text-muted-foreground">
+            <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
               {query.trim()
                 ? "Nothing matches your search."
                 : starred
                   ? "Star anything you like and it shows up here."
                   : "Nothing here yet."}
-            </p>
+              <Button type="button" variant="outline" onClick={showNew}>
+                Show everything
+              </Button>
+            </div>
           ) : (
             empty
           )
@@ -733,6 +816,8 @@ export function MediaWall({
                         picking={picked.on}
                         ticked={picked.ids.has(item.id)}
                         active={active}
+                        fresh={fresh.has(item.id)}
+                        quickActions={quickActions}
                         onPress={press}
                         onUsePrompt={onUsePrompt}
                         onEnhance={onEnhance}

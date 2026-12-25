@@ -51,6 +51,7 @@ function instructionsPanel(
     families: [],
     workflows,
     title,
+    inline: true,
     // Request fields, not spec options, so Advanced keeps every option.
     claims: [],
     appliesTo: (ctx) =>

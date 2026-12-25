@@ -19,8 +19,10 @@ const modeStep: TourStep = {
 
 export function buildVideoTourSteps({
   pageMode,
+  canTrain = true,
 }: {
   pageMode: "create" | "train";
+  canTrain?: boolean;
 }): TourStep[] {
   return pageMode === "train"
     ? [
@@ -32,7 +34,9 @@ export function buildVideoTourSteps({
           (step) => step.id !== "mode",
         ),
       ]
-    : [...createSteps, modeStep];
+    : canTrain
+      ? [...createSteps, modeStep]
+      : createSteps;
 }
 
 const createSteps: TourStep[] = [

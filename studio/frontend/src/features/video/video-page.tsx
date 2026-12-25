@@ -29,11 +29,11 @@ import {
   FlimSlateIcon,
   HistoryIcon,
   Image02Icon,
+  ImageAdd02Icon,
   ImageCropIcon,
   InformationCircleIcon,
   PaintBrush02Icon,
   Refresh01Icon,
-  SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
@@ -43,24 +43,29 @@ import {
   AtLevel,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
+  COMPOSER_CHOOSE,
+  COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
+  COMPOSER_NOTE,
   COMPOSER_ROW,
+  COMPOSER_STOP,
   ComposerChip,
-  ComposerModelNote,
+  ComposerDrop,
   ComposerPictures,
+  ComposerTools,
   CreateDock,
   CreateHeader,
   CreatePanel,
+  type DropTarget,
+  type DroppedPicture,
   HEADER_MODEL,
-  HeaderButton,
   MediaWall,
   WallViewer,
   RatioGlyph,
   SettingsToggle,
-  TOOL_RAIL_PANE,
-  ToolBar,
-  ToolRail,
+  StopRing,
+  TrainButton,
   type WallPending,
   readPicture,
   wallMedia,
@@ -73,11 +78,13 @@ import {
   modelSettings,
   sameSettings,
   useCreateView,
+  usePromptHistory,
   useModelSettings,
   CREATE_PANEL_BODY,
   ComposerPrompt,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
+import { useLibraryStore } from "@/features/library/store";
 import { openLibraryImage } from "@/features/library/actions";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
@@ -86,12 +93,10 @@ import {
 } from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
-import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
 import { MediaApiButton } from "@/components/media-api-button";
-import { LibraryPageLink, SiblingMediaPageLink } from "@/components/media-page-link";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import { LibraryPageLink } from "@/components/media-page-link";
 import {
   type AdapterDeployRequest,
   useImageWorkflowStore,
@@ -304,7 +309,6 @@ import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-p
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
 import { useStagedDownload } from "@/features/hub/download-manager";
-import { MediaHeaderActions } from "@/components/media-header-actions";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
@@ -444,8 +448,12 @@ import {
   queuedVideoNext,
 } from "./video-queue";
 
-const VIDEO_EXAMPLE_PROMPT =
-  "A slow cinematic shot down a quiet Kyoto street at sunrise, cherry blossom petals drifting in the air, a shopkeeper opening a wooden storefront, warm natural light.";
+const VIDEO_EXAMPLE_PROMPTS = [
+  "A slow cinematic shot down a quiet Kyoto street at sunrise, cherry blossom petals drifting in the air, a shopkeeper opening a wooden storefront, warm natural light.",
+  "Aerial shot over a misty pine forest at dawn, the camera glides forward and reveals a still lake, soft golden light.",
+  "Close-up of coffee pouring into a glass cup in slow motion, steam rising, dark background, a single warm light.",
+  "A red fox trots through fresh snow toward the camera, breath visible in the cold air, shallow depth of field.",
+];
 
 // Host-dependent: a Mac gets only GGUF rows. The load kind per artifact comes from loadSpecFor.
 function useVideoModels(
@@ -497,7 +505,8 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
 const RUNS_MAX = 16;
 
 const IMPORT_VIDEO_NAME = /\.(mp4|m4v|mov|webm)$/i;
-const IMPORT_VIDEO_REFUSAL = "Drop an MP4, MOV or WebM video to load its settings";
+const IMPORT_VIDEO_REFUSAL = "Drop a picture to start from, or an MP4, MOV or WebM video to load its settings";
+const PICTURE_NAME = /\.(png|jpe?g|webp)$/i;
 
 // Replaced by status.defaults.resolution_presets once loaded.
 const FALLBACK_RESOLUTION_PRESETS: Array<[number, number]> = [
@@ -1264,17 +1273,15 @@ export function VideoPage({
   }
 
   return (
-    <>
-    {hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />}
     <VideoGenerator
       active={active}
+      notice={hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />}
       onInitialReady={onInitialReady}
       connectedModels={connectedModels}
       localRefusal={hardware.videoSupported === false ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
     />
-    </>
   );
 }
 
@@ -1299,6 +1306,7 @@ function VideoCpuExperimentalBanner() {
 
 function VideoGenerator({
   active = true,
+  notice,
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
@@ -1306,6 +1314,7 @@ function VideoGenerator({
   localRefusal,
 }: {
   active?: boolean;
+  notice?: ReactNode;
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
@@ -1314,7 +1323,6 @@ function VideoGenerator({
 }) {
   const initialReadySent = useRef(false);
   const isMobileShell = useIsMobileShell();
-  const { pinned } = useSidebar();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
@@ -1508,7 +1516,11 @@ function VideoGenerator({
   const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
-  const tourSteps = useMemo(() => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create" }), [pageMode]);
+  const canTrain = !nativeOnly && localRefusal === null;
+  const tourSteps = useMemo(
+    () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
+    [pageMode, canTrain],
+  );
   const [pendingH3Load, setPendingH3Load] = useState<PendingH3Load | null>(null);
   const tour = useGuidedTourController({
     id: "video",
@@ -2320,19 +2332,24 @@ function VideoGenerator({
     },
     [restoreSettings],
   );
+  /** A dropped picture is where the next clip starts. */
+  const takePicture = useRef<(file: File) => void>(() => {});
   // Desktop: Tauri delivers OS drops as paths and suppresses the DOM drop event.
   const importNativePath = useCallback(
     async (path: string | undefined) => {
       if (!path) return;
       const name = path.split(/[\\/]/).pop() ?? "clip.mp4";
-      if (!IMPORT_VIDEO_NAME.test(name)) {
+      const picture = PICTURE_NAME.exec(name)?.[1].toLowerCase();
+      if (!picture && !IMPORT_VIDEO_NAME.test(name)) {
         toast.error(IMPORT_VIDEO_REFUSAL);
         return;
       }
       try {
         const intent = await registerNativeAttachmentPath(path);
         const file = await readNativeAttachmentFile(intent.path.token);
-        await importSettings(new File([Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))], name));
+        const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+        if (picture) takePicture.current(new File([bytes], name, { type: `image/${picture === "jpg" ? "jpeg" : picture}` }));
+        else await importSettings(new File([bytes], name));
       } catch (error) {
         toast.error("Could not read the video", {
           description: error instanceof Error ? error.message : String(error),
@@ -2352,8 +2369,11 @@ function VideoGenerator({
       if (!event.dataTransfer.types.includes("Files")) return;
       // Claimed even for a file this cannot read, or the browser navigates away to it.
       event.preventDefault();
-      const file = Array.from(event.dataTransfer.files).find((f) => IMPORT_VIDEO_NAME.test(f.name));
+      const files = Array.from(event.dataTransfer.files);
+      const file = files.find((f) => IMPORT_VIDEO_NAME.test(f.name));
+      const picture = files.find((f) => f.type.startsWith("image/"));
       if (file) void importSettings(file);
+      else if (picture) takePicture.current(picture);
       else toast.error(IMPORT_VIDEO_REFUSAL);
     },
     [importSettings],
@@ -4555,7 +4575,45 @@ function VideoGenerator({
         }))
       : []),
   ].filter((frame) => frame.src);
+  const needsModel =
+    !hosted &&
+    localRefusal === null &&
+    busy === null &&
+    status !== null &&
+    (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
+  const exampleAt = useRef(0);
+  const nextExample = () => VIDEO_EXAMPLE_PROMPTS[exampleAt.current++ % VIDEO_EXAMPLE_PROMPTS.length];
+  const recallPrompt = usePromptHistory("video", setPrompt);
+  const dropTargets: DropTarget[] = supportsReferences
+    ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }]
+    : [
+        { id: "start", label: "Start from it", icon: Image02Icon },
+        ...(supportsLastFrame ? [{ id: "end", label: "End on it", icon: ArrowRight02Icon }] : []),
+      ];
+  const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
+    const use = (dataUrl: string) => {
+      if (target === "add") addStart(dataUrl);
+      else if (target === "end") {
+        setLastFrame(dataUrl);
+        dropContinuationClip("an end frame replaces it");
+      } else if (supportsFirstFrame) {
+        setStartFrom("animate");
+        setFirstFrame(dataUrl);
+        dropContinuationClip("a start frame replaces it");
+      } else holdStart({ dataUrl });
+    };
+    const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
+    if (item) void openLibraryImage(item, use);
+    else if (file) void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && use(dataUrl));
+  };
+  useEffect(() => {
+    takePicture.current = (file) => dropPicture(supportsReferences ? "add" : "start", { file });
+  });
   const generateNow = () => {
+    if (needsModel && prompt.trim()) {
+      setSelectorOpen(true);
+      return;
+    }
     if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
     void handleGenerate();
   };
@@ -4732,83 +4790,49 @@ function VideoGenerator({
         </DialogContent>
       </Dialog>
       {cpuExperimental ? <VideoCpuExperimentalBanner /> : null}
-      {pageMode !== "create" ? (
-        <>
-          <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
-          <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-            <div
-              className={cn(
-                "pointer-events-none flex h-full min-w-0 items-start overflow-hidden @[50rem]:border-r @[50rem]:border-border/60",
-                isMobileShell
-                  ? "pl-12"
-                  : // Collapsed desktop sidebar: clear the titlebar buttons, as Chat does.
-                    !pinned && isTauri
-                    ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-                    : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
-              )}
-            >
-              {/* min-w-0: without it a long resident model name pushes the Library link off a phone screen. */}
-              <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-                {pageMode === "train" ? (
-                  <TrainBaseSelector
-                    families={trainFamilies}
-                    familyName={trainFamilyName}
-                    base={trainBaseChoice}
-                    onSelect={(family, repo) => {
-                      setTrainFamilyName(family);
-                      setTrainBaseChoice(repo);
-                    }}
-                  />
-                ) : pageMode === "restyle" ? (
-                  <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
-                    Cosmos3-Nano-Sim-Transfer
-                  </span>
-                ) : null}
-              </div>
-            </div>
-            <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-              <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-                            <PillTabs
-                  dataTour="video-mode"
-                  ariaLabel="Page mode"
-                  value={pageMode}
-                  onValueChange={(v) => setPageMode(v as "create" | "restyle" | "train")}
-                  fit={true}
-                  className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-                  tabs={[
-                    { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
-                    { value: "restyle", label: "Restyle", icon: <HugeiconsIcon icon={PaintBrush02Icon} className="size-3.5" /> },
-                    { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
-                  ]}
-                />
-              </div>
-              {/* The chat header's right inset. */}
-              <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-                <MediaApiButton
-                  kind="video"
-                  model={status?.loaded ? (status.repo_id ?? null) : null}
-                />
-                <LibraryPageLink tab="videos" iconOnly={true} />
-                <SiblingMediaPageLink to="/images" />
-              </MediaHeaderActions>
-            </div>
-          </div>
-        </>
-      ) : (
-        <CreateHeader kind="video" model={modelPicker}>
-          {status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-          <MediaApiButton
-            kind="video"
-            model={status?.loaded ? (status.repo_id ?? null) : null}
-          />
-          <LibraryPageLink tab="videos" iconOnly={true} />
-          {!nativeOnly && localRefusal === null && (
-            <span data-tour="video-mode" className="flex items-center gap-1">
-              <HeaderButton label="Train on your own pictures" icon={TestTubeOutlineIcon} onClick={() => setPageMode("train")} />
-            </span>
-          )}
-        </CreateHeader>
+      {pageMode !== "create" && (
+        <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
       )}
+      <CreateHeader
+        kind="video"
+        model={
+          pageMode === "train" ? (
+            <TrainBaseSelector
+              families={trainFamilies}
+              familyName={trainFamilyName}
+              base={trainBaseChoice}
+              onSelect={(family, repo) => {
+                setTrainFamilyName(family);
+                setTrainBaseChoice(repo);
+              }}
+            />
+          ) : pageMode === "restyle" ? (
+            <span className="flex h-[calc(34px*var(--ui-space-scale,1))] items-center truncate px-2.5 text-ui-13 font-medium">
+              Cosmos3-Nano-Sim-Transfer
+            </span>
+          ) : (
+            modelPicker
+          )
+        }
+        onHome={pageMode === "create" ? undefined : () => setPageMode("create")}
+        back={pageMode !== "create"}
+      >
+        {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
+        <MediaApiButton
+          kind="video"
+          model={status?.loaded ? (status.repo_id ?? null) : null}
+        />
+        <LibraryPageLink tab="videos" iconOnly={true} />
+        {(pageMode === "train" || canTrain) && (
+          <span data-tour="video-mode" className="flex">
+            <TrainButton
+              title={pageMode === "train" ? "Back to making videos" : "Train on your own pictures"}
+              pressed={pageMode === "train"}
+              onClick={() => setPageMode(pageMode === "train" ? "create" : "train")}
+            />
+          </span>
+        )}
+      </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
@@ -4841,9 +4865,8 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
           >
-            <ToolRail {...tools} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"
@@ -4899,6 +4922,11 @@ function VideoGenerator({
               kind="video"
               pending={wallPending}
               onUsePrompt={(item) => setPrompt(wallPrompt(item))}
+              actions={(item) =>
+                wallMedia(item.id) === "video"
+                  ? [{ label: "Continue this clip", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }]
+                  : []
+              }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
                   <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
@@ -4915,7 +4943,7 @@ function VideoGenerator({
               }
             />
             <CreateDock>
-              <ToolBar {...tools} dataTour="video-tools" />
+              {notice}
               <VideoQueuePanel
                 clips={moreClips}
                 onCancel={(clip) => handleCancelMore([clip])}
@@ -4924,37 +4952,47 @@ function VideoGenerator({
               <form
                 data-tour="video-settings"
                 data-testid="video-composer"
-                className={COMPOSER_CARD}
+                className={cn(COMPOSER_CARD, "relative")}
                 onSubmit={(event) => {
                   event.preventDefault();
                   generateNow();
                 }}
               >
-                {frames.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-x-3">
+                <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
+                <ComposerTools {...tools} dataTour="video-tools" />
+                <ComposerPrompt
+                  hint={(hosted ? null : status)?.prompt_hint || undefined}
+                  slots={
                     <ComposerPictures
                       pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
                       onRemove={(index) => frames[index]?.clear()}
-                    />
-                    {heldStart && !supportsFirstFrame && (
-                      <p className="min-w-0 flex-1 px-1 text-ui-13 text-muted-foreground">
-                        {modelKnown
-                          ? "This model cannot start from a picture. "
-                          : "Ready to use once a model that starts from a picture is loaded. "}
-                        <button
-                          type="button"
-                          onClick={() => setSelectorOpen(true)}
-                          className="rounded font-medium text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          Choose a model
-                        </button>
-                      </p>
-                    )}
-                  </div>
-                )}
-                <ComposerPrompt
-                  hint={(hosted ? null : status)?.prompt_hint || undefined}
-                  onExample={prompt || hasStart ? undefined : () => setPrompt(VIDEO_EXAMPLE_PROMPT)}
+                    >
+                      <AddPictureButton
+                        active={active}
+                        label={addLabel}
+                        caption={supportsReferences ? undefined : wantsEnd ? "End" : hasStart ? "Replace" : "Start"}
+                        title={
+                          picking === "continue"
+                            ? "Pick a clip to continue"
+                            : picking === "animate"
+                              ? "Pick a picture to animate"
+                              : addLabel
+                        }
+                        kind={picking === "continue" ? "video" : "image"}
+                        open={picking !== null || addingPicture}
+                        onOpenChange={(open) => {
+                          setAddingPicture(open);
+                          if (!open) setPicking(null);
+                        }}
+                        onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
+                        onItem={(item) =>
+                          picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
+                        }
+                      />
+                    </ComposerPictures>
+                  }
+                  onExample={prompt || hasStart ? undefined : () => setPrompt(nextExample())}
+                  onClear={prompt ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -4971,6 +5009,7 @@ function VideoGenerator({
                     value={prompt}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
+                      if (recallPrompt(e)) return;
                       if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
                       e.preventDefault();
                       const typed = e.currentTarget.value;
@@ -4986,27 +5025,6 @@ function VideoGenerator({
                   />
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
-                  <AddPictureButton
-                    active={active}
-                    label={addLabel}
-                    title={
-                      picking === "continue"
-                        ? "Pick a clip to continue"
-                        : picking === "animate"
-                          ? "Pick a picture to animate"
-                          : addLabel
-                    }
-                    kind={picking === "continue" ? "video" : "image"}
-                    open={picking !== null || addingPicture}
-                    onOpenChange={(open) => {
-                      setAddingPicture(open);
-                      if (!open) setPicking(null);
-                    }}
-                    onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
-                    onItem={(item) =>
-                      picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
-                    }
-                  />
                   <div className={COMPOSER_CHIPS}>
                     {isMobileShell && modelPicker}
                     {!hosted && (
@@ -5024,48 +5042,48 @@ function VideoGenerator({
                             </>
                           }
                         >
-                          {(numFrames / fps).toFixed(1)} s
+                          {(numFrames / fps).toFixed(1)} s{runs > 1 ? ` × ${runs}` : ""}
                         </ComposerChip>
                       </>
                     )}
                   </div>
+                  {heldStart && !supportsFirstFrame && modelKnown && (
+                    <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
+                  )}
                   <SettingsToggle />
                   <div className="flex shrink-0 items-center gap-1.5">
                     {generating ? (
                       <>
-                      <Button
-                        // Kept in step with the Images Stop control, which uses the same fill.
-                        className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
-                        variant="outline"
-                        onClick={handleCancelGenerate}
-                      >
-                        <Spinner className="mr-2 size-4" />
-                        {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
-                      </Button>
-                      <Button
-                        className="relative z-10 text-ui-13"
-                        variant="secondary"
-                        disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
-                        onClick={() => void handleGenerate()}
-                      >
-                        {runs > 1 ? `Queue ${runs} more` : "Add to queue"}
-                      </Button>
+                        <Button
+                          type="button"
+                          className={COMPOSER_STOP}
+                          variant="outline"
+                          onClick={handleCancelGenerate}
+                        >
+                          <StopRing progress={counting && genStep ? genStep.step / genStep.total : null} />
+                          {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
+                        </Button>
+                        <Button
+                          type="button"
+                          className={COMPOSER_GO}
+                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
+                          onClick={() => void handleGenerate()}
+                        >
+                          {runs > 1 ? `Queue ${runs} more` : "Queue"}
+                        </Button>
                       </>
+                    ) : needsModel ? (
+                      <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
+                        Choose a model
+                      </Button>
                     ) : (
                       <>
-                        <Button
-                          variant="primary"
-                          type="submit"
-                          className="h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
-                        >
-                          Generate
-                        </Button>
                         {!hosted && reloadPending && status?.loaded && canReapply && (
                           <Tooltip>
                             <TooltipTrigger asChild={true}>
                               <Button
-                                className="relative z-10 text-ui-13"
+                                type="button"
+                                className={COMPOSER_STOP}
                                 variant="secondary"
                                 disabled={busy !== null || clipHere}
                                 onClick={handleReapply}
@@ -5078,15 +5096,20 @@ function VideoGenerator({
                             <TooltipContent>Reload the current model with the advanced options</TooltipContent>
                           </Tooltip>
                         )}
+                        <Button
+                          variant="primary"
+                          type="submit"
+                          className={COMPOSER_GO}
+                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
+                        >
+                          Generate
+                        </Button>
                       </>
                     )}
                   </div>
                 </div>
                 <div className="flex flex-col gap-1 empty:hidden [&>*]:pt-2">
                   {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}
-                  {status !== null && !status.loaded && !hosted && !heldStart && localRefusal === null && busy === null && !generating && (
-                    <ComposerModelNote onChoose={() => setSelectorOpen(true)}>Load a video model to generate.</ComposerModelNote>
-                  )}
                   {hosted && (
                     <p
                       data-testid="video-order-notice"

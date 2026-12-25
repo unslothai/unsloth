@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
+import {
+  COMPOSER_INPUT,
+  ComposerChip,
+  ComposerPrompt,
+  ComposerToggle,
+} from "@/features/create";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
-import type { ComponentProps } from "react";
+import {
+  Clock01Icon,
+  Layers01Icon,
+  Mic01Icon,
+  TextAlignLeftIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ComponentProps, useState } from "react";
 import type { AudioGalleryClip } from "../api";
+import { formatClipDuration } from "../audio-workspace-utils";
 import { AudioHistoryProvider } from "../components/audio-source-input";
-import { Field, FieldLabel } from "../components/field";
+import { ComposerChips } from "../components/composer-parts";
 import { LyricsEditor } from "../components/lyrics-editor";
 import { MusicEditInputs } from "../components/music-edit-inputs";
+import { useNextExample } from "../components/prompt-examples";
 import type { MusicGeneration } from "../hooks/use-music-generation";
 import {
   MUSIC_EXAMPLES,
@@ -26,81 +39,100 @@ import {
 } from "../music/music-policy";
 import type { MusicMode, MusicModeRule } from "../music/music-types";
 import { useAudioMusicStore } from "../stores/audio-music-store";
-import { PromptExamples } from "../components/prompt-examples";
 import { TtsRailFields } from "./tts-workspace";
 
 export const MUSIC_DESCRIPTION_FIELD_ID = "music-description";
 export const MUSIC_LYRICS_FIELD_ID = "music-lyrics";
 export const MUSIC_SFX_FIELD_ID = "music-sfx-prompt";
 
-function SecondsSlider({
+function RunChips({
   rule,
-  value,
-  onChange,
+  music,
+  mode,
   disabled,
 }: {
   rule: MusicModeRule;
-  value: number | null;
-  onChange: (next: number) => void;
+  music: MusicGeneration;
+  mode: "song" | "sfx";
   disabled: boolean;
 }) {
+  const patch = useAudioMusicStore.getState().patchDraft;
+  const draft = music[mode];
   const duration = rule.duration;
-  if (!duration) return null;
-  const seconds = musicDurationFor(rule, value) ?? duration.default;
-  return (
-    <ParamSlider
-      label={durationLabel(rule)}
-      value={seconds}
-      min={duration.min}
-      max={duration.max}
-      step={1}
-      valueSize={6}
-      disabled={disabled}
-      onChange={onChange}
-      info={
-        duration.approximate
-          ? "This model aims for the length; the song may end a little earlier or later."
-          : `Between ${duration.min} and ${duration.max} seconds.`
-      }
-    />
-  );
-}
-
-function VariationsSlider({
-  rule,
-  value,
-  onChange,
-  disabled,
-  notice,
-}: {
-  rule: MusicModeRule;
-  value: number;
-  onChange: (next: number) => void;
-  disabled: boolean;
-  notice: string | null;
-}) {
+  const seconds = duration
+    ? (musicDurationFor(rule, draft.durationS) ?? duration.default)
+    : null;
   const max = variationsMax(rule);
-  if (max === null) return null;
+  const takes = Math.min(max ?? 1, Math.max(1, draft.variations));
   return (
-    <div className="grid gap-2">
-      <ParamSlider
-        label="Variations"
-        value={Math.min(max, Math.max(1, value))}
-        min={1}
-        max={max}
-        step={1}
-        valueSize={2}
-        disabled={disabled}
-        onChange={onChange}
-        commitWhileDragging
-        info="Several takes of the same request, kept together in history."
-      />
-      {notice ? (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
-          {notice}
-        </p>
+    <>
+      {duration && seconds !== null ? (
+        <ComposerChip
+          label="Length"
+          icon={
+            <HugeiconsIcon
+              icon={Clock01Icon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+          }
+          popover={
+            <ParamSlider
+              label={durationLabel(rule)}
+              value={seconds}
+              min={duration.min}
+              max={duration.max}
+              step={1}
+              valueSize={6}
+              disabled={disabled}
+              onChange={(durationS) => patch(mode, { durationS })}
+              info={
+                duration.approximate
+                  ? "This model aims for the length; the song may end a little earlier or later."
+                  : `Between ${duration.min} and ${duration.max} seconds.`
+              }
+            />
+          }
+        >
+          {formatClipDuration(seconds)}
+        </ComposerChip>
       ) : null}
-    </div>
+      {max !== null ? (
+        <ComposerChip
+          label="Variations"
+          icon={
+            <HugeiconsIcon
+              icon={Layers01Icon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+          }
+          popover={
+            <>
+              <ParamSlider
+                label="Variations"
+                value={takes}
+                min={1}
+                max={max}
+                step={1}
+                valueSize={2}
+                disabled={disabled}
+                onChange={(variations) => patch(mode, { variations })}
+                commitWhileDragging
+                info="Several takes of the same request, kept together in history."
+              />
+              {music.reloadNotice ? (
+                <p className="text-ui-12 leading-normal text-muted-foreground">
+                  {music.reloadNotice}
+                </p>
+              ) : null}
+            </>
+          }
+        >
+          {takes === 1 ? "1 take" : `${takes} takes`}
+        </ComposerChip>
+      ) : null}
+    </>
   );
 }
 
@@ -124,128 +156,91 @@ function SongInputs({
   const patch = useAudioMusicStore.getState().patchDraft;
   const instrumental = instrumentalChoice(rule, music.song.instrumental);
   const showLyrics = lyricsShown(rule, instrumental.value);
+  const required = rule.lyrics === "required";
+  const [writing, setWriting] = useState(false);
+  const nextExample = useNextExample(
+    instrumental.value
+      ? MUSIC_EXAMPLES.instrumental
+      : MUSIC_EXAMPLES.description,
+  );
   return (
     <>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
-        <Field
-          label="Description"
-          optional={rule.description !== "required"}
-          htmlFor={MUSIC_DESCRIPTION_FIELD_ID}
-        >
-          <Textarea
-            data-type-to-activate="prompt"
-            id={MUSIC_DESCRIPTION_FIELD_ID}
-            value={description}
-            disabled={disabled}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder={
-              instrumental.value
-                ? "Genre, mood, instruments and tempo…"
-                : "Genre, mood, instruments, voice and tempo…"
-            }
-            className="min-h-16"
-          />
-        </Field>
-        <PromptExamples
-          label="Example descriptions"
-          examples={
-            instrumental.value
-              ? MUSIC_EXAMPLES.instrumental
-              : MUSIC_EXAMPLES.description
-          }
-          empty={!description.trim()}
-          hint={
-            instrumental.value
-              ? "Genre, mood, instruments and tempo."
-              : "Genre, mood, instruments, voice and tempo."
-          }
-          onPick={setDescription}
+      <ComposerPrompt
+        onExample={
+          description.trim() || disabled
+            ? undefined
+            : () => setDescription(nextExample())
+        }
+        onClear={description ? () => setDescription("") : undefined}
+      >
+        <Textarea
+          data-type-to-activate="prompt"
+          id={MUSIC_DESCRIPTION_FIELD_ID}
+          aria-label="Description"
+          rows={1}
+          value={description}
           disabled={disabled}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder={
+            instrumental.value
+              ? "Describe the music: genre, mood, instruments and tempo"
+              : "Describe the song: genre, mood, instruments and voice"
+          }
+          className={COMPOSER_INPUT}
         />
-      </div>
-      {instrumental.shown ? (
-        <div className="grid gap-1">
-          <FieldLabel
-            htmlFor="music-instrumental"
-            className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-          >
-            Instrumental
-            <Switch
-              id="music-instrumental"
-              checked={instrumental.value}
-              disabled={disabled || !instrumental.enabled}
-              onCheckedChange={(checked) =>
-                patch("song", { instrumental: checked })
-              }
-            />
-          </FieldLabel>
-          <p className="text-ui-12 leading-normal text-muted-foreground">
-            {instrumental.reason ?? "No vocals; the lyrics are kept for later."}
-          </p>
-        </div>
-      ) : null}
-      {showLyrics ? (
-        <div className="grid gap-2">
-          <LyricsEditor
-            id={MUSIC_LYRICS_FIELD_ID}
-            label="Lyrics"
-            optional={rule.lyrics !== "required"}
-            value={lyrics}
-            onChange={setLyrics}
-            sectionCase={rule.section_case}
-            disabled={disabled}
-            describedBy="music-lyrics-hint"
-            placeholder={exampleLyrics(
-              rule.section_case,
-              "Morning light through the pines…\n\n…",
-            )}
-          />
-          {lyrics.trim() ? (
-            <p
-              id="music-lyrics-hint"
-              className="text-ui-12 leading-normal text-muted-foreground"
-            >
-              Section tags shape the song.
-            </p>
-          ) : (
-            <p
-              id="music-lyrics-hint"
-              className="text-ui-12 leading-normal text-muted-foreground"
-            >
-              Section tags shape the song.{" "}
-              <Button
-                type="button"
-                variant="link"
-                disabled={disabled}
-                className="h-auto p-0 text-ui-11p5 font-medium text-foreground"
-                onClick={() =>
+      </ComposerPrompt>
+      {showLyrics && (writing || required || lyrics.trim()) ? (
+        <LyricsEditor
+          id={MUSIC_LYRICS_FIELD_ID}
+          label="Lyrics"
+          optional={!required}
+          value={lyrics}
+          onChange={setLyrics}
+          sectionCase={rule.section_case}
+          disabled={disabled}
+          placeholder={exampleLyrics(
+            rule.section_case,
+            "Morning light through the pines…\n\n…",
+          )}
+          onExample={
+            lyrics.trim()
+              ? undefined
+              : () =>
                   setLyrics(
                     exampleLyrics(
                       rule.section_case,
                       MUSIC_EXAMPLES.lyrics[0].text,
                     ),
                   )
-                }
-              >
-                Try example lyrics
-              </Button>
-            </p>
-          )}
-        </div>
+          }
+        />
       ) : null}
-      <SecondsSlider
-        rule={rule}
-        value={music.song.durationS}
-        onChange={(durationS) => patch("song", { durationS })}
-        disabled={disabled}
-      />
-      <VariationsSlider
-        rule={rule}
-        value={music.song.variations}
-        onChange={(variations) => patch("song", { variations })}
-        disabled={disabled}
-        notice={music.reloadNotice}
-      />
+      <ComposerChips>
+        {instrumental.shown ? (
+          <ComposerToggle
+            id="music-instrumental"
+            icon={Mic01Icon}
+            label="Instrumental"
+            title={
+              instrumental.reason ?? "No vocals; the lyrics are kept for later."
+            }
+            on={instrumental.value}
+            disabled={disabled || !instrumental.enabled}
+            onChange={(checked) => patch("song", { instrumental: checked })}
+          />
+        ) : null}
+        {showLyrics && !required && !lyrics.trim() ? (
+          <ComposerToggle
+            icon={TextAlignLeftIcon}
+            label="Lyrics"
+            title="Write what is sung"
+            on={writing}
+            disabled={disabled}
+            onChange={setWriting}
+          />
+        ) : null}
+        <RunChips rule={rule} music={music} mode="song" disabled={disabled} />
+      </ComposerChips>
     </>
   );
 }
@@ -260,41 +255,32 @@ function SfxInputs({
   disabled: boolean;
 }) {
   const patch = useAudioMusicStore.getState().patchDraft;
+  const nextExample = useNextExample(MUSIC_EXAMPLES.sfx);
+  const { prompt } = music.sfx;
   return (
     <>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
-        <Field label="Sound" htmlFor={MUSIC_SFX_FIELD_ID}>
-          <Textarea
-            id={MUSIC_SFX_FIELD_ID}
-            value={music.sfx.prompt}
-            disabled={disabled}
-            onChange={(event) => patch("sfx", { prompt: event.target.value })}
-            placeholder="What you want to hear, and where…"
-            className="min-h-16"
-          />
-        </Field>
-        <PromptExamples
-          label="Example sounds"
-          examples={MUSIC_EXAMPLES.sfx}
-          empty={!music.sfx.prompt.trim()}
-          hint="What you want to hear, and where."
-          onPick={(prompt) => patch("sfx", { prompt })}
+      <ComposerPrompt
+        onExample={
+          prompt.trim() || disabled
+            ? undefined
+            : () => patch("sfx", { prompt: nextExample() })
+        }
+        onClear={prompt ? () => patch("sfx", { prompt: "" }) : undefined}
+      >
+        <Textarea
+          id={MUSIC_SFX_FIELD_ID}
+          aria-label="Sound"
+          rows={1}
+          value={prompt}
           disabled={disabled}
+          onChange={(event) => patch("sfx", { prompt: event.target.value })}
+          placeholder="Describe the sound, and where it is heard"
+          className={COMPOSER_INPUT}
         />
-      </div>
-      <SecondsSlider
-        rule={rule}
-        value={music.sfx.durationS}
-        onChange={(durationS) => patch("sfx", { durationS })}
-        disabled={disabled}
-      />
-      <VariationsSlider
-        rule={rule}
-        value={music.sfx.variations}
-        onChange={(variations) => patch("sfx", { variations })}
-        disabled={disabled}
-        notice={music.reloadNotice}
-      />
+      </ComposerPrompt>
+      <ComposerChips>
+        <RunChips rule={rule} music={music} mode="sfx" disabled={disabled} />
+      </ComposerChips>
     </>
   );
 }
@@ -323,24 +309,20 @@ export function MusicStudioInputs({
     <AudioHistoryProvider value={historyClips}>
       {/* One mode has nothing to pick, and the page subtitle already says what it makes. */}
       {modes.length > 1 ? (
-        <div className="grid gap-2">
-          <PillTabs
-            ariaLabel="What to make"
-            value={rule.id}
-            onValueChange={(mode) => music.setMusicMode(mode as MusicMode)}
-            disabled={disabled}
-            fit={true}
-            compact={true}
-            className="self-start [&>button]:px-3"
-            tabs={capabilities.modes.map((mode) => ({
-              value: mode.id,
-              label: musicModeLabel(mode),
-            }))}
-          />
-          <p className="text-ui-12 leading-normal text-muted-foreground">
-            {musicModeHint(rule)}
-          </p>
-        </div>
+        <PillTabs
+          ariaLabel="What to make"
+          value={rule.id}
+          onValueChange={(mode) => music.setMusicMode(mode as MusicMode)}
+          disabled={disabled}
+          fit={true}
+          compact={true}
+          className="self-start [&>button]:px-3"
+          tabs={capabilities.modes.map((mode) => ({
+            value: mode.id,
+            label: musicModeLabel(mode),
+            title: musicModeHint(mode),
+          }))}
+        />
       ) : rule.id === "song" && rule.instrumental === "always" ? (
         <p className="text-ui-12 leading-normal text-muted-foreground">
           {musicModeHint(rule)}

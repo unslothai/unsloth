@@ -6,7 +6,6 @@ import {
   GalleryItemMenu,
   GalleryPinBadge,
 } from "@/components/gallery-item-menu";
-import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,12 +14,20 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Progress } from "@/components/ui/progress";
-import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
+import {
+  COMPOSER_CHOOSE,
+  COMPOSER_GO,
+  COMPOSER_INPUT,
+  COMPOSER_NOTE,
+  COMPOSER_STOP,
+  ComposerPrompt,
+  StopRing,
+} from "@/features/create";
 import { formatRelativeShort } from "@/features/hub/lib/format";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -29,7 +36,7 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { PauseIcon, StopIcon } from "@/lib/media-control-icons";
+import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -53,7 +60,6 @@ import {
   ClipSendToMenu,
   PendingClipCard,
 } from "../components/clip-card";
-import { Field } from "../components/field";
 import { RailAdvanced } from "../components/rail-advanced";
 import {
   CLIPS_LIST,
@@ -68,7 +74,7 @@ import {
   ClipsDeleteAll,
   ClipsCardEmpty,
 } from "../components/clips-card";
-import { PromptExamples } from "../components/prompt-examples";
+import { useNextExample } from "../components/prompt-examples";
 import { MusicSendToMenuItems } from "../components/music-send-to";
 import {
   VariationChips,
@@ -85,10 +91,14 @@ import { type AudioWorkflowId, audioWorkflowTab, clipWorkflow } from "../workflo
 export interface GenerateAction {
   label: string;
   onClick: () => void;
+  /** Takes Generate's place: until it is done there is nothing to run. */
+  primary?: boolean;
 }
 
 export interface GenerateBlocker {
   reason: string;
+  /** Its button already says it; the reason is only read out. */
+  quiet?: boolean;
   actions?: GenerateAction[];
 }
 
@@ -113,10 +123,8 @@ export function GenerateActions({ actions }: { actions?: GenerateAction[] }) {
   );
 }
 
-/** A line of its own under the prompt bar's controls, which the footers share a row with. */
-export const AUDIO_NOTE_SLOT = "order-3 basis-full px-2 text-right text-ui-12 leading-normal empty:hidden";
+export const AUDIO_NOTE_SLOT = cn(COMPOSER_NOTE, "order-1 empty:hidden");
 
-/** Why Generate is off, then the fixes. One alternative sits inline; several share a menu. */
 export function BlockerNote({
   id,
   blocker,
@@ -124,51 +132,91 @@ export function BlockerNote({
   id: string;
   blocker: GenerateBlocker;
 }) {
-  const [first, ...rest] = blocker.actions ?? [];
-  if (!first) {
+  const fix = blocker.actions?.find((action) => !action.primary);
+  const leads = blocker.actions?.some((action) => action.primary);
+  return (
+    <p id={id} className={blocker.quiet ? "sr-only" : undefined}>
+      {blocker.reason}
+      {fix && !leads ? (
+        <Button
+          type="button"
+          variant="link"
+          className="ml-1.5 h-auto p-0 text-ui-12 font-medium text-foreground underline decoration-foreground/25 underline-offset-2"
+          onClick={fix.onClick}
+        >
+          {fix.label}
+        </Button>
+      ) : null}
+    </p>
+  );
+}
+
+export function RunButton({
+  label,
+  shortcutLabel,
+  blocker,
+  describedBy,
+  disabled,
+  onRun,
+  running,
+}: {
+  label: string;
+  shortcutLabel: string;
+  blocker: GenerateBlocker | null;
+  describedBy?: string;
+  disabled: boolean;
+  onRun: () => void;
+  /** A run or a load under way; `onStop` is null while it cannot be stopped. */
+  running: {
+    label: string;
+    progress: number | null;
+    onStop: (() => void) | null;
+  } | null;
+}) {
+  if (running) {
     return (
-      <p id={id} className="text-ui-11p5 leading-normal text-muted-foreground">
-        {blocker.reason}
-      </p>
+      <Button
+        type="button"
+        variant="outline"
+        className={COMPOSER_STOP}
+        disabled={running.onStop === null}
+        onClick={() => running.onStop?.()}
+      >
+        <StopRing progress={running.progress} />
+        {running.label}
+      </Button>
     );
   }
-  const link =
-    "h-auto p-0 text-ui-11p5 font-normal text-muted-foreground underline underline-offset-2 decoration-foreground/25 hover:text-foreground";
-  return (
-    <div
-      id={id}
-      className="flex flex-wrap justify-end gap-x-1.5 text-ui-11p5 leading-normal text-muted-foreground"
-    >
-      <span>{blocker.reason}</span>
-      <span className="flex flex-wrap items-center gap-x-1.5">
-        <Button type="button" variant="link" className={link} onClick={first.onClick}>
-          {first.label}
+  const instead = blocker?.actions?.find((action) => action.primary);
+  if (instead) {
+    const others = blocker?.actions?.filter((action) => !action.primary) ?? [];
+    return (
+      <span className="flex shrink-0 items-center gap-px">
+        <Button
+          type="button"
+          className={cn(COMPOSER_CHOOSE, others.length > 0 && "rounded-r-none pr-4")}
+          aria-describedby={describedBy}
+          onClick={instead.onClick}
+        >
+          {instead.label}
         </Button>
-        {rest.length === 1 ? (
-          <>
-            <span>or</span>
-            <Button
-              type="button"
-              variant="link"
-              className={link}
-              onClick={rest[0].onClick}
-            >
-              {rest[0].label}
-            </Button>
-          </>
-        ) : rest.length > 1 ? (
+        {others.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild={true}>
               <Button
                 type="button"
-                variant="link"
-                className={link}
+                className={cn(COMPOSER_CHOOSE, "rounded-l-none pl-2.5 pr-3.5 has-[>svg:last-child]:pl-2.5 has-[>svg:last-child]:pr-3.5")}
+                aria-label="Suggested models"
+                title="Suggested models"
               >
-                or another option
+                <HugeiconsIcon
+                  icon={ChevronDownStandardIcon}
+                  className="size-4"
+                />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {rest.map((action) => (
+            <DropdownMenuContent align="end" side="top" sideOffset={8}>
+              {others.map((action) => (
                 <DropdownMenuItem key={action.label} onSelect={action.onClick}>
                   {action.label.charAt(0).toUpperCase() + action.label.slice(1)}
                 </DropdownMenuItem>
@@ -177,7 +225,21 @@ export function BlockerNote({
           </DropdownMenu>
         ) : null}
       </span>
-    </div>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      variant="primary"
+      className={COMPOSER_GO}
+      onClick={onRun}
+      disabled={disabled}
+      aria-describedby={describedBy}
+      aria-keyshortcuts="Control+Enter Meta+Enter"
+      title={`${label} (${shortcutLabel})`}
+    >
+      {label}
+    </Button>
   );
 }
 
@@ -242,43 +304,41 @@ export function TtsRailFields({
     inputs?: ReactNode;
     claimedOptions?: ReadonlySet<string>;
   }) {
+  const nextExample = useNextExample(SPEECH_TEXT_EXAMPLES);
   const audioOptionSpecs = claimedOptions?.size
     ? allAudioOptionSpecs.filter((spec) => !claimedOptions.has(spec.name))
     : allAudioOptionSpecs;
   return (
     <>
       {inputs ?? (
-        <Field
-          label={musicGeneration ? "Lyrics" : "Text"}
-          htmlFor="audio-prompt"
+        <ComposerPrompt
           hint={
             musicGeneration
-              ? "Lyrics may use sections such as [verse] and [chorus]. The completed song lands in the gallery."
+              ? "Lyrics may use sections such as [verse] and [chorus]."
               : undefined
           }
+          onExample={
+            musicGeneration || prompt.trim() || busy === "generating"
+              ? undefined
+              : () => setPrompt(nextExample())
+          }
+          onClear={prompt ? () => setPrompt("") : undefined}
         >
           <Textarea
             data-type-to-activate="prompt"
             id="audio-prompt"
+            aria-label={musicGeneration ? "Lyrics" : "Text"}
+            rows={2}
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             placeholder={
               musicGeneration
                 ? "[verse]\nMorning light through the pines…\n\n[chorus]\n…"
-                : "Type the sentence to speak…"
+                : "Type what to say"
             }
-            className="min-h-28"
+            className={cn(COMPOSER_INPUT, "min-h-18")}
           />
-          {musicGeneration ? null : (
-            <PromptExamples
-              label="Example sentences"
-              examples={SPEECH_TEXT_EXAMPLES}
-              empty={!prompt.trim()}
-              onPick={setPrompt}
-              disabled={busy === "generating"}
-            />
-          )}
-        </Field>
+        </ComposerPrompt>
       )}
       {toolPanels}
       {/* Always shown: where the model loads is an advanced choice on every audio page. */}
@@ -420,7 +480,8 @@ export function TtsFooter({
   error,
   elapsedSeconds,
   secondaryAction,
-  loadNote = null,
+  note = null,
+  runLabel = "Generate",
 }: Pick<
   SpeechGeneration,
   | "handleGenerate"
@@ -437,90 +498,61 @@ export function TtsFooter({
     error: GenerateBlocker | null;
     elapsedSeconds: number | null;
     secondaryAction?: ReactNode;
-    loadNote?: string | null;
+    note?: ReactNode;
+    runLabel?: string;
   }) {
   return (
     <>
-      {busy === "generating" && generationPresentation ? (
-        <>
-          <output
-            aria-live="polite"
-            aria-atomic="true"
-            className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}
-          >
+      <div className={AUDIO_NOTE_SLOT}>
+        {generationPresentation && busy === "generating" ? (
+          <output aria-live="polite" aria-atomic="true">
             {generationPresentation.status}
             {elapsedSeconds !== null ? (
-              <span className="ml-1.5 font-mono tabular-nums">
+              <span className="ml-1.5 tabular-nums">
                 {formatClipDuration(elapsedSeconds)}
               </span>
             ) : null}
           </output>
-          <Progress
-            indeterminate
-            aria-label="Audio task in progress"
-            className="order-3 h-1.5 basis-full"
-          />
-        </>
-      ) : null}
-      {loadNote && !generationPresentation ? (
-        <p className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}>
-          {loadNote}
-        </p>
-      ) : null}
-      <div className="ml-auto flex items-center gap-2">
-        {secondaryAction}
-        <Button
-          className={cn(
-            generationPresentation ? MEDIA_STOP_BUTTON : MEDIA_GO_BUTTON,
-          )}
-          onClick={
-            generationPresentation?.canStop
-              ? handleStopGeneration
-              : handleGenerate
-          }
-          disabled={
-            generationPresentation
-              ? !generationPresentation.canStop
-              : busy !== null ||
-                !ttsLoaded ||
-                (!prompt.trim() && !lyricsOptional) ||
-                (musicNeedsDescription && !audioInstructions.trim()) ||
-                blocker !== null
-          }
-          variant={generationPresentation ? "outline" : "primary"}
-          aria-describedby={blocker ? "audio-generate-blocker" : undefined}
-          aria-keyshortcuts="Control+Enter Meta+Enter"
-          title={
-            generationPresentation ? undefined : `Generate (${shortcutLabel})`
-          }
-        >
-          {generationPresentation?.canStop ? (
-            <>
-              <HugeiconsIcon icon={StopIcon} className="size-4" />
-              Stop
-            </>
-          ) : generationPresentation ? (
-            <>
-              <Spinner className="size-4" />
-              {generationPresentation.actionLabel}
-            </>
-          ) : (
-            "Generate"
-          )}
-        </Button>
-      </div>
-      <div className={AUDIO_NOTE_SLOT}>
-        {blocker && !generationPresentation ? (
+        ) : generationPresentation ? null : blocker ? (
           <BlockerNote id="audio-generate-blocker" blocker={blocker} />
-        ) : error && !generationPresentation ? (
-          <p
-            role="alert"
-            className="text-ui-11p5 leading-snug text-destructive"
-          >
+        ) : error ? (
+          <p role="alert" className="text-destructive">
             {error.reason}
             <GenerateActions actions={error.actions} />
           </p>
-        ) : null}
+        ) : (
+          note
+        )}
+      </div>
+      <div className="order-3 flex shrink-0 items-center gap-1.5">
+        {secondaryAction}
+        <RunButton
+          label={runLabel}
+          shortcutLabel={shortcutLabel}
+          blocker={blocker}
+          describedBy={blocker ? "audio-generate-blocker" : undefined}
+          onRun={handleGenerate}
+          disabled={
+            busy !== null ||
+            !ttsLoaded ||
+            (!prompt.trim() && !lyricsOptional) ||
+            (musicNeedsDescription && !audioInstructions.trim()) ||
+            blocker !== null
+          }
+          running={
+            generationPresentation
+              ? {
+                  label: generationPresentation.canStop
+                    ? "Stop"
+                    : generationPresentation.actionLabel,
+                  progress: null,
+                  onStop: generationPresentation.canStop
+                    ? handleStopGeneration
+                    : null,
+                }
+              : null
+          }
+        />
       </div>
     </>
   );

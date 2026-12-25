@@ -34,6 +34,9 @@ import {
   ArrowUpDownIcon,
   HistoryIcon,
   ImageIcon,
+  AiScanTextIcon,
+  Edit03Icon,
+  FlimSlateIcon,
   ImageAdd02Icon,
   ImageCropIcon,
   InformationCircleIcon,
@@ -51,7 +54,7 @@ import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
-import { TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ReloadPendingNote,
 } from "@/components/media-generate-bar";
@@ -154,30 +157,37 @@ import {
   AtLevel,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
-  COMPOSER_ESTIMATE,
+  COMPOSER_CHOOSE,
+  COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
+  COMPOSER_NOTE,
   COMPOSER_ROW,
+  COMPOSER_STOP,
   ComposerChip,
+  ComposerDrop,
+  ComposerPictures,
+  ComposerTools,
   CreateDock,
   CreateHeader,
   CreatePanel,
   type CreateTool,
+  type DropTarget,
+  type DroppedPicture,
   HEADER_MODEL,
-  HeaderButton,
   MediaWall,
   PictureStrip,
   WallViewer,
   RatioGlyph,
   RatioTiles,
   SettingsToggle,
-  TOOL_RAIL_PANE,
+  StopRing,
   TOOL_STRIP_PANE,
-  ToolBar,
-  ToolRail,
+  TrainButton,
   type WallPending,
   readPicture,
   useCreateView,
+  usePromptHistory,
   wallPrompt,
   ModelSettingsBar,
   ResetValue,
@@ -187,14 +197,13 @@ import {
   sameSettings,
   useModelSettings,
   CREATE_PANEL_BODY,
-  ComposerModelNote,
   ComposerPrompt,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { MediaApiButton } from "@/components/media-api-button";
-import { LibraryPageLink, SiblingMediaPageLink } from "@/components/media-page-link";
+import { LibraryPageLink } from "@/components/media-page-link";
 import { useT } from "@/i18n";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
@@ -250,7 +259,6 @@ import { DescribeImageButton } from "./describe-image-button";
 import { ExtendPreview, type ExtendSides, ToolStart } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
-import { ComposerSources } from "./composer-sources";
 import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
@@ -286,7 +294,6 @@ import {
   matchAspect,
 } from "@/components/media-size-controls";
 import { cn } from "@/lib/utils";
-import { MediaHeaderActions } from "@/components/media-header-actions";
 import { isTauri } from "@/lib/api-base";
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import {
@@ -498,6 +505,7 @@ import {
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
 import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
+import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
   ALLOW_OVERSIZED_HINT,
   ALLOW_OVERSIZED_LABEL,
@@ -7032,7 +7040,6 @@ export function ImagesPage({
   const stageShown = workflow !== "create";
   const showWall = () => setWorkflow("create");
   const stageUpload = uploadOnStage ? initImage : null;
-  // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
   const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
   const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
@@ -7171,11 +7178,53 @@ export function ImagesPage({
     else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
   };
   const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
+  // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
+  const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
+  const offersPicture = workflow === "create" || !initImage || takesMoreImages || !sourceOnStage;
   const [describing, setDescribing] = useState(false);
+  const [describedPicture, setDescribedPicture] = useState<string | null>(null);
   const [addingPicture, setAddingPicture] = useState(false);
+  const exampleAt = useRef(0);
+  const nextExample = () => {
+    const examples = WORKFLOW_EXAMPLE_PROMPTS[workflow];
+    return examples[exampleAt.current++ % examples.length];
+  };
+  const recallPrompt = usePromptHistory("image", setPrompt);
+  const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
+  const dropTargets: DropTarget[] =
+    workflow !== "create"
+      ? [{ id: "add", label: takesMoreImages && initImage ? "Add this picture" : "Work on this picture", icon: ImageAdd02Icon }]
+      : [
+          ...(canUse("edit") ? [{ id: "edit", label: "Edit it", icon: Edit03Icon }] : []),
+          ...(canUse("reference") ? [{ id: "reference", label: "Use as reference", icon: ImagesIcon }] : []),
+          { id: "video", label: "Make a video", icon: FlimSlateIcon },
+          { id: "describe", label: "Write its prompt", icon: AiScanTextIcon },
+        ];
+  const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
+    const use = (dataUrl: string, id?: string) => {
+      if (target === "add") addSource(dataUrl, id);
+      else if (target === "video") {
+        useVideoStartHandoffStore.getState().offer({ dataUrl });
+        void navigateSelf({ to: "/video" });
+      } else if (target === "describe") {
+        setDescribedPicture(dataUrl);
+        setDescribing(true);
+      } else {
+        setWorkflow(target as WorkflowId);
+        workOn(dataUrl, id);
+      }
+    };
+    const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
+    if (item) readItem(item, use);
+    else if (file) void readFile(file, use);
+  };
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
   const generateNow = () => {
+    if (noModel && !pickInFlight && prompt.trim()) {
+      setSelectorOpen(true);
+      return;
+    }
     if (generateButton.disabled) return;
     if (busy === "generating") {
       if (canQueue && compareRun === null) handleQueue();
@@ -7320,23 +7369,26 @@ export function ImagesPage({
     </>
   );
   const howMany = batchSize * count;
+  const howManyField = (
+    <Field label="How many images">
+      <PillTabs
+        compact
+        ariaLabel="How many images"
+        className="w-full"
+        value={String(howMany)}
+        onValueChange={(next) => {
+          // One at a time needs the least memory; a provider takes them in one request.
+          const batch = cloud ? Math.min(Number(next), maxBatch) : 1;
+          setBatchSize(batch);
+          setCount(Math.ceil(Number(next) / batch));
+        }}
+        tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
+      />
+    </Field>
+  );
   const countControls = (
     <>
-      <Field label="How many images">
-        <PillTabs
-          compact
-          ariaLabel="How many images"
-          className="w-full"
-          value={String(howMany)}
-          onValueChange={(next) => {
-            // One at a time needs the least memory; a provider takes them in one request.
-            const batch = cloud ? Math.min(Number(next), maxBatch) : 1;
-            setBatchSize(batch);
-            setCount(Math.ceil(Number(next) / batch));
-          }}
-          tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
-        />
-      </Field>
+      {howManyField}
       <SliderField
         label={cloud ? "Images" : "Batch size"}
         hint={
@@ -7373,71 +7425,42 @@ export function ImagesPage({
       className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       {active && <GuidedTour {...tour.tourProps} />}
-      {pageMode === "train" ? (
-        <>
-          <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
-          <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-            <div
-              className={cn(
-                "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
-                isMobile
-                  ? "pl-12"
-                  : !pinned && isTauri
-                    ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-                    : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
-              )}
-            >
-              <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-                <TrainBaseSelector
-                  families={trainFamilies}
-                  familyName={trainFamilyName}
-                  base={trainBaseChoice}
-                  onSelect={(family, repo) => {
-                    setTrainFamilyName(family);
-                    setTrainBaseChoice(repo);
-                  }}
-                />
-              </div>
-            </div>
-            <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-              <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-                <PillTabs
-                  dataTour="images-mode"
-                  ariaLabel="Page mode"
-                  value={pageMode}
-                  onValueChange={(v) => setPageMode(v as "create" | "train")}
-                  fit={true}
-                  className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-                  tabs={[
-                    { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
-                    { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
-                  ]}
-                />
-              </div>
-              {/* The chat header's right inset. */}
-              <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-                <MediaApiButton
-                  kind="images"
-                  model={status?.loaded ? (status.repo_id ?? null) : null}
-                />
-                <LibraryPageLink tab="images" iconOnly={true} />
-                <SiblingMediaPageLink to="/video" />
-              </MediaHeaderActions>
-            </div>
-          </div>
-        </>
-      ) : (
-        <CreateHeader kind="images" model={modelPicker} onHome={stageShown ? showWall : undefined}>
-          <MediaApiButton
-            kind="images"
-            model={status?.loaded ? (status.repo_id ?? null) : null}
-          />
-          <LibraryPageLink tab="images" iconOnly={true} />
-          <span data-tour="images-mode" className="flex">
-            <HeaderButton label="Train on your own pictures" icon={TestTubeOutlineIcon} onClick={() => setPageMode("train")} />
-          </span>
-        </CreateHeader>
+      {pageMode === "train" && (
+        <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
       )}
+      <CreateHeader
+        kind="images"
+        model={
+          pageMode === "train" ? (
+            <TrainBaseSelector
+              families={trainFamilies}
+              familyName={trainFamilyName}
+              base={trainBaseChoice}
+              onSelect={(family, repo) => {
+                setTrainFamilyName(family);
+                setTrainBaseChoice(repo);
+              }}
+            />
+          ) : (
+            modelPicker
+          )
+        }
+        onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
+        back={pageMode === "train"}
+      >
+        <MediaApiButton
+          kind="images"
+          model={status?.loaded ? (status.repo_id ?? null) : null}
+        />
+        <LibraryPageLink tab="images" iconOnly={true} />
+        <span data-tour="images-mode" className="flex">
+          <TrainButton
+            title={pageMode === "train" ? "Back to making images" : "Train on your own pictures"}
+            pressed={pageMode === "train"}
+            onClick={() => setPageMode(pageMode === "train" ? "create" : "train")}
+          />
+        </span>
+      </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
@@ -7468,7 +7491,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE, stageShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", stageShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7484,7 +7507,6 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            <ToolRail {...tools} dataTour="images-tools" />
             {stageShown && (
               <PictureStrip
                 active={active}
@@ -7561,7 +7583,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pr-[var(--tool-strip,0px)]",
                 !stageShown && "hidden",
               )}
             >
@@ -7767,28 +7789,63 @@ export function ImagesPage({
                 onMove={handleMoveQueued}
                 onClear={handleClearQueue}
               />
-              <ToolBar {...tools} dataTour="images-tools" />
               <form
                 data-tour="images-settings"
                 data-testid="images-composer"
-                className={COMPOSER_CARD}
+                className={cn(COMPOSER_CARD, "relative")}
                 onSubmit={(event) => {
                   event.preventDefault();
                   generateNow();
                 }}
               >
-                {workflow !== "create" && (composerImages.length > 1 || !sourceOnStage) && (
-                  <ComposerSources
-                    images={composerImages}
-                    word={imageWord}
-                    stage={stagePicture}
-                    onRemove={removePicture}
-                    onUseStage={handleInitChange}
-                  />
-                )}
+                <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
+                <ComposerTools {...tools} dataTour="images-tools" />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  onExample={prompt ? undefined : () => setPrompt(WORKFLOW_EXAMPLE_PROMPTS[workflow])}
+                  slots={
+                    <ComposerPictures
+                      pictures={shownSources.map((src) => ({
+                        src,
+                        label: `${imageWord} ${composerImages.indexOf(src) + 1}`,
+                        badge: composerImages.length > 1 ? String(composerImages.indexOf(src) + 1) : undefined,
+                      }))}
+                      onRemove={(index) => removePicture(composerImages.indexOf(shownSources[index]))}
+                    >
+                      {offersPicture && (
+                        <AddPictureButton
+                          active={active}
+                          open={addingPicture}
+                          onOpenChange={setAddingPicture}
+                          label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
+                          title={workflow === "create" ? "Start from a picture" : "Add a picture"}
+                          onFile={(file) => void addPicture(file)}
+                          onItem={(item) => readItem(item, addSource)}
+                        />
+                      )}
+                    </ComposerPictures>
+                  }
+                  onExample={prompt ? undefined : () => setPrompt(nextExample())}
+                  onClear={prompt ? () => setPrompt("") : undefined}
+                  extra={
+                    workflow !== "edit" && (!prompt || describing) && (
+                      <DescribeImageButton
+                        active={active}
+                        open={describing}
+                        onOpenChange={(open) => {
+                          setDescribing(open);
+                          if (!open) setDescribedPicture(null);
+                        }}
+                        stageImage={
+                          selected
+                            ? async () =>
+                                fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
+                            : null
+                        }
+                        onUse={setPrompt}
+                        given={describedPicture}
+                      />
+                    )
+                  }
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -7799,6 +7856,7 @@ export function ImagesPage({
                     value={prompt}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
+                      if (recallPrompt(e)) return;
                       if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
                       e.preventDefault();
                       const typed = e.currentTarget.value;
@@ -7822,55 +7880,15 @@ export function ImagesPage({
                   />
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
-                  <DescribeImageButton
-                    active={active}
-                    open={describing}
-                    onOpenChange={setDescribing}
-                    stageImage={
-                      selected
-                        ? async () =>
-                            fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
-                        : null
-                    }
-                    onUse={setPrompt}
-                    anchor={
-                      <AddPictureButton
-                        active={active}
-                        open={addingPicture}
-                        onOpenChange={setAddingPicture}
-                        label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
-                        onFile={(file) => void addPicture(file)}
-                        onItem={(item) => readItem(item, addSource)}
-                      >
-                        {workflow === "edit"
-                          ? undefined
-                          : (close) => (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="justify-start gap-2 rounded-xl text-ui-13"
-                                onClick={() => {
-                                  close();
-                                  setDescribing(true);
-                                }}
-                              >
-                                <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-4" />
-                                Write a prompt from a picture
-                              </Button>
-                            )}
-                      </AddPictureButton>
-                    }
-                  />
                   <div className={COMPOSER_CHIPS}>
                     {isMobile && modelPicker}
                     {workflow === "transform" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
-                        {strength}
+                        Strength {Math.round(strength * 100)}%
                       </ComposerChip>
                     ) : workflow === "extend" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" popover={extendControls}>
-                        {extendPct}%
+                        Grow by {extendPct}%
                       </ComposerChip>
                     ) : workflow === "upscale" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
@@ -7889,19 +7907,25 @@ export function ImagesPage({
                     <ComposerChip
                       icon={<HugeiconsIcon icon={Layers01Icon} strokeWidth={1.75} className="size-4" />}
                       label="How many"
-                      popover={countControls}
+                      popover={howManyField}
                     >
                       {howMany === 1 ? "1 image" : `${howMany} images`}
                     </ComposerChip>
                   </div>
-                  {busy === null && !generateButton.disabled && estimate !== null && (
-                    <span
-                      data-testid="images-time-estimate"
-                      title={`From how long your earlier images took with this model${count * batchSize > 1 ? `, for ${count * batchSize} images` : ""}`}
-                      className={COMPOSER_ESTIMATE}
-                    >
-                      {estimateLabel(estimate)}
-                    </span>
+                  {generateButton.notice ? (
+                    <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
+                      {generateButton.notice}
+                    </p>
+                  ) : (
+                    busy === null && !generateButton.disabled && estimate !== null && (
+                      <span
+                        data-testid="images-time-estimate"
+                        title={`From how long your earlier images took with this model${count * batchSize > 1 ? `, for ${count * batchSize} images` : ""}`}
+                        className={cn(COMPOSER_NOTE, "@max-[44rem]/composer:hidden")}
+                      >
+                        {estimateLabel(estimate)}
+                      </span>
+                    )
                   )}
                   <SettingsToggle />
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -7910,34 +7934,32 @@ export function ImagesPage({
                          handler, so one control stops all of them. */
                       <>
                         <Button
-                          className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
+                          type="button"
+                          className={COMPOSER_STOP}
                           variant="outline"
                           onClick={handleCancelGenerate}
                         >
-                          <Spinner className="mr-2 size-4" />
+                          <StopRing progress={genStep ? genStep.fraction : null} />
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <Button className="relative z-10 text-ui-13" onClick={handleQueue} disabled={!imagePresets.hydrated}>
+                          <Button type="button" className={COMPOSER_GO} onClick={handleQueue} disabled={!imagePresets.hydrated || !prompt.trim()}>
                             Queue
                           </Button>
                         )}
                       </>
+                    ) : noModel && !pickInFlight ? (
+                      <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
+                        Choose a model
+                      </Button>
                     ) : (
                       <>
-                        <Button variant="primary"
-                          type="submit" className="h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                          // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
-                          onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
-                          disabled={generateButton.disabled}
-                        >
-                          {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}
-                        </Button>
                         {reloadPending && !external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
                           <Tooltip>
                             <TooltipTrigger asChild={true}>
                               <Button
-                                className="relative z-10 text-ui-13"
+                                type="button"
+                                className={COMPOSER_STOP}
                                 variant="secondary"
                                 disabled={busy !== null}
                                 onClick={handleReapply}
@@ -7950,6 +7972,14 @@ export function ImagesPage({
                             <TooltipContent>Reload the current model with the advanced options</TooltipContent>
                           </Tooltip>
                         )}
+                        <Button variant="primary"
+                          type="submit" className={COMPOSER_GO}
+                          // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
+                          onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
+                          disabled={generateButton.disabled}
+                        >
+                          {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}
+                        </Button>
                       </>
                     )}
                   </div>
@@ -7961,14 +7991,6 @@ export function ImagesPage({
                   {!external && busy === null && heldByOtherAccount(status) && (
                     <p role="status" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
                       {HELD_BY_OTHER_ACCOUNT_NOTICE}
-                    </p>
-                  )}
-                  {noModel && !pickInFlight && (
-                    <ComposerModelNote onChoose={() => setSelectorOpen(true)}>Load an image model to generate.</ComposerModelNote>
-                  )}
-                  {generateButton.notice && (
-                    <p role="status" data-testid="images-generate-notice" className="w-full px-2.5 text-right text-ui-12 text-muted-foreground">
-                      {generateButton.notice}
                     </p>
                   )}
                   {jsonNote && (

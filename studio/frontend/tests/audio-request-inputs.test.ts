@@ -58,6 +58,6 @@ test("the voice description and Clone's language follow the gate", () => {
   );
   assert.match(
     readSrc("features/audio/pages/clone-page.tsx"),
-    /\{clone\.languageShown \? \(\s*<LanguageSelect/,
+    /\{clone\.languageShown \? \(\s*<ComposerChips>\s*<ComposerSelect\s*id="clone-language"/,
   );
 });

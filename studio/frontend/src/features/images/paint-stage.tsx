@@ -491,7 +491,7 @@ export function PaintStage({
         )}
       >
         <div
-          className="media-stage-shadow relative m-auto shrink-0 overflow-hidden shadow-sm"
+          className="media-stage-shadow relative m-auto shrink-0 overflow-hidden rounded-2xl shadow-sm"
           style={{ width: box?.width ?? 0, height: box?.height ?? 0, ...TRANSPARENCY_CHECKER }}
         >
           <img src={image} alt="The image being edited" draggable={false} className="block size-full select-none" />

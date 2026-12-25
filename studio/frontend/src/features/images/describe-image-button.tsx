@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { AiScanTextIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useEffect, useRef, useState } from "react";
 
 import { ImageDropzone } from "@/components/image-dropzone";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { COMPOSER_PROMPT_BUTTON } from "@/features/create";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { toast } from "@/lib/toast";
 
@@ -17,14 +21,14 @@ export function DescribeImageButton({
   active,
   stageImage,
   onUse,
-  anchor,
+  given,
   open,
   onOpenChange: setOpen,
 }: {
   active: boolean;
   stageImage: (() => Promise<string>) | null;
   onUse: (prompt: string) => void;
-  anchor: ReactNode;
+  given: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -48,6 +52,14 @@ export function DescribeImageButton({
   }, [shown]);
 
   const model = models?.find((m) => m.id === picked) ?? models?.[0] ?? null;
+  const [taken, setTaken] = useState<string | null>(null);
+  if (given !== taken) {
+    setTaken(given);
+    if (given) {
+      setImage(given);
+      setText("");
+    }
+  }
   const setSource = (next: string | null) => {
     run.current?.abort();
     setImage(next);
@@ -77,19 +89,26 @@ export function DescribeImageButton({
 
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <PopoverAnchor asChild={true}>
-        <span className="flex shrink-0">{anchor}</span>
-      </PopoverAnchor>
+      <Tooltip>
+        <TooltipTrigger asChild={true}>
+          <PopoverTrigger asChild={true}>
+            <button type="button" aria-label="Write a prompt from a picture" className={COMPOSER_PROMPT_BUTTON}>
+              <HugeiconsIcon icon={AiScanTextIcon} strokeWidth={1.75} className="size-icon" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Write a prompt from a picture</TooltipContent>
+      </Tooltip>
       <PopoverContent
         side="top"
-        align="start"
+        align="end"
         sideOffset={10}
         collisionPadding={12}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-3 overflow-y-auto rounded-3xl p-4"
       >
         <div>
-          <p className="text-sm font-medium">Prompt from an image</p>
-          <p className="text-xs text-muted-foreground">A chat model that can see looks at the picture and writes the prompt.</p>
+          <p className="text-sm font-medium">Prompt from a picture</p>
+          <p className="text-xs text-muted-foreground">A chat model that can see looks at it and writes the prompt.</p>
         </div>
         {models !== null && models.length === 0 ? (
           <>

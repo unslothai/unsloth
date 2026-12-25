@@ -5,18 +5,18 @@
 
 import {
   COMPOSER_CARD,
-  CreateDock,
+  COMPOSER_CHIPS,
   COMPOSER_MODEL,
+  COMPOSER_ROW,
+  ComposerTools,
+  CreateDock,
   CreateHeader,
   HEADER_MODEL,
   CreatePanel,
-  HeaderButton,
   MediaWall,
   WallViewer,
   SettingsToggle,
-  TOOL_RAIL_PANE,
-  ToolBar,
-  ToolRail,
+  TrainButton,
   type WallPending,
   fileIdOf,
   useCreateView,
@@ -27,7 +27,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { RailAdvancedSlot } from "./components/rail-advanced";
-import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { ComposerChipsSlot } from "./components/composer-parts";
 import { LibraryPageLink } from "@/components/media-page-link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -88,7 +88,11 @@ import {
 } from "./audio-page-policy";
 import { type AudioSourceSelection, clipReference } from "./audio-run-request";
 import { AudioActiveProvider } from "./components/audio-source-input";
-import { audioModelLabel, type CreateMode } from "./audio-workspace-utils";
+import {
+  audioModelLabel,
+  type CreateMode,
+  spokenLength,
+} from "./audio-workspace-utils";
 import {
   audioCapabilityLine,
   audioModelsForTask,
@@ -340,6 +344,7 @@ export function AudioPage({
   const setAdvancedOpen = useCreateView((s) => s.setPanelOpen);
   const setViewing = useCreateView((s) => s.setViewing);
   const [advancedSlot, setAdvancedSlot] = useState<HTMLElement | null>(null);
+  const [chipsSlot, setChipsSlot] = useState<HTMLElement | null>(null);
   // Read at load time; the handler below ejects so a change takes effect.
   const [audioDevice, setAudioDeviceState] = usePersistedChoice(
     AUDIO_DEVICE_KEY,
@@ -1185,7 +1190,7 @@ export function AudioPage({
       selectCpuDevice: () => setAudioDeviceState("cpu"),
     });
   });
-  const chooseModelAction = { label: "Choose a model", onClick: openSelector };
+  const chooseModelAction = { label: "Choose a model", onClick: openSelector, primary: true };
   const handlePickRecommended = useCallback(
     (id: string) => void pickRecommendedModel(id),
     [pickRecommendedModel],
@@ -1219,6 +1224,7 @@ export function AudioPage({
             : { reason: "Type the text to speak." }
         : !ttsLoaded
           ? {
+              quiet: true,
               reason:
                 ttsWorkflow === "music"
                   ? "Load a music model to generate."
@@ -1248,7 +1254,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot edit speech.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Choose a model", onClick: openSelector, primary: true },
                   ...recommendedEditActions,
                   openLoadedModelHome,
                 ],
@@ -1257,7 +1263,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot separate audio.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Choose a model", onClick: openSelector, primary: true },
                   ...recommendedSeparateActions,
                 ],
               }
@@ -1265,7 +1271,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model separates audio.",
                 actions: [
-                  { label: "Choose a different model", onClick: openSelector },
+                  { label: "Choose a different model", onClick: openSelector, primary: true },
                   {
                     label: "open Separate",
                     onClick: () => transitionWorkflow("separate"),
@@ -1276,7 +1282,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot clone a voice.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Choose a model", onClick: openSelector, primary: true },
                   ...recommendedCloneActions,
                   openLoadedModelHome,
                 ],
@@ -1285,7 +1291,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model cannot convert a voice.",
                   actions: [
-                    { label: "Choose a model", onClick: openSelector },
+                    { label: "Choose a model", onClick: openSelector, primary: true },
                     ...recommendedConvertActions,
                   ],
                 }
@@ -1294,7 +1300,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model makes music.",
                   actions: [
-                    { label: "Choose a speech model", onClick: openSelector },
+                    { label: "Choose a speech model", onClick: openSelector, primary: true },
                     {
                       label: "open Music",
                       onClick: () => transitionWorkflow("music"),
@@ -1305,7 +1311,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model converts recordings.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector },
+                      { label: "Choose a speech model", onClick: openSelector, primary: true },
                       {
                         label: "open Convert",
                         onClick: () => transitionWorkflow("convert"),
@@ -1316,7 +1322,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model needs a voice to clone.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector },
+                      { label: "Choose a speech model", onClick: openSelector, primary: true },
                       {
                         label: "open Clone",
                         onClick: () => transitionWorkflow("clone"),
@@ -1326,7 +1332,7 @@ export function AudioPage({
                 : {
                     reason: "The loaded model makes speech.",
                     actions: [
-                      { label: "Choose a music model", onClick: openSelector },
+                      { label: "Choose a music model", onClick: openSelector, primary: true },
                       ...recommendedMusicActions,
                       openLoadedModelHome,
                     ],
@@ -1561,6 +1567,7 @@ export function AudioPage({
         ? null
         : !transcribeRepo && !transcribeConnection
           ? {
+              quiet: true,
               reason: "Pick a speech-to-text model to transcribe.",
               actions: [chooseModelAction, ...recommendedSttActions],
             }
@@ -1998,16 +2005,15 @@ export function AudioPage({
           />
         )}
         <LibraryPageLink tab="audio" iconOnly={true} />
-        <HeaderButton
-          label={workflowTab.createTrain ? "Fine-tune an audio model" : `Training isn't available for ${workflowTab.label} yet`}
-          icon={TestTubeOutlineIcon}
+        <TrainButton
+          title={workflowTab.createTrain ? "Fine-tune an audio model" : `Training isn't available for ${workflowTab.label} yet`}
           onClick={openTraining}
         />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
+      <ComposerChipsSlot.Provider value={chipsSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
-        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
-          <ToolRail {...tools} dataTour="audio-mode" />
+        <div data-tour="audio-output" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <WallViewer
             active={active}
             kind="audio"
@@ -2062,7 +2068,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)]",
               !stageShown && "hidden",
             )}
           >
@@ -2191,20 +2197,11 @@ export function AudioPage({
             )}
           </div>
           <CreateDock>
-            <ToolBar {...tools} dataTour="audio-mode" />
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
-              <div className="hover-scrollbar max-h-[min(48dvh,32rem)] overflow-y-auto px-2 pt-1 [&_#audio-prompt]:min-h-12 [&_#audio-prompt]:!border-0 [&_#audio-prompt]:!bg-transparent [&_#audio-prompt]:!px-0 [&_#audio-prompt]:!shadow-none [&_#audio-prompt]:text-ui-15 [&_label[for=audio-prompt]]:sr-only">
-                <div
-                  className={cn(
-                    "flex flex-col gap-4 pb-3",
-                    // The other tools' forms are long: two columns where the bar is wide enough.
-                    pageWorkflow !== "speak" &&
-                      (pageWorkflow !== "separate" || pageModelLoaded) &&
-                      "@min-[44rem]/composer:block @min-[44rem]/composer:columns-2 @min-[44rem]/composer:gap-8 @min-[44rem]/composer:[&>*]:mb-4 @min-[44rem]/composer:[&>*]:break-inside-avoid",
-                  )}
-                >
+              <ComposerTools {...tools} dataTour="audio-mode" />
+              <div className="hover-scrollbar -mx-1 flex max-h-[min(48dvh,32rem)] flex-col gap-2 overflow-y-auto px-1">
                 {capabilityReady || capabilityLine === null || generateBlocker?.reason === capabilityLine ? null : (
-                  <p className="rounded-lg bg-wash-5 px-3 py-2 text-ui-12 leading-normal text-muted-foreground">
+                  <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
                     {capabilityLine}
                   </p>
                 )}
@@ -2326,12 +2323,15 @@ export function AudioPage({
                     />
                   </AudioActiveProvider>
                 )}
-                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1 pt-1 [&>div>button]:shrink-0">
-                {isMobile && modelPicker}
-                <span className="flex-1" />
-                <SettingsToggle />
+              <div className={COMPOSER_ROW}>
+                <div className={COMPOSER_CHIPS}>
+                  {isMobile && modelPicker}
+                  <div ref={setChipsSlot} className="contents" />
+                </div>
+                <span className="order-2 flex">
+                  <SettingsToggle />
+                </span>
                   {mode === "speak" ? (
                     <>
                       {ttsWorkflow === "edit" ? (
@@ -2408,6 +2408,7 @@ export function AudioPage({
                           shortcutLabel={shortcutLabel}
                           error={generateFailure}
                           elapsedSeconds={elapsedSeconds}
+                          note={ttsWorkflow === "speak" && prompt.trim() ? spokenLength(prompt) : null}
                         />
                       )}
                     </>
@@ -2437,6 +2438,7 @@ export function AudioPage({
           <div ref={setAdvancedSlot} className={cn(CREATE_PANEL_BODY, "gap-6")} />
         </CreatePanel>
       </div>
+      </ComposerChipsSlot.Provider>
       </RailAdvancedSlot.Provider>
     </div>
   );

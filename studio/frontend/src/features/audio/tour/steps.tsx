@@ -117,18 +117,8 @@ export function buildAudioTourSteps({
         body: (
           <>
             Upload, record or pick a few seconds of the voice to copy. A saved
-            voice works too.
-          </>
-        ),
-      },
-      {
-        id: "transcript",
-        target: "audio-clone-transcript",
-        title: "What's said in the clip",
-        body: (
-          <>
-            Some models need the clip's words to match its voice. Type them or
-            press Transcribe.
+            voice works too. Some models then ask what is said in it, which
+            Transcribe can fill in.
           </>
         ),
       },
@@ -172,7 +162,7 @@ export function buildAudioTourSteps({
         ...outputStep,
         body: (
           <>
-            Results play here and stay in the history list. Switch between
+            Results play here and stay on the wall. Switch between
             Source and Converted to hear the difference at the same moment.
           </>
         ),
@@ -190,30 +180,8 @@ export function buildAudioTourSteps({
         title: "Recording",
         body: (
           <>
-            Upload, record or pick up to 30 seconds of one voice from your
-            history.
-          </>
-        ),
-      },
-      {
-        id: "transcript",
-        target: "audio-edit-transcript",
-        title: "Check the transcript",
-        body: (
-          <>
-            It fills in by itself. Fix any word the recognizer got wrong so it
-            matches what's said.
-          </>
-        ),
-      },
-      {
-        id: "changes",
-        target: "audio-edit-changes",
-        title: "Make your changes",
-        body: (
-          <>
-            Change, add or remove words. The voice stays the same, and the
-            result plays against the original.
+            Upload, record or pick up to 30 seconds of one voice. Its words
+            appear below: change them, and the voice stays the same.
           </>
         ),
       },

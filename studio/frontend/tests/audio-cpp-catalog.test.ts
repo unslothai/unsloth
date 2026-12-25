@@ -817,7 +817,7 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
   assert.match(page, /\{ audio_options: requestOptions \}/);
-  assert.match(page, /"Voice or style description"/);
+  assert.match(page, /"Voice and style"/);
 });
 
 test("pickers, toasts, downloads and loaded models show no engine name", () => {

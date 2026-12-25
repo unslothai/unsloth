@@ -2,37 +2,51 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export {
-  AtLevel,
   COMPOSER_CARD,
   COMPOSER_CHIP,
   COMPOSER_CHIPS,
-  COMPOSER_ESTIMATE,
+  COMPOSER_CHOOSE,
+  COMPOSER_GO,
   COMPOSER_INPUT,
-  COMPOSER_MODEL,
+  COMPOSER_NOTE,
+  COMPOSER_PROMPT_BUTTON,
+  COMPOSER_QUEUE,
   COMPOSER_ROW,
-  CREATE_PANEL_BODY,
-  ComposerModelNote,
-  ComposerPrompt,
+  COMPOSER_STOP,
   ComposerChip,
+  ComposerPrompt,
+  ComposerSelect,
+  ComposerToggle,
+  ComposerTools,
+  type CreateTool,
+  SettingsToggle,
+  StopRing,
+} from "./composer";
+export {
+  AtLevel,
+  COMPOSER_MODEL,
+  CREATE_PANEL_BODY,
   CreateDock,
   CreateHeader,
   CreatePanel,
-  type CreateTool,
   HEADER_MODEL,
-  HeaderButton,
   RatioGlyph,
   RatioTiles,
-  SettingsToggle,
-  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
-  ToolBar,
-  ToolRail,
+  TrainButton,
 } from "./create-layout";
 export {
   AddPictureButton,
   ComposerPictures,
   readPicture,
 } from "./composer-pictures";
+export {
+  type DropTarget,
+  type DroppedPicture,
+  ComposerDrop,
+  dragsPicture,
+} from "./composer-drop";
+export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
 export { PictureStrip } from "./picture-thumbs";
 export {
@@ -46,7 +60,7 @@ export {
   sameSettings,
   useModelSettings,
 } from "./model-settings";
-export { MediaWall, type WallPending } from "./media-wall";
+export { MediaWall, type WallAction, type WallPending } from "./media-wall";
 export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";

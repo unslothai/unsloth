@@ -78,7 +78,7 @@ import {
   ClipsCard,
   ClipsCardEmpty,
 } from "../components/clips-card";
-import { AUDIO_NOTE_SLOT, TtsFooter, TtsRailFields } from "./tts-workspace";
+import { TtsFooter, TtsRailFields } from "./tts-workspace";
 
 export function separateOutputStems(
   family: string | null | undefined,
@@ -104,19 +104,6 @@ type RailProps = Omit<
   | "samplingControls"
   | "audioOptionSpecs"
 >;
-
-function StemChips({ stems }: { stems: readonly string[] }) {
-  return (
-    <div className="grid gap-1">
-      <span className="text-ui-13 font-medium text-foreground">
-        {stems.length === 1 ? "Output" : "Outputs"}
-      </span>
-      <p className="text-ui-12 leading-normal text-muted-foreground">
-        {stems.map(stemLabel).join(" · ")}
-      </p>
-    </div>
-  );
-}
 
 function SeparateInputs({
   separate,
@@ -157,14 +144,16 @@ function SeparateInputs({
           onStatusChange={separate.setSourceStatus}
         />
       </div>
-      {outputs ? <StemChips stems={outputs} /> : null}
-      {pageModelLoaded ? null : (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
-          Loading a model here replaces the model in the main slot.
+      {outputs ? (
+        <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
+          <span className="font-medium text-foreground">
+            {outputs.length === 1 ? "Makes" : `Splits into ${outputs.length}`}
+          </span>{" "}
+          {outputs.map(stemLabel).join(", ")}
         </p>
-      )}
+      ) : null}
       {pageModelLoaded && separate.cpuWarning ? (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
+        <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
           {separate.cpuWarning}
         </p>
       ) : null}
@@ -245,33 +234,28 @@ export function SeparateFooter({
   const ready =
     props.ttsLoaded && props.blocker === null && props.busy === null;
   return (
-    <>
-      <TtsFooter
-        {...props}
-        generationPresentation={presentation}
-        prompt=""
-        lyricsOptional={true}
-        musicNeedsDescription={false}
-        audioInstructions=""
-        handleGenerate={separate.handleGenerate}
-      />
-      {ready && !presentation && !props.error ? (
-        <p className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}>
-          {separate.willReload
-            ? "Reloads the model with the new overlap first (a few seconds). "
-            : ""}
-          {separate.estimateSeconds !== null && !separate.cpuWarning ? (
-            <>
-              About{" "}
-              <span className="font-mono tabular-nums">
-                {separate.estimateSeconds}
-              </span>{" "}
-              s on the GPU.
-            </>
-          ) : null}
-        </p>
-      ) : null}
-    </>
+    <TtsFooter
+      {...props}
+      runLabel="Separate"
+      generationPresentation={presentation}
+      note={
+        ready ? (
+          <>
+            {separate.willReload
+              ? "Reloads the model with the new overlap first (a few seconds). "
+              : ""}
+            {separate.estimateSeconds !== null && !separate.cpuWarning
+              ? `About ${separate.estimateSeconds} s on the GPU.`
+              : ""}
+          </>
+        ) : null
+      }
+      prompt=""
+      lyricsOptional={true}
+      musicNeedsDescription={false}
+      audioInstructions=""
+      handleGenerate={separate.handleGenerate}
+    />
   );
 }
 
@@ -606,8 +590,8 @@ export function SeparateOutput({
             title={separateEmptyTitle(separate.goal)}
             text={
               modelReady
-                ? "Add a recording and press Generate."
-                : "Load a model, add a recording, and press Generate."
+                ? "Add a recording, then press Separate."
+                : "Pull a song apart into vocals, drums, bass and more, or clean up a voice. Start with a model."
             }
             actions={
               modelReady ? null : (

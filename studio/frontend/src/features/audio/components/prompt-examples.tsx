@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useRef } from "react";
+
 import { Button } from "@/components/ui/button";
 
 export interface PromptExample {
   label: string;
   text: string;
+}
+
+export function useNextExample(examples: readonly PromptExample[]) {
+  const at = useRef(0);
+  return () => examples[at.current++ % examples.length].text;
 }
 
 export function PromptExamples({

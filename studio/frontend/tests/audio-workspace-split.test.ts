@@ -102,7 +102,7 @@ test("history is per page, and Clear all clears only that page", () => {
 });
 
 test("the Train button shows for every tool, and only navigates where the tool trains", () => {
-  assert.match(host, /<HeaderButton\s*label=\{workflowTab\.createTrain \? "Fine-tune an audio model"/);
+  assert.match(host, /<TrainButton\s*title=\{workflowTab\.createTrain \? "Fine-tune an audio model"/);
   assert.match(host, /onClick=\{openTraining\}/);
   assert.match(
     host,
@@ -112,8 +112,8 @@ test("the Train button shows for every tool, and only navigates where the tool t
 
 test("Generate says why it is off and runs from Mod+Enter anywhere on the page", () => {
   assert.match(host, /: "Type the text to speak\."/);
-  assert.match(host, /const chooseModelAction = \{ label: "Choose a model", onClick: openSelector \};/);
-  assert.match(host, /\{ label: "Choose a music model", onClick: openSelector \}/);
+  assert.match(host, /const chooseModelAction = \{ label: "Choose a model", onClick: openSelector, primary: true \};/);
+  assert.match(host, /\{ label: "Choose a music model", onClick: openSelector, primary: true \}/);
   assert.match(host, /if \(busy === "generating"\) setGenerationError\(null\);/);
   assert.match(host, /!pageRootRef\.current\?\.contains\(event\.target\)/);
   assert.match(

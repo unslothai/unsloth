@@ -49,6 +49,6 @@ test("audio Optional and Required tags are grey, smaller and unbracketed", () =>
     );
   }
   const music = readSrc("features/audio/pages/music-page.tsx");
-  assert.match(music, /optional=\{rule\.description !== "required"\}/);
-  assert.match(music, /optional=\{rule\.lyrics !== "required"\}/);
+  assert.match(music, /const required = rule\.lyrics === "required";/);
+  assert.match(music, /optional=\{!required\}/);
 });
