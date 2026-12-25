@@ -1183,19 +1183,6 @@ export async function bulkExportConversationsByScope(
   }
 }
 
-export async function exportProjectConversations(
-  threadIds: string[],
-  format: ConvExportFormat,
-  projectName: string,
-): Promise<void> {
-  const safe = projectName.replace(/[^a-z0-9_-]/gi, "_").slice(0, 40);
-  await exportBulkConversationsMerged(
-    threadIds,
-    format,
-    `project-${safe}-${exportTs()}`,
-  );
-}
-
 // One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.
 
 export type FineTuneMessage = {

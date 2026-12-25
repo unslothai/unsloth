@@ -1928,12 +1928,6 @@ export async function syncChatMessages(
   return skipEcho ? messages : data.messages;
 }
 
-export async function countBackendChats(): Promise<number> {
-  const response = await authFetch("/api/chat/count");
-  const data = await parseJsonOrThrow<{ count: number }>(response);
-  return data.count;
-}
-
 /** Thread ids whose sandbox still holds files, passed through from the route. */
 export async function clearBackendChats(
   options: {
