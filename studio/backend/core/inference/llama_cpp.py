@@ -16866,7 +16866,6 @@ def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """llama-server starts with two or more slots, counting a user's own flag or LLAMA_ARG_N_PARALLEL."""
     return (_extra_args_n_parallel(cmd, env) or 1) > 1
 
 
@@ -17528,9 +17527,8 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cpu_only = True,
     ),
-    # Several chats: while the server reads one chat's long prompt, a short prompt of another chat goes ahead and a longer one
-    # gets every fourth step. Gemma-4-26B-A4B on a 16 GB T4: a question behind 48K tokens starts after 8.4 s instead of 49 s,
-    # the long prompt takes 0.1% longer (4.6% at 16K). One chat alone runs as before.
+    # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one, a longer one gets every fourth step.
+    # Measured on NVIDIA and on the CPU, both under Linux.
     _PinOptIn(
         "LLAMA_SERVER_PROMPT_SHARE",
         "UNSLOTH_SERVER_PROMPT_SHARE",
@@ -17538,7 +17536,7 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
-        host = _x86_64_linux,  # measured on NVIDIA and on the CPU, both under Linux; other systems follow their own run
+        host = _x86_64_linux,
         value = "25",
     ),
     _PinOptIn(

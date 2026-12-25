@@ -1876,7 +1876,6 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
     # one slot, also when the user's own flag comes last, and no slot flag at all
     for argv in (["--parallel", "1", *MTP], MTP, [*slots, "-np", "1"]):
         assert run(binary, argv, arch = "gemma4", backend = backend) == ([], {})
-    # the user's own value and the kill switch win
     assert run(binary, slots, env = {env: "0"}, arch = "gemma4", backend = backend) == (
         [],
         {env: "0"},
@@ -1884,7 +1883,6 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
     with monkeypatch.context() as m:
         m.setenv(switch, "off")
         assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
-    # not measured: Windows, macOS and ARM
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert run(binary, slots, arch = "gemma4", backend = backend) == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
