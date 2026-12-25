@@ -171,7 +171,6 @@ type Complete = (source: string, request?: PartRequest) => Promise<string>;
 
 type BatchOptions = {
   signal: AbortSignal;
-  /** Batches in flight together; one after another without it. */
   overlap?: OverlapOptions;
   onPhase: (phase: {
     kind: "translating";

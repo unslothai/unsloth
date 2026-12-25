@@ -3,12 +3,10 @@
 
 import { localOriginOf } from "../browser/address.ts";
 
-/** Parts of one translation sent to a connection at the same time. */
 const OVERLAP = 3;
 /** Rate limits count by the minute, so a longer wait does not help. */
 const PACE_CAP_MS = 60_000;
 
-// One reply at a time, or one context window shared by all of them.
 const ONE_AT_A_TIME = new Set([
   "claude_agent",
   "lemonade",
@@ -18,7 +16,7 @@ const ONE_AT_A_TIME = new Set([
 ]);
 const BATCHING_SERVERS = new Set(["vllm", "sglang"]);
 
-/** How many parts a connection gets at once. A custom server on this network is often a llama.cpp one. */
+/** A custom server on this network is often a llama.cpp one. */
 export function translateOverlap(provider: {
   providerType: string;
   baseUrl: string;
@@ -37,18 +35,15 @@ export type PartRequest = {
   onText: (text: string) => void;
 };
 
-/** Sends one request of a part; the part may send several, one after another. */
 export type SendRequest = (
   send: (request: PartRequest) => Promise<string>,
 ) => Promise<string>;
 
 export type OverlapOptions = {
-  /** The connection's model, so a run knows of the run just before it. */
   key: string;
   limit: number;
 };
 
-/** The provider's status and Retry-After when it turned a request away for load, else null. */
 function turnedAway(
   error: unknown,
 ): { rateLimited: boolean; retryAfterMs: number } | null {
@@ -80,8 +75,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// When the last overlapped run would have ended one request at a time: until then its
-// requests can still count against the next run's rate limit.
+// Until the last overlapped run would have ended one at a time, its requests still count for the next run.
 let lastRun = { key: "", until: 0 };
 
 type Part<T> = {
@@ -91,15 +85,7 @@ type Part<T> = {
   result: Promise<T>;
 };
 
-/**
- * Runs `parts` of a translation a few at a time and hands them out in order: call the returned
- * function for part 0, 1, 2... in turn, and `onText` sees that part's text so far.
- *
- * The first part goes out alone until its text starts, so it is never slower and a connection that
- * does not work still costs one request. A part starts only within `limit` of the one being shown,
- * and none after a failure. A request the provider turns away for load goes again once, alone,
- * no earlier than one at a time would have sent it, and the rest of the run stays at one at a time.
- */
+/** Runs parts a few at a time, in order; the first goes alone until its text starts, so a broken connection costs one request. */
 export function runParts<T>(options: {
   parts: number;
   signal: AbortSignal;
@@ -129,7 +115,6 @@ export function runParts<T>(options: {
     }
   };
 
-  // The parts after a failed one would never be shown.
   const fail = (part: number) => {
     failed = true;
     for (const [other, { controller }] of running)
@@ -178,7 +163,6 @@ export function runParts<T>(options: {
       } catch (error) {
         const refusal = turnedAway(error);
         if (wait || heard || !crowded || !refusal || partSignal.aborted) {
-          // Before the next one waiting is let in.
           fail(part);
           throw error;
         }

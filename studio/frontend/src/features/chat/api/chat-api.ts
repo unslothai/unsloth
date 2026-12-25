@@ -200,7 +200,7 @@ const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
 
 /** A provider's own refusal: the stream is a 200, so its status arrives in the error frame. */
 class ProviderStreamError extends Error {
-  /** Undefined for a used-up quota, which no wait clears. */
+  /** Undefined for a used-up quota or plan, which no wait clears. */
   readonly providerStatus: number | undefined;
   readonly retryAfter: string | undefined;
   constructor({ message = "", type, code, retry_after, metadata }: StreamErrorFrame) {

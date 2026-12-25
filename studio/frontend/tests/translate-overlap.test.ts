@@ -36,7 +36,6 @@ function refusal(status: number, retryAfter?: string): Error {
   });
 }
 
-/** The real runner over a fake connection that answers each request after a short wait. */
 function setup(
   reply: Reply = ({ source }) => translated(source),
   provider: typeof CLOUD | null = CLOUD,
@@ -177,7 +176,6 @@ for (const [kind, source] of [
     const expected = (await local.done).output;
     assert.equal(one.stats.most, 1, "a local model still gets one at a time");
 
-    // Every second request is slow, so replies come back out of order.
     const many = setup(async (call) => {
       await sleep(call.index % 2 ? DELAY * 2 : 0);
       return translated(call.source);
@@ -281,7 +279,6 @@ test("a rate-limited request waits until one at a time would have sent it", asyn
   const source = longText(8);
   const { output } = await run(source).done;
   assert.equal(output, translated(source));
-  // Six earlier replies of at least DELAY each, three at a time so far.
   assert.ok(sent[7] - sent[0] >= 6 * DELAY, `${sent[7] - sent[0]} ms`);
   assert.ok(sent[7] > refusedAt);
 });
