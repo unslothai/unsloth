@@ -2188,8 +2188,7 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops tool_calls / tool_call_id that are None, as datasets fills them in on every other turn: Llama 3 and
-    gpt-oss templates ask only whether the key is there. Recent transformers versions drop them too."""
+    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
@@ -2206,7 +2205,6 @@ def _without_null_tool_fields(conversations):
 
 
 def _one_call_per_turn(conversations):
-    """Each of several calls in one turn as its own turn, followed by its result."""
     result = []
     for conversation in conversations:
         if not isinstance(conversation, (list, tuple)):
@@ -2230,7 +2228,6 @@ def _one_call_per_turn(conversations):
             if paired and set(ids) == set(by_id) and len(by_id) == len(calls):
                 answers = [by_id[id] for id in ids]
             for j, call in enumerate(calls):
-                # The text and the reasoning come once, before the first call.
                 before = message if j == 0 else {"role": message.get("role"), "content": ""}
                 turns.append({**before, "tool_calls": [call]})
                 if paired:
@@ -2314,8 +2311,7 @@ def _wrapped_tool(tool):
 
 
 def _decode_tool_schemas(tools):
-    """Decodes a dataset's tools that are one JSON string, or each their own. Anything
-    unreadable is returned as is, for the error transformers raises."""
+    """Decodes JSON-string tools; anything unreadable is returned as is so transformers raises its own error."""
     if isinstance(tools, str):
         try:
             decoded = [_wrapped_tool(tool) for tool in json.loads(tools)]

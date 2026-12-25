@@ -497,7 +497,6 @@ def test_every_import_site_patched_once(fixed):
 
 @pytest.mark.parametrize("batched", [False, True])
 def test_null_tool_fields_that_datasets_fills_in_are_dropped(fixed, batched):
-    # As the Llama 3 and gpt-oss templates: only whether the key is there counts.
     tokenizer = _tokenizer(
         "{% for m in messages %}{% if 'tool_calls' in m %}<call>{{ m.tool_calls[0].function.name }}"
         "{% elif 'tool_call_id' in m %}<result {{ m.tool_call_id }}>{{ m.content }}"
@@ -544,7 +543,6 @@ def _two_calls(*answers):
 def test_every_call_of_a_turn_reaches_a_template_for_one_call(fixed, template):
     tokenizer = _tokenizer(template)
     first, second = 'Both.<call>f1 {"x": 1}', '<call>f2 {"x": 2}'
-    # Results in another order than the calls are matched by id; one result for two calls stays behind both.
     for answers, expected in (
         (("id2", "id1"), f"<user>Go{first}<tool>Rid1{second}<tool>Rid2"),
         (("id1",), f"<user>Go{first}{second}<tool>Rid1"),
