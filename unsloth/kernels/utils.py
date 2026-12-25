@@ -843,11 +843,12 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
-_nf4_lora_linear = _gguf_lora_linear = None
+_nf4_lora_linear = _gguf_lora_linear = _gguf_lora_prompt = None
 if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
         from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_prompt as _gguf_lora_prompt
     except Exception:
         pass
 _INT8_DECODE = False
@@ -2580,7 +2581,7 @@ def fast_linear_forward(
     if (
         _gguf_lora_linear is not None
         and temp_lora is None
-        and bsz <= 16
+        and bsz <= 128
         and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
         and (lora_A is None) == (lora_B is None)
         and not _is_compiling()
@@ -3034,6 +3035,18 @@ def matmul_lora(
         reshape = True
     else:
         reshape = False
+    if (
+        _gguf_lora_prompt is not None
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and not torch.is_grad_enabled()
+        and not _is_compiling()
+        and W.stride(-1) == 1  # the blocks, not their transposed view for a backward
+        and (A is None) == (B is None)
+    ):
+        # Radeon: a short prompt goes through a packed GGUF layer in one launch, the LoRA before the one rounding.
+        done = _gguf_lora_prompt(X, W_quant, A, B, s, out)
+        if done is not None:
+            return done.view(batch, seq_len, -1) if reshape else done
     if XA is not None and XA.dim() == 3:
         XA = XA.reshape(-1, XA.shape[-1])
     # Every branch below writes `out` before the LoRA term reads XA: recompute a caller's XA that shares it.

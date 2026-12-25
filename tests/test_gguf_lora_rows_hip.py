@@ -100,7 +100,7 @@ def test_which_calls_it_takes(taken):
     assert no(A = A.t().contiguous().t())  # rows are not side by side
     assert no(B = B[:, :8])
     assert no(X = X.float())
-    assert no(X = _tensors(64, 256, 16, 17)[0])
+    assert no(X = _tensors(64, 256, 16, 129)[0])
     assert no(bias = torch.zeros(64))
     assert no(out = torch.zeros(4, 1, 64))  # fp32
     assert no(out = X[:, :, :64])  # read while written
@@ -108,7 +108,7 @@ def test_which_calls_it_takes(taken):
         state = types.SimpleNamespace(**{**vars(state), "input_permutation": torch.arange(256)})
     )
     assert no(state = types.SimpleNamespace(**{**vars(state), "ggml_type": 16}))
-    assert len(taken) == 2 and L.STATS["refused"] == 11  # 17 rows are not counted
+    assert len(taken) == 2 and L.STATS["refused"] == 11  # too many rows are not counted
 
 
 def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
@@ -148,6 +148,35 @@ def test_the_decode_route_calls_it(monkeypatch):
     U.fast_linear_forward(layer, X)
     assert len(seen) == 2
     assert P.GgufPackedState._unsloth_gguf_blocks and not P.GgufInt8PackedState._unsloth_gguf_blocks
+
+
+def test_a_short_prompt_takes_it_too(monkeypatch, taken):
+    """matmul_lora, a prompt's route in generation: not in training, under grad, for a backward or for many rows."""
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P
+
+    layer = P.UnslothGGUFLinear.from_packed(_packed(12, 64, 256), 12, 256, 64).eval()
+    X, A, B = _tensors(64, 256, 16, 24)
+    X, W, state, seen = X.view(2, 12, 256), layer.weight_packed, layer.mxfp4_quant_state(), []
+
+    def kernel(X, state, A, B, scale, out):
+        ok = 1 < X.shape[0] <= L.MAX_ROWS and not state.module.training
+        seen.append((tuple(X.shape), A is not None, ok))
+        return torch.zeros(X.shape[0], 64, dtype = X.dtype) if ok else None
+
+    monkeypatch.setattr(U, "_gguf_lora_prompt", kernel)
+    with torch.no_grad():
+        for a, b in ((A, B), (None, None)):
+            out = U.matmul_lora(X, W, state, a, b, 1.0, fused = False)
+            assert out.shape == (2, 12, 64) and (out == 0).all()
+        assert seen == [((24, 256), True, True), ((24, 256), False, True)]
+        U.matmul_lora(torch.randn(3, 64, dtype = X.dtype), W.t(), state, None, None, None)  # dX
+        assert len(seen) == 2
+        layer.train()
+        assert not (U.matmul_lora(X, W, state, A, B, 1.0) == 0).all() and not seen[-1][2]
+    count = len(seen)
+    U.matmul_lora(X, W, state, A, B, 1.0)
+    assert len(seen) == count
 
 
 def test_decode_graphs_know_these_models(monkeypatch):
@@ -254,7 +283,7 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
     # Random blocks have scales of any size: bring the products to about 1.
     size = 1 / (W.norm(dim = 1).median() + 1e-30)
     packed, g = packed.cuda(), torch.Generator().manual_seed(N + K)
-    for rows in (1, 4, 8, 9, 16):
+    for rows in (1, 4, 8, 9, 16, 37, 128):
         X, A, B = _tensors(N, K, max(R, 1), rows, dtype, "cuda")
         X = X[:, 0]
         if dtype is torch.float16:
@@ -332,3 +361,26 @@ def test_a_layer_is_closer_to_float32_than_the_old_route(monkeypatch, lora):
             assert L.STATS["calls"] - before == (kernel is not None)
             errors.append(((out.double() - want).norm() / want.norm()).item())
     assert errors[0] <= 1.1 * errors[1], errors
+
+
+@gpu
+@pytest.mark.parametrize("rows", [2, 24, 128, 129])
+def test_a_prompt_is_as_close_to_float32_as_one_rounding(monkeypatch, rows):
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P
+
+    monkeypatch.setattr(L, "_ENV", "all")
+    layer = P.UnslothGGUFLinear.from_packed(_packed(12, 512, 1024).cuda(), 12, 1024, 512).eval()
+    X, A, B = _tensors(512, 1024, 16, rows, device = "cuda")
+    X = X.view(1, rows, 1024)
+    want = X.double() @ layer.dequantize_weight(torch.float32).double().t()
+    want = want + (X.double() @ A.double().t()) @ B.double().t()
+    before = L.STATS["calls"]
+    with torch.no_grad():
+        got = U.matmul_lora(
+            X, layer.weight_packed, layer.mxfp4_quant_state(), A.float(), B.float(), 1.0
+        )
+    assert L.STATS["calls"] - before == (rows <= L.MAX_ROWS)
+    if rows <= L.MAX_ROWS:
+        once = (want.to(torch.bfloat16).double() - want).norm()
+        assert (got.double() - want).norm() <= 1.01 * once
