@@ -82,6 +82,7 @@ def _run(
         "_pg_use": False,
         "_pg_skip_pk": False,
         "_pg_forward_fn": None,
+        "_pg_vision": False,
         "_unsloth_head_hooked": False,
         "input_ids": torch.ones(ROWS, L, dtype = torch.long),
         "logits_to_keep": KEEP,

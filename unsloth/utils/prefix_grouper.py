@@ -192,6 +192,12 @@ class GroupLayout:
     # Self-verify key: structural class (_verify_signature), so shuffled group-size mixes share one check.
     signature: Tuple
     group_sizes: Tuple = ()  # (num_groups, sorted rows per group): the exact structure
+    # Source (row, column) of every flat token and each group's prefix row, for per-token side inputs.
+    src_rows: Optional[torch.Tensor] = None  # [T]
+    src_cols: Optional[torch.Tensor] = None  # [T]
+    prefix_rows: Optional[torch.Tensor] = None  # [num_groups]
+    # Forward kwargs that replace position_ids for the flat stream (unsloth_zoo sets them for image prompts).
+    forward_kwargs: Optional[dict] = None
 
     def extract_logps(
         self,
@@ -229,7 +235,14 @@ class GroupLayout:
         return result
 
 
-def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows):
+def _build_groups(
+    ids_cpu,
+    real_cols_cpu,
+    cstart_cpu,
+    num_generations,
+    total_rows,
+    row_key_cpu = None,
+):
     """CPU mirror of the _pk_* partition: rows grouped by identical prompt (TRL shuffles at GA>1, so
     rows need not be adjacent), groups in first-appearance order, rows in batch order."""
     G = num_generations
@@ -245,6 +258,9 @@ def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_row
             return None
         c_cols = [c for c in rc if c >= cs]  # the completion region packed scatters
         key = tuple(ids_cpu[r][c] for c in p_cols)
+        if row_key_cpu is not None:
+            # Equal prompt tokens are not enough when the prompt holds media: placeholders match for any image.
+            key = (row_key_cpu[r], key)
         entry = by_prompt.get(key)
         if entry is None:
             by_prompt[key] = entry = dict(rows = [], prefix_cols = p_cols, suf_cols = [])
@@ -258,7 +274,7 @@ def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_row
         groups.append(
             dict(
                 rows = entry["rows"],
-                P = len(key),
+                P = len(entry["prefix_cols"]),
                 prefix_cols = entry["prefix_cols"],  # shared prompt real columns (first row)
                 prefix_row = entry["rows"][0],
                 R_list = R_list,
@@ -302,6 +318,7 @@ def _build_group_layout_reference(
     apply_tokr_gate = True,
     max_segment_cap = None,
     real_mask = None,
+    row_key = None,
 ):
     """Token-level GroupLayout fallback for build_group_layout; prompts left-, completions right-padded."""
     device = input_ids.device
@@ -336,7 +353,10 @@ def _build_group_layout_reference(
     else:
         real_cols_cpu = [[c for c in range(L) if keep_cpu[r * L + c]] for r in range(total_rows)]
 
-    groups = _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows)
+    row_key_cpu = None if row_key is None else [int(k) for k in row_key.reshape(-1).tolist()]
+    groups = _build_groups(
+        ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows, row_key_cpu
+    )
     if groups is None:
         return None
 
@@ -415,6 +435,11 @@ def _build_group_layout_reference(
         tok_r = tok_r,
         signature = sig,
         group_sizes = exact,
+        src_rows = fr,
+        src_cols = fc,
+        prefix_rows = torch.tensor(
+            [gm["prefix_row"] for gm in groups], device = device, dtype = torch.long
+        ),
     )
 
 
@@ -443,12 +468,17 @@ def build_group_layout(
     apply_tokr_gate = True,
     max_segment_cap = None,
     real_mask = None,
+    row_key = None,
 ):
     """Shared-prefix GroupLayout, or None to fall back to the packed path; input_ids [B, L] with
-    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id."""
+    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id.
+    row_key: optional [B] integer id; rows with different ids never share a prefix (prompts whose media differ)."""
     args = (input_ids, logits_to_keep, pad_id, num_generations, left_pad_tokens_per_prompt)
     kwargs = dict(
-        apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap, real_mask = real_mask
+        apply_tokr_gate = apply_tokr_gate,
+        max_segment_cap = max_segment_cap,
+        real_mask = real_mask,
+        row_key = row_key,
     )
     lp = left_pad_tokens_per_prompt
     if not (
@@ -503,6 +533,8 @@ def build_group_layout(
     in_prompt = ar_p < P_row.unsqueeze(1)
     prompt_tok = ids.gather(1, (first.unsqueeze(1) + ar_p).clamp(max = L - 1))
     key = torch.cat([P_row.unsqueeze(1), torch.where(in_prompt, prompt_tok, -1)], dim = 1)
+    if row_key is not None:
+        key = torch.cat([row_key.reshape(-1, 1).to(device = "cpu", dtype = torch.long), key], dim = 1)
     _, inv = torch.unique(key, dim = 0, return_inverse = True)
     num_groups = int(inv.max()) + 1
     rows_ar = torch.arange(total_rows, device = "cpu")
@@ -628,11 +660,16 @@ def build_group_layout(
         tok_r = tok_r,
         signature = sig,
         group_sizes = exact,
+        src_rows = fr.clone(),
+        src_cols = fc.clone(),
+        prefix_rows = head_row.to(device),
     )
 
 
 # unsloth_zoo checks this flag before passing real_mask.
 build_group_layout._unsloth_real_mask = True
+# unsloth_zoo checks this flag before grouping image rows (row_key) and reading the layout's source map.
+build_group_layout._unsloth_row_key = True
 
 
 __all__ = [
