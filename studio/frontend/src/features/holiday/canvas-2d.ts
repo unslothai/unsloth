@@ -28,10 +28,9 @@ export function blinkOffscreen(
   userAgent: string,
   hasTransfer: boolean,
   hasOffscreen2D: boolean,
-  software: boolean,
 ): boolean {
   // WebKit (Safari, WebKitGTK, WKWebView) composites canvases differently; only Blink has the per-commit copy.
-  return software && hasTransfer && hasOffscreen2D && isBlink(userAgent);
+  return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
 // A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
@@ -51,12 +50,13 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  const offscreen = blinkOffscreen(
-    typeof navigator === "undefined" ? "" : navigator.userAgent,
-    typeof canvas.transferControlToOffscreen === "function",
-    typeof OffscreenCanvasRenderingContext2D !== "undefined",
-    softwareCompositing(),
-  );
+  // softwareCompositing() last: it creates a WebGL context, which WebKit and Firefox need not do here.
+  const offscreen =
+    blinkOffscreen(
+      typeof navigator === "undefined" ? "" : navigator.userAgent,
+      typeof canvas.transferControlToOffscreen === "function",
+      typeof OffscreenCanvasRenderingContext2D !== "undefined",
+    ) && softwareCompositing();
   if (offscreen) {
     try {
       const buffer = canvas.transferControlToOffscreen();

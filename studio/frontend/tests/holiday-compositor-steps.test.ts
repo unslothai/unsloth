@@ -455,7 +455,7 @@ test("sparse snow that starts while the window is covered is in place, still, an
   }
 });
 
-test("embers that start or are resized while the window is covered are drawn, once", () => {
+test("embers are drawn at every resize, which cleared them, also while the window is covered", () => {
   setup(CHROME, false);
   try {
     let clears = 0;
@@ -483,6 +483,13 @@ test("embers that start or are resized while the window is covered are drawn, on
     // One filled path, and Chromium keeps a multisampled copy of the window-sized canvas.
     assert.equal(paths, 0);
     assert.equal(timers.size, 0);
+    holdHoliday(false);
+    // Two resizes of one tick: the frame clock alone would leave the second one empty.
+    for (const n of [3, 4]) {
+      resized();
+      assert.equal(clears, n);
+      assert.ok(dots >= n * 12, `${dots} dots`);
+    }
     embers?.destroy();
   } finally {
     FakeElement.prototype.getContext = getContext;

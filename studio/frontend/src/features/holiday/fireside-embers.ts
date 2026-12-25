@@ -3,7 +3,7 @@
 
 import { type Ctx2D, surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
-import { holidayHeld, holidayTime } from "./hold.ts";
+import { holidayTime } from "./hold.ts";
 
 /** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
 export function emberDrag30(dt: number): [number, number, number] {
@@ -178,7 +178,7 @@ export type DotPainter = (
  * late (36 MB more after 24 seconds). Sets the transform and `globalAlpha`; the caller puts them back.
  */
 export function dotPainter(ctx: Ctx2D): DotPainter {
-  const dots = new Map<number, { end: number; fill: CanvasGradient }>();
+  const dots = new Map<number, { end: number; light: number; fill: CanvasGradient }>();
   return (x, y, radius, age, alpha) => {
     const shade = Math.min(DOT_SHADES - 1, Math.floor(age * DOT_SHADES));
     const step = Math.round(Math.log(radius) / DOT_SIZE_STEP);
@@ -192,12 +192,13 @@ export function dotPainter(ctx: Ctx2D): DotPainter {
       const [r, g, b] = color((shade + 0.5) / DOT_SHADES);
       fill.addColorStop(0, `rgb(${r | 0},${g | 0},${b | 0})`);
       fill.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      dot = { end, fill };
+      // Too small for a one-pixel edge: dimmed to the light of its area, as a filled circle is (zoomed-out pages).
+      dot = { end, light: Math.min(1, 3 * size * size), fill };
       dots.set(key, dot);
     }
     const scale = radius / size;
     ctx.setTransform(scale, 0, 0, scale, x, y);
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * dot.light;
     ctx.fillStyle = dot.fill;
     ctx.fillRect(-dot.end, -dot.end, dot.end * 2, dot.end * 2);
   };
@@ -234,11 +235,10 @@ export function createEmbers(
   resize();
   const observer = new ResizeObserver(() => {
     resize();
-    // Resizing clears the canvas, and a held clock would leave it empty.
-    if (holidayHeld()) {
-      lastDraw = Number.NEGATIVE_INFINITY;
-      frame(holidayTime());
-    }
+    // Resizing clears the canvas after this frame's draw: without another one, a sidebar or window being resized
+    // shows no embers, and a held clock leaves it empty.
+    lastDraw = Number.NEGATIVE_INFINITY;
+    frame(holidayTime());
   });
   observer.observe(host);
 
@@ -261,7 +261,8 @@ export function createEmbers(
       return;
     }
     lastDraw = now;
-    const dt = Math.min((now - last) / 1000, 0.1);
+    // A frame can carry a stamp from just before `last`; a negative alpha would be ignored, not drawn as none.
+    const dt = Math.min(Math.max(0, now - last) / 1000, 0.1);
     last = now;
 
     if (ambient) {
