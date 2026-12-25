@@ -19,6 +19,7 @@ import functools
 import json
 import math
 import os
+import sys
 from copy import deepcopy
 from functools import lru_cache
 from typing import Optional
@@ -2537,12 +2538,12 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _row_multiple(self):
         """Rows as wide as whole compression groups in training: every compressing layer has other torch.compile guards
         for a width its ratio does not divide, so batches of odd and even lengths would build two sets of graphs."""
-        from unsloth.utils.packing import _routing_replay_requested, relayout_shares_graphs
-
-        if not (self.training and relayout_shares_graphs()):
+        # Not imported here: a plain batch also runs where unsloth.utils cannot load (this model alone, without a GPU).
+        packing = sys.modules.get("unsloth.utils.packing")
+        if not self.training or packing is None or not packing.relayout_shares_graphs():
             return 1
         # Both read a table of the caller's rows: replayed routes, and the pads expert parallel keeps off the wire.
-        if _routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
+        if packing._routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
             return 1
         ratios = self.config.compress_ratios[: len(self.layers)]
         return math.lcm(*(ratio for ratio in ratios if ratio))

@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import sys
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -833,6 +835,10 @@ def test_rows_keep_their_width_where_a_table_follows_them(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
         assert width() == 23
+    with monkeypatch.context() as patch:
+        patch.delitem(sys.modules, "unsloth.utils.packing")
+        assert width() == 23
+        assert "unsloth.utils.packing" not in sys.modules
     assert ep_native._install_padding_mask(model)
     kept = []
     model.model.layers[0].register_forward_pre_hook(
