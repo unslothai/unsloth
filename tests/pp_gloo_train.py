@@ -89,26 +89,38 @@ def named():
     }
 layer_runs = {"asked": 0, "ran": 0}  # checkpointed decoder layers: a recompute runs the function again
 def counted(checkpoint):
+    import torch.utils.checkpoint as tc
+    original = getattr(tc, "_old_checkpoint", None) or tc.checkpoint
+    original = getattr(original, "_unsloth_original", original)
     def call(fn, *args, **kwargs):
         def run(*a, **k):
             layer_runs["ran"] += 1
             return fn(*a, **k)
         layer_runs["asked"] += 1
         return checkpoint(run, *args, **kwargs)
+    inner = getattr(checkpoint, "func", checkpoint)
+    plain = inner is original and getattr(checkpoint, "keywords", {}).get("use_reentrant", True) is False
+    if plain or getattr(inner, "_unsloth_original", None) is original:
+        call._unsloth_original = original  # the pipeline reads whether it is torch's non-reentrant one
+    call.counts = True
     return call
+def count_layers():
+    name = "_gradient_checkpointing_func"
+    for cls in {type(m) for m in model.modules() if name in m.__dict__}:
+        def put(self, key, value, _set = cls.__setattr__):  # leaving generation installs a new function
+            if key == name and value is not None and not getattr(value, "counts", False):
+                value = counted(value)
+            _set(self, key, value)
+        cls.__setattr__ = put
+    for m in model.modules():
+        if name in m.__dict__:
+            setattr(m, name, m.__dict__[name])
 class Record(TrainerCallback):
     def on_train_begin(self, args, state, control, **kwargs):
-        import torch.utils.checkpoint as tc
         from unsloth.models.pp_schedules import non_reentrant_checkpointing_only
         plain = non_reentrant_checkpointing_only(model)
-        original = getattr(tc, "_old_checkpoint", None) or tc.checkpoint
-        original = getattr(original, "_unsloth_original", original)
-        for m in model.modules():
-            if getattr(m, "gradient_checkpointing", False) and "_gradient_checkpointing_func" in m.__dict__:
-                m._gradient_checkpointing_func = counted(m._gradient_checkpointing_func)
-                if plain:
-                    m._gradient_checkpointing_func._unsloth_original = original
-        assert non_reentrant_checkpointing_only(model) is plain  # the pipeline reads it
+        count_layers()
+        assert non_reentrant_checkpointing_only(model) is plain
     def on_step_begin(self, args, state, control, **kwargs):
         torch.manual_seed(1000 + state.global_step)  # rollouts: the rank that samples has a rank's own seed
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
