@@ -2347,13 +2347,17 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
         case_arms = _case_arm_ends(command, quote_states)
         sites = []
         if _HAS_COMMAND_SUBST_RE.search(command):
-            starts = itertools.chain(
-                _separator_ends(command, _SUBST_CMD_SEP_RE),
-                _separator_ends(command, _SUBST_EXEC_DIRECTIVE_RE),
-                case_arms,
-            )
-            found_sites = _words_run_as_command(
-                command, starts, _SUBST_OPENER_RE, _SUBST_PREFIX, "any"
+            # One walk per kind of start: a place that two of them lead to counts twice towards the limit.
+            found_sites = (
+                site
+                for starts in (
+                    _separator_ends(command, _SUBST_CMD_SEP_RE),
+                    _separator_ends(command, _SUBST_EXEC_DIRECTIVE_RE),
+                    case_arms,
+                )
+                for site in _words_run_as_command(
+                    command, starts, _SUBST_OPENER_RE, _SUBST_PREFIX, "any"
+                )
             )
             sites = list(itertools.islice(filter(_site_expands, found_sites), _MAX_SUBST_SITES + 1))
         if len(sites) > _MAX_SUBST_SITES:
@@ -2384,7 +2388,7 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                 + laundered_refs
                 + r")\})"
                 # A closing quote ends the word (`"$c"`); trailing word chars join it (`${x}m` runs rm).
-                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}])"
+                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}]|(?i:\besac\b))"
             )
             starts = itertools.chain(_separator_ends(command, _SUBST_VAR_SEP_RE), case_arms)
             var_hits = _words_run_as_command(

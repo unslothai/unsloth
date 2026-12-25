@@ -140,6 +140,13 @@ def test_every_word_that_can_be_the_command_is_read():
     assert "mkfs" in tools._scan_blocked_shell_words("<< `a` `mkfs` b", posix = True)
 
 
+def test_case_arms_are_refused_as_before():
+    """A word glued to `esac`, and arms on their own lines, which count twice towards the limit of 64."""
+    assert "mkfs" in tools._scan_blocked_shell_words("c=mkfs; case x in x) ${c}esac@", posix = True)
+    arms = "case x in\n" + "a)\n$(tool a) 1\n;;\n" * 40 + "esac"
+    assert tools._scan_blocked_shell_words(arms, posix = True)
+
+
 @pytest.mark.parametrize("row", ["<<< a ", ">a ", "a=1 ", ">\nb ", "nice -n 5 ", ">> a={ "])
 def test_a_prefix_of_any_length_hides_nothing(row):
     command = "echo; " + row * 2000 + "$(echo mkfs) /dev/sda"
