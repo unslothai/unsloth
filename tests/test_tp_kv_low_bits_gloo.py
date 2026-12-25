@@ -118,6 +118,11 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     rows = k.__dict__["_unsloth_tp_kv_rows"]
     first, again = get_lora_parameters(k), get_lora_parameters(k)
     local_rows = first[0].shape[0] if kind != "bnb4" else first[1].shape[0]
+    held = layers(ref)[0].self_attn.k_proj.base_layer._parameters
+    whole = held["weight_packed" if "weight_packed" in held else "weight"]
+    codes = kind == "bnb4" or torch.equal(
+        _bytes(first[0].data), _bytes(tpn._kv_rows(whole.data, rows))
+    )
     generate = dict(input_ids = torch.tensor([[1, 2, 3]]), max_new_tokens = 4, do_sample = False)
     with torch.no_grad():
         # bitsandbytes repacks 4-bit weights for its CPU kernel on the first inference forward.
@@ -133,6 +138,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
         "scale_kept": kind != "nvfp4" or first[1].scale is again[1].scale,
         "state": [n for n, t in before.items() if not torch.equal(_bytes(state[n]), t)],
         "generate": same,
+        "codes": codes,
     }
     if kind == "bnb4":
         gather_replica(model, "all", keep = True, what = "save")
@@ -226,7 +232,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
             128 if layout == "one_head" else 3 * 128
         )  # one row block per local query head when spread
         assert res["rows"] == (want, want, want)
-        assert res["scale_kept"] and res["generate"]
+        assert res["scale_kept"] and res["generate"] and res["codes"]
         assert res["state"] == []
         assert res.get("merge", 0.0) == 0.0
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]

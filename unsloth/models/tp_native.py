@@ -1601,9 +1601,10 @@ def _tp_lora_parameters(proj, bias = False):
     """get_lora_parameters(_bias) on local shards; row bias is None (the region adds it after the reduce)."""
     weight, base = _weight(proj)
     local = _local_base(base)
+    packed4 = base.__dict__.get("_unsloth_tp_packed4") is not None
     if local is not None:
         W, W_quant = _local_base_operands(local)
-    elif base.__dict__.get("_unsloth_tp_packed4") is not None:
+    elif packed4:
         W, W_quant = _packed4_local(base)  # QAT on a packed base is refused by _check_packed4
     else:
         W = _local(weight)
@@ -1618,7 +1619,9 @@ def _tp_lora_parameters(proj, bias = False):
             W.block_size = block
     b = None
     rows = proj.__dict__.get("_unsloth_tp_kv_rows")
-    if rows is not None and local is None and not _is_params4bit(W):
+    if rows is not None and not (
+        local is not None or packed4 or _is_params4bit(W)
+    ):  # those hold their rows
         W = _kv_rows(W, rows)
     if (
         bias
