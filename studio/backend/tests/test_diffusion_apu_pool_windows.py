@@ -56,6 +56,57 @@ def test_a_refused_model_loads_from_ordinary_ram(fake_runtime, monkeypatch, tmp_
     )
 
 
+KLEIN = (7393 / GIB, 7820 / GIB)  # FLUX.2 klein 4B in 16-bit: transformer, the rest
+
+
+@pytest.mark.parametrize("sizes, policy", [(KLEIN, "group"), ((2607 / GIB, 7820 / GIB), "model")])
+def test_a_transformer_that_fills_the_share_streams(
+    fake_runtime, monkeypatch, tmp_path, sizes, policy
+):
+    # Measured with the whole transformer on the GPU: 1536 and 2048 px ran out of memory at 7.7 to 8.7 GB in use, under
+    # limits of 8.2 to 8.9 GB. The Q4 file made all sizes.
+    _windows_pc(monkeypatch)
+    _status, plans = _load(monkeypatch, tmp_path, *sizes)
+    plan = plans[-1]
+    assert plan.offload_policy == policy
+    assert plan.stream_transformer and plan.stream_text_encoders is (policy == "group")
+
+
+def test_a_streamed_transformer_is_not_put_back_in_one_piece(monkeypatch):
+    # 26.5 GB of RAM free: enough to pin both parts, which would pick whole-module offload again
+    _windows_pc(monkeypatch, ram_free_gib = 26563 / GIB)
+    monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda pipe: True)
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: None)
+    pipe = types.SimpleNamespace(transformer = object())
+
+    def plan():
+        return dm.plan_diffusion_memory(
+            target = types.SimpleNamespace(supports_model_cpu_offload = True),
+            device_memory = DeviceMemory("rocm", "cuda", "discrete_vram", 10371, 10560),
+            model_dense_mib = 15258,
+            companion_dense_mib = 7820,
+            text_encoder_dense_mib = 7629,
+            runtime_headroom_mib = 8192,
+        )
+
+    token = dm._APU_POOL_CARD.set(True)
+    try:
+        streamed = plan()
+        assert streamed.offload_policy == "group"
+        assert dm.prefer_whole_module_offload(pipe, streamed, steps = 4) is streamed
+    finally:
+        dm._APU_POOL_CARD.reset(token)
+    assert plan().offload_policy == "model"  # a graphics card of that size keeps its way
+
+    def load():
+        if not dm.apu_pool_is_card():
+            raise dm.ApuPoolReplan
+        return plan().offload_policy
+
+    assert dm.replans_on_apu_pool(load)() == "group"
+    assert dm.replans_on_apu_pool(load, "video")() == "model"
+
+
 STILL_REFUSED = {
     "too little RAM": dict(ram_free_gib = 18),
     "limit not readable": dict(share = None),

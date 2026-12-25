@@ -8776,8 +8776,6 @@ export const cs = {
     loadingSelectedGguf: "Načítá se vybraný místní model GGUF.",
     loadingDroppedGguf: "Načítá se přetažený místní model GGUF.",
     replacingWithDroppedGguf: "Nahrazuje se přetaženým místním modelem GGUF.",
-    imageSnippet: "Obrázek",
-    audioSnippet: "Zvuk",
     project: {
       newChatIn: "Nový chat v projektu „{name}“",
       chats: "Chaty",
