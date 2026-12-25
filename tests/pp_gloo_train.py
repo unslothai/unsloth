@@ -56,11 +56,19 @@ if four and not gpu:
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
         patch()
+from transformers import AutoConfig
+towers = hasattr(AutoConfig.from_pretrained(path), "vision_config")
+if towers and not gpu:  # the class a GPU run loads: on a CPU the loader prefers a text-only one where it exists
+    from transformers import AutoModelForImageTextToText
+    from unsloth_zoo.cpu import loader as cpu_loader
+    cpu_loader._causal_lm_from_pretrained = lambda name, load, kw: cpu_loader._load_with_its_weights(
+        AutoModelForImageTextToText, name, **load, **kw)
 gc = {} if cfg.get("gc") == "default" else {"use_gradient_checkpointing": cfg.get("gc", False)}
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
     full_finetuning = bool(cfg.get("full")), **gc,
 )
+assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
 if not cfg.get("full"):
     model = FastLanguageModel.get_peft_model(
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
