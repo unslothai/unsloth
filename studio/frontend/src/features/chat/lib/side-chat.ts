@@ -45,32 +45,60 @@ function toolText(part: unknown): string {
   return `(Used ${toolName}:${input}${output})`;
 }
 
-function attachmentText(raw: unknown): string {
-  const { name, content } = (raw ?? {}) as {
-    name?: unknown;
-    content?: unknown;
-  };
-  const body = cutMiddle(textOf(content).join("\n"), MAX_ATTACHMENT_CHARS);
+const fileText = (raw: unknown) =>
+  textOf((raw as { content?: unknown } | null)?.content).join("\n");
+
+function attachmentText(raw: unknown, max: number): string {
+  const { name } = (raw ?? {}) as { name?: unknown };
+  const body = cutMiddle(fileText(raw), max);
   if (typeof name !== "string" || !name) return body;
   return `(Attached file ${name}${body ? `:\n${body}` : ""})`;
 }
 
-function messageText(message: MessageLike): string {
-  return [
-    ...(message.attachments ?? []).map(attachmentText),
-    ...message.content.map((part) => textOf([part])[0] ?? toolText(part)),
-  ]
-    .filter(Boolean)
-    .join("\n\n")
-    .trim();
+const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
+
+function messageText(message: MessageLike, fileChars = MAX_ATTACHMENT_CHARS, typedChars = Infinity): string {
+  const typed = message.content.map((part) => textOf([part])[0] ?? toolText(part));
+  return joined([
+    ...(message.attachments ?? []).map((file) => attachmentText(file, fileChars)),
+    cutMiddle(joined(typed), typedChars),
+  ]).trim();
 }
 
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
+/** Errs high: lowercase words cost about a token per four characters, Cyrillic per two, anything else up to one each. */
+export function tokensAtMost(text: string): number {
+  const rest = text.replace(/[a-z\s]+/g, "");
+  const dense = rest.replace(/[\u0400-\u04ff]+/g, "").length;
+  return dense + (rest.length - dense) / 2 + (text.length - rest.length) / 4;
+}
+
+/** The same context with its cut files as long as `tokens` allow: whole, or all cut to the same length. */
+export function withLongerFiles(
+  context: ChatMessage[],
+  messages: readonly MessageLike[],
+  tokens: number,
+): ChatMessage[] {
+  let best = context;
+  let low = MAX_ATTACHMENT_CHARS;
+  let high = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  let chars = high;
+  do {
+    const history = sideChatHistory(messages, undefined, chars);
+    if (tokensAtMost(history.map(({ content }) => content).join("")) <= tokens) [best, low] = [history, chars];
+    else high = chars;
+    chars = Math.floor((low + high) / 2);
+  } while (high - low > 200);
+  return best;
+}
+
+/** With `fileChars`, a message whose files are cut gets that many characters of each, whatever the budget. */
 export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
+  fileChars?: number,
 ): ChatMessage[] {
   const kept: ChatMessage[] = [];
   const most = Math.floor(budget / 2);
@@ -83,8 +111,10 @@ export function sideChatHistory(
     if (!whole) continue;
     const fits = whole.length <= left;
     if (!fits && left < MIN_PIECE_CHARS) break;
-    const text = cutMiddle(whole, left);
-    left -= text.length;
+    const usual = cutMiddle(whole, left);
+    left -= usual.length;
+    const cut = message.attachments?.some((file) => !usual.includes(fileText(file)));
+    const text = fileChars && cut ? messageText(message, fileChars, most) : usual;
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
     if (next?.role === message.role)

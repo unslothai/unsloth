@@ -32,6 +32,44 @@ test("a long message is shortened, and keeps the question before it", () => {
   }
 });
 
+const { tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
+
+test("only a file that was cut gets longer, nothing else changes, and the room is never exceeded", () => {
+  let seed = 1;
+  const pick = <T,>(items: T[]) => items[(seed = (seed * 48_271) % 2_147_483_647) % items.length];
+  let words = 0;
+  const text = (size: number, letter = "w") => Array.from({ length: Math.ceil(size / 40) }, () => `<${words++}>`.padEnd(40, letter)).join("");
+  const marks = (content: string) => content.match(/<\d+>/g) ?? [];
+  let longer = 0;
+  for (let chat = 0; chat < 150; chat++) {
+    const files: string[][] = [];
+    const messages = Array.from({ length: pick([2, 7, 40]) }, (_, index) => {
+      files.push(Array.from({ length: index % 2 ? 0 : pick([0, 0, 1, 1, 3]) }, () => text(pick([400, 11_960, 30_000, 200_000]), pick(["w", "7", "字", "я"]))));
+      return say(index % 2 ? "assistant" : "user", text(pick([40, 800, 4_000, 30_000])), {
+        attachments: files[index].map((file) => ({ name: "a.txt", content: [{ type: "text", text: file }] })),
+      });
+    });
+    const usual = sideChatHistory(messages);
+    const had = new Set(usual.flatMap(({ content }) => marks(content)));
+    const cuts = files.some((sent) => {
+      const inFiles = marks(sent.join(""));
+      return inFiles.some((mark) => had.has(mark)) && !inFiles.every((mark) => had.has(mark));
+    });
+    for (const tokens of [0, 4_000, 16_000, 60_000, 200_000]) {
+      const context = withLongerFiles(usual, messages, tokens);
+      const kept = context.flatMap(({ content }) => marks(content));
+      assert.equal(new Set(kept).size, kept.length);
+      assert.deepEqual([...had].filter((mark) => !kept.includes(mark)), []);
+      if (!cuts) assert.deepEqual(context, usual);
+      if (JSON.stringify(context) === JSON.stringify(usual)) continue;
+      longer++;
+      assert.deepEqual(context.map(({ role }) => role), usual.map(({ role }) => role));
+      assert.ok(tokensAtMost(context.map(({ content }) => content).join("")) <= tokens);
+    }
+  }
+  assert.ok(longer > 100, String(longer));
+});
+
 test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {
   const tool = { type: "tool-call", toolName: "terminal", args: { command: "pytest" }, result: { text: "KeyError", sessionId: "s1" } };
   const messages = [say("user", "Check", { attachments: [{ name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }), { role: "assistant", content: [tool, tool] }];

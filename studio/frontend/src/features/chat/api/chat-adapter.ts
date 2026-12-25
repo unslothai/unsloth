@@ -181,9 +181,12 @@ import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
   autoCompactPercentForModel,
+  cloudCompactionTrigger,
   effectiveAutoCompactPercent,
   ggufCompactionRequestFields,
+  localCompactionTrigger,
 } from "../utils/auto-compaction";
+import { tokensAtMost, withLongerFiles } from "../lib/side-chat";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
 import {
   chatAutoCompactPercent,
@@ -233,6 +236,7 @@ import type { ChatModelAdapter, ChatModelRunResult } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
   CLAUDE_AGENT_PROVIDER_TYPE,
+  type ExternalProviderConfig,
   externalModelTakesVideo,
   isExternalModelId,
   isPromptCacheTtl,
@@ -5032,6 +5036,64 @@ async function deepResearchRunSettings(
   };
 }
 
+// The tools' definitions and what the server adds to the system prompt.
+const SIDE_CONTEXT_RESERVE = 4_096;
+
+const sentTokens = (messages: readonly MessageWithFiles[]) =>
+  tokensAtMost(
+    JSON.stringify(
+      messages.map(({ content, attachments }) => [content, attachments]),
+      (_, value) => (typeof value === "string" && value.startsWith("data:") ? "" : value),
+    ),
+  );
+
+/** Tokens a side chat may spend on the main chat: the server drops the oldest turns first, and those are the main chat's. */
+function sideContextTokens(
+  runtime: ChatRuntimeState,
+  run: {
+    threadId: string | undefined;
+    external: { provider: ExternalProviderConfig; modelId: string } | null;
+    systemPrompt: string;
+    messages: readonly MessageWithFiles[];
+    usesTools: boolean;
+    mainChat: { threadId: string | null; messages: readonly MessageWithFiles[] };
+  },
+): number {
+  const { threadId, external, mainChat } = run;
+  const { checkpoint, maxTokens, maxSeqLength } = runtime.params;
+  const reported = runtime.externalContextWindows[checkpoint];
+  const trigger = external
+    ? cloudCompactionTrigger({
+        contextLength: reported?.displayOnly
+          ? null
+          : reported?.window ||
+            resolveModelCatalogEntry(external.provider.providerType, external.modelId)?.contextLength,
+        autoCompactTokens: external.provider.autoCompactTokens,
+        autoCompactPercent: effectiveAutoCompactPercent(
+          chatAutoCompactPercent(runtime, threadId),
+          modelAutoCompactPercent(runtime, checkpoint),
+          autoCompactPercentForModel(external.provider, external.modelId),
+          runtime.autoCompactPercent,
+        ),
+      })
+    : localCompactionTrigger({
+        contextLength: runtime.loadedContextLength ?? maxSeqLength,
+        maxTokens,
+        percent: localAutoCompactPercent(runtime, threadId),
+      });
+  if (!trigger) return 0;
+  let taken = SIDE_CONTEXT_RESERVE + tokensAtMost(run.systemPrompt) + sentTokens(run.messages);
+  // Tool results come in behind the main chat.
+  if (run.usesTools) taken += trigger / 3;
+  if (!external) {
+    // Replies running at once share the context, and one that does not fit waits for the other.
+    const running = Object.entries(useChatRuntimeStore.getState().runningByThreadId).filter(([, on]) => on);
+    if (running.some(([id]) => id !== mainChat.threadId)) return 0;
+    if (running.length > 0) taken += sentTokens(mainChat.messages);
+  }
+  return trigger - Math.max(trigger / 3, taken);
+}
+
 export function createOpenAIStreamAdapter(
   options: OpenAIStreamAdapterOptions = {},
 ): ChatModelAdapter {
@@ -5969,7 +6031,6 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
-      if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -6097,6 +6158,19 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
+      if (options.side) {
+        const tokens = sideContextTokens(runtime, {
+          threadId: resolvedThreadId,
+          external: externalProvider && { provider: externalProvider, modelId: externalModelId },
+          systemPrompt: combinedSystemPrompt,
+          messages: survivingMessages,
+          usesTools:
+            supportsStudioToolsForThisTurn &&
+            (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled),
+          mainChat: { threadId: threadOfChatKey(options.side.chat()), messages: mainMessages },
+        });
+        outboundMessages = [...withLongerFiles(sideContext, mainMessages, tokens), ...outboundMessages];
+      }
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
       }
