@@ -22,6 +22,7 @@ function permissionUi(
   loginMode = "multi",
   capability: Capability = null,
   sandboxLevel = "high",
+  project: Record<string, unknown> | null = null,
 ) {
   const accountSession = loadWithStubs<{
     useFullAccessAllowed: () => boolean;
@@ -124,6 +125,10 @@ function permissionUi(
       "@/components/ui/alert-dialog": { AlertDialog: "AlertDialog" },
       "@/components/ui/button": { Button: "Button" },
       "@/components/ui/switch": { Switch: "Switch" },
+      "./chat-project-scope": { useChatProjectScope: () => (project ? "p1" : null) },
+      "./hooks/use-chat-projects": {
+        useChatProjects: () => ({ projects: project ? [{ id: "p1", ...project }] : [] }),
+      },
       "./sandbox-level": loadWithStubs(
         new URL("../src/features/chat/sandbox-level.ts", import.meta.url),
         {},
@@ -276,6 +281,28 @@ for (const [name, capability, level, mode, active, disabled] of [
     assert.equal(picker.chip.props.disabled, undefined);
     assert.equal(picker.level("low").props.disabled, disabled);
     assert.equal(picker.level("high").props.disabled, disabled);
+  });
+}
+
+for (const [name, project, off] of [
+  ["no project", null, false],
+  ["Unsloth's own folder", { workingFolder: null }, false],
+  ["a picked folder", { workingFolder: "/work/app", sandboxWorkingFolder: false }, true],
+  ["a picked folder that keeps the sandbox", { workingFolder: "/work/app", sandboxWorkingFolder: true }, false],
+] as const) {
+  test(`the High level says where it is off: ${name}`, () => {
+    const ui = permissionUi(true, "auto", "single", OS_SANDBOX, "high", project);
+    const picker = sandboxPicker(ui);
+    const text = `settings.sandbox.${off ? "levelHighFolderShort" : "levelHighShort"}`;
+    const described = (row: StubElement) => {
+      const [column] = row.props.children as [StubElement];
+      return (column.props.children as StubElement[])[1].props.children;
+    };
+    assert.equal(described(picker.level("high")), text);
+    assert.equal(described(picker.level("low")), "settings.sandbox.levelLowShort");
+    // What a screen reader reads on the closed menu.
+    assert.equal((picker.chip.props.children as StubElement[])[3].props.children, text);
+    assert.equal(picker.active, "high"); // the setting itself does not change
   });
 }
 

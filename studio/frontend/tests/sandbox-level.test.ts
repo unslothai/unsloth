@@ -132,14 +132,6 @@ test("only a folder the user picked, without its switch, runs outside the sandbo
   assert.equal(sandboxOffInFolder({ workingFolder: "/work/app" }), true);
   assert.equal(sandboxOffInFolder({ workingFolder: "/work/app", sandboxWorkingFolder: false }), true);
   assert.equal(sandboxOffInFolder({ workingFolder: "/work/app", sandboxWorkingFolder: true }), false);
-
-  const menu = readFileSync(
-    new URL("../src/features/chat/permission-mode-select.tsx", import.meta.url),
-    "utf8",
-  );
-  // Both the open menu and what a screen reader reads on the closed one.
-  assert.equal(menu.match(/\{description\((?:option|activeOption)\)\}/g)?.length, 2);
-  assert.match(menu, /offInFolder && option\.value === "high" \? "settings\.sandbox\.levelHighFolderShort"/);
 });
 
 test("the switch is on for High and disabled with the saved value under Full access", () => {
