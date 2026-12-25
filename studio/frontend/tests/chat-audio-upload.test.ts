@@ -699,6 +699,7 @@ for (const [what, threadId, remoteId, dropped] of [
       newChatNonce: "a" as string | null,
       composerIdentity: "local",
       incognito: false,
+      inClawThread: false,
       audioUpload: { transcribingRecording: true },
       useAuiState: (select: (from: typeof state) => unknown) => select(state),
     };
