@@ -6416,11 +6416,7 @@ def preflight_linux_installed_binaries(
         )
 
     if any("libgomp.so.1" in issue for issue in issues):
-        issues.append(
-            "To fix it, install libgomp and run this again: "
-            "sudo apt-get update && sudo apt-get install -y libgomp1 "
-            "(Fedora: dnf install libgomp, Arch: pacman -S gcc-libs, openSUSE: zypper install libgomp1)"
-        )
+        issues.append(_core.LIBGOMP_INSTALL_HINT)
     if issues:
         raise PrebuiltFallback("linux extracted binary preflight failed:\n" + "\n".join(issues))
 
