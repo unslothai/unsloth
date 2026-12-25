@@ -2142,6 +2142,7 @@ export async function readAttachmentText(
   file: File,
   name: string,
   contentType: string | undefined,
+  signal?: AbortSignal,
 ): Promise<AttachmentText> {
   // Before text, which claims a .mht sent as message/rfc822; a large .odt/.ods reuses its server read.
   if (
@@ -2158,7 +2159,7 @@ export async function readAttachmentText(
   if (isPdfAttachment(name, contentType)) {
     return {
       label: "PDF",
-      text: await extractPdfAttachmentText(file),
+      text: await extractPdfAttachmentText(file, { signal }),
       truncated: false,
     };
   }

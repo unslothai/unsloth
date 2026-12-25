@@ -297,3 +297,18 @@ test("an edited sandbox page still resolves its images against the sandbox file"
   assert.notEqual(edited, blob);
   assert.equal(sandboxHtmlOrigins.get(edited!), origin);
 });
+
+test("a PDF that is never finished ends with the agent's wait, and the next action runs", async () => {
+  endBrowserAgentRun(RUN);
+  useBrowserStore.getState().openFile({ blob: new Blob(["words"]), name: "damaged.pdf", contentType: "application/pdf", key: "pdf:never" });
+  globals.__fileText = (signal?: AbortSignal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  try {
+    for (const op of ["read_file", "find"]) {
+      const read = await act(op, { query: "words", timeoutS: 2.1 });
+      assert.deepEqual([read.ok, /expired|time/i.test(read.error ?? "")], [false, true], read.error);
+    }
+  } finally {
+    delete globals.__fileText;
+  }
+  assert.match((await act("read_file")).text ?? "", /words/);
+});

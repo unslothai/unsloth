@@ -838,7 +838,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     const target = fileTab(context);
     if (!target) return { ok: false, error: NO_FILE };
     useBrowserStore.getState().revealIn(chat, target.id);
-    return action.op === "read_file" ? readFile(target, action.startLine ?? 1) : editFile(target, action, signal);
+    return action.op === "read_file" ? readFile(target, action.startLine ?? 1, undefined, signal) : editFile(target, action, signal);
   }
 
   const shown = agentTab(context) ?? fileTab(context);
@@ -1237,14 +1237,14 @@ async function fileContent(tab: BrowserTab) {
   return { entry, blob, reader, kind, editable: reader.editable(entry, kind) };
 }
 
-async function readFile(tab: BrowserTab, start: number, note?: string): Promise<Result> {
+async function readFile(tab: BrowserTab, start: number, note?: string, signal?: AbortSignal): Promise<Result> {
   const file = await fileContent(tab);
   if (!file) return { ok: false, error: NO_FILE };
   const { entry, blob, reader, kind } = file;
   if (!file.editable && kind !== "document") return { ok: true, file: entry.name, note: [note, await fileHint(entry)].filter(Boolean).join(" ") };
   let read: { text: string; cut: boolean };
   try {
-    read = await reader.fileText(entry, blob, kind);
+    read = await reader.fileText(entry, blob, kind, signal);
   } catch {
     return { ok: false, error: "the file's text could not be read." };
   }
@@ -1255,13 +1255,13 @@ async function readFile(tab: BrowserTab, start: number, note?: string): Promise<
 
 const MAX_FOUND_LINES = 40;
 
-async function findInFile(tab: BrowserTab, query: string, note: string): Promise<Result> {
+async function findInFile(tab: BrowserTab, query: string, note: string, signal?: AbortSignal): Promise<Result> {
   const file = await fileContent(tab);
   if (!file) return { ok: false, error: NO_FILE };
   if (!file.editable && file.kind !== "document") return readFile(tab, 1, note);
   let text: string;
   try {
-    ({ text } = await file.reader.fileText(file.entry, file.blob, file.kind));
+    ({ text } = await file.reader.fileText(file.entry, file.blob, file.kind, signal));
   } catch {
     return { ok: false, error: "the file's text could not be read." };
   }
@@ -1305,7 +1305,7 @@ async function editFile(tab: BrowserTab, action: BrowserAction, signal?: AbortSi
 async function observeFile(tab: BrowserTab, entry: FileEntry, context: Run, note: string | undefined, op: Record<string, unknown>): Promise<Result> {
   if ((await kindOf(entry)) !== "preview") {
     const about = [note, "This tab shows a file, not a page."].filter(Boolean).join(" ");
-    return op.op === "find" ? findInFile(tab, String(op.query ?? ""), about) : readFile(tab, 1, about);
+    return op.op === "find" ? findInFile(tab, String(op.query ?? ""), about, context.signal) : readFile(tab, 1, about, context.signal);
   }
   if (!chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   showPreview(tab);
