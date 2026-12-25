@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from unsloth.models import modelopt_nvfp4 as mo
 from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
 
-from .test_modelopt_nvfp4_mixed_precision import _nvfp4
+from .test_modelopt_nvfp4_loading import _quantize, _ws2, dequant
 
 TABLE = "model.embed_tokens"
 MXFP8 = ("self_attn.o_proj", "mlp.down_proj")
@@ -62,10 +62,9 @@ def checkpoint(tmp_path):
             tensors, want[name] = _mxfp8(value)
             layers[module] = {"quant_algo": "MXFP8", "group_size": 32}
         else:
-            tensors, values = _nvfp4(value)
-            want[name] = values.to(torch.bfloat16)
-            tensors.pop("input_scale", None)
-            tensors["weight_scale_2"] = tensors["weight_scale_2"].reshape(1)
+            scale = _ws2([value]).reshape(1)
+            tensors = _quantize(value, scale) | {"weight_scale_2": scale}
+            want[name] = dequant(**tensors).to(torch.bfloat16)
             layers[module] = {"quant_algo": "W4A16_NVFP4", "group_size": 16}
         state |= {f"{module}.{suffix}": t.contiguous() for suffix, t in tensors.items()}
     path = str(tmp_path)
