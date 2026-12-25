@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
@@ -26,8 +27,8 @@ import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
-  BubbleChatIcon,
   CheckListIcon,
+  CheckmarkCircle02Icon,
   ComputerIcon,
   FileEditIcon,
   DragDropVerticalIcon,
@@ -48,12 +49,11 @@ import {
   MoreHorizontalIcon,
   PlusMinusSquare01Icon,
   PlusSignIcon,
-  RepositoryIcon,
 } from "@hugeicons/core-free-icons";
-import { WrenchIcon } from "@/lib/wrench-icon";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { GitBranchIcon } from "lucide-react";
+import { BookIcon, GitBranchIcon } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
@@ -70,7 +70,6 @@ import {
 } from "react";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { create } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import { compareModelDisplayName } from "../lib/external-model-label";
 import {
   type SummarySectionId,
@@ -83,7 +82,7 @@ import { setSummaryOrder, useSummaryOrder } from "../stores/summary-order-store"
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
-import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useChatEdits } from "../stores/chat-edits-store";
 import { usePullRequests, useUncommittedCounts } from "../hooks/use-branch-changes";
 import { useStudioDevice } from "../hooks/use-studio-device";
@@ -97,7 +96,7 @@ import {
   useFilesProjectId,
   useFilesProjectTurns,
 } from "./chat-files-menu";
-import { openChanges, useGitState } from "./git-common";
+import { type ChangesScope, openChanges, useGitState } from "./git-common";
 import { Counts, MenuIcon, MoreMenu } from "./edits";
 import { StopTask, TaskTime } from "./task-controls";
 import { useTaskList } from "./task-list";
@@ -188,13 +187,6 @@ function AddButton({
   );
 }
 
-const DRAGGING = {
-  backgroundColor: "var(--popover)",
-  borderRadius: 16,
-  boxShadow: "0 4px 16px rgb(0 0 0 / 0.18)",
-  zIndex: 10,
-};
-
 function SectionHandle({ id, label, onPointerDown }: { id: SummarySectionId; label: string; onPointerDown: (event: PointerEvent) => void }) {
   const t = useT();
   const hint = t("promptQueue.dragTooltip");
@@ -248,6 +240,8 @@ function SummarySection({
   const t = useT();
   const controls = useDragControls();
   const bounds = useContext(SectionBounds);
+  // Until it has landed: the drag's own layer ends on release, with the card still over its neighbour.
+  const [lifted, setLifted] = useState(false);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed()[id] === true);
   const toggle = () => {
     const next = !collapsed;
@@ -266,10 +260,14 @@ function SummarySection({
       dragConstraints={bounds ?? undefined}
       dragElastic={0}
       layout="position"
-      whileDrag={DRAGGING}
+      onDragStart={() => setLifted(true)}
+      onDragTransitionEnd={() => setLifted(false)}
       data-summary-section={id}
       // The divider takes no room, so a section keeps its height wherever it is dropped.
-      className="relative py-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:absolute [&+&]:before:inset-x-3 [&+&]:before:top-0 [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+      className={cn(
+        "relative rounded-2xl py-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:absolute [&+&]:before:inset-x-3 [&+&]:before:top-0 [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]",
+        lifted && "z-10! bg-popover shadow-lg before:hidden",
+      )}
     >
       <div className="group/sidebar-header flex h-[calc(28px*var(--ui-space-scale,1))] items-center gap-1 pl-3 pr-[calc(9px*var(--ui-space-scale,1))] text-ui-14 leading-ui-17 font-medium text-nav-fg/75">
         <button
@@ -647,7 +645,7 @@ const CHECKS_DOT = {
   failed: "bg-red-600 dark:bg-red-400",
 };
 
-function PullRequestRow({ pull, onClick }: { pull: PullRequest; onClick: () => void }) {
+function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: string; onShow: (scope: ChangesScope) => void }) {
   const t = useT();
   const { checks } = pull;
   const [icon, color, label] = PULL_LOOK[pull.state];
@@ -656,12 +654,12 @@ function PullRequestRow({ pull, onClick }: { pull: PullRequest; onClick: () => v
   return (
     <li
       data-summary-row={`pull:${pull.number}`}
-      className="sidebar-nav-btn group/pull relative rounded-xl text-ui-14p5 leading-ui-19 tracking-nav font-medium"
+      className="sidebar-nav-btn relative rounded-[calc(10px*var(--ui-space-scale,1))] text-ui-14p5 leading-ui-19 tracking-nav font-medium"
     >
       <button
         type="button"
-        onClick={onClick}
-        className={cn(ROW_TARGET, "h-auto w-full items-start rounded-xl py-[calc(6px*var(--ui-space-scale,1))] pr-3")}
+        onClick={() => openExternalLink(pull.url)}
+        className={cn(ROW_TARGET, "h-auto w-full items-start rounded-[inherit] py-[calc(6px*var(--ui-space-scale,1))] pr-3")}
       >
         <span title={t(label)} className={cn("shrink-0", color)}>
           {summaryGlyph(icon)}
@@ -679,7 +677,7 @@ function PullRequestRow({ pull, onClick }: { pull: PullRequest; onClick: () => v
             <span className="ms-auto flex items-center gap-2.5">
               {pull.comments ? (
                 <span title={commentsLabel} className="flex items-center gap-1">
-                  <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={1.75} aria-hidden="true" className="size-3.5" />
+                  <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} aria-hidden="true" className="size-3.5" />
                   <span aria-hidden="true">{pull.comments}</span>
                   <span className="sr-only">{commentsLabel}</span>
                 </span>
@@ -703,12 +701,34 @@ function PullRequestRow({ pull, onClick }: { pull: PullRequest; onClick: () => v
         <MoreMenu className="text-nav-fg">
           <DropdownMenuItem onSelect={() => openExternalLink(pull.url)}>
             <MenuIcon icon={LinkSquare02Icon} />
-            {t("chatExtras.git.openPull", { number: pull.number })}
+            {t("chatExtras.git.openOnGitHub")}
           </DropdownMenuItem>
+          {checks ? (
+            <DropdownMenuItem onSelect={() => openExternalLink(`${pull.url}/checks`)}>
+              <MenuIcon icon={CheckmarkCircle02Icon} />
+              {t("chatExtras.git.viewChecks")}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuSeparator className="mx-3" />
+          <DropdownMenuItem onSelect={() => onShow("branch")}>
+            <MenuIcon icon={PlusMinusSquare01Icon} />
+            {t("chatExtras.edits.branch")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onShow("history")}>
+            <MenuIcon icon={GitCommitHorizontalIcon} />
+            {t("chatExtras.git.history")}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator className="mx-3" />
           <DropdownMenuItem onSelect={() => void copyToClipboard(pull.url)}>
             <MenuIcon icon={Copy01Icon} />
             {t("browser.copyLink")}
           </DropdownMenuItem>
+          {branch ? (
+            <DropdownMenuItem onSelect={() => void copyToClipboard(branch)}>
+              <GitBranchIcon aria-hidden="true" strokeWidth={1.75} className="size-icon" />
+              {t("chatExtras.git.copyBranch")}
+            </DropdownMenuItem>
+          ) : null}
         </MoreMenu>
       </span>
     </li>
@@ -723,7 +743,7 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
   const counts = useUncommittedCounts(projectId, state, refresh);
   const createPull = state && pulls !== undefined && !pulls?.length && !syncStep(state) ? pullRequestUrl(state) : null;
   const last = pulls?.length ? null : state?.last;
-  const show = (scope: "uncommitted" | "history") => () =>
+  const show = (scope: ChangesScope) => () =>
     afterClose(onClose, () => openChanges(scope));
   const edited = {
     added: edits.reduce((sum, file) => sum + file.added, 0),
@@ -734,7 +754,7 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
   return (
     <SummarySection id="changes" label={t("browser.file.changes")}>
       {pulls?.map((pull) => (
-        <PullRequestRow key={pull.url} pull={pull} onClick={() => openExternalLink(pull.url)} />
+        <PullRequestRow key={pull.url} pull={pull} branch={git.branch} onShow={(scope) => show(scope)()} />
       ))}
       {state?.changed ? (
         <SummaryRow
@@ -800,7 +820,7 @@ function GitRows({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
       {repository ? (
         <SummaryRow
           data="repository"
-          icon={summaryGlyph(RepositoryIcon)}
+          icon={<BookIcon aria-hidden="true" strokeWidth={1.75} className={SUMMARY_ICON} />}
           label={repository}
           onClick={() => openExternalLink(`https://github.com/${repository}`)}
         />
@@ -809,11 +829,8 @@ function GitRows({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
   );
 }
 
-type Tool = "search" | "code" | "mcp" | "research";
-
 function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
   const pickModel = () => afterClose(onClose, () => triggerShortcut("openModelPicker"));
-  const pickTools = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   const t = useT();
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const variant = useChatRuntimeStore((state) => state.activeGgufVariant);
@@ -828,16 +845,6 @@ function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => 
   const instructed = useChatRuntimeStore((state) => Boolean(state.params.systemPrompt?.trim()));
   const editInstructions = () =>
     afterClose(onClose, () => useInstructionsRequest.setState({ asked: true }));
-  const tools = useChatRuntimeStore(
-    useShallow((state) =>
-      [
-        state.toolsEnabled && "search",
-        codeToolsOn(state) && "code",
-        state.mcpEnabledForChat && "mcp",
-        state.deepResearchEnabled && "research",
-      ].filter((tool): tool is Tool => Boolean(tool)),
-    ),
-  );
   return (
     <SummarySection id="environment" label={t("chatFiles.summary.environment")}>
       <SummaryRow
@@ -883,16 +890,6 @@ function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => 
         onClick={editInstructions}
       />
       <MemoryRow />
-      <SummaryRow
-        icon={summaryGlyph(WrenchIcon)}
-        label={t("chatFiles.summary.tools")}
-        meta={
-          tools.length
-            ? tools.map((tool) => t(`chatFiles.summary.${tool}`)).join(", ")
-            : t("chatFiles.summary.toolsOff")
-        }
-        onClick={pickTools}
-      />
     </SummarySection>
   );
 }

@@ -27,11 +27,13 @@ export const useCommitDrafts = create<Record<string, string>>(() => ({}));
 
 export const useUnticked = create<Record<string, Unticked>>(() => ({}));
 
+export type ChangesScope = "uncommitted" | "branch" | "history";
+
 export const useAskedChanges = create<{
-  scope: "uncommitted" | "history" | null;
+  scope: ChangesScope | null;
 }>(() => ({ scope: null }));
 
-export function openChanges(scope: "uncommitted" | "history"): void {
+export function openChanges(scope: ChangesScope): void {
   useAskedChanges.setState({ scope });
   useBrowserStore.getState().openSurface({ surface: "edits" });
 }
