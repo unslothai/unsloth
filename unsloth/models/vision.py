@@ -1222,7 +1222,7 @@ def _patch_trainer_move_keeps_host_embeddings():
         pass
 
 
-def _pin_device_to_decoder(model):
+def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
     # `model.device` is the offloaded embedding's (CPU), so `inputs.to(model.device)` would leave
     # position_ids on CPU. Report the first parameter on an accelerator instead, read live.
     cls = type(model)
@@ -1232,7 +1232,9 @@ def _pin_device_to_decoder(model):
             return False
 
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False):
+            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
+                self, "_unsloth_embedding_on_cpu", False
+            ):
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
                         return param.device
@@ -1241,7 +1243,7 @@ def _pin_device_to_decoder(model):
         cls.device = property(_unsloth_device)
         cls._unsloth_device_skips_offload = True
     # A plain bool, so nn.Module.__setattr__ leaves it off the parameter and module registries.
-    model._unsloth_embedding_offloaded = True
+    setattr(model, flag, True)
     return True
 
 
