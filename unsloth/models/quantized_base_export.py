@@ -24,7 +24,7 @@ _COMPANIONS = (
     "input_global_scale", "input_scale", "input_scale_ub", "input_zero_point", "output_scale", "output_zero_point",
     "activation_scale",
 )  # fmt: skip
-_EXPERT_STACKS = ("experts.gate_up_proj", "experts.down_proj")
+_EXPERT_STACKS = (".experts.gate_up_proj", ".experts.up_proj", ".experts.down_proj")
 # transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
 _DECODE_OPS = ("Dequantize", "DecompressExperts")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
