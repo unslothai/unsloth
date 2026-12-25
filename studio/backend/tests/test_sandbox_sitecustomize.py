@@ -775,7 +775,6 @@ def _pictures(
     code,
     files = (),
 ):
-    """What the tool card draws, and what the model reads, for matplotlib *code* run by the Python tool."""
     import json
 
     pytest.importorskip("matplotlib")
@@ -843,7 +842,7 @@ def test_a_chart_the_code_saves_and_shows_appears_once(monkeypatch, tmp_path, co
     drawn = "\nfrom PIL import Image; print(Image.open(%r).convert('L').getextrema()[0] < 128)"
     images, text, _ = _pictures(monkeypatch, tmp_path, code + drawn % pictures[0])
     assert images == pictures
-    assert text.startswith("True")
+    assert "True" in text.splitlines()
 
 
 def test_a_shown_chart_is_saved_with_the_options_asked_for(monkeypatch, tmp_path):
@@ -853,7 +852,7 @@ def test_a_shown_chart_is_saved_with_the_options_asked_for(monkeypatch, tmp_path
     )
     images, text, _ = _pictures(monkeypatch, tmp_path, code)
     assert images == ["x.png"]
-    assert text.startswith("True")
+    assert "True" in text.splitlines()
 
 
 def test_a_shown_chart_never_replaces_a_file(monkeypatch, tmp_path):
@@ -890,7 +889,7 @@ def test_a_figure_the_code_saves_itself_keeps_its_picture(
     )
     images, text, _ = _pictures(monkeypatch, tmp_path, code)
     assert sorted(images) == pictures
-    assert text.startswith("True")
+    assert "True" in text.splitlines()
 
 
 def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_path):

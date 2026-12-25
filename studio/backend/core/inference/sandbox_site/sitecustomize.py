@@ -710,7 +710,6 @@ class _PyplotFinder:
 _CARD_PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")  # tools.py _IMAGE_EXTS
 
 
-# Agg has no window, so show() writes each figure to its own chart-N.png in the tool's folder, where the chat finds it.
 def _save_shown_charts(plt):
     import atexit
     import functools
@@ -719,9 +718,9 @@ def _save_shown_charts(plt):
     from matplotlib.backend_bases import FigureManagerBase
     from matplotlib.figure import Figure
 
-    # HOME is that folder, also after a cd.
+    # Agg has no window: show() saves into HOME, the tool folder the chat lists, also after a cd.
     home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
-    # figure -> (its chart-N.png, its stamp), or ("", None) once the code saved it.
+    # figure -> (chart path, stamp), or ("", None) once the code saved it.
     charts = weakref.WeakKeyDictionary()
     made, last = [], []
     stand_ins = weakref.WeakSet()
@@ -746,7 +745,7 @@ def _save_shown_charts(plt):
         if chart == "" and not figure.stale:
             return
         if chart and _stamp(chart) != stamp:
-            chart = None  # the code replaced it
+            chart = None
         try:
             picture = io.BytesIO()
             figure.savefig(picture, format = "png", bbox_inches = "tight")
@@ -763,7 +762,7 @@ def _save_shown_charts(plt):
                 fh.write(picture.getvalue())
             charts[figure] = chart, _stamp(chart)
             figure.stale = False
-        except Exception as exc:  # noqa: BLE001 - show() never raised here
+        except Exception as exc:  # noqa: BLE001
             print(f"plt.show() could not save the chart: {exc}", file = sys.stderr)
 
     def _saved_by_code(figure, path, unchanged):
@@ -806,7 +805,6 @@ def _save_shown_charts(plt):
     @functools.wraps(show)
     def _show(*args, **kwargs):
         result = show(*args, **kwargs)
-        # As after a closed window, the next plot starts a new figure.
         if kwargs.get("block", not plt.isinteractive()) and plt.get_backend().lower() == "agg":
             plt.close("all")
         return result
