@@ -2115,7 +2115,7 @@ export function TranslatePage() {
                       icon={ArrowLeft02Icon}
                       iconClassName="size-5"
                       label={t("translate.useAsSource")}
-                      onClick={outputToSource}
+                      onClick={() => offerUndo(replaceText(outputToSource))}
                       className={cn(FOOTER_ICON, "rtl:rotate-180")}
                     />
                   )}

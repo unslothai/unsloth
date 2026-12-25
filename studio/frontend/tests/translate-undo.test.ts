@@ -349,3 +349,44 @@ test("with two languages set to translate both ways, a target picked by hand com
   await page.type("¿Dónde está la estación de tren y cuándo sale el próximo tren?");
   assert.equal(page.state().prefs.target, "en");
 });
+
+test("a translation the click cut off comes back with its latest words", async () => {
+  await page.type(LETTER);
+  void page.state().translate();
+  page.runs[0].onOutput("Estimada");
+  await page.click("Good morning");
+  await page.undo();
+  assert.equal(page.state().output, "Estimada");
+});
+
+test("an older Undo does not show another text's translation", async () => {
+  await page.set({ ...MINE, autoTranslate: true }, [OLD]);
+  await page.type(LETTER);
+  await page.openFile("note.txt", "Note from the file");
+  const [first] = page.toasts.splice(0);
+  await page.pause();
+  page.runs[0].onOutput("Nota");
+  await page.click("Good morning");
+  await page.undo();
+  assert.equal(page.state().output, "Nota");
+  page.state().setPrefs({ autoTranslate: false });
+  page.toasts.splice(0, Infinity, first);
+  await page.undo();
+  assert.equal(page.text(), LETTER);
+  assert.equal(page.state().output, "");
+});
+
+test("text edited after its translation comes back when the translation is used as the source", async () => {
+  await page.type(LETTER);
+  void page.state().translate();
+  page.runs[0].finish("Estimada");
+  await page.view.settle();
+  await page.type(`${LETTER} And one more.`);
+  page.view.find("Button", { "aria-label": "translate.useAsSource" })[0].props.onClick();
+  await page.view.settle();
+  assert.equal(page.text(), "Estimada");
+  await page.undo();
+  assert.equal(page.text(), `${LETTER} And one more.`);
+  assert.equal(page.state().output, "Estimada");
+  assert.equal(page.state().prefs.from, "de");
+});

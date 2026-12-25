@@ -1031,7 +1031,7 @@ function bringBack(before: TranslateState): void {
   resetEdits();
   putBack = { source, prefs };
   // The same attempt is this text's own run, which may have finished since.
-  if (attempt !== before.attempt) {
+  if (!attempt || attempt !== before.attempt) {
     stop();
     // Not stopped by the user, only cut off: translating as you type starts it again.
     const redo = before.phase !== null && prefs.autoTranslate;
@@ -1047,6 +1047,7 @@ function bringBack(before: TranslateState): void {
 }
 
 export function replaceText(replace: () => void): Undo | null {
+  flushStreamed?.();
   const before = useTranslateStore.getState();
   replace();
   const { source } = useTranslateStore.getState();
