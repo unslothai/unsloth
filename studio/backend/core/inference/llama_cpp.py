@@ -74790,19 +74790,25 @@ class LlamaCppBackend:
                         json = {"content": text, "add_special": True, **options},
                     )
                     if r.status_code != 200:
-                        if strict:
-                            raise RuntimeError("llama-server tokenizer failed")
-                        return []
+                        raise RuntimeError("llama-server tokenizer failed")
                     tokens = r.json().get("tokens", [])
                     if not isinstance(tokens, list):
-                        if strict:
-                            raise RuntimeError("llama-server tokenizer returned invalid tokens")
-                        return []
+                        raise RuntimeError("llama-server tokenizer returned invalid tokens")
                     return tokens
 
                 def _tokenize(text: str) -> int:
-                    count = _count_by_parts(self, text, _tokens)
-                    return len(_tokens(text)) if count is None else count
+                    try:
+                        count = _count_by_parts(self, text, _tokens)
+                    except (
+                        RuntimeError
+                    ):  # one failed request: nothing is kept, parts are tried again
+                        count = None
+                    try:
+                        return len(_tokens(text)) if count is None else count
+                    except RuntimeError:
+                        if strict:
+                            raise
+                        return 0
 
                 # 1. Try /apply-template to render the real chat prompt.
                 def _render_count(render_messages) -> tuple[Optional[int], bool]:

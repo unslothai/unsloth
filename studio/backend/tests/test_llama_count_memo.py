@@ -228,3 +228,57 @@ def test_a_prompt_that_cannot_be_cut_is_counted_whole():
         other = lambda text, **options: sent.append(text) or wrong(tokens(text, **options))
         assert _count_by_parts(backend, prompt + "<|turn|>new<|end|>", other) is None
         assert _count_by_parts(backend, prompt + "<|turn|>new", other) is None and len(sent) == 1
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("answer", [(503, {}), (200, {"tokens": None})])
+@pytest.mark.parametrize("failing", range(5))
+def test_one_failed_request_does_not_end_counting_by_parts(monkeypatch, strict, answer, failing):
+    from core.inference import llama_cpp
+
+    httpx, tokenizer, sent = llama_cpp.httpx, _tokenizer(front = ("<s>",)), []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path == "/apply-template":
+            return httpx.Response(200, json = {"prompt": prompt})
+        sent.append(body["content"])
+        if len(sent) == failing + 1:
+            return httpx.Response(answer[0], json = answer[1])
+        return httpx.Response(200, json = {"tokens": tokenizer(body.pop("content"), **body)})
+
+    backend, _ = _setup(monkeypatch)
+    vars(backend).update(vars(_cut_backend()))
+    client = httpx._client.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport = httpx.MockTransport(respond), **kw)
+    )
+    # Requests 0 to 2 ask for the control tokens, 3 and 4 for new parts.
+    for n in range(1, 5):
+        prompt = "".join(_TURNS[:n])
+        messages = [{"role": "user", "content": f"turn {n}"}]
+        assert backend.count_chat_tokens(messages, strict = strict) == len(tokenizer(prompt))
+    assert sent[-1] and _TURNS[3].startswith(sent[-1])  # parts again, not the whole prompt
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_tokenizer_that_keeps_failing_is_no_count(monkeypatch, strict):
+    from core.inference import llama_cpp
+
+    httpx = llama_cpp.httpx
+    backend, _ = _setup(monkeypatch)
+    vars(backend).update(vars(_cut_backend()))
+
+    def respond(request):
+        found = request.url.path == "/apply-template"
+        return httpx.Response(200 if found else 500, json = {"prompt": "<s>Hi"})
+
+    client = httpx._client.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport = httpx.MockTransport(respond), **kw)
+    )
+    if strict:
+        with pytest.raises(RuntimeError):
+            backend.count_chat_tokens(_MESSAGES, strict = True)
+    else:
+        assert backend.count_chat_tokens(_MESSAGES) == 0
