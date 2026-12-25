@@ -67,7 +67,6 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
 # Absent means not ours to delete, so not current either.
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
 
-# Unused by Studio, with the packages only they need; kept while a requirement file here names one (scipy off Windows).
 DROPPED_PACKAGES: Tuple[str, ...] = (
     *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
     *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
@@ -77,10 +76,9 @@ DROPPED_PACKAGES: Tuple[str, ...] = (
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
     *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer"),
 )
-# Installed with --no-deps, so what these declare does not keep a dropped package.
 NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
-NO_DEPS_PACKAGES = frozenset({"mflux"})  # by install_python_stack.py itself
-# The dropped names this installation has settled, so one that comes back later is the user's.
+NO_DEPS_PACKAGES = frozenset({"mflux"})
+# Settled dropped names; one that comes back later is the user's.
 DROPPED_PACKAGES_RECORD = ".unsloth-dropped-packages"
 
 
@@ -1061,7 +1059,6 @@ def settle_dropped_packages(names, root: Optional[Path] = None) -> None:
         pass
 
 
-# Studio's own installs come in a burst of many packages; the user's come after it, or a few at a time.
 _SAME_PASS_S = 60
 _SAME_PASS_NEIGHBOURS = 3
 
@@ -1081,7 +1078,7 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
             if (
                 (dist.read_text("INSTALLER") or "").strip() != "uv"
                 or (folder / "direct_url.json").exists()
-                or name in times  # two records of one package: either may be the user's
+                or name in times
             ):
                 foreign.add(name)
             times[name] = (folder / "RECORD").stat().st_mtime
@@ -1102,7 +1099,6 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
 
 
 def _would_be_half_removed(name: str) -> bool:
-    """uv deletes the metadata first, so a file in use (Windows) or an unwritable folder would strand the package."""
     from importlib.metadata import distributions
 
     folders: set = set()
@@ -1123,7 +1119,6 @@ def _would_be_half_removed(name: str) -> bool:
 
 
 def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
-    """Package -> packages requiring it, ignoring those in *alone*; *studio*: what Studio asks for or installed."""
     from packaging.requirements import Requirement
 
     def applies(requirement, extra: str = "") -> bool:
@@ -1135,7 +1130,7 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
         if key not in alone
     }
     extras: Dict[str, set] = {key: {""} for key in rows}
-    # Nothing records the user's extras (markitdown[docx]); one counts if all the packages it names are installed.
+    # The user's extras are unrecorded (markitdown[docx]); one counts if every package it names is installed.
     others = {_canonical(row.name) for each in rows.values() for row in each if applies(row)}
     for key in rows.keys() - others - studio:
         optional = [row for row in rows[key] if not applies(row) and _canonical(row.name) != key]
@@ -1166,7 +1161,6 @@ def dropped_packages(
     req_root: Path,
     root: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
-    """(to remove, dependents first; settled: gone or the user's). One still required or unremovable is in neither."""
     if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
         return [], []
     index = installed_dependency_index()
