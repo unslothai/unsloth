@@ -479,13 +479,12 @@ def refit(transformer: Any) -> int:
     if not groups:
         return 0
     with torch.inference_mode(False), torch.no_grad():
-        now = iter(torch.cat([g.scales for g in groups]).tolist())
         done = 0
         for g in groups:
             _aq, beta, _part, _index = g.args
-            for fit in g.fits:
+            for fit, scale in zip(g.fits, g.scales.tolist()):
                 li, layer, name, at, made = fit
-                room = _room(layer, name, next(now))
+                room = _room(layer, name, scale)
                 if room == made:
                     continue
                 rec = gemm._swapped_rec(gemm.lora_base(layer))
