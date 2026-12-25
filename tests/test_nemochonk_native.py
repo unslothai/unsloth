@@ -503,6 +503,18 @@ def test_every_expert_layer_takes_its_kept_output_under_unsloths_checkpoint(
         kept_outputs.reset_kept_outputs()
 
 
+def test_offloading_can_read_the_routed_experts(checkpoint):
+    """unsloth_zoo.offloaded_experts finds the expert ids by the argument's name; without it every generated token
+    copies whole layers."""
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    from unsloth.models.nemochonk import modeling
+
+    experts = next(
+        m for m in load(checkpoint[1]).modules() if isinstance(m, modeling.NemoChonkExperts)
+    )
+    assert offloaded._id_argument(experts)[1] == 1
+
+
 def test_generate_stops_at_the_end_token(checkpoint):
     model = load(checkpoint[1])
     generation = model.generation_config

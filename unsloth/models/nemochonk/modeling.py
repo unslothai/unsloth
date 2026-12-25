@@ -484,14 +484,15 @@ class NemoChonkExperts(nn.Module):
         lora = _expert_lora(self, f"{name}_proj", rows, offsets)
         return out if lora is None else out + lora
 
-    def forward(self, x, index, weights):
+    def forward(self, x, top_k_index, weights):
+        # The name matters: unsloth_zoo.offloaded_experts reads the routed experts from it.
         self.finalize_packed()
-        whole = frozen_experts(self, x, index, weights)
+        whole = frozen_experts(self, x, top_k_index, weights)
         if whole is not None:
             _count("experts_whole")
             return whole
-        tokens, top_k = index.shape
-        flat = index.reshape(-1)
+        tokens, top_k = top_k_index.shape
+        flat = top_k_index.reshape(-1)
         order = torch.argsort(flat, stable = True)
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
