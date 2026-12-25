@@ -474,8 +474,10 @@ def _nine_char_call_ids(tokenizer, conversation):
             turns[index] = {**message, "tool_calls": numbered}
         elif isinstance(message, dict) and message.get("role") == "tool":
             old = message.get("tool_call_id")
-            # A result without an id belongs to the next call that has no result yet.
-            new = renamed.get(old) if old else (waiting[0] if waiting else None)
+            # A result that names no call belongs to the next call that has no result yet.
+            new = renamed.get(old) if old else None
+            if new is None and waiting and (not old or None in renamed):
+                new = waiting[0]
             if new is not None:
                 if new in waiting:
                     waiting.remove(new)
@@ -720,12 +722,12 @@ def _system_in_last_user_turn(tokenizer, turns):
     template = getattr(tokenizer, "chat_template", None)
     if not (isinstance(template, str) and "loop.last and system_message is defined" in template):
         return turns
-    system = turns[0] if turns and isinstance(turns[0], dict) else {}
+    system = _flatten_text_parts(turns[0]) if turns and isinstance(turns[0], dict) else {}
     text = system.get("content")
     if system.get("role") != "system" or not isinstance(text, str):
         return turns
     for index in range(len(turns) - 1, 0, -1):
-        user = turns[index]
+        user = _flatten_text_parts(turns[index])
         if isinstance(user, dict) and user.get("role") == "user":
             if index == len(turns) - 1 or not isinstance(user.get("content"), str):
                 return turns

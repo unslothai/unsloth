@@ -188,7 +188,8 @@ def test_override_kept_when_it_renders_calls(monkeypatch):
     assert result["success"] and tokenizer.chat_template == OVERRIDE
 
 
-def test_restored_mistral_call_keeps_system_in_the_last_instruction(monkeypatch):
+@pytest.mark.parametrize("parts", [False, True])
+def test_restored_mistral_call_keeps_system_in_the_last_instruction(monkeypatch, parts):
     # The v0.3 and NeMo templates add the system only when the last turn is a user.
     class Mistral(_CallTokenizer):
         limit = 0
@@ -200,8 +201,17 @@ def test_restored_mistral_call_keeps_system_in_the_last_instruction(monkeypatch)
 
     tokenizer = Mistral()
     tokenizer.chat_template = "[INST] loop.last and system_message is defined [TOOL_CALLS]"
-    info = _dataset_info(lambda i: _plain_convo(i) + _call_convo(i))
-    info["dataset"] = info["dataset"].add_column("system", ["Use Celsius"] * 8)
+
+    def convo(i):
+        turns = _plain_convo(i) + _call_convo(i)
+        if parts:
+            turns = [{"role": "system", "content": "Use Celsius"}, *turns]
+            turns = [{**t, "content": [{"type": "text", "text": t["content"]}]} for t in turns]
+        return turns
+
+    info = _dataset_info(convo)
+    if not parts:
+        info["dataset"] = info["dataset"].add_column("system", ["Use Celsius"] * 8)
     result = _format(info, tokenizer, monkeypatch)
     assert result["success"]
     for text in result["dataset"]["text"]:
@@ -256,6 +266,19 @@ def test_calls_with_other_ids_are_trained(monkeypatch, ids):
             f"tool: result {results[0]} for {shown[0]}\n"
             f"tool: result {results[1]} for {shown[1]}\nassistant: done\n"
         )
+
+
+def test_result_ids_without_call_ids_follow_the_call_order(monkeypatch):
+    convo = [
+        {"role": "user", "content": "Two calls"},
+        {"role": "assistant", "content": "", "tool_calls": [_WEATHER, _WEATHER]},
+        {"role": "tool", "content": "one", "tool_call_id": "call_abc"},
+        {"role": "tool", "content": "two", "tool_call_id": "call_def"},
+    ]
+    result = _format(_dataset_info(lambda i: convo), _NineCharIdTokenizer(), monkeypatch)
+    assert result["success"], result["errors"]
+    for text in result["dataset"]["text"]:
+        assert text.endswith("tool: one for call00001\ntool: two for call00002\n")
 
 
 def test_sparse_tool_catalog_is_included_in_the_template_probe(monkeypatch):
