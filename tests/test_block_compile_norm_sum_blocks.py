@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A norm adds its squares in blocks, and another block size is another order of the same float32 sum. Inductor takes
-smaller blocks for a kernel with many loads, so the graph with gradients (the DPO policy pass) and the graph without
-(the reference pass) rounded the same norm differently. Our regions keep one block size;
-UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves it to Inductor."""
+"""A norm adds its squares in blocks, and another block size is another order of the same float32 sum. Inductor picks the
+size per kernel, by the number of tensors it reads and by timing two sizes, separately for the graph with gradients (the
+DPO policy pass) and the one without (the reference), so the same norm could round differently in the two passes. Our
+regions give both the size of the training graph, untimed; UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves it to Inductor."""
 
+import contextlib
 import importlib.util
 import inspect
 import os
@@ -23,6 +24,7 @@ _PATH = os.path.join(
     "models",
     "_block_compile.py",
 )
+PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
 
 
 def _load(name):
@@ -37,69 +39,68 @@ class _Generated(BaseException):
     """Raised once Inductor has written the kernels: nothing is built or run."""
 
 
-def _norm(x, weight):
-    y = x.float()
-    return (y * torch.pow(y.pow(2).mean(-1, keepdim = True) + 1e-6, -0.5) * weight.float()).type_as(x)
+class _Layer(torch.nn.Module):
+    """A post-attention norm, a residual add and the next norm, which Inductor fuses into one kernel."""
 
-
-class SandwichDecoderLayer(torch.nn.Module):
-    """The part of a Gemma 4 layer after its attention: four norms and three residual adds."""
-
-    def __init__(
-        self,
-        hidden = 1536,
-        inner = 6144,
-        per_layer = 256,
-    ):
+    def __init__(self):
         super().__init__()
+        self.weight = torch.nn.Parameter(torch.zeros(2, 1536, dtype = torch.bfloat16), False)
+        self.adapter = torch.nn.Parameter(torch.zeros(1536, dtype = torch.bfloat16), False)
 
-        def bf16(*shape):
-            weight = torch.zeros(*shape, dtype = torch.bfloat16)
-            return torch.nn.Parameter(weight, requires_grad = False)
+    def norm(self, x, weight):
+        y = x.float()
+        return (
+            y * torch.pow(y.pow(2).mean(-1, keepdim = True) + 1e-6, -0.5) * weight.float()
+        ).type_as(x)
 
-        self.norms = torch.nn.ParameterList([bf16(hidden) for _ in range(4)])
-        self.up = torch.nn.ParameterList([bf16(n, hidden) for n in (inner, inner, per_layer)])
-        self.down = torch.nn.ParameterList([bf16(hidden, n) for n in (inner, per_layer)])
-        self.scalar = bf16(1)
-        # One LoRA pair behind the attention and one behind the MLP: their sums join the norm kernels.
-        self.lora_a = torch.nn.ParameterList([bf16(16, n) for n in (hidden, inner)])
-        self.lora_b = torch.nn.ParameterList([bf16(hidden, 16) for _ in range(2)])
-
-    def forward(self, x, attention, per_layer, adapter):
-        linear, gelu = torch.nn.functional.linear, torch.nn.functional.gelu
-        if adapter:
-            attention = attention + linear(linear(x, self.lora_a[0]), self.lora_b[0])
-        x = x + _norm(attention, self.norms[0])
-        h = _norm(x, self.norms[1])
-        h = gelu(linear(h, self.up[0]), approximate = "tanh") * linear(h, self.up[1])
-        down = linear(h, self.down[0])
-        if adapter:
-            down = down + linear(linear(h, self.lora_a[1]), self.lora_b[1])
-        x = x + _norm(down, self.norms[2])
-        h = gelu(linear(x, self.up[2]), approximate = "tanh") * per_layer
-        return (x + _norm(linear(h, self.down[1]), self.norms[3])) * self.scalar
+    def forward(self, x, attention, adapter):
+        attention = attention + x * self.adapter if adapter else attention
+        x = x + self.norm(attention, self.weight[0])
+        return x + self.norm(x, self.weight[1])
 
 
-def _sum_blocks(
+def _hooked(
     monkeypatch,
-    M,
-    adapter,
-    grad,
-    rows = 8,
-    tokens = 160,
+    name,
+    switch = None,
 ):
-    """Per norm kernel of the layer's Triton code (written for CPU tensors): its block sizes and warps, then whether
-    Inductor may still scale them by a timing run."""
+    """The module with its hook installed as patch_block_compile does; monkeypatch removes the hook after the test."""
+    from torch._inductor.codegen.triton import TritonKernel
+
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", switch)
+    monkeypatch.setattr(TritonKernel, "codegen_kernel", TritonKernel.codegen_kernel)
+    M = _load(name)
+    getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
+    return M
+
+
+def _options(M):
     import torch._inductor.config as inductor_config
+
+    # A torch that renames any of this must fail here, not skip: the fix is one of these options.
+    assert hasattr(inductor_config, "cpu_backend") and hasattr(
+        inductor_config, "dynamic_scale_rblock"
+    )
+    options = {k: v for k, v in M._COMPILE_OPTIONS.items() if k != "triton.cudagraphs"}
+    # Triton code for CPU tensors, with the values stored that Inductor stores on a GPU.
+    return {
+        **options,
+        "cpu_backend": "triton",
+        "realize_opcount_threshold": 30,
+        "realize_acc_reads_threshold": 8,
+    }
+
+
+def _norm_kernels(monkeypatch, run):
+    """[(sizes, warps), timed?] of every norm kernel Inductor writes for the first graph `run` compiles."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
     from torch._inductor.runtime.hints import DeviceProperties, ReductionHint
 
-    # A torch that renames any of this must fail here, not skip: the fix hangs on the same code.
-    assert hasattr(inductor_config, "cpu_backend") and hasattr(
-        inductor_config, "dynamic_scale_rblock"
-    )
     written = []
 
     def stop(self):
@@ -108,35 +109,26 @@ def _sum_blocks(
         written.append(getattr(code, "value", code))
         raise _Generated
 
-    monkeypatch.setattr(triton_utils, "triton_hash_with_backend", lambda: "none")
-    monkeypatch.setattr(GraphLowering, "compile_to_module", stop)
+    with monkeypatch.context() as patch, pytest.raises(_Generated):
+        patch.setattr(triton_utils, "triton_hash_with_backend", lambda: "none")
+        patch.setattr(GraphLowering, "compile_to_module", stop)
+        torch._dynamo.reset()
+        run()
     torch._dynamo.reset()
-    layer = SandwichDecoderLayer()
-    options = {k: v for k, v in M._COMPILE_OPTIONS.items() if k != "triton.cudagraphs"}
-    options["cpu_backend"] = "triton"
-    # What Inductor fuses on a GPU; for a CPU it stores values at other counts.
-    options.update(realize_opcount_threshold = 30, realize_acc_reads_threshold = 8)
-    compiled = torch.compile(SandwichDecoderLayer.forward, options = options)
-    x, attention, per_layer = (
-        torch.zeros(rows, tokens, width, dtype = torch.bfloat16) for width in (1536, 1536, 256)
-    )
-    with torch.set_grad_enabled(grad), pytest.raises(_Generated):
-        compiled(layer, x.requires_grad_(grad), attention.requires_grad_(grad), per_layer, adapter)
-    torch._dynamo.reset()
-    device = dict(
+    card = dict(
         type = "cuda",
         index = 0,
-        multi_processor_count = 128,
-        cc = 89,
+        multi_processor_count = 82,
+        cc = 86,
         major = 8,
         regs_per_multiprocessor = 65536,
         max_threads_per_multi_processor = 2048,
         warp_size = 32,
     )
-    device = DeviceProperties(
-        **{k: v for k, v in device.items() if k in inspect.signature(DeviceProperties).parameters}
-    )
+    known = inspect.signature(DeviceProperties).parameters
+    device = DeviceProperties(**{k: v for k, v in card.items() if k in known})
     choose, found = triton_heuristics._reduction_configs, []
+    known = inspect.signature(choose).parameters
     for sizes, meta in re.findall(
         r"@triton_heuristics\.reduction\(\n\s*size_hints=(\{.*?\}),(.*?)\n\)\n@triton\.jit",
         written[0],
@@ -150,66 +142,100 @@ def _sum_blocks(
             triton_meta = {"device": device},
             num_dynamic = 0,
         )
-        known = inspect.signature(choose).parameters
         configs = choose(**{k: v for k, v in given.items() if k in known})
-        scaled = re.search(r"'dynamic_scale_rblock': (True|False)", meta)[1] == "True"
-        found.append([*((dict(c.kwargs), c.num_warps) for c in configs), scaled])
+        timed = re.search(r"'dynamic_scale_rblock': (True|False)", meta)[1] == "True"
+        found.append(([(dict(c.kwargs), c.num_warps) for c in configs], timed))
     return found
 
 
-def _installed(monkeypatch, name):
-    """The module after it has wrapped a model's layers, without a GPU and without compiling."""
-    from torch._inductor.codegen.triton import TritonKernel
+def _small_layer(monkeypatch, M, adapter, grad):
+    layer, compiled = _Layer(), torch.compile(_Layer.forward, options = _options(M))
+    x, attention = (torch.zeros(8, 160, 1536, dtype = torch.bfloat16) for _ in range(2))
 
-    # Set to itself: monkeypatch puts the stock method back after the test.
-    monkeypatch.setattr(TritonKernel, "codegen_kernel", TritonKernel.codegen_kernel)
-    M = _load(name)
-    real_compile, real_available = torch.compile, torch.cuda.is_available
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)  # the install gate only
-    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
-    layer = SandwichDecoderLayer(8, 8, 8)
-    monkeypatch.setattr(M, "_layers", lambda model: [(layer, True)])
-    monkeypatch.setattr(M, "_torch_supported", lambda: True)
-    monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
-    forward = SandwichDecoderLayer.forward
-    monkeypatch.setattr(SandwichDecoderLayer, "forward", forward)
-    M.patch_block_compile(layer)
-    monkeypatch.setattr(SandwichDecoderLayer, "forward", forward)
-    monkeypatch.setattr(torch, "compile", real_compile)
-    monkeypatch.setattr(torch.cuda, "is_available", real_available)
-    return M
+    def run():
+        with torch.set_grad_enabled(grad):
+            compiled(layer, x.requires_grad_(grad), attention.requires_grad_(grad), adapter)
+
+    return _norm_kernels(monkeypatch, run)
 
 
 def _sizes(kernels):
-    return {config[0]["R0_BLOCK"] for kernel in kernels for config in kernel[:-1]}
+    return [sizes for sizes, _ in kernels]
 
 
-def test_every_pass_of_a_layer_sums_its_norms_in_the_same_blocks(monkeypatch):
-    """adapter + gradients: the training pass. adapter, no gradients: the first pass of a checkpointed layer and GRPO's
-    old log-probabilities. No adapter, no gradients: the reference of DPO, KTO and GRPO's KL term."""
-    monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
-    M = _installed(monkeypatch, "_ublock_sum_blocks_on")
-    passes = {
-        (adapter, grad): _sum_blocks(monkeypatch, M, adapter, grad)
-        for adapter in (True, False)
-        for grad in (True, False)
-    }
-    training = passes[True, True]
-    assert len(training) >= 2
-    assert all(kernels == training for kernels in passes.values()), passes
-    # One size per kernel and none added by a timing run: two runs of one script round alike.
-    assert all(len(kernel) == 2 and kernel[-1] is False for kernel in training)
-
-
-def test_opt_out_leaves_the_block_size_to_inductor(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "0")
-    M = _installed(monkeypatch, "_ublock_sum_blocks_off")
-    assert "dynamic_scale_rblock" not in M._COMPILE_OPTIONS
-    assert _sizes(_sum_blocks(monkeypatch, M, adapter = True, grad = True)) == {1024, 2048}
+def test_every_pass_gets_the_untimed_size_of_the_training_graph(monkeypatch):
+    stock = _small_layer(monkeypatch, _hooked(monkeypatch, "_ublock_stock", "0"), True, True)
+    assert stock and all(timed for _, timed in stock)
+    M = _hooked(monkeypatch, "_ublock_fixed")
+    for adapter, grad in PASSES:
+        kernels = _small_layer(monkeypatch, M, adapter, grad)
+        assert _sizes(kernels) == _sizes(stock), (adapter, grad)
+        assert not any(timed for _, timed in kernels), (adapter, grad)
 
 
 def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
-    M = _installed(monkeypatch, "_ublock_sum_blocks_other")
+    M = _hooked(monkeypatch, "_ublock_other")
     M._COMPILE_OPTIONS.pop("dynamic_scale_rblock", None)
-    assert _sizes(_sum_blocks(monkeypatch, M, adapter = True, grad = True)) == {1024, 2048}
+    assert all(timed for _, timed in _small_layer(monkeypatch, M, True, True))
+
+
+def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch):
+    """adapter + gradients: training. adapter, no gradients: the first pass of a checkpointed layer. No adapter, no
+    gradients: the reference of DPO, KTO and GRPO's KL term."""
+    gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
+    peft = pytest.importorskip("peft")
+    M = _hooked(monkeypatch, "_ublock_gemma4")
+    config = gemma4.Gemma4TextConfig(
+        vocab_size = 64,
+        vocab_size_per_layer_input = 64,
+        hidden_size = 1536,
+        intermediate_size = 6144,
+        num_hidden_layers = 1,
+        num_kv_shared_layers = 0,
+        num_attention_heads = 8,
+        num_key_value_heads = 1,
+        head_dim = 256,
+        hidden_size_per_layer_input = 256,
+        layer_types = ["sliding_attention"],
+        pad_token_id = 0,
+        attn_implementation = "sdpa",
+    )
+    model = peft.get_peft_model(
+        gemma4.Gemma4TextModel(config).to(torch.bfloat16),
+        peft.LoraConfig(
+            r = 16,
+            target_modules = [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
+        ),
+        autocast_adapter_dtype = False,
+    ).train()
+    layer = model.base_model.model.layers[0]
+    forward, found = layer.forward, {}
+    for adapter, grad in PASSES:
+        layer.forward = torch.compile(forward, options = _options(M))
+
+        def run():
+            embeds = torch.zeros(8, 160, 1536, dtype = torch.bfloat16, requires_grad = grad)
+            ids = torch.ones(8, 160, dtype = torch.long)
+            per_layer = torch.zeros(8, 160, 1, 256, dtype = torch.bfloat16)
+            off = contextlib.nullcontext() if adapter else model.disable_adapter()
+            with off, torch.set_grad_enabled(grad):
+                model(
+                    inputs_embeds = embeds,
+                    per_layer_inputs = per_layer,
+                    attention_mask = ids,
+                    use_cache = False,
+                )
+
+        found[adapter, grad] = _norm_kernels(monkeypatch, run)
+    training = found[True, True]
+    assert len(training) >= 3
+    assert all(kernels == training for kernels in found.values()), found
+    assert not any(timed for _, timed in training)
