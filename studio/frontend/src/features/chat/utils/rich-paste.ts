@@ -205,7 +205,8 @@ function preBlock(node: PasteNode): string {
 }
 
 function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
-  let index = Number.parseInt(attr(node, "start"), 10) || 1;
+  const start = Number.parseInt(attr(node, "start"), 10);
+  let index = start >= 0 ? start : 1;
   const lines: string[] = [];
   for (const item of elements(node)) {
     const tag = item.nodeName.toUpperCase();

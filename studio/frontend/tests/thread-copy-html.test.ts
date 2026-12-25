@@ -75,6 +75,13 @@ function build(node: DefaultTreeAdapterMap["childNode"]): FakeNode {
 
 const BLOCKS = /^(?:DIV|P|H\d|LI|OL|UL|PRE|TABLE|BLOCKQUOTE)$/;
 
+function directionOf(node: FakeNode | null): string {
+  if (!node) return "ltr";
+  const { dir } = node.attributes;
+  if (dir !== "auto") return dir ?? directionOf(node.parentElement);
+  return /^\P{L}*[\u0590-\u08FF]/u.test(node.textContent) ? "rtl" : "ltr";
+}
+
 Object.assign(globalThis, {
   HTMLElement: FakeNode,
   getComputedStyle: (node: FakeNode) => ({
@@ -85,6 +92,7 @@ Object.assign(globalThis, {
     userSelect: node.className === "select-none" ? "none" : "auto",
     whiteSpace: node.className.split(" ").includes("pre-wrap") ? "pre-wrap" : "normal",
     textTransform: "none",
+    direction: directionOf(node),
   }),
 });
 
@@ -196,6 +204,28 @@ test("a selection that starts at the end of a step takes the number of the next 
     const list = `<ol${start}><li>Mix.</li><li>Wait.</li><li>Bake.</li></ol>`;
     assert.equal(copy(list, { after: "Mix.", to: "Bake." })["text/html"], html);
   }
+});
+
+test("steps that start at zero are pasted with their numbers", () => {
+  assert.equal(pasted(copy('<ol start="0"><li>Mix.</li><li>Bake.</li></ol>')), "0. Mix.\n1. Bake.");
+});
+
+test("text written from right to left keeps its side", () => {
+  const item = (words: string) => `<li><span dir="auto">${words}</span></li>`;
+  const list = `<ol dir="rtl">${item("اخلط")}${item("Bake")}<li><p dir="auto">انتظر</p><ul dir="rtl">${item("يوم")}</ul></li></ol>`;
+  assert.equal(
+    copy(`<p dir="auto">Steps</p>${list}`)["text/html"],
+    '<p>Steps</p><ol dir="rtl"><li>اخلط</li><li><span dir="ltr">Bake</span></li><li><p>انتظر</p><ul><li>يوم</li></ul></li></ol>',
+  );
+  assert.equal(
+    copy(list, { from: "Bake", to: "يوم" })["text/html"],
+    '<ol dir="rtl" start="2"><li><span dir="ltr">Bake</span></li><li><p>انتظر</p><ul><li>يوم</li></ul></li></ol>',
+  );
+  assert.equal(
+    copy(list, { from: "انتظر", to: "يوم" })["text/html"],
+    '<p dir="rtl">انتظر</p><ul dir="rtl"><li>يوم</li></ul>',
+  );
+  assert.deepEqual(Object.keys(copy('<p dir="auto">اخلط</p>')), ["text/plain"]);
 });
 
 test("an empty step keeps its number", () => {

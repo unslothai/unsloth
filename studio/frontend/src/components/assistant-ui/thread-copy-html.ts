@@ -36,9 +36,19 @@ export function selectionHtml(range: Range, text: string): string {
     if (element.tagName === "A") around = element;
   }
   if (!top) return "";
+  const tag = top.tagName.toLowerCase();
+  const outside = AROUND.test(tag) ? top.parentElement : top;
   let words = "";
   // Long reasoning is drawn in pieces, which would be pasted as separate blocks, steps and headers.
   let split = false;
+
+  // Only where it changes, as the place it is pasted in reads left to right.
+  const direction = (element: Element): string => {
+    const parent = element.parentElement;
+    const side = getComputedStyle(element).direction;
+    const around = !parent || parent === outside ? "ltr" : getComputedStyle(parent).direction;
+    return side === around ? "" : ` dir="${side}"`;
+  };
 
   const link = (element: Element, inner: string): string => {
     const href = element.getAttribute("href") ?? "";
@@ -68,7 +78,7 @@ export function selectionHtml(range: Range, text: string): string {
     const language = /(?:^|\s)(language-[\w+#-]+)/.exec(
       `${pre.className} language-${frame?.getAttribute("data-language") ?? ""}`,
     )?.[1];
-    return `<pre><code${language ? ` class="${language}"` : ""}>${escape(code.replace(/\n$/, ""))}</code></pre>`;
+    return `<pre${direction(pre)}><code${language ? ` class="${language}"` : ""}>${escape(code.replace(/\n$/, ""))}</code></pre>`;
   };
 
   const spans = (element: Element): string =>
@@ -142,26 +152,27 @@ export function selectionHtml(range: Range, text: string): string {
     const name = element.getAttribute("data-streamdown") === "strong" ? "strong" : tag;
     if (!KEPT.test(name)) {
       const inline = /^(?:inline|contents)/.test(display);
-      return inline || BLOCK_START.test(inner) ? inner : `<div>${inner}</div>`;
+      const turned = direction(element);
+      if (!turned && (inline || BLOCK_START.test(inner))) return inner;
+      return inline ? `<span${turned}>${inner}</span>` : `<div${turned}>${inner}</div>`;
     }
 
-    let attributes = "";
+    let attributes = direction(element);
     if (tag === "ol" || tag === "ul") {
       const nodes = element.childNodes;
       const items = parts.filter((_, index) => nodes[index].nodeName === "LI");
       const first = items.findIndex(Boolean);
       // The words of one step are not a list.
-      if (element === top && items.filter(Boolean).length === 1) return items[first].slice(4, -5);
+      if (element === top && items.filter(Boolean).length === 1) return items[first].replace(/^<li[^>]*>|<\/li>$/g, "");
       const start = Number(element.getAttribute("start") ?? 1) + first;
-      if (tag === "ol" && start !== 1) attributes = ` start="${start}"`;
+      if (tag === "ol" && start !== 1) attributes += ` start="${start}"`;
     }
     attributes += spans(element);
     return `<${name}${attributes}>${inner}</${name}>`;
   };
 
-  const tag = top.tagName.toLowerCase();
   let html = AROUND.test(tag) ? write(top, true, true) : children(top, true, true).join("");
-  if (/^t(?:head|body|r)$/.test(tag)) html = `<table>${html}</table>`;
+  if (/^t(?:head|body|r)$/.test(tag)) html = `<table${direction(top)}>${html}</table>`;
   if (/^t(?:able|head|body|r)$/.test(tag) && html.match(/<t[dh]\b[^>]*>(?!<\/t[dh]>)/g)?.length === 1) {
     html = html.replace(/<\/?t[a-z]+[^>]*>/g, "");
   }
