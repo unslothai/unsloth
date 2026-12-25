@@ -3,6 +3,7 @@
 """A second training in the same process starts without the first model: under an 8-bit Adam / AdamW the Trainer
 registers the embeddings in bitsandbytes' process-wide GlobalOptimManager, which kept their weights after the delete."""
 
+import contextlib
 import gc
 import importlib.util
 import os
@@ -118,12 +119,11 @@ def test_nothing_to_do_without_bitsandbytes(monkeypatch):
     assert not _fix().hold_module_overrides_weakly()
 
 
-@pytest.mark.parametrize("fixed", [True, False])
-def test_the_trainer_lets_go_of_the_embeddings(fixed, tmp_path):
-    """The real Trainer.create_optimizer with the real bitsandbytes; without the fix the weights stay."""
-    transformers = pytest.importorskip("transformers")
-    optimizer = pytest.importorskip("bitsandbytes.optim.optimizer")
-    cls = optimizer.GlobalOptimManager
+@contextlib.contextmanager
+def _real_manager(fixed):
+    """The installed bitsandbytes with a fresh manager, with or without the fix."""
+    pytest.importorskip("transformers")
+    cls = pytest.importorskip("bitsandbytes.optim.optimizer").GlobalOptimManager
     saved = (cls.initialize, cls._instance)
     while hasattr(cls.initialize, "__wrapped__"):  # an imported unsloth has applied the fix already
         cls.initialize = cls.initialize.__wrapped__
@@ -131,27 +131,131 @@ def test_the_trainer_lets_go_of_the_embeddings(fixed, tmp_path):
     try:
         if fixed:
             assert _fix().hold_module_overrides_weakly()
-        weights = []
-        for _ in range(2):
-            config = transformers.LlamaConfig(
-                hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
-                num_key_value_heads = 2, vocab_size = 64,
-            )  # fmt: skip
-            model = transformers.LlamaForCausalLM(config)
-            args = transformers.TrainingArguments(
-                output_dir = str(tmp_path), optim = "adamw_bnb_8bit", report_to = [], use_cpu = True
-            )
-            trainer = transformers.Trainer(model = model, args = args)
-            transformers.Trainer.create_optimizer(trainer)
-            assert len(cls.get_instance().module_weight_config_triple) == (
-                1 if fixed else len(weights) + 1
-            )
-            weights.append(weakref.ref(model.model.embed_tokens.weight))
-            del model, trainer
-            gc.collect()
-        assert [w() is None for w in weights] == [fixed, fixed]
+        yield cls.get_instance()
     finally:
         cls.initialize, cls._instance = saved
+
+
+def _optimizer(tmp_path, peft = False):
+    """A tiny Llama and what the real Trainer.create_optimizer builds for it under adamw_bnb_8bit."""
+    import transformers
+
+    torch.manual_seed(0)
+    config = transformers.LlamaConfig(
+        hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
+        num_key_value_heads = 2, vocab_size = 512,
+    )  # fmt: skip
+    model = transformers.LlamaForCausalLM(config)
+    if peft:
+        peft = pytest.importorskip("peft")
+        lora = peft.LoraConfig(
+            target_modules = ["q_proj"], modules_to_save = ["embed_tokens", "lm_head"]
+        )
+        model = peft.get_peft_model(model, lora)
+    args = transformers.TrainingArguments(
+        output_dir = str(tmp_path), optim = "adamw_bnb_8bit", report_to = [], use_cpu = True
+    )
+    trainer = transformers.Trainer(model = model, args = args)
+    return model, trainer, transformers.Trainer.create_optimizer(trainer)
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_the_trainer_lets_go_of_the_embeddings(fixed, tmp_path):
+    """Without the fix the weights stay."""
+    with _real_manager(fixed) as manager:
+        weights = []
+        for _ in range(2):
+            model, trainer, optimizer = _optimizer(tmp_path)
+            assert len(manager.module_weight_config_triple) == (1 if fixed else len(weights) + 1)
+            weights.append(weakref.ref(model.model.embed_tokens.weight))
+            del model, trainer, optimizer
+            gc.collect()
+        assert [w() is None for w in weights] == [fixed, fixed]
+
+
+def _step(
+    model,
+    optimizer,
+    steps = 2,
+):
+    for _ in range(steps):
+        ids = torch.arange(24).view(2, 12)
+        model(input_ids = ids, labels = ids).loss.backward()
+        try:
+            optimizer.step()
+        except (RuntimeError, NotImplementedError, AssertionError) as error:
+            if any(state for state in optimizer.state.values()):
+                raise
+            pytest.skip(f"this bitsandbytes has no 8-bit AdamW for the CPU: {error}")
+        optimizer.zero_grad()
+        gc.collect()
+
+
+def _trained(model, name):
+    return next(
+        m.weight for n, m in model.named_modules()
+        if name in n and getattr(getattr(m, "weight", None), "requires_grad", False)
+    )  # fmt: skip
+
+
+def _state_type(model, optimizer, name):
+    return optimizer.state[_trained(model, name)]["state1"].dtype
+
+
+@pytest.mark.parametrize("peft", [False, True], ids = ["full", "modules_to_save"])
+def test_an_embedding_that_trains_keeps_its_32_bit_state(peft, tmp_path):
+    results = []
+    for fixed in (True, False):
+        with _real_manager(fixed) as manager:
+            model, trainer, optimizer = _optimizer(tmp_path, peft)
+            _step(model, optimizer)
+            assert _state_type(model, optimizer, "embed_tokens") == torch.float32
+            assert _state_type(model, optimizer, "lm_head") == torch.uint8  # the 8-bit path did run
+            assert any(
+                m.weight is _trained(model, "embed_tokens")
+                for m, _, _ in manager.module_weight_config_triple
+            )
+            results.append([p.detach().clone() for p in model.parameters()])
+    assert all(torch.equal(a, b) for a, b in zip(*results))
+
+
+def test_two_models_at_once_keep_their_own_settings(tmp_path):
+    """The second model is deleted between two steps of the first."""
+    results = []
+    for fixed in (True, False):
+        with _real_manager(fixed) as manager:
+            first, trainer, optimizer = _optimizer(tmp_path)
+            second, *others = _optimizer(tmp_path)
+            assert len(manager.module_weight_config_triple) == 2
+            _step(first, optimizer)
+            _step(second, others[1])
+            assert _state_type(second, others[1], "embed_tokens") == torch.float32
+            gone = weakref.ref(second.model.embed_tokens.weight)
+            del second, others
+            gc.collect()
+            assert (gone() is None) == fixed
+            assert len(manager.module_weight_config_triple) == (1 if fixed else 2)
+            _step(first, optimizer)
+            weight = first.model.embed_tokens.weight
+            assert optimizer.state[weight]["state1"].dtype == torch.float32
+            assert manager.pid2config[id(weight)] == {"optim_bits": 32}
+            results.append([p.detach().clone() for p in first.parameters()])
+    assert all(torch.equal(a, b) for a, b in zip(*results))
+
+
+def test_a_weight_that_moved_to_another_module_keeps_its_setting(manager):
+    _fix().hold_module_overrides_weakly()
+    held = manager.get_instance()
+    old, new = torch.nn.Embedding(4, 4), torch.nn.Embedding(4, 4)
+    held.register_module_override(old, "weight", {"optim_bits": 32})
+    new.weight = old.weight
+    del old
+    gc.collect()
+    _check_overrides(held, [new.weight])
+    assert held.pid2config[id(new.weight)] == {"optim_bits": 32}
+    del new
+    gc.collect()
+    assert not held.module_weight_config_triple and not held.pid2config
 
 
 _IMPORTED = """

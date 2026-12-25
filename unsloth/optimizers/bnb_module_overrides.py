@@ -25,8 +25,13 @@ import weakref
 from collections.abc import MutableSequence
 
 
+class _Weight:
+    """Stands in for a module that was replaced while its weight is still trained."""
+
+
 class ModuleOverrides(MutableSequence):
-    """The manager's list of (module, parameter name, config), with weak references to the modules."""
+    """The manager's list of (module, parameter name, config), holding neither the modules nor their weights. An entry
+    lasts as long as one of the two lives."""
 
     def __init__(
         self,
@@ -38,18 +43,28 @@ class ModuleOverrides(MutableSequence):
         self.extend(entries)
 
     def _live(self):
-        live = [(ref(), attr, config) for ref, attr, config in self._entries]
-        if any(module is None for module, _, _ in live):
-            self._forget({id(c): c for m, _, c in live if m is None}, live)
+        live = [(self._holder(*entry), entry[2], entry[3]) for entry in self._entries]
+        if any(holder is None for holder, _, _ in live):
+            self._forget({id(c): c for h, _, c in live if h is None}, live)
+            self._entries = [
+                e for e, (holder, _, _) in zip(self._entries, live) if holder is not None
+            ]
             live = [entry for entry in live if entry[0] is not None]
-            self._entries = [e for e in self._entries if e[0]() is not None]
         return live
+
+    @staticmethod
+    def _holder(module, weight, attr, config):
+        holder = module()
+        if holder is None and weight is not None and (weight := weight()) is not None:
+            holder = _Weight()
+            setattr(holder, attr, weight)
+        return holder
 
     def _forget(self, gone, live):
         # check_overrides copied these configs under the parameter's id and position: the next model's parameters
         # would inherit them.
-        for module, _, config in live:
-            if module is not None:
+        for holder, _, config in live:
+            if holder is not None:
                 gone.pop(id(config), None)
         manager = self._manager()
         for table in (getattr(manager, "pid2config", None), getattr(manager, "index2config", None)):
@@ -80,7 +95,8 @@ class ModuleOverrides(MutableSequence):
     @staticmethod
     def _weak(entry):
         module, attr, config = entry
-        return weakref.ref(module), attr, config
+        weight = getattr(module, attr, None)
+        return weakref.ref(module), None if weight is None else weakref.ref(weight), attr, config
 
     def __repr__(self):
         return repr(self._live())
