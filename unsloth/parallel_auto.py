@@ -16,6 +16,9 @@ when block swap can stream it: at most half of the weights over the GPU budget, 
 (NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2), one node, enough host RAM per local rank, and
 UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
 12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, which swaps whole layers.
+
+A MoE that fits neither DDP nor expert parallel, and that DDP cannot stream, takes expert parallel with
+offload_layers = N instead of FSDP2 (_ep_offload_plan).
 """
 
 from __future__ import annotations
@@ -44,7 +47,8 @@ FLAG = "UNSLOTH_PARALLEL"
 RESOLVED = "UNSLOTH_PARALLEL_AUTO_RESOLVED"
 BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
-# Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
+# Exported beside RESOLVED when the parent streamed its load, so a child's first load streams too: "1" for ddp
+# (offload_layers = "auto"), the number of layers for ep.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
 # "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
 OFFLOAD_CREDIT = (
@@ -64,6 +68,9 @@ _ACTIVATION_SHARE = 0.2
 # Expert parallel needs more: with Qwen4-35B in 4-bit on a 24 GB card weights + state + _ACTIVATION_SHARE is 20.7 GiB,
 # and 48 steps peaked at 20.9 GiB and reserved 22.2 GiB (every layer receives another number of tokens each step).
 _EP_ACTIVATION_SHARE = 0.27
+# offload_layers = N keeps about three layers' worth of slots on the GPU: Qwen4-35B in 4-bit under ep=2 (0.27 GiB per
+# layer) peaked 1.6 GiB lower with N = 9 and 2.4 GiB lower with N = 12.
+_EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3
 _TRUTHY = ("1", "true", "yes", "on")
@@ -138,11 +145,13 @@ def check_auto_env(environ = None):
         except ValueError:
             ep = 0
         if ep > 1:
+            layers = str(environ.get(OFFLOAD_RESOLVED, "")).strip()
+            layers = int(layers) if layers.isdigit() else 0
             _STATE.update(
                 choice = EP,
                 reason = f"inherited {RESOLVED}={EP} ({EP_SIZE}={ep})",
-                offload = False,
-                offload_pending = False,
+                offload = layers,
+                offload_pending = layers,
                 offload_credit = _parse_offload_credit(environ),
             )
             return
@@ -794,6 +803,20 @@ def _offload_plan(weights, need, capacity, refusal):
     return True, f"{_gib(over)} streams from host RAM over PCIe"
 
 
+def _ep_offload_plan(ep, need, capacity):
+    """(N, why) when expert parallel with offload_layers = N fits this rank, else (None, why). The swap starts after
+    the experts are cut, so the rank's whole part must fit while it loads."""
+    if ep.get("refusal"):
+        return None, ep["refusal"]
+    if ep["weights"] + ep["state"] > capacity:
+        return None, "one rank's part does not fit while it loads"
+    count = -(-(int(need) - int(capacity)) // max(int(ep["layer"]), 1)) + _EP_SWAP_SLOTS
+    if count >= ep["layers"]:
+        return None, f"it would take {count} of the {ep['layers']} layers"
+    fits, why = _offload_plan(ep["weights"], capacity + count * ep["layer"], capacity, None)
+    return (count if fits else None), why
+
+
 def _offload_reserve(entry, offload):
     """Streamed-DDP reserve: need - weights, plus the fresh adapter the planner's meta model lacks."""
     try:
@@ -886,6 +909,11 @@ def _resolve(
                 entry["ep_why"] = (
                     f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
                 )
+                layers, why = _ep_offload_plan(ep, ep_need, capacity)
+                if layers:
+                    entry.update(ep_offload = layers, ep_offload_size = ep["size"])
+                else:
+                    entry["ep_why"] += f", and offload_layers does not help: {why}"
         elif (offload or {}).get("ep_why"):
             entry["ep_why"] = offload["ep_why"]
         if offload is not None and not fits:
@@ -909,6 +937,10 @@ def _resolve(
         and all(e.get("fits") or e.get("offload") for e in entries)
         and any(e.get("offload") for e in entries)
     )
+    ep_sizes = {e.get("ep_size") or e.get("ep_offload_size") for e in entries}
+    if choice == FSDP2 and not streamed and len(ep_sizes) == 1 and None not in ep_sizes:
+        layers = max(e.get("ep_offload", 0) for e in entries)
+        return _resolve_ep(entries, ep_sizes.pop(), entry, layers)
     if streamed:
         choice = DDP
     reason = _describe(choice, entries, streamed)
@@ -965,6 +997,7 @@ def _resolve_ep(
     entries,
     ep,
     local = None,
+    layers = 0,
 ):
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
@@ -972,7 +1005,9 @@ def _resolve_ep(
         f"Unsloth: {FLAG}=auto picked expert parallel ep={ep} ({EP_SIZE}={ep}, UNSLOTH_FSDP2=0): each rank holds "
         f"{tight['ep_experts'] // ep} of the {tight['ep_experts']} routed experts and their LoRA, so weights "
         f"{_gib(tight['ep_weights'])} + training state {_gib(tight['ep_state'])} + activation margin "
-        f"{_gib(tight['ep_need'] - tight['ep_weights'] - tight['ep_state'])} fits in {_gib(tight['capacity'])}"
+        f"{_gib(tight['ep_need'] - tight['ep_weights'] - tight['ep_state'])} "
+        + (f"with offload_layers = {layers} " if layers else "")
+        + f"fits in {_gib(tight['capacity'])}"
         + (f", while DDP needs {_gib(over['need'])}" if "need" in over else "")
         + f'. Set {EP_AUTO}=0 for the DDP / FSDP2 choice without expert parallel, or {FLAG}="fsdp=1" to '
         f"force FSDP2."
@@ -980,11 +1015,14 @@ def _resolve_ep(
     os.environ["UNSLOTH_FSDP2"] = "0"
     os.environ[EP_SIZE] = str(ep)
     os.environ[RESOLVED] = EP
-    os.environ.pop(OFFLOAD_RESOLVED, None)
-    _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
+    if layers:
+        os.environ[OFFLOAD_RESOLVED] = str(layers)
+    else:
+        os.environ.pop(OFFLOAD_RESOLVED, None)
+    _STATE.update(choice = EP, reason = reason, offload = layers, offload_pending = False)
     _set_offload_credit(
         (local or {}).get("ep_credit"),
-        min(e["capacity"] - e["ep_need"] for e in entries),
+        0 if layers else min(e["capacity"] - e["ep_need"] for e in entries),
     )
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
@@ -1615,6 +1653,19 @@ def _is_routed_expert(key):
     return ".experts." in low and "shared_expert" not in low
 
 
+_LAYER = re.compile(r"\.layers\.(\d+)\.")
+
+
+def _ep_layers(tensors, routed, sizing, ep):
+    """The decoder layers that hold the routed experts: their number, and the mean frozen bytes one rank keeps."""
+    stack = routed[0][0][: _LAYER.search(routed[0][0]).end(0)].rsplit(".layers.", 1)[0] + ".layers."
+    mine = [t for t in tensors if t[0].startswith(stack)]
+    layers = len({_LAYER.search(t[0]).group(1) for t in mine})
+    whole = checkpoint_estimate(mine, **sizing)[0]
+    experts = checkpoint_estimate(routed, **sizing)[0]
+    return dict(layers = layers, layer = (whole - experts + experts // ep) // layers)
+
+
 def _ep_load_refusal(call, base):
     if call.get("fast_inference"):
         return "vLLM (fast_inference) is on"
@@ -1694,6 +1745,11 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
         state = ep_state,
     )
+    probe["ep"].update(_ep_layers(tensors, routed, sizing, ep))
+    # The swap moves loaded weights here and rebuilds nothing, so another tensor in FP8 (Qwen4's n-gram table) is fine.
+    probe["ep"]["refusal"] = _block_swap_refusal(call) or (
+        "it is not measured with packed or FP8 experts" if kind is not None else None
+    )
     if ep_state < ep_full:
         moments = ep_trainable * optimizer_state_bytes() - (ep_full - ep_state)
         probe["ep"]["credit"] = dict(trainable = ep_trainable, largest = largest, charged = moments)
@@ -1709,6 +1765,8 @@ def resolve_for_load(loader, args, kwargs):
                 kwargs.setdefault("offload_layers", "auto")
                 if kwargs["offload_layers"] == "auto":
                     _reserve_streamed_load(loader, args, kwargs)
+            elif _STATE["choice"] == EP:
+                kwargs.setdefault("offload_layers", _STATE["offload"])
         return _STATE["choice"]
     probe = {}
 
@@ -1932,6 +1990,8 @@ def resolve_for_load(loader, args, kwargs):
         and kwargs.get("offload_layers", kwargs.get("block_swap_layers")) == "auto"
     ):
         _reserve_streamed_load(loader, args, kwargs)
+    if choice == EP and _STATE.get("offload"):
+        kwargs["offload_layers"] = _STATE["offload"]
     return choice
 
 

@@ -287,6 +287,13 @@ def test_a_bitsandbytes_repo_may_keep_another_table_in_fp8():
     assert refuse("bitsandbytes", "x", {}, None, fp8, fp8, {})[0]
 
 
+# Qwen4-35B-A3B in 4-bit over two cards: the whole model, then one rank's half of the experts.
+_QWEN4 = (
+    lambda: (int(23.48 * _GiB), int(1.24 * _GiB), 0),
+    dict(size = 2, experts = 256, weights = int(14.95 * _GiB), state = int(1.03 * _GiB), layers = 40, layer = int(0.27 * _GiB)),
+)  # fmt: skip
+
+
 @pytest.mark.parametrize("free, room", [(23.28, True), (22.0, False), (21.0, False)])
 def test_expert_parallel_leaves_room_for_what_it_reserves(clean, free, room):
     """Qwen4-35B in 4-bit on two 24 GB cards: weights 14.95 + state 1.03 GiB a rank reserved 22.2 GiB over 48 steps.
@@ -296,11 +303,111 @@ def test_expert_parallel_leaves_room_for_what_it_reserves(clean, free, room):
     monkeypatch.setenv("WORLD_SIZE", "2")
     monkeypatch.setattr(auto, "_gather", lambda entry: [entry, dict(entry)])
     monkeypatch.setattr(auto, "_budget", lambda *a: (int(free * _GiB), int(23.55 * _GiB)))
-    ep = dict(size = 2, experts = 256, weights = int(14.95 * _GiB), state = int(1.03 * _GiB))
     choice = auto._resolve(
-        lambda: (int(23.48 * _GiB), int(1.24 * _GiB), 0), False, dict(ep = ep, refusal = "a test")
+        _QWEN4[0], False, dict(ep = dict(_QWEN4[1], refusal = "a test"), refusal = "a test")
     )
     assert (choice == "ep") is room, auto._STATE["reason"]
     if not room:
         assert "expert parallel ep=2 would still need 22.3" in auto._STATE["reason"]
         assert os.environ["UNSLOTH_FSDP2"] == "1" and "UNSLOTH_EP_SIZE" not in os.environ
+
+
+def _tight(
+    mp,
+    auto,
+    *free,
+    ddp_streams = False,
+    **ep,
+):
+    """auto's choice on ranks with `free` GiB each; the ranks are played one after another, as _gather sees them."""
+    mp.setenv("UNSLOTH_PARALLEL", "auto")
+    mp.setenv("WORLD_SIZE", "2")
+    mp.setattr(auto, "_local_world", lambda: 2)
+    mp.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"))
+    mp.setattr(auto, "_host_share", lambda: 64 * _GiB)
+    facts = dict(ep = {**_QWEN4[1], "refusal": None, **ep}, refusal = None if ddp_streams else "a test")
+    entries = []
+
+    class Sized(BaseException):
+        pass
+
+    def sized(entry):
+        entries.append(entry)
+        raise Sized
+
+    for i, gib in enumerate(free):
+        mp.setattr(auto, "_budget", lambda *a, g = gib: (int(g * _GiB), int(23.55 * _GiB)))
+        last = i == len(free) - 1
+        mp.setattr(auto, "_gather", (lambda e: [*entries, e]) if last else sized)
+        try:
+            return auto._resolve(_QWEN4[0], False, facts), auto._STATE["reason"]
+        except Sized:
+            pass
+
+
+@pytest.mark.parametrize(
+    "free, layers", [((22.0, 22.0), 5), ((20.0, 20.0), 12), ((23.28, 20.0), 12)]
+)
+def test_expert_parallel_streams_layers_when_the_card_has_less_free(clean, free, layers):
+    """Measured on two RTX 3090: ep=2 with offload_layers = 12 took 3.05 s per step, FSDP2 12.6 s."""
+    mp, env, auto = clean
+    got, reason = _tight(mp, auto, *free)
+    assert got == "ep" and f"with offload_layers = {layers} fits" in reason, reason
+    assert os.environ["UNSLOTH_FSDP2"] == "0" and os.environ["UNSLOTH_EP_SIZE"] == "2"
+    assert auto._STATE["offload"] == layers
+    # A child process loads the same way, once.
+    environ = {k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "WORLD_SIZE",
+               "UNSLOTH_PARALLEL_AUTO_RESOLVED", "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED")}  # fmt: skip
+    auto._STATE.update(choice = None, reason = None, offload = False)
+    env.apply_parallel_env(environ)
+    for want in (layers, None):
+        kwargs = {}
+        assert auto.resolve_for_load(lambda **k: None, (), kwargs) == "ep"
+        assert kwargs.get("offload_layers") == want
+
+
+@pytest.mark.parametrize(
+    "free, change, why",
+    [
+        (20.0, dict(refusal = "gradient checkpointing is off"), "gradient checkpointing is off"),
+        (15.0, {}, "does not fit while it loads"),
+        (20.0, dict(layers = 12), "it would take 12 of the 12 layers"),
+    ],
+)
+def test_expert_parallel_does_not_stream_what_it_cannot(clean, free, change, why):
+    mp, _, auto = clean
+    got, reason = _tight(mp, auto, free, free, **change)
+    assert got == "fsdp2" and why in reason, reason
+    assert "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED" not in os.environ
+
+
+def test_streaming_switched_off_or_ddp_that_streams_keeps_the_old_choice(clean):
+    mp, _, auto = clean
+    assert _tight(mp, auto, 20.0, 20.0, ddp_streams = True)[0] == "ddp"
+    auto._STATE.update(choice = None, reason = None, offload = False)
+    mp.setenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD", "0")
+    got, reason = _tight(mp, auto, 20.0, 20.0)
+    assert got == "fsdp2" and "UNSLOTH_PARALLEL_AUTO_OFFLOAD=0" in reason, reason
+
+
+def test_a_load_that_picks_streamed_expert_parallel_asks_for_the_layers(clean):
+    """The whole path from a checkpoint's headers: the count reaches the loader, and one rank's layer is priced."""
+    mp, _, auto = clean
+    _ep_env(mp, auto, QWEN, budget_gib = 20)
+    mp.setattr(auto, "_block_swap_refusal", lambda call: None)
+    mp.setattr(auto, "_checkpoint_block_swap_refusal", lambda *a: "DDP cannot stream it")
+    mp.setattr(auto, "_host_share", lambda: 64 * _GiB)
+    mp.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"))
+    header = auto._checkpoint_tensors(QWEN)
+    probe, _ = _probe(auto, header)
+    ep = probe["ep"]
+    assert ep["layers"] == L and ep["refusal"] is None
+
+    def size(experts):
+        part = [t for t in header if ".layers." in t[0] and auto._is_routed_expert(t[0]) is experts]
+        return auto.checkpoint_estimate(part, load_in_4bit = True, skip_modules = [], hidden_size = H)[0]
+
+    assert abs(L * ep["layer"] - size(False) - size(True) // 2) <= L, ep
+    kwargs = {"load_in_4bit": True}
+    got = auto.resolve_for_load(lambda model_name, load_in_4bit = True, **k: None, (QWEN,), kwargs)
+    assert got == "ep" and 0 < kwargs["offload_layers"] < L, auto._STATE["reason"]
