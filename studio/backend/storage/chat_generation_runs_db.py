@@ -1257,11 +1257,17 @@ def _saved_in_full(conn: sqlite3.Connection, run_id: str, message_id: str) -> bo
     )
 
 
-def _prune_run(
-    conn: sqlite3.Connection, run_id: str, last_seq: int, should_stop: Callable[[], bool]
-) -> bool:
+def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], bool]) -> bool:
     """Newest first, so a run left half done still replays as the start of its reply."""
-    for after in range(last_seq - _PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS):
+    row = conn.execute(
+        """SELECT seq FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' ORDER BY seq DESC LIMIT 1""",
+        (run_id,),
+    ).fetchone()
+    last_chunk = int(row["seq"]) if row is not None else 1
+    for after in range(
+        last_chunk - _PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS
+    ):
         if should_stop():
             return False
         conn.execute("BEGIN IMMEDIATE")
@@ -1290,7 +1296,6 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
     """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
     An unsaved reply exists only in its chunks."""
     cutoff = now_ms() - _PRUNE_AFTER_MS
-    pruned = False
     conn = _connect()
     try:
         runs = conn.execute(
@@ -1301,7 +1306,7 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
         ).fetchall()
         for run_id, message_id in runs:
             last = conn.execute(
-                """SELECT seq, event_type, created_at FROM chat_generation_events
+                """SELECT event_type, created_at FROM chat_generation_events
                    WHERE run_id=? ORDER BY seq DESC LIMIT 1""",
                 (run_id,),
             ).fetchone()
@@ -1313,9 +1318,8 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
                 or not _saved_in_full(conn, run_id, message_id)
             ):
                 continue
-            if not _prune_run(conn, run_id, int(last["seq"]), should_stop):
+            if not _prune_run(conn, run_id, should_stop):
                 return
-            pruned = True
             # As it goes: giving back a long list of free pages at once blocks writers for seconds.
             reclaim_free_space(max_rewrite_bytes = 0)
     except Exception:
@@ -1323,5 +1327,6 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
         raise
     finally:
         conn.close()
-    if pruned:
+    # Also with nothing pruned: a rewrite is put off while any work runs.
+    if not should_stop():
         reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)

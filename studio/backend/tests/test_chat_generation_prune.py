@@ -160,6 +160,38 @@ def test_a_sweep_that_runs_out_of_time_continues_in_the_next(clock):
     assert _chunks() == []
 
 
+def test_later_sweeps_do_not_go_over_the_part_already_removed(clock):
+    _finish()
+    _save_reply()
+    clock.now += runs_db._PRUNE_AFTER_MS
+    # Every sweep has time for one batch only.
+    for _ in range(3):
+        checks = iter([False])
+        _prune(lambda: next(checks, True))
+    assert _chunks() == []
+
+
+def test_space_is_given_back_once_the_work_that_put_it_off_ends(clock):
+    path = studio_db_path()
+    path.parent.mkdir(parents = True, exist_ok = True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.close()
+    _finish("old")
+    _save_reply("old")
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE chat_generation_requests SET request_json=hex(zeroblob(6000000))")
+    conn.commit()
+    conn.close()
+    clock.now += runs_db._PRUNE_AFTER_MS
+    token = _start("busy")
+    _prune()
+    assert path.stat().st_size > 10_000_000
+    runs_db.finish_run("busy", worker_token = token, status = "completed", finish_reason = "stop")
+    _prune()
+    assert path.stat().st_size < 5_000_000
+
+
 def test_a_database_from_an_older_version_shrinks(clock, monkeypatch):
     path = studio_db_path()
     path.parent.mkdir(parents = True, exist_ok = True)

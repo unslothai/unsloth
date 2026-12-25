@@ -908,13 +908,21 @@ export async function getStoredChatMessage(
   return matchingLegacyMessage;
 }
 
-/** The whole reply once some client has saved it, else undefined. */
+/** The whole reply once some client has saved it, else undefined. Retries, then throws: a caller
+ *  that took a failed read for "not saved" would finish a cut reply. */
 export async function getSettledReply(
   threadId: string,
   messageId: string,
 ): Promise<MessageRecord | undefined> {
-  const saved = await getStoredChatMessage(threadId, messageId).catch(() => undefined);
-  return saved?.metadata?.generationSettled === true ? saved : undefined;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const saved = await getStoredChatMessage(threadId, messageId);
+      return saved?.metadata?.generationSettled === true ? saved : undefined;
+    } catch (error) {
+      if (attempt === 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+    }
+  }
 }
 
 export async function listStoredChatThreads(
