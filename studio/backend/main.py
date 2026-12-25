@@ -3371,7 +3371,9 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     nvidia = _nvidia_backend()
     found: dict = {}
-    names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+    devices = (gpu_info or {}).get("devices") or []
+    names = [str(d.get("name") or "") for d in devices]
+    pool_gib = sum(d.get("memory_total_gb") or 0 for d in devices)
     # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
@@ -3389,7 +3391,7 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
         pass
     try:
         from core.inference.media_fit_rows import shared_memory_fit_tiers
-        for repo, rows in shared_memory_fit_tiers(names).items():
+        for repo, rows in shared_memory_fit_tiers(names, pool_gib).items():
             found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass

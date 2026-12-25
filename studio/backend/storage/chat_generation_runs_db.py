@@ -52,7 +52,15 @@ _PRUNE_AFTER_MS = 60 * 60 * 1000
 _PRUNE_BATCH_EVENTS = 2000
 # Between batches, so a reply being streamed or saved gets the write lock.
 _PRUNE_PAUSE_SECONDS = 0.01
-_PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
+# The rewrite that shrinks a database from an older version holds up every write until it ends, and a message
+# sent meanwhile fails after 5 seconds. So a large one waits until nobody has used the chats for a while.
+_PRUNE_MAX_REWRITE_BYTES = 128 * 1024 * 1024
+_PRUNE_MAX_UNUSED_REWRITE_BYTES = 1024 * 1024 * 1024
+_PRUNE_UNUSED_SECONDS = 30 * 60
+# The computer may have slept between two sweeps, so each adds no more than this.
+_PRUNE_UNUSED_STEP_SECONDS = 2 * 60
+# Per database: the chat history's revision, when it was read, and for how long it has been the same.
+_chat_use: dict[Path, tuple[Optional[int], float, float]] = {}
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
 _schema_ready: set[Path] = set()
@@ -1292,6 +1300,21 @@ def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], 
     return True
 
 
+def _chats_unused() -> bool:
+    """Not from the chats' own times: those are the browser's clock, and a long reply keeps its start."""
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT revision FROM chat_history_revisions WHERE scope=''").fetchone()
+    finally:
+        conn.close()
+    revision = row["revision"] if row is not None else None
+    path, now = studio_db_path(), time.monotonic()
+    seen, checked, unused = _chat_use.get(path, (revision, now, 0.0))
+    unused = unused + min(now - checked, _PRUNE_UNUSED_STEP_SECONDS) if revision == seen else 0.0
+    _chat_use[path] = (revision, now, unused)
+    return unused >= _PRUNE_UNUSED_SECONDS
+
+
 def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
     """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
     An unsaved reply exists only in its chunks."""
@@ -1329,4 +1352,6 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
         conn.close()
     # Also with nothing pruned: a rewrite is put off while any work runs.
     if not should_stop():
-        reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)
+        reclaim_free_space(
+            _PRUNE_MAX_UNUSED_REWRITE_BYTES if _chats_unused() else _PRUNE_MAX_REWRITE_BYTES
+        )
