@@ -238,6 +238,23 @@ def test_a_finished_code_line_scrolls_up_while_the_block_is_open(monkeypatch):
     assert seen[-1].count("value_0 = 0") == 1
 
 
+def test_a_ticked_box_is_not_taken_for_a_link(monkeypatch):
+    seen = []
+    _play(
+        monkeypatch,
+        _chunks("- [x] done\n\n" + PARA * 20, 20),
+        on_frame = lambda _index, console: seen.append(_on_screen(console.file.getvalue(), 12)),
+    )
+    assert "[x] done" in seen[-1]
+
+
+def test_a_list_past_a_hundred_items_repeats_no_words(monkeypatch):
+    # The number column gets wider at 100, and every tenth item would then need a second row.
+    text = "".join(f"{i}. item{i:03} {'b' * (28 if i % 10 == 0 else 9)}\n" for i in range(1, 121))
+    _, screen = _play(monkeypatch, _chunks(text, 40), width = 40)
+    assert screen.split() == _printed_once(text, 40).split()
+
+
 def test_an_interrupted_reply_stays_whole(monkeypatch):
     # The open table is taller than the window; its first rows come back when the reply stops.
     text = "Intro\n\n| a |\n|---|\n" + "".join(f"| row {i} |\n" for i in range(40))

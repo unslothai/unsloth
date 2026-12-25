@@ -435,8 +435,8 @@ def stream_to_stdout(stream, show_thinking: bool) -> str:
     return raw
 
 
-# A "[label]" that a later "[label]: url" line would turn into a link.
-_LINK_LABEL = re.compile(r"\[(?!\s*\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
+# A "[label]" that a later "[label]: url" line would turn into a link; "[x]" is a ticked box.
+_LINK_LABEL = re.compile(r"\[(?!\s*\]|[xX]\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 
 
@@ -567,10 +567,10 @@ class _LatestMarkdown:
         elif too_tall and (
             last.type == "bullet_list_open"
             or last.type == "ordered_list_open"
-            and (first := int(last.attrs.get("start", 1))) < 10 <= first + len(items)
+            and int(last.attrs.get("start", 1)) + len(items) >= 10
         ):
             if len(items) > 1:
-                start, line = last.map[0], items[-1]
+                start, line = items[-2:]
         mark = self._start + ends[line]
         if mark <= self._mark:
             return None
