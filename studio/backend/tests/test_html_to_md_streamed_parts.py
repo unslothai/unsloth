@@ -117,6 +117,7 @@ def test_table_rows_that_load_last_join_their_table(part):
         _part("0", "<p>Secret</p>") + '<script>$RC("B:9","S:0")</script>',
         _part("0", "<p>Secret</p>") + '<!-- <script>$RC("B:0","S:0")</script> -->',
         _part("0", "<p>Secret</p>") + '<pre>$RC("B:0","S:0")</pre>',
+        _part("0", "<p>Secret</p>") + '<textarea>$RC("B:0","S:0")</textarea>',
         "<div hidden><p>Secret</p></div>" + _reveal("0"),
         '<div hidden id="S:0"><p>Secret</p>',
         "",
@@ -128,6 +129,18 @@ def test_a_part_that_no_script_places_stays_out(tail):
     assert "Secret" not in out
     assert "Loading" in out
     assert "Requirement:" in out
+
+
+def test_moving_a_part_leaves_what_is_hidden_around_it_hidden(tmp_path):
+    page = _page(
+        _slot("0"), f"<div hidden>{_part('0', '<p>late</p>')}<p>Secret</p></div>{_reveal('0')}"
+    )
+    saved = tmp_path / "page.html"
+    saved.write_text(page, encoding = "utf-8")
+    read = "\n".join(part.text for part in parsers.parse(str(saved)))
+    for out in (html_to_markdown(page, main_content = False), read):
+        assert out.index("late") < out.index("Requirement:")
+        assert "Secret" not in out
 
 
 def _many_parts(count: int) -> str:

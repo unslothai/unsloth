@@ -3328,7 +3328,7 @@ def _place_streamed_parts(source_html: str) -> str:
         return source_html
     part_for: dict[str, str] = {}
     slots: dict[str, tuple[int, int]] = {}
-    parts: dict[str, tuple[int, int, int]] = {}
+    parts: dict[str, tuple[int, int, int, int]] = {}
     boundaries: list[tuple[str, int] | None] = []
     open_tags: dict[str, list[tuple[str, int, int] | None]] = defaultdict(list)
     pos = 0
@@ -3338,9 +3338,10 @@ def _place_streamed_parts(source_html: str) -> str:
             end = re.compile(f"</{token['raw']}", re.IGNORECASE).search(source_html, pos)
             if end is None:
                 break
-            for kind, first, second in _REACT_MOVE.findall(source_html, pos, end.start()):
-                slot, part = (second, first) if kind == "S" else (first, second)
-                part_for.setdefault(slot, part)
+            if token["raw"].lower() == "script":
+                for kind, first, second in _REACT_MOVE.findall(source_html, pos, end.start()):
+                    slot, part = (second, first) if kind == "S" else (first, second)
+                    part_for.setdefault(slot, part)
             pos = end.end()
         elif token["tag"]:
             opened = open_tags[token["tag"].lower()]
@@ -3348,7 +3349,7 @@ def _place_streamed_parts(source_html: str) -> str:
                 part = _REACT_PART.match(source_html, start)
                 opened.append((part[1], start, part.end()) if part else None)
             elif opened and (part := opened.pop()):
-                parts.setdefault(part[0], (*part[1:], start))
+                parts.setdefault(part[0], (*part[1:], start, source_html.find(">", pos) + 1 or pos))
         elif token["segment"]:
             slots.setdefault(token["segment"], (start, pos))
         elif token["end"]:
@@ -3364,8 +3365,8 @@ def _place_streamed_parts(source_html: str) -> str:
     slot_for = {part: slot for slot, part in part_for.items() if slot in slots and part in parts}
     cuts = []
     for part, slot in slot_for.items():
-        opening, inner, closing = parts[part]
-        cuts += [(*slots[slot], (inner, closing)), (opening, closing, None)]
+        opening, inner, closing, closed = parts[part]
+        cuts += [(*slots[slot], (inner, closing)), (opening, closed, None)]
     cuts.sort()
     starts = [cut[0] for cut in cuts]
     out = []
