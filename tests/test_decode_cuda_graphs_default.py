@@ -511,7 +511,7 @@ def test_the_default_asks_the_cards_the_model_is_on(runtime):
 
     archs = ("gfx1201", "gfx1036", "gfx1151")
     runtime.setattr(L, "_ENV", "1")
-    runtime.setattr(L, "_FAILED", [])
+    runtime.setattr(L, "_FAILED", {})
     runtime.setattr(L, "is_rocm_torch", lambda torch: True)
     runtime.setattr(L.H, "arch", lambda index: archs[index])
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
@@ -544,9 +544,10 @@ def test_the_default_asks_the_cards_the_model_is_on(runtime):
     assert G.default_covers(moved) is True
     moved.layers[0].q_proj.card = 1
     assert G.default_covers(moved) is False
-    runtime.setattr(L, "_FAILED", ["no compiler"])
+    runtime.setattr(L, "_FAILED", {0: "no compiler"})
     assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
-    runtime.setattr(L, "_FAILED", [])
+    assert G.default_covers(model(2)) is True
+    runtime.setattr(L, "_FAILED", {})
     runtime.setattr(L, "_ENV", "0")
     assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
 

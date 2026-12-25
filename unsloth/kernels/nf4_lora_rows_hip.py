@@ -25,7 +25,7 @@ STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_HIP", "1")
 _MEASURED = ("gfx1151", "gfx1201")  # the default is on only where it was timed
 _FAMILIES = ("gfx110", "gfx115", "gfx120")
-_FAILED = []
+_FAILED = {}  # device index -> error: off on that card, another one keeps it
 _KERNELS = {}
 _LOCAL = threading.local()
 
@@ -196,7 +196,7 @@ def _takes(index):
 
 def runs_on(index):
     """Whether this card runs the kernel."""
-    return not _FAILED and _takes(index)
+    return index not in _FAILED and _takes(index)
 
 
 def _on_this_card(device):
@@ -343,7 +343,7 @@ def nf4_lora_linear(
     """X [M, 1, K] through a bitsandbytes NF4 weight with LoRA A [R, K], B [N, R], or None: the caller runs base and
     LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
     if (
-        _FAILED
+        X.device.index in _FAILED
         or X.shape[0] > MAX_ROWS
         or X.shape[1] != 1
         or not _on_this_card(X.device)
@@ -408,7 +408,7 @@ def nf4_lora_linear(
     except torch.OutOfMemoryError:
         raise
     except Exception as error:
-        _FAILED.append(error)
+        _FAILED[X.device.index] = error
         print(
             f"Unsloth: the one launch 4-bit LoRA kernel for Radeon is off ({type(error).__name__}: "
             f"{str(error)[:300]}); base and LoRA run one by one, which is slower for small batches."
