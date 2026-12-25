@@ -281,8 +281,12 @@ def h3_released_set_gb() -> float:
     from utils.paths.path_utils import _is_wsl
 
     value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
-    # WSL2 is unmeasured: there card memory counts against the PC's RAM too.
-    if value in ("0", "off", "false", "no") or _is_wsl():
+    # WSL2 is unmeasured: there card memory counts against the PC's RAM too. A larger PC's load pins every block first.
+    if (
+        value in ("0", "off", "false", "no")
+        or _is_wsl()
+        or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    ):
         return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
 
@@ -302,7 +306,6 @@ def h3_small_host() -> bool:
     return (
         h3_host_released_floor_enabled()
         and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-        and h3_host_total_bytes() / 1e9 < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     )
 
 
@@ -702,7 +705,7 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
-        if h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
             # 16 GB cards report 15.5 to 16.0 GiB; from 15.4 on enough blocks stay on the card for 27 GiB of free RAM.
             tiers.append(
                 {"gpu_gb": 15.4, "system_ram_gb": 27.0, "requires_quantised_streaming": True}

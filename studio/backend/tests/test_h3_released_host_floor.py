@@ -387,7 +387,20 @@ def test_a_small_host_does_not_pin_the_blocks_a_16_gb_card_keeps(
     assert residency_mod.h3_deferred_prefix(TOP, [BLOCK] * 50, budget) == deferred
 
 
-def test_long_clips_count_their_frames():
+def test_never_above_the_limit_of_before_and_falls_with_what_the_card_keeps(host):
+    released = [n / 10 for n in range(0, 205)]
+    before = [40.0 - r for r in released]
+    for clip_gb in (0.0, 0.3, 0.9, 5.0):
+        _small_host(host)
+        now = [vmh3.h3_released_host_ram_gb(r, clip_gb) for r in released]
+        assert all(a <= b for a, b in zip(now, before))
+        assert now == sorted(now, reverse = True)
+        host(total_gb = 67.4, available_gb = 29.0)  # its load pins every block first
+        assert [vmh3.h3_released_host_ram_gb(r, clip_gb) for r in released] == before
+
+
+def test_long_clips_count_their_frames(host):
+    _small_host(host)
     assert vmh3.h3_clip_beyond_default_gb(864, 480, 124) == 0.0
     longest = vmh3.h3_clip_beyond_default_gb(1344, 768, 345)
     assert longest == pytest.approx(0.914, abs = 0.01)
@@ -461,6 +474,10 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     with monkeypatch.context() as m:
         m.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :] == rows[:1]
+    assert vmh3.h3_diffusers_fit_tiers(nvidia = True, laptop = True)[len(usual) :] == rows[:1]
+    host(total_gb = 67.4, available_gb = 29.0)
+    assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :] == rows[:1]
+    host(total_gb = 33.4, available_gb = 29.0)
     with monkeypatch.context() as m:
         m.setattr(path_utils, "_is_wsl", lambda: True)
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :] == rows[:1]
