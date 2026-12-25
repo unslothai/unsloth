@@ -2465,8 +2465,11 @@ async def cancel_training_start_request(
 def _background_video_generation_active() -> bool:
     """POST /video/generate returns early, so the in-flight count misses it; ask the backend."""
     try:
-        from core.inference.video import get_video_backend
-        return bool(get_video_backend().generate_progress().get("active"))
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+
+        video = engine_if_imported(VIDEO)
+        return video is not None and bool(video.generate_progress().get("active"))
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not check video generation state for training guard: %s", e)
         return False

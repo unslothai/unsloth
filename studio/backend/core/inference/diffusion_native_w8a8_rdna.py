@@ -920,6 +920,16 @@ def _build_one(job: tuple, device: Any) -> None:
     _launch_rotq(kern, x2, h, q, s, 1, ng, g, bm, bk, per, group, _rotq_warps_for(device), stages)
 
 
+def load_card_libraries() -> None:
+    """Load bitsandbytes' library before this process launches kernels from several threads. It registers its own
+    kernels with HIP while it loads: beside the first launches of the build threads both waited for each other for good
+    (gfx1151 Linux, an INT8 load whose files were on disk, before diffusers was imported). Never raises."""
+    try:
+        import bitsandbytes  # noqa: F401 - needs only torch; an import running on another thread is waited for
+    except Exception:  # noqa: BLE001 - missing or broken: diffusers goes on without it as well
+        pass
+
+
 def _build_probe_kernels(device: Any, stop: Any = None) -> Optional[dict]:
     """Build the probe's kernels on ``parallel_build_workers()`` threads; the probe's own launches then hit Triton's
     cache. Stats ``{"built", "jobs", "threads", "s"}``, or None when off. Never raises (a build that fails here is
@@ -934,6 +944,7 @@ def _build_probe_kernels(device: Any, stop: Any = None) -> Optional[dict]:
         jobs = _probe_build_jobs(device)
         if not jobs:
             return None
+        load_card_libraries()
         t0 = time.perf_counter()
 
         def one(job: tuple) -> bool:

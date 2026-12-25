@@ -483,9 +483,17 @@ def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
     assert _call(env, n = 512) == FAST  # another shape races
 
 
-@pytest.mark.parametrize("m", [8192, 9600, 16384, 24000])
-@pytest.mark.parametrize("n, k", [(7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336)])
-def test_h3_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k, m):
+@pytest.mark.parametrize(
+    "n, k, m",
+    [
+        (n, k, m)
+        for n, k in ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+        for m in (8192, 9600, 16384, 24000)
+    ]
+    # LTX-2.5, 1280x704, 121 frames: half size and full size
+    + [(16384, 4096, 3520), (16384, 4096, 14080), (4096, 16384, 14080)],
+)
+def test_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k, m):
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setattr(race, "_defer_armed", lambda: False)
     env["ms"] = {"today": 10.0, FAST: 5.0}
@@ -523,10 +531,11 @@ def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
 def test_shipped_preraced_keys_name_todays_gfx1151_tile():
     # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
     keys = race.PRERACED_TODAY["gfx1151"]
-    assert len(keys) == 19
+    assert len(keys) == 22
     flux3 = ((3072, 3072), (18432, 3072), (3072, 9216))
     h3_video = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
     h3_text = ((7168, 5376), (5376, 7168), (5376, 14336))
+    ltx25 = ((16384, 4096, "m2048"), (16384, 4096, "m8192"), (4096, 16384, "m8192"))
     for skey in keys:
         nk, mb, dt, b, today = skey.split("|")
         n, k = (int(v) for v in nk.split("x"))
@@ -534,6 +543,8 @@ def test_shipped_preraced_keys_name_todays_gfx1151_tile():
             assert mb in ("m4096", "m8192")
         elif (n, k) == (5376, 5120):  # the context embedder, the only one with a bias
             assert mb in ("m4096", "m8192") and b == "bias1"
+        elif 4096 in (n, k):
+            assert (n, k, mb) in ltx25
         elif mb == "m4096":
             assert (n, k) in h3_text
         else:
