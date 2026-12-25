@@ -281,6 +281,91 @@ def test_a_sound_database_is_checked_once_and_left_alone(chats, monkeypatch):
     ]
 
 
+@pytest.fixture
+def reads(chats, monkeypatch):
+    """What the check does with the file, in order: ("read", bytes) and ("connect", None)."""
+    seen = []
+
+    class _File:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.file.close()
+
+        def readinto(self, buffer):
+            count = self.file.readinto(buffer)
+            seen.append(("read", bytes(buffer[:count])))
+            return count
+
+    def opened(path, *args, **kwargs):
+        file = open(path, *args, **kwargs)
+        return _File(file) if path == chats else file
+
+    connect = db_repair.sqlite_gate.connect
+
+    def connected(*args, **kwargs):
+        seen.append(("connect", None))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(db_repair, "open", opened, raising = False)
+    monkeypatch.setattr(db_repair.sqlite_gate, "connect", connected)
+    # A file size above half of the free memory of a busy CI machine would skip the read.
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": 1 << 40}))
+    studio_db.reset_schema_state_for_tests()
+    return seen
+
+
+def test_the_check_reads_the_file_from_front_to_back_first(chats, reads):
+    assert db_repair.repair_if_damaged(chats) is None
+    kinds = [kind for kind, _ in reads]
+    assert kinds.index("connect") == len(kinds) - 1
+    assert b"".join(data for _, data in reads if data) == chats.read_bytes()
+    reads.clear()
+    assert db_repair.repair_if_damaged(chats) is None
+    assert reads == []
+
+
+def test_a_file_too_large_for_the_memory_is_not_read_ahead(chats, reads, monkeypatch):
+    size = chats.stat().st_size
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": size}))
+    assert db_repair.repair_if_damaged(chats) is None
+    assert reads == [("connect", None)]
+    assert db_repair._sibling(chats, ".verified").exists()
+
+
+def test_a_failing_read_ahead_leaves_the_check_alone(chats, monkeypatch):
+    def failing(*_args, **_kwargs):
+        raise OSError("bad sector")
+
+    monkeypatch.setattr(db_repair, "open", failing, raising = False)
+    assert db_repair.repair_if_damaged(chats) is None
+    assert db_repair._sibling(chats, ".verified").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows locks belong to the handle")
+def test_the_check_does_not_drop_the_locks_of_an_open_connection(chats):
+    held = sqlite3.connect(chats, isolation_level = None)
+    held.execute("PRAGMA journal_mode=DELETE")
+    held.execute("BEGIN")
+    held.execute("SELECT count(*) FROM chat_messages").fetchone()
+    held.execute("SELECT 1 FROM chat_messages").fetchone()
+    assert db_repair.repair_if_damaged(chats) is None
+    other = (
+        "import sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], timeout = 0, isolation_level = None)\n"
+        "conn.execute('BEGIN EXCLUSIVE')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", other, str(chats)], capture_output = True, text = True
+    )
+    held.close()
+    assert "database is locked" in result.stderr
+
+
 def test_rows_that_break_a_rule_are_not_damage(chats):
     conn = sqlite3.connect(chats)
     conn.execute("CREATE TABLE old (a, b)")
