@@ -6657,27 +6657,88 @@ def _attachment_content(attachments_json: Optional[str], attachment_id: str) -> 
     return None
 
 
+# Both sides of a Compare are sent by one click; nobody uploads the same file again this fast.
+_COMPARE_SEND_WINDOW_MS = 2000
+
+
+def _same_question_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
+    parents = {
+        thread_id: _displayed_parent_ids(
+            conn.execute(
+                f"SELECT id, parent_id FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
+                (thread_id,),
+            ).fetchall()
+        )
+        for thread_id in {row["thread_id"] for row in rows}
+    }
+
+    def same_question(a, b) -> bool:
+        if a["thread_id"] != b["thread_id"]:
+            return abs(a["created_at"] - b["created_at"]) <= _COMPARE_SEND_WINDOW_MS
+        of_thread = parents[a["thread_id"]]
+        return (of_thread[a["id"]] or None) == (of_thread[b["id"]] or None)
+
+    groups: list[list] = []
+    for row in rows:
+        same = [group for group in groups if any(same_question(row, held) for held in group)]
+        groups = [group for group in groups if group not in same]
+        groups.append([row, *(held for group in same for held in group)])
+    return groups
+
+
+def _same_content_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
+    groups: list[tuple[Any, list]] = []
+    for row in rows:
+        stored = conn.execute(
+            "SELECT attachments_json FROM chat_messages WHERE id = ?", (row["id"],)
+        ).fetchone()
+        content = _attachment_content(stored["attachments_json"], row["attachment_id"])
+        for known, group in groups:
+            if known == content:
+                group.append(row)
+                break
+        else:
+            groups.append((content, [row]))
+    return [group for _, group in groups]
+
+
+def _chat_attachment_version_groups(
+    conn: sqlite3.Connection, attachment_id: Optional[str] = None
+) -> list[list]:
+    held: dict[tuple, list] = {}
+    for row in conn.execute(
+        f"""
+        SELECT i.attachment_id, i.name, m.id, m.thread_id, m.created_at,
+               COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
+        FROM chat_attachment_inventory i
+        JOIN chat_messages m ON m.id = i.message_id
+        LEFT JOIN chat_threads t ON t.id = m.thread_id
+        {"" if attachment_id is None else "WHERE i.attachment_id = ?"}
+        """,
+        () if attachment_id is None else (attachment_id,),
+    ):
+        held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
+    groups: list[list] = []
+    for (_, held_id), rows in held.items():
+        # A Compare upload's id is its hash, and chats from early 2026 have the file's name as its
+        # id: a second upload can share either. Any other id is one upload's own.
+        by_name = any(row["name"] == held_id for row in rows)
+        if len(rows) == 1 or not (by_name or held_id.startswith(_CONTENT_PART_ID_PREFIX)):
+            groups.append(rows)
+            continue
+        for same in _same_content_groups(conn, rows) if by_name else [rows]:
+            groups.extend(_same_question_groups(conn, same))
+    return groups
+
+
 def _chat_attachment_versions(
     conn: sqlite3.Connection, message_id: str, attachment_id: str
 ) -> list[str]:
-    content = {
-        row["id"]: _attachment_content(row["attachments_json"], attachment_id)
-        for row in conn.execute(
-            """
-            WITH held AS (
-                SELECT m.id, m.attachments_json, COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
-                FROM chat_attachment_inventory i
-                JOIN chat_messages m ON m.id = i.message_id
-                LEFT JOIN chat_threads t ON t.id = m.thread_id
-                WHERE i.attachment_id = ?
-            )
-            SELECT id, attachments_json FROM held WHERE chat = (SELECT chat FROM held WHERE id = ?)
-            """,
-            (attachment_id, message_id),
-        )
-    }
-    # Chats from early 2026 have a file's name as its id, which another file can share.
-    return [held_by for held_by in content if content[held_by] == content[message_id]]
+    for group in _chat_attachment_version_groups(conn, attachment_id):
+        message_ids = [row["id"] for row in group]
+        if message_id in message_ids:
+            return message_ids
+    return []
 
 
 def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
@@ -6686,6 +6747,19 @@ def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
     try:
         _ensure_chat_attachment_inventory_current(conn)
         return _chat_attachment_versions(conn, message_id, attachment_id)
+    finally:
+        conn.close()
+
+
+def chat_attachment_version_keys() -> dict[tuple[str, str], int]:
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return {
+            (row["id"], row["attachment_id"]): key
+            for key, group in enumerate(_chat_attachment_version_groups(conn))
+            for row in group
+        }
     finally:
         conn.close()
 

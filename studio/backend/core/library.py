@@ -437,12 +437,14 @@ def _attachment_items() -> list[dict]:
 
 
 def _merge_attachment_versions(items: list[dict]) -> list[dict]:
-    """One item per file and chat; newest first in, so the kept id is the oldest and outlives a rewording."""
-    merged: dict[tuple, dict] = {}
+    """One item per file and question; newest first in, so the kept id is the oldest and outlives a rewording."""
+    from storage.studio_db import chat_attachment_version_keys
+
+    versions = chat_attachment_version_keys()
+    merged: dict[object, dict] = {}
     for item in items:
-        message_id, attachment_id = _attachment_ref(item["id"].partition(":")[2])
-        chat = item["pairId"] or item["threadId"] or message_id
-        key = (chat, attachment_id, item["fileName"], item["sizeBytes"])
+        ref = _attachment_ref(item["id"].partition(":")[2])
+        key = versions.get(ref, ref)
         newer = merged.get(key)
         if newer:
             item["_copies"] = [*newer.pop("_copies", ()), (newer["id"], None)]

@@ -1125,10 +1125,100 @@ def test_two_files_of_a_chat_that_share_an_id_are_deleted_one_by_one(client, mon
     _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
     _ask("chat", "q2", _attached("lease.txt", "1100 euros", "lease.txt"))
     _ask("chat", "q3", _attached("lease.txt", "980 euros", "lease.txt"))
-    assert set(_items(client)[0]) == {"attachment:q1:lease.txt", "attachment:q2:lease.txt"}
+    assert set(_items(client)[0]) == {f"attachment:{q}:lease.txt" for q in ("q1", "q2", "q3")}
     assert _delete(client, "attachment:q1:lease.txt") == 200
     assert _held("chat") == [("q2", "1100 euros"), ("q3", "980 euros")]
     assert set(_items(client)[0]) == {"attachment:q2:lease.txt", "attachment:q3:lease.txt"}
+
+
+def _compare_turn(
+    message,
+    parent,
+    at,
+    *,
+    sides = ("left", "right"),
+    text = "Look",
+):
+    from storage import studio_db
+    picture = {"type": "image", "image": "data:image/png;base64,QUJD"}
+    for lag, side in enumerate(sides):
+        studio_db.upsert_chat_thread(
+            {"id": side, "title": "T", "modelType": "base", "pairId": "pair", "createdAt": 1}
+        )
+        for role, content in (
+            ("user", [picture, {"type": "text", "text": text}]),
+            ("assistant", []),
+        ):
+            answer = role == "assistant"
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{side}-{'a-' if answer else ''}{message}",
+                    "threadId": side,
+                    "parentId": f"{side}-{message}" if answer else parent and f"{side}-a-{parent}",
+                    "role": role,
+                    "content": content,
+                    "createdAt": at + 7 * lag + answer,
+                }
+            )
+
+
+def _pictured() -> set:
+    from storage import studio_db
+    return {
+        message["id"]
+        for side in ("left", "right")
+        for message in studio_db.list_chat_messages(side)
+        if any(part["type"] == "image" for part in message["content"])
+    }
+
+
+@pytest.mark.parametrize("deleted", ["left-q1", "right-q1", "left-q1b"])
+def test_a_picture_sent_again_later_in_a_compare_is_another_file(client, monkeypatch, deleted):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _compare_turn("q1", None, 10_000)
+    _compare_turn("q2", "q1", 60_000)
+    _compare_turn("q1b", None, 90_000, sides = ("left",), text = "Reworded")
+    first, again = {"left-q1", "right-q1", "left-q1b"}, {"left-q2", "right-q2"}
+    assert _pictured() == first | again
+    cards = _items(client)[0]
+    assert len(cards) == 2
+    picture = next(iter(cards)).split(":", 2)[2]
+    _patch(client, id = f"attachment:{deleted}:{picture}", favorite = True)
+    assert {favorite.split(":")[1] for favorite in _favorites(client)} == first
+    assert sorted(card["favorite"] for card in _items(client)[0].values()) == [False, True]
+    assert _delete(client, f"attachment:{deleted}:{picture}") == 200
+    assert _pictured() == again
+    assert len(_items(client)[0]) == 1
+
+
+def test_files_that_share_a_name_and_a_size_keep_their_own_star(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
+    _ask("chat", "q2", _attached("lease.txt", "980 euros", "lease.txt"))
+    _patch(client, id = "attachment:q2:lease.txt", favorite = True)
+    items = _items(client)[0]
+    assert {item_id: item["favorite"] for item_id, item in items.items()} == {
+        "attachment:q1:lease.txt": False,
+        "attachment:q2:lease.txt": True,
+    }
+
+
+def test_each_version_of_a_favorite_is_listed_once(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    for message in ("q1", "q2", "q3"):
+        _ask("chat", message, _attached("lease.txt", "940 euros", "a"))
+    _patch(client, id = "attachment:q1:a", favorite = True)
+    lookups = []
+    find = studio_db.chat_attachment_versions
+    monkeypatch.setattr(
+        studio_db, "chat_attachment_versions", lambda *ids: lookups.append(ids) or find(*ids)
+    )
+    assert sorted(_favorites(client)) == [
+        f"attachment:{message}:a" for message in ("q1", "q2", "q3")
+    ]
+    assert len(lookups) == 1
 
 
 def test_a_file_still_in_use_in_one_version_stays_in_all(client, monkeypatch):

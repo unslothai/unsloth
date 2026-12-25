@@ -178,15 +178,14 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
-    return {
-        "ids": [
-            _for_caller(version, via_api_key)
-            for item_id, entry in library_db.list_entries().items()
-            if entry["favorite"] and _still_there(item_id, entry["fingerprint"])
+    ids: dict[str, None] = {}
+    for item_id, entry in library_db.list_entries().items():
+        if not entry["favorite"] or item_id in ids:
+            continue
+        if _still_there(item_id, entry["fingerprint"]):
             # The chat asks by the version of the question it shows.
-            for version in library.attachment_versions(item_id) or [item_id]
-        ]
-    }
+            ids.update(dict.fromkeys(library.attachment_versions(item_id) or [item_id]))
+    return {"ids": [_for_caller(item_id, via_api_key) for item_id in ids]}
 
 
 def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
