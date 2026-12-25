@@ -181,6 +181,7 @@ _RAN_STOCK = "_unsloth_ran_stock"
 
 
 def _track_saved_tensor_hooks():
+    """torch < 2.8 cannot read the active saved tensor hooks: list them per thread."""
     from torch.utils import checkpoint
 
     base, running = torch.autograd.graph.saved_tensors_hooks, threading.local()
