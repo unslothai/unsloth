@@ -3217,8 +3217,7 @@ def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
 
 
 def _with_parted_users(messages: list) -> list:
-    """A short reply between a tool result and a user turn (a notice of the tool loop, or the next question
-    after a run that was stopped or failed), and two user turns in a row as one."""
+    """A short reply between a tool result and a user turn, and two user turns in a row as one."""
     out: list = []
     for message in messages:
         if message.get("role") == "user" and out and out[-1].get("role") == "tool":
@@ -3262,9 +3261,7 @@ _BEFORE_A_USER_TURN = {
 
 
 def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
-    """The turns as ``template`` wants them. Replies in a row, a reply at the start, as in an imported
-    chat, and a user turn after a tool result or another user turn change only where it refuses them, so
-    no other prompt does."""
+    """Changes the turns only where ``template`` refuses them, so other chats pass unchanged."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
     from utils.current_date_prompt_settings import date_as_own_turns
 
@@ -3272,7 +3269,6 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
     if not isinstance(template, str) or not all(isinstance(m, dict) for m in messages):
         return messages
     joined = _with_joined_replies(messages)
-    # Asked of a short chat, once per template: the probe below renders the whole one.
     refused = any(
         _template_takes(template, turns) is None
         for pair, turns in _BEFORE_A_USER_TURN.items()

@@ -214,7 +214,6 @@ _ASKED = {
 @pytest.mark.parametrize("chat", _ASKED)
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_a_user_turn_that_follows_no_reply(family, chat):
-    """The tool loop's notices, and the next question after a run or a question that got no reply."""
     template, messages = _FAMILIES[family], _ASKED[chat]
     sent = turns_the_template_takes(messages, template)
     if family not in _REFUSED[chat]:
