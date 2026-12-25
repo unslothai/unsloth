@@ -966,9 +966,9 @@ class TestDateLineWithRealTemplates:
             raise _Stop
 
         monkeypatch.setattr(llama_cpp.httpx, "Timeout", _client)
-        real = llama_cpp.date_as_own_turns
+        real = current_date_settings.date_as_own_turns
         monkeypatch.setattr(
-            llama_cpp,
+            current_date_settings,
             "date_as_own_turns",
             lambda messages, template: sent.setdefault("messages", real(messages, template)),
         )
