@@ -30,7 +30,7 @@ STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
 sys.path.insert(0, str(STUDIO_DIR))
 
-# Run in the child: relative imports of the source under test find the shipped modules, or a stub in sys.modules.
+# Relative imports resolve under a fake 'shipped' package; stubs in sys.modules shadow the real files.
 _AS_PACKAGE = f"""
 __package__ = "shipped"
 sys.modules["shipped"] = types.ModuleType("shipped")
