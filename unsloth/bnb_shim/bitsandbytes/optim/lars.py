@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""LARS (plain, 8-bit, 32-bit) with bitsandbytes' signatures, and its PytorchLARS. bitsandbytes builds LARS8bit but has no
-CUDA kernel for its 8-bit state; here it runs the 32-bit rule on 8-bit momentum."""
+"""bitsandbytes has no CUDA kernel for LARS8bit's 8-bit state: here it runs the 32-bit rule on 8-bit momentum."""
 
 import torch
 

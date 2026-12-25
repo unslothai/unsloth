@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""SGD with momentum (plain, 8-bit, 32-bit) with bitsandbytes' signatures."""
-
 from ._one_state import OneState, notice_ignored
 
 __all__ = ["SGD", "SGD8bit", "SGD32bit"]

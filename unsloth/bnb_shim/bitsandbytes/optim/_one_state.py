@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Shared step of SGD, RMSprop, Adagrad, LARS (Optimizer1State) and LAMB: Unsloth's Triton kernels, or torch on CPU
-tensors. State names and layout are bitsandbytes', so checkpoints move both ways."""
+"""Shared step of SGD, RMSprop, Adagrad, LARS and LAMB, on Triton kernels or torch (CPU), in bitsandbytes' state layout."""
 
 import functools
 
@@ -27,7 +26,6 @@ _NOTICED = set()
 
 
 def notice_ignored(name, **values):
-    """One line, once, for each argument bitsandbytes accepts and never reads."""
     for key, (value, default) in values.items():
         if value != default and (name, key) not in _NOTICED:
             _NOTICED.add((name, key))
@@ -59,7 +57,6 @@ def _scalars(config):
 
 
 def _fits(p, state):
-    """The kernels address plain contiguous weights, gradients and state of one size on one GPU."""
     n, state1 = p.numel(), state["state1"]
     eight = state1.dtype == torch.uint8
     sizes = {k: n for k in ("state1", "state2")}
@@ -83,7 +80,6 @@ def _fits(p, state):
 
 
 def _launch(optimizer, plans, key, kernels, members, signature, scalars, max_unorm):
-    """One step of members [(weight, state, slot)] through the plan kept under `key`."""
     plan = plans.get(key)
     if plan is None or plan.signature != signature:
         plan = plans[key] = kernels.StepPlan(optimizer.optimizer_name, members, signature)
@@ -98,25 +94,25 @@ def _launch(optimizer, plans, key, kernels, members, signature, scalars, max_uno
 
 
 def _share_codes(optimizer, state):
-    """A loaded checkpoint holds one copy of the codes per weight: use the optimizer's. False: they differ."""
+    """A loaded checkpoint holds one copy of the codes per weight: use one per device. False: they differ."""
+    shared = optimizer.__dict__.setdefault("_unsloth_codes", {})
     for key, name in (("qmap1", "dynamic"), ("qmap2", "udynamic")):
-        own = optimizer.name2qmap.get(name)
-        if key not in state or state[key] is own:
+        if key not in state:
             continue
-        if own is None or own.device != state[key].device:
-            if own is None:
+        at = (name, state[key].device)
+        if at not in shared:
+            if name not in optimizer.name2qmap:
                 optimizer.fill_qmap()
-            own = optimizer.name2qmap[name] = optimizer.name2qmap[name].to(state[key].device)
-        if not torch.equal(state[key], own):
-            return False
-        state[key] = own
+            shared[at] = optimizer.name2qmap[name].to(at[1])
+        if state[key] is not shared[at]:
+            if not torch.equal(state[key], shared[at]):
+                return False
+            state[key] = shared[at]
     return True
 
 
 def step_all(optimizer):
-    """Every weight of the step in one launch per (device, weight dtype, state kind); without Triton, small weights of
-    a one-state optimizer side by side. False, with nothing changed: a weight does not fit, and each one takes
-    update_step in order."""
+    """One launch per (device, dtype, state kind). False: no weight stepped; each one takes update_step."""
     cls = type(optimizer)
     if (
         not _multi_tensor_wanted()
@@ -212,7 +208,6 @@ _SLOTS = 4  # param groups one launch takes (MAX_GROUPS of the kernels)
 
 
 def step_one(optimizer, group, p, gindex, pindex, keys, on_torch):
-    """bitsandbytes' update_step: contiguous tensors, the config, the update, the step count."""
     p.data = p.data.contiguous()
     p.grad = p.grad.contiguous()
     state = optimizer.state[p]
@@ -228,7 +223,7 @@ def step_one(optimizer, group, p, gindex, pindex, keys, on_torch):
     if kernels is not None:
         plans = optimizer.__dict__.setdefault("_unsloth_one_weight_plans", {})
         try:
-            key = (p.data_ptr(), state["state1"].dtype)
+            key = (p.data_ptr(), p.dtype, state["state1"].dtype)
             members = [(p, state, 0)]
             signature = kernels.StepPlan.sign(members)
             _launch(optimizer, plans, key, kernels, members, signature, [scalars], max_unorm)
@@ -243,7 +238,7 @@ def step_one(optimizer, group, p, gindex, pindex, keys, on_torch):
 class OneState(Optimizer1State):
     # FSDP2 (fsdp2_bnb_optim.py) may step a local shard through init_state / update_step; LARS is refused by its name
     _unsloth_steps_any_tensor = True
-    # torch.optim's name of the state and of the two betas: a checkpoint of the stand-in's former torch fallback
+    # torch.optim's names of the state and of the two betas, as _from_torch reads them
     _TORCH_STATE = "momentum_buffer"
     _TORCH_BETAS = ("momentum", "dampening")
 
@@ -292,7 +287,7 @@ class OneState(Optimizer1State):
         for key, entry in saved["state"].items():
             moment = entry.get(self._TORCH_STATE)
             if moment is not None:
-                # torch's SGD counts no steps; bitsandbytes' first one would drop the momentum
+                # torch's SGD counts no steps: from 1, the next step keeps its momentum.
                 step = int(entry.get("step", 1))
                 state[key] = {"step": step, "state1": moment.float().contiguous()}
         return {**saved, "state": state, "param_groups": new_groups}

@@ -32,6 +32,8 @@ def run(body):
     env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
     env["UNSLOTH_BNB_SHIM_CACHE"] = "0"
     env["CUDA_VISIBLE_DEVICES"] = ""
+    # The pytest process may hand down 16: on a busy host they wait for each other at every small operation.
+    env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = "1"
     env.pop("PYTHONPATH", None)
     code = PRELUDE + textwrap.dedent(body)
     proc = subprocess.run(

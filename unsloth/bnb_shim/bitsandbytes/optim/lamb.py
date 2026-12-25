@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""LAMB (plain, 8-bit, 32-bit) with bitsandbytes' signatures: Adam whose step is scaled down until its norm is at most
-max_unorm times the weight's. bitsandbytes builds LAMB8bit but has no CUDA kernel for its 8-bit state; here it runs the
-32-bit rule on 8-bit moments."""
+"""LAMB8bit runs the 32-bit rule on 8-bit moments: bitsandbytes has no CUDA kernel for its 8-bit state."""
 
 import torch
 

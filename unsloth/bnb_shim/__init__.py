@@ -517,8 +517,8 @@ def _register(
     if not quiet and os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
-            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW, Lion and "
-            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 "
+            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). The 8-bit optimizers keep "
+            "blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 "
             + ("multiplies in 16-bit." if int8_layers_enabled() else "is unsupported.")
         )
     return True
