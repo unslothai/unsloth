@@ -21,7 +21,7 @@ test("the startup pin and override sync waits for the Desktop shell", async () =
   assert.ok(root.indexOf("const desktopShellReady = useDesktopShellReady();") < effectStart);
 
   // Open from the start on the web; on Desktop only once the backend runs and sign-in finished.
-  assert.match(await read("../src/app/desktop-shell-ready.ts"), /let ready = !isTauri;/);
+  assert.match(await read("../src/app/desktop-shell-ready.ts"), /const shellReady = createFlag\(!isTauri\);/);
   const provider = await read("../src/app/provider.tsx");
   assert.match(provider, /const canMountApp = status === "running" && desktopAuthReady;/);
   assert.match(provider, /setDesktopShellReady\(canMountApp && appShellReady\);/);

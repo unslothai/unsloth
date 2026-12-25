@@ -296,12 +296,12 @@ def test_the_triton_race_times_the_triton_kernel(monkeypatch):
     _no_nvrtc(monkeypatch)
     timed = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         fns["int8"]()
         timed.append(len(calls))
         return {"incumbent": 1.0, "int8": 0.5}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     found = I.verdict("cuda", torch.float32, 2, 128, timed = True)
     assert found["ok"] and found["impl"] == "triton" and found["min_tokens"] == 0
@@ -385,12 +385,12 @@ def test_a_requested_stand_in_still_has_to_win_its_race(monkeypatch, wins):
     _no_nvrtc(monkeypatch)
     raced = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         fns["int8"]()
         raced.append(1)
         return {"incumbent": 1.0, "int8": 0.5 if wins else 1.5}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     target = types.SimpleNamespace(device = "cuda", dtype = torch.float32)
     dit = _fake_dit()

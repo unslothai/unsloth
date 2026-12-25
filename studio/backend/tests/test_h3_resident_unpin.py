@@ -62,8 +62,12 @@ def _residency(n_blocks: int, logger = None):
 
 @pytest.fixture(autouse = True)
 def _no_cuda(monkeypatch):
+    from core.inference import diffusion_small_host
+
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.delenv("UNSLOTH_H3_RESIDENT_UNPIN", raising = False)
+    # Compaction waits when free RAM is short: the machine's own must not decide.
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (256 * 1024, 256 * 1024))
 
 
 def test_a_resident_block_drops_its_host_copy():

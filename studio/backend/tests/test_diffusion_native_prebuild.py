@@ -117,6 +117,16 @@ def test_the_early_builds_are_exactly_the_kernels_the_checks_launch(card, monkey
     assert {key for _, key in card.seen} == set(built)
 
 
+def test_a_card_with_a_settled_cutlass_tile_builds_the_native_race_ahead_too(card, monkeypatch):
+    """RTX 30: the compiled layers skip the tile race there, the native kernels still run it (``settled`` False)."""
+    card.cap = (8, 6)
+    monkeypatch.setattr(g8, "_cutlass_settled", lambda *_a, **_k: ((0,), (0,)))
+    monkeypatch.setattr(g8, "_race_key", lambda *_a: None)
+    monkeypatch.setattr(g8, "_stored_verdict", lambda *_a: None)
+    tiles = {job[0] for key, job in cr._tile_probe_jobs(0).items() if key[0] == "tile"}
+    assert tiles == {g8._FALLBACK_CONFIG, *g8._UNLISTED_RACE_TILES}
+
+
 def test_a_used_home_builds_nothing(card):
     card.stored.add(cr._rotq_slot(*cr._rotq_plan(card.cap)))
     cr._prebuild(0)

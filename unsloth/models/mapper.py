@@ -1497,6 +1497,11 @@ def build_mappers(__INT_TO_FLOAT_MAPPER):
     _add_with_lower(MAP_TO_UNSLOTH_16bit, "google/gemma-4-26B-A4B", "unsloth/gemma-4-26B-A4B")
     _add_with_lower(MAP_TO_UNSLOTH_16bit, "LiquidAI/LFM2.5-1.2B-Instruct", "unsloth/LFM2.5-1.2B-Instruct")
 
+    # Only for load_in_fp8. No "8" entry in the source table: that also sends the FP8 repo's own name to the 16bit repo,
+    # 360 GB instead of 186 GB here.
+    _add_lower_only(FLOAT_TO_FP8_BLOCK_MAPPER, "unsloth/Qwen3.8-Flash-Next", "unsloth/Qwen3.8-Flash-Next-FP8")
+    _add_lower_only(FLOAT_TO_FP8_BLOCK_MAPPER, "Qwen/Qwen3.8-Flash-Next", "unsloth/Qwen3.8-Flash-Next-FP8")
+
     return (
         INT_TO_FLOAT_MAPPER,
         FLOAT_TO_INT_MAPPER,

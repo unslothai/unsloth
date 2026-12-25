@@ -5,6 +5,7 @@ import { createMathPlugin } from "@streamdown/math";
 import "katex/dist/katex.min.css";
 import { memo, useMemo, type ComponentProps } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
+import { cjk } from "@/lib/cjk-emphasis";
 import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
@@ -23,6 +24,7 @@ const SENT_REMARK_PLUGINS = [
   remarkTypedLineBreaks,
 ];
 const PLUGINS = {
+  cjk,
   math: createMathPlugin({ singleDollarTextMath: true }),
 } satisfies NonNullable<StreamdownProps["plugins"]>;
 

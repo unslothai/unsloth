@@ -12,6 +12,7 @@ import contextvars
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -1839,6 +1840,7 @@ class BackgroundCompile:
             import torch
 
             from . import diffusion_compile_config
+            from .rocm_card_room import card_room
 
             # torch 2.12+ keeps compile config per context: a fresh thread would compile without the recorded knobs.
             diffusion_compile_config.apply()
@@ -1860,7 +1862,7 @@ class BackgroundCompile:
                         self._wait_out_stance()
                         before = _stance_mark()
                         mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
-                        with mode:
+                        with card_room(device, logger = self.logger), mode:
                             call(*args, **kwargs)
                         after = _stance_mark()
                         # a stance taken after the wait and dropped during the call still ran it eager
@@ -2000,7 +2002,8 @@ def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
     for module in modules or ():
         inner = getattr(module, "_compiled_call_impl", None)
         if inner is None:
-            undo.append(module.register_forward_pre_hook(halt).remove)
+            # first, so a stopped block has not onloaded its weights yet
+            undo.append(module.register_forward_pre_hook(halt, prepend = True).remove)
             continue
 
         @functools.wraps(inner)
@@ -2058,6 +2061,31 @@ def wait_after_load_pass(timeout: float = 10.0) -> None:
 def after_load_enabled() -> bool:
     raw = (os.environ.get(AFTER_LOAD_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+@contextlib.contextmanager
+def quiet_block_errors():
+    """A request ends the pass with an exception, and diffusers logs its traceback once per pipeline block (five times
+    for FLUX.3). Dropped for the pass's own thread; a real failure is still logged by ``after_load``."""
+    from .diffusion_batch_idle_race import may_compile
+
+    def keep(_record: Any) -> bool:
+        return not may_compile()
+
+    log = logging.getLogger("diffusers.modular_pipelines.modular_pipeline")
+    log.addFilter(keep)
+    try:
+        yield
+    finally:
+        log.removeFilter(keep)
+
+
+def nvidia_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
+    """A quantised denoiser on an NVIDIA card, streamed or not. With every kernel cached, a new process still traces its
+    blocks in the first image: 3.1 of 5.2 s for FLUX.3 klein int8 on an RTX 5070 held to 12 GB."""
+    # Not beside the rule for Radeon: any edit to that file makes every install check its kernels again.
+    from .diffusion_transformer_quant import _rocm_cuda
+    return bool(engaged) and getattr(target, "device", None) == "cuda" and not _rocm_cuda(target)
 
 
 def after_load(

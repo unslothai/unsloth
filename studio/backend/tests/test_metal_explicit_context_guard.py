@@ -111,6 +111,7 @@ def _launch(
     launches = None,
     wired_exhausted = False,
     real_wired = False,
+    **intent,
 ):
     """Drive the real load_model with no GPU enumerated (the Metal condition).
 
@@ -227,6 +228,7 @@ def _launch(
                 extra_args = extra_args,
                 cache_type_kv = cache_type_kv,
                 is_vision = bool(mmproj_bytes),
+                **intent,
             )
         )
     captured["backend"] = backend

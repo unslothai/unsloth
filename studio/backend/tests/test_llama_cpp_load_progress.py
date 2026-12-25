@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -81,7 +83,7 @@ def _write_sparse_file(path: Path, size_bytes: int) -> None:
     """Create a sparse file of the given size without allocating blocks."""
     with open(path, "wb") as fh:
         if size_bytes > 0:
-            fh.truncate(size_bytes)
+            extend_sparse(fh, size_bytes)
 
 
 class TestLoadProgressEmptyStates:

@@ -16,7 +16,6 @@ from unsloth.models.llama import LlamaAttention_fast_forward
 
 transformers = pytest.importorskip("transformers")
 
-RL_REFUSAL = "DPO / GRPO context parallelism supports Unsloth's Llama-style"
 RL_HYBRID_REFUSAL = "DPO / GRPO context parallelism does not support linear attention hybrids"
 
 
@@ -92,16 +91,14 @@ def _minimax_m2():
 
 
 @pytest.mark.skipif(not hasattr(transformers, "MiniMaxM2Config"), reason = "no MiniMax-M2")
-def test_rl_refuses_real_minimax_m2_and_sft_accepts_it():
+def test_rl_and_sft_accept_real_minimax_m2():
     model = _minimax_m2()
     assert not cp._stateful_mixers(model)
     # main's generic route: every attention layer goes through ALL_ATTENTION_FUNCTIONS.
     assert cp._generic_hf_attention(model)
     _sft(model)
-    with pytest.raises(NotImplementedError, match = RL_REFUSAL):
-        _rl(model)
-    with pytest.raises(NotImplementedError, match = RL_REFUSAL):
-        cp._check_cp_trainer(_trainer(), 2, "ulysses", [_llama_style(), model])
+    _rl(model)
+    cp._check_cp_trainer(_trainer(), 2, "ulysses", [_llama_style(), model])
 
 
 @pytest.mark.skipif(not hasattr(transformers, "MiniMaxConfig"), reason = "no MiniMax")
@@ -117,3 +114,28 @@ def test_rl_keeps_accepting_llama_style_attention():
     assert not cp._generic_hf_attention(model)
     _rl(model)
     _sft(model)
+
+
+def _named(**children):
+    module = torch.nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
+def test_rl_hooks_sit_on_the_module_that_takes_the_input_ids():
+    def decoder():
+        return _named(embed_tokens = torch.nn.Embedding(4, 4), layers = torch.nn.ModuleList())
+
+    text = decoder()
+    causal = _named(model = text, lm_head = torch.nn.Linear(4, 4))
+    assert cp._decoders(causal) == [text]
+    assert cp._decoders(_named(pretrained_model = causal, v_head = torch.nn.Linear(4, 1))) == [text]
+    assert cp._decoders(_named(module = causal)) == [text]
+
+    around = _named(vision_tower = torch.nn.Linear(4, 4), language_model = decoder())
+    assert cp._decoders(_named(model = around, lm_head = torch.nn.Linear(4, 4))) == [around]
+
+    # The head beside the decoder: the module around it is the CausalLM itself.
+    text = decoder()
+    assert cp._decoders(_named(language_model = text, lm_head = torch.nn.Linear(4, 4))) == [text]

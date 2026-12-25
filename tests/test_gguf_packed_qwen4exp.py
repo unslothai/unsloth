@@ -449,6 +449,11 @@ def _reference(config, state):
     return model.eval()
 
 
+def _mlp(layer, x):
+    out = layer.mlp(x)
+    return out[0] if isinstance(out, tuple) else out
+
+
 def _dense_experts(model):
     """Swap packed expert stacks for float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     for module in model.modules():
@@ -571,8 +576,14 @@ def test_packed_load_matches_the_dense_reference(fixture):
     tmp, paths, config, model, state, tensors, kv = fixture
     packed = _gguf_load(paths)
     census = packed._unsloth_gguf_packed_census
-    assert census["packed_experts"] == 2 * 3 + 1
-    assert type(packed.model.layers[0].mlp.experts.gate_up_proj).__name__ != "GgufExpertParam"
+    assert census["packed_experts"] == 2 * 4
+    # Layer 0 quantizes its gate and up experts differently: one stack, both halves packed.
+    halves = packed.model.layers[0].mlp.experts.gate_up_proj
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert (
+        census["types"]["IQ2_XXS + Q8_0"] == 1
+        and halves.nbytes < halves._original_shape.numel() * 2
+    )
     assert packed.model.layers[1].mlp.experts.gate_up_proj.packed_format == "gguf"
     assert type(packed.model.layers[0].linear_attn.in_proj_qkv).__name__ == "UnslothGGUFLinear"
     assert type(packed.model.layers[0].linear_attn.out_proj).__name__ == "UnslothGGUFLinear"
@@ -604,10 +615,61 @@ def test_packed_load_matches_the_dense_reference(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        bf16_experts = packed(input_ids = ids).logits
-        exact = _dense_experts(packed)(input_ids = ids).logits
+        # Per layer and on one input: over the whole random model a rounding difference of the 16-bit packed experts
+        # can route a token elsewhere, which says nothing about them.
+        torch.manual_seed(0)
+        x = torch.randn(2, 16, config.get_text_config().hidden_size)
+        for i, layer in enumerate(packed.model.layers):
+            rounded, full = _mlp(layer, x), _mlp(_dense_experts(layer), x)
+            assert (rounded - full).norm() < 0.02 * full.norm(), i
+        exact = packed(input_ids = ids).logits
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
-    assert (bf16_experts - want).abs().max() < 0.05 * want.abs().max()
+
+
+def test_the_table_of_a_gguf_names_the_rows_of_a_later_batch(fixture, monkeypatch):
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "frozen_table_read_ahead"):
+        pytest.skip(reason = "this unsloth_zoo reads no rows ahead")
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    model = _gguf_load(fixture[1])
+    ((_, table),) = fts.iter_frozen_table_modules(model)
+    assert fts.frozen_table_read_ahead(model) is not None
+    seen, gather = [], table.frozen_table_store.gather
+    monkeypatch.setattr(
+        table.frozen_table_store,
+        "gather",
+        lambda ids, **kw: seen.append(ids.clone()) or gather(ids, **kw),
+    )
+    with torch.no_grad():
+        model(input_ids = _ids())
+    assert torch.equal(table._unsloth_ids_of_tokens(_ids()), seen[0])
+
+
+def test_mixed_halves_stay_packed_beside_an_unpacked_stack(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    # Layer 1's float gate unpacks that layer, so the loader's shared Dequantize op also sees layer 0's halves.
+    gate = "blk.1.ffn_gate_exps.weight"
+    kind, blocks = tensors[gate]
+    dense = state["model.layers.1.mlp.experts.gate_up_proj"]
+    E, N, K = dense.shape
+    floats = _dequant(kind, blocks, (E, N // 2, K)).to(torch.bfloat16)
+    loaded = _gguf_load(_write_split(tmp_path, kv, {**tensors, gate: ("BF16", floats)}))
+    halves, unpacked = (loaded.model.layers[i].mlp.experts.gate_up_proj for i in (0, 1))
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert torch.equal(
+        halves.dequantize(dtype = torch.float32), state["model.layers.0.mlp.experts.gate_up_proj"]
+    )
+    want = torch.cat([floats.float(), dense[:, N // 2 :]], dim = 1)
+    assert not hasattr(unpacked, "ggml_type") and torch.equal(unpacked.float(), want)
+
+
+def test_layer_bytes_count_the_padding_of_mixed_halves(fixture):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    gate, up = (tensors[f"blk.0.ffn_{leaf}_exps.weight"][1].numel() for leaf in ("gate", "up"))
+    without = gp.gguf_layer_bytes(paths[0])
+    sized = gp.gguf_layer_bytes(paths[0], config)
+    assert gate < up and sized[0] - without[0] == up - gate
 
 
 def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
@@ -670,7 +732,7 @@ def test_lora_trains_and_adapter_reloads(fixture):
     assert any("linear_attn.in_proj_qkv" in n for n in trainable) and any(
         "shared_expert" in n for n in trainable
     )
-    optimizer = torch.optim.SGD(trainable.values(), lr = 0.05)
+    optimizer = torch.optim.SGD(trainable.values(), lr = 0.005)
     ids = _ids()
     losses = []
     for step in range(3):
@@ -843,6 +905,7 @@ _REAL_PLE = [
 
 
 def test_config_full_attention_interval_is_optional_like_llama_cpp():
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     a = "qwen4exp"
@@ -1119,3 +1182,66 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     assert line is not None, fresh.stdout[-1500:] + fresh.stderr[-3000:]
     resaved = json.loads(line[8:])
     assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wide):
+    """Only adapted tensors change, `ssm_out` included (its columns are permuted); `wide` keeps them in 16 bit."""
+    tmp, paths, config, model, state, tensors, kv = fixture
+    import peft
+
+    from unsloth.models import gguf_requant as rq
+    from unsloth.models import gguf_stream_merge as sm
+    from unsloth.models import lora_rounding
+
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
+    torch.manual_seed(3)
+    lora = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "in_proj_qkv",
+            "out_proj",
+            "down_proj",
+        ],
+        init_lora_weights = False,
+    )
+    paths = _write_split(tmp_path, {**kv, "general.file_type": ("u32", 24)}, tensors, "iq1_s")
+    packed = _gguf_load(paths)
+    trained = peft.get_peft_model(packed, lora).eval()
+    permuted = [
+        name
+        for name, layer in sm._lora_layers(trained)
+        if layer.get_base_layer().input_permutation is not None
+    ]
+    assert permuted and all(name.endswith("linear_attn.out_proj") for name in permuted)
+    plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
+    assert plan is not None, reason
+    out = tmp_path / "merged" / "merged.gguf"
+    out.parent.mkdir()
+    sm.write_stream_merged_gguf(plan, out)
+    merged = dict(_gguf_load([str(out)]).named_modules())
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
+    for name, layer in sm._lora_layers(trained):
+        base = layer.get_base_layer()
+        delta = sm._lora_delta(layer, list(layer.active_adapters), "cpu")
+        want = base.dequantize_weight(torch.float32) + delta
+        if wide:
+            got = merged[name].weight
+            assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
+            continue
+        columns = base.input_permutation
+        if columns is not None:
+            want, delta = want[:, columns], delta[:, columns]
+        assert merged[name].ggml_type == base.ggml_type
+        blocks = lora_rounding.merge_gguf_rows(
+            base.weight_packed, base.ggml_type, delta, names[name]
+        )
+        if lora_rounding.nearest_keeps_gguf(base.weight_packed, base.ggml_type, delta):
+            blocks = rq.quantize_rows(want, base.ggml_type)
+        assert torch.equal(merged[name].weight_packed, blocks), name
+        assert not torch.equal(merged[name].weight_packed, base.weight_packed), name

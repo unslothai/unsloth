@@ -66,6 +66,9 @@ def _route_on_cpu(lu):
 
 def _load(ckpt):
     from transformers import AutoModelForCausalLM
+    from unsloth.import_fixes import fix_compressed_tensors_model_setup
+
+    fix_compressed_tensors_model_setup()  # `import unsloth` does this
     return AutoModelForCausalLM.from_pretrained(
         ckpt, dtype = torch.bfloat16, attn_implementation = "eager", device_map = {"": "cpu"}
     )

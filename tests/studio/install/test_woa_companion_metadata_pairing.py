@@ -498,6 +498,7 @@ def test_the_update_path_in_setup_picks_the_same_torch(tmp_path, index, folder, 
         (INSTALL_SRC, "Test-WoaWheelPairsWithTorch"),
         (SETUP_SRC, "Test-WoaPairsWithTorchParity"),
     ],
+    ids = ["install.ps1", "setup.ps1"],
 )
 def test_unread_metadata_pairs_torch_215_and_216_with_torchvision_0_29_2(source, name):
     cases = [

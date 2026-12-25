@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Row-chunk multi-image Qwen-Image VAE decodes that exceed free memory (the OOM ladder's tiled retry changes pixels)."""
+"""Row-chunk multi-image VAE decodes: Qwen-Image ones that exceed free memory (the OOM ladder's tiled retry changes
+pixels), and every one on Strix Halo, whose card memory is the system's RAM."""
 
 from __future__ import annotations
 
@@ -12,10 +13,33 @@ ROW_DECODE_ENV = "UNSLOTH_DIFFUSION_VAE_ROW_DECODE"
 STATS_ATTR = "_unsloth_vae_rows_stats"
 # Wan-family single-frame VAEs whose ``_decode`` the strips do not reproduce.
 ROW_DECODE_CLASSES = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"})
+# One picture per call even when the batch fits. Other shared-memory PCs (Spark, Macs, other APUs) are unmeasured.
+SHARED_MEMORY_ARCHS = frozenset({"gfx1151"})
+SHARED_MEMORY_CLASSES = frozenset(
+    {"AutoencoderKL", "AutoencoderKLFlux2", "AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"}
+)
 
 
 def row_decode_disabled() -> bool:
     return (os.environ.get(ROW_DECODE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _one_per_call(vae: Any, z: Any) -> bool:
+    if type(vae).__name__ not in SHARED_MEMORY_CLASSES:
+        return False
+    if (os.environ.get(ROW_DECODE_ENV) or "").strip().lower() == "batch":
+        return False
+    if getattr(z.device, "type", None) != "cuda":
+        return False
+    import torch
+
+    from utils.hardware.hardware import _props_gfx_arch
+
+    from .host_pinning import rocm_is_integrated
+
+    if not rocm_is_integrated(z.device):
+        return False
+    return _props_gfx_arch(torch.cuda.get_device_properties(z.device)) in SHARED_MEMORY_ARCHS
 
 
 def _elem_scale(vae: Any) -> float:
@@ -42,16 +66,20 @@ def _free(vae: Any, z: Any) -> Optional[tuple[float, float]]:
 
 
 def row_chunk(vae: Any, z: Any) -> Optional[int]:
-    """Rows per decode call when a covered batch does not fit free memory on ``z``'s card; None keeps one call."""
+    """Rows per decode call when a covered batch does not fit free memory on ``z``'s card, or 1 on Strix Halo; None
+    keeps one call."""
     try:
         if (
             vae is None
             or row_decode_disabled()
-            or type(vae).__name__ not in ROW_DECODE_CLASSES
             or bool(getattr(vae, "use_slicing", False))
             or z.dim() not in (4, 5)
             or int(z.shape[0]) < 2
         ):
+            return None
+        if _one_per_call(vae, z):
+            return 1
+        if type(vae).__name__ not in ROW_DECODE_CLASSES:
             return None
         free = _free(vae, z)
         one = row_mib(vae, z)
@@ -99,12 +127,14 @@ def decode_rows(
     if logger is not None and not vae.__dict__.get("_unsloth_vae_rows_logged"):
         vae.__dict__["_unsloth_vae_rows_logged"] = True
         logger.info(
-            "diffusion.vae_rows: %s decodes a %d-image batch %d image(s) at a time (~%.0f MiB per image): the "
-            "whole batch does not fit the free memory",
+            "diffusion.vae_rows: %s decodes a %d-image batch %d image(s) at a time (~%.0f MiB per image): %s",
             type(vae).__name__,
             rows,
             chunk,
             row_mib(vae, z) or 0.0,
+            "the card shares the system's memory"
+            if _one_per_call(vae, z)
+            else "the whole batch does not fit the free memory",
         )
     if not return_dict:
         return (out,)
@@ -116,6 +146,8 @@ def decode_rows(
 __all__ = [
     "ROW_DECODE_CLASSES",
     "ROW_DECODE_ENV",
+    "SHARED_MEMORY_ARCHS",
+    "SHARED_MEMORY_CLASSES",
     "STATS_ATTR",
     "decode_rows",
     "row_decode_disabled",

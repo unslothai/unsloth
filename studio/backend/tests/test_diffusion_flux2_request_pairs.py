@@ -478,6 +478,22 @@ def test_a_request_for_three_pictures_is_a_pair_and_a_single(monkeypatch):
     assert not _same_picture(want[0], want[1])
 
 
+def test_each_prompt_of_a_pair_is_encoded_as_in_its_single_render(monkeypatch):
+    engine, router = _tiny_engine(monkeypatch, two_cards = True)
+    pipe = engine._state.pipe
+    sizes = []
+    pipe.text_encoder.register_forward_pre_hook(
+        lambda module, args, kwargs: sizes.append(int(kwargs["input_ids"].shape[0])),
+        with_kwargs = True,
+    )
+    before = pipe.encode_prompt
+    got = _render(engine, prompts = [FOX, CAT], seeds = [7, 8])
+    assert router.stats["pairs_parallel"] == STEPS
+    assert sizes == [1, 1] and pipe.encode_prompt == before
+    want = _solo(monkeypatch, [(FOX, 7), (CAT, 8)])
+    assert all(_same_picture(a, b) for a, b in zip(got, want))
+
+
 def test_a_many_step_request_never_runs_two_rows_through_one_step_cache(monkeypatch):
     engine, router = _tiny_engine(monkeypatch, two_cards = True)
     pairs = []

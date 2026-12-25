@@ -16,6 +16,7 @@ import sys
 import time
 import types
 import weakref
+from collections import UserDict
 from collections.abc import Mapping
 
 import torch
@@ -137,24 +138,160 @@ def _failure_cause(e):
 _BLOCK_CODES = {}
 
 
-def _note_recompile_limit(code, limit_type):
-    names = _BLOCK_CODES.get(code)
-    if not names and _RUNNING_BLOCK[0] is not None:
-        # A frame inside the block (after a graph break) hit the limit.
-        names = (_RUNNING_BLOCK[0],)
-    for name in sorted(names or ()):
+def _note_recompile_limit(
+    code,
+    limit_type,
+    piece = None,
+    reason = None,
+):
+    # Dynamo compiles a block with a graph break in it in pieces, each with its own code and its own limit. The running
+    # block comes first: classes share a code when a decorator wraps their forwards.
+    names = {_RUNNING_BLOCK[0]} if _RUNNING_BLOCK[0] is not None else _BLOCK_CODES.get(code)
+    if not names:
+        return None
+    new = [name for name in sorted(names) if code not in _FULL_BLOCKS.setdefault(name, set())]
+    for name in new:
+        _FULL_BLOCKS[name].add(code)
         _class_stats(name)["recompile_limit"] += 1
         cause = f"Dynamo {limit_type}"
         if (name, cause) not in _WARNED_CAUSES:
             _WARNED_CAUSES.add((name, cause))
             print(
-                f"Unsloth: Warning: {name} block compile hit the {cause}; input shapes not compiled "
-                "yet run the stock (eager) forward from now on. "
+                f"Unsloth: Warning: {name} block compile hit the {cause}; calls that need another "
+                "compiled version run the stock (eager) forward from now on, which is slower. "
                 "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
             )
+            if reason:
+                # Names a forward hook that changes Python values, with its source line.
+                reason = " ".join(reason.split("User stack trace")[0].split())
+                print(f"Unsloth: a compiled version did not fit because of: {reason[:300]}")
+    return _COMPILE if _forward_ran_compiled(piece or code) else None
 
 
 _RUNNING_BLOCK = [None]
+
+# Block: codes of its pieces at the recompile limit. A non-reentrant checkpoint compares what the recompute saves with
+# what the forward saved, and compiled and stock code saves other tensors: each piece has to be recomputed the way its
+# forward ran.
+_FULL_BLOCKS = {}
+_COMPILE = "compile"
+# On torch's record of a checkpoint call: the pieces its forward ran stock.
+_RAN_STOCK = "_unsloth_ran_stock"
+
+
+def _checkpoint_call():
+    """torch's record of the non-reentrant checkpoint call that is running, and whether this is its recompute."""
+    try:
+        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = getattr(pack, "_torchdynamo_orig_callable", pack)
+        if pack.__module__ != "torch.utils.checkpoint":
+            return None, False
+        cells = dict(zip(pack.__code__.co_freevars, pack.__closure__))
+        if "target_frame_ref" in cells:
+            return cells["target_frame_ref"].cell_contents(), True
+        return cells["frame"].cell_contents, False
+    except Exception:
+        return None, False
+
+
+def _piece(code, values, closure):
+    """Which piece of which module a frame runs. Decorated forwards share the decorator's code: the function in its
+    closure tells them apart."""
+    args = values.get("args")
+    module = values.get("self", args[0] if isinstance(args, tuple) and args else None)
+    inner = []
+    for cell in closure or ():
+        try:
+            inner.append(getattr(cell.cell_contents, "__code__", None))
+        except ValueError:  # empty cell
+            inner.append(None)
+    return code, id(module), tuple(inner)
+
+
+def _forward_ran_compiled(piece):
+    """In a recompute: whether the forward ran this piece compiled. A forward notes that it runs the piece stock."""
+    call, recompute = _checkpoint_call()
+    if call is None:
+        return False
+    if recompute:
+        return piece not in call.__dict__.get(_RAN_STOCK, ())
+    call.__dict__.setdefault(_RAN_STOCK, set()).add(piece)
+    return False
+
+
+def _refuse_at_limit():
+    """Dynamo's own refusal is final for the code, also for a later recompute that has to compile, and takes milliseconds
+    (it works out why no graph fits). Ours runs one frame and all it calls stock, once."""
+    try:
+        from torch._dynamo import eval_frame
+        from torch._dynamo.types import ConvertFrameReturn, FrameAction, FrameExecStrategy
+
+        choose = eval_frame._callback_from_stance
+        stock = FrameExecStrategy(FrameAction.DEFAULT, FrameAction.SKIP)
+        ConvertFrameReturn(frame_exec_strategy = stock, apply_to_code = False)
+    except Exception:
+        return
+    if getattr(choose, "_unsloth_block_blocks", None) is _FULL_BLOCKS:
+        return
+
+    def refused(frame):
+        return frame.f_code in _FULL_BLOCKS.get(
+            _RUNNING_BLOCK[0], ()
+        ) and not _forward_ran_compiled(_piece(frame.f_code, frame.f_locals, frame.closure))
+
+    @functools.wraps(choose)
+    def callback_from_stance(callback):
+        callback = choose(callback)
+        if _RUNNING_BLOCK[0] is None or not callable(callback):
+            return callback
+        at_limit = getattr(callback, "_unsloth_at_limit", None)
+        if at_limit is None:
+
+            def at_limit(frame, *args, **kwargs):
+                if not refused(frame):
+                    result = callback(frame, *args, **kwargs)
+                    # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
+                    if result.guarded_code is not None or not refused(frame):
+                        return result
+                return ConvertFrameReturn(frame_exec_strategy = stock, apply_to_code = False)
+
+            at_limit._torchdynamo_orig_backend = callback  # part of the graph cache's key
+            callback._unsloth_at_limit = at_limit
+        return at_limit
+
+    callback_from_stance._unsloth_block_blocks = _FULL_BLOCKS
+    eval_frame._callback_from_stance = callback_from_stance
+
+    reset = torch._dynamo.reset
+
+    @functools.wraps(reset)
+    def reset_blocks(*args, **kwargs):
+        # The graphs are gone, so every limit starts again.
+        _FULL_BLOCKS.clear()
+        return reset(*args, **kwargs)
+
+    torch._dynamo.reset = reset_blocks
+
+
+def _stance_at_limit():
+    """No checkpoint to compare with: only graphs that exist run compiled."""
+    try:
+        # Another stance is the caller's choice.
+        if torch._dynamo.eval_frame._stance.stance == "default" and _checkpoint_call()[0] is None:
+            return torch.compiler.set_stance("eager_on_recompile")
+    except Exception:
+        pass
+    return contextlib.nullcontext()
+
+
+def _recompute_runs_stock(layer, forward):
+    """Whether this is the recompute of a layer whose forward ran stock. It then calls the stock forward itself: a graph
+    compiled since may fit it now, and force_eager would also stop the compiled functions inside the layer (norms)."""
+    call, recompute = _checkpoint_call()
+    if not recompute or call is None:
+        return False
+    piece = _piece(getattr(forward, "__code__", None), {"self": layer}, forward.__closure__)
+    return piece in call.__dict__.get(_RAN_STOCK, ())
 
 
 def _note_suppressed_error(error):
@@ -240,17 +377,25 @@ def _watch_recompile_limit(cls, original):
             **kwargs,
         ):
             result = _check(*args, **kwargs)
+            verdicts = []
             try:
                 if result[0]:
-                    code = sys._getframe(1).f_locals.get("code")
+                    caller = sys._getframe(1).f_locals
+                    code = caller.get("code")
+                    piece = _piece(code, caller.get("locals") or {}, caller.get("closure"))
                     for note in _notes:
-                        note(code, result[1])
+                        verdicts.append(
+                            note(code, result[1], piece, caller.get("recompile_reason"))
+                        )
             except Exception:
                 pass
+            if _COMPILE in verdicts:
+                return False, ""
             return result
 
         watched._unsloth_block_notes = notes
         setattr(convert_frame, name, watched)
+    _refuse_at_limit()
 
 
 def get_block_compile_stats():
@@ -710,6 +855,7 @@ def packed_rows_lose_graphs():
 
 
 def packed_row_bucket():
+    """Bucket of the rows DPO / KTO pack inside the model (no padding on several ranks: never timed there)."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
     if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
@@ -976,8 +1122,13 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
-        if packed and _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
-            # Auto mode never graphs packed rows on several ranks (_auto_observe): padding would only add tokens.
+        if (
+            packed
+            and _CUDAGRAPH_MODE == "auto"
+            and _auto_world() > 1
+            and _dist_packed_refusal() is not None
+        ):
+            # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
         if packed and not _packed_rows_graphable_here():
@@ -1098,6 +1249,12 @@ class _BucketCollator:
 
     def __call__(self, features, *args, **kwargs):
         batch = self.inner(features, *args, **kwargs)
+        prefetch = sys.modules.get("unsloth.models._batch_prefetch")
+        if prefetch is not None and prefetch.finished_by_trainer(self):
+            return batch  # padded when the trainer takes it (_unsloth_finish_batch), by the state of that moment
+        return self._unsloth_finish_batch(batch)
+
+    def _unsloth_finish_batch(self, batch):
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch
@@ -1231,7 +1388,15 @@ def _graphs_off(reason, message):
     """Every block runs its graphs-off copy from now on; the pool is released at a later call."""
     if _CUDAGRAPH_STATE["off"] is None:
         _CUDAGRAPH_STATE["off"] = reason
+        _CUDAGRAPH_STATE["auto"].pop("pending", None)
         _rank0_note("off", message)
+
+
+def _note_first_graph():
+    """The "graphs on" line, held back from the decision until a graph really was recorded."""
+    message = _CUDAGRAPH_STATE["auto"].pop("pending", None)
+    if message is not None:
+        _rank0_note("auto", message)
 
 
 def _tree_manager(device):
@@ -1664,6 +1829,69 @@ def _detached(tensor):
     return tensor.detach()
 
 
+def _layer_records():
+    lists = []
+    try:
+        from transformers.utils.output_capturing import _active_collector
+        collected = _active_collector.get()
+    except Exception:
+        collected = None
+    if isinstance(collected, dict):
+        lists += [v for v in collected.values() if type(v) is list]
+    lists += [
+        host.router_logits for host in list(ROUTER_COLLECTORS) if host.router_logits is not None
+    ]
+    # First-pass expert routing that a checkpoint recompute reuses, in call order.
+    routing = getattr(
+        sys.modules.get("unsloth_zoo.gradient_checkpointing"), "_GC_ROUTING_TLS", None
+    )
+    frame = getattr(routing, "frame", None)
+    if frame is not None and not frame.replaying:
+        lists += [frame.entries, frame.selections]
+    return [(values, len(values)) for values in lists]
+
+
+def _is_capture_wrapper(fn):
+    # functools.wraps copies __qualname__, not the code object's.
+    code = getattr(fn, "__code__", None)
+    qual = getattr(code, "co_qualname", None)
+    if qual is None:
+        qual = "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
+    return hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual
+
+
+def _wrapper_records(layer):
+    found = {}
+    for module in layer.modules():
+        fn = getattr(module, "forward", None)
+        while _is_capture_wrapper(fn):
+            cells = dict(zip(fn.__code__.co_freevars, fn.__closure__ or ()))
+            cell = cells.get("collected_outputs")
+            if cell is not None and isinstance(cell.cell_contents, dict):
+                found[id(cell.cell_contents)] = cell.cell_contents
+            fn = fn.__wrapped__
+    return [(values, dict(values)) for values in found.values()]
+
+
+class _Attempt:
+    def __init__(self, layer, hidden_states):
+        self.records = _layer_records()
+        self.wrapper_records = _wrapper_records(layer)
+        self.device = hidden_states.device if hidden_states.is_cuda else None
+        self.cpu = torch.get_rng_state()
+        self.cuda = None if self.device is None else torch.cuda.get_rng_state(self.device)
+
+    def undo(self):
+        for values, length in self.records:
+            del values[length:]
+        for values, before in self.wrapper_records:
+            values.clear()
+            values.update(before)
+        torch.set_rng_state(self.cpu)
+        if self.cuda is not None:
+            torch.cuda.set_rng_state(self.cuda, self.device)
+
+
 @contextlib.contextmanager
 def _no_output_capture(layer):
     """Hide the trial forward from transformers output recording (an extra router_logits entry skews the aux loss)."""
@@ -1672,25 +1900,11 @@ def _no_output_capture(layer):
         # Through attribute lookup: inside a layer-major window transformers 4.x's capture wrappers are kept per
         # thread by a class-level forward, not in the instance dict.
         fn = getattr(module, "forward", None)
-        # functools.wraps copies __qualname__, not the code object's.
-        code = getattr(fn, "__code__", None)
-        qual = getattr(code, "co_qualname", None)  # Python >= 3.11
-        if qual is None:
-            qual = (
-                "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
-            )
-        if hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual:
+        if _is_capture_wrapper(fn):
             swapped.append((module, fn))
             module.forward = fn.__wrapped__
     # Live collector, trial entries trimmed after: a hidden (None) one compiled a graph no real call reuses.
-    try:
-        from transformers.utils.output_capturing import _active_collector
-        collected = _active_collector.get()
-    except Exception:
-        collected = None
-    lists = []
-    if isinstance(collected, dict):
-        lists = [(v, len(v)) for v in collected.values() if type(v) is list]
+    lists = _layer_records()
     try:
         yield
     finally:
@@ -1702,6 +1916,31 @@ def _no_output_capture(layer):
 
 # output_hidden_states hands block outputs to the caller, who may keep them past the generation.
 _HIDDEN_STATES_EXPOSED = [False]
+
+
+ROUTER_COLLECTORS = weakref.WeakSet()
+_NO_SCRATCH = contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _router_scratch(layer):
+    """Scratch list for router logits: Dynamo guards a real list's length; recomputes must keep the forward's layout."""
+    recompute = torch._C._current_graph_task_id() != -1
+    hosts = [(host, host.router_logits) for host in list(ROUTER_COLLECTORS)]
+    if not recompute:
+        layer.__dict__["_unsloth_block_router_layout"] = {
+            id(host): real is not None for host, real in hosts
+        }
+    layout = layer.__dict__.get("_unsloth_block_router_layout") or {}
+    for host, real in hosts:
+        host.router_logits = [] if layout.get(id(host), real is not None) else None
+    try:
+        yield
+    finally:
+        for host, real in hosts:
+            captured, host.router_logits = host.router_logits, real
+            if real is not None and captured and not recompute and not _IN_TRIAL[0]:
+                real.extend(captured)
 
 
 def _note_hidden_states_exposed(module, args, kwargs):
@@ -1969,9 +2208,9 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
 # Diagnosis only: graph the no-grad pass too.
 _MOE_NO_GRAD_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_NO_GRAD", "0").strip() == "1"
 _MOE_GRAPHS_MIN_TORCH = "2.13"
-_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
-_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -2175,6 +2414,22 @@ def _graphs_unsafe_moe(layer, note = True):
     return True
 
 
+def _graphs_unsafe_tensor_parallel(layer, note = True):
+    """Their gradients live in graph memory the next replay reuses: the optimizer step raised "accessing gradient
+    tensor output of CUDAGraphs that has been overwritten"."""
+    split = layer.__dict__.get("_unsloth_block_graphs_tp")
+    if split is None:
+        split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+        layer.__dict__["_unsloth_block_graphs_tp"] = split
+    if split and note:
+        _rank0_note(
+            "tensor_parallel",
+            "Unsloth: block CUDA graphs do not support tensor parallel layers (UNSLOTH_BLOCK_CUDAGRAPHS=1 is "
+            "ignored); they run compiled without graphs.",
+        )
+    return split
+
+
 def _graphs_unsafe_int8(layer, note = True):
     """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
     disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
@@ -2350,6 +2605,12 @@ except (KeyError, ValueError):
     _SHAPE_PAYBACK = 1.3
 # Seconds a replay saves (forward and backward) per second launches outlast the GPU; the low end measured on an RTX 4090.
 _SAVING_PER_LAUNCH = 1.2
+# RTX 30 (8, 6) MoE runs must also pay by a second estimate; the other cards keep the rule above. Where the GPU takes more than a
+# third of the launch time a block saves less: its launches count 1.6 and its GPU time 2.4 times, backward included (Qwen3 MoE
+# LoRA steps on an RTX 3060, 3090 and 4090). A recomputed block saves half (RTX 4090).
+_MOE_CAREFUL_CAPS = ((8, 6),)
+_MOE_STEP_LAUNCH, _MOE_STEP_GPU = 1.6, 2.4
+_MOE_RECOMPUTED_SHARE = 0.5
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
@@ -2489,7 +2750,10 @@ def _watch_graph_captures():
             def wrapper(*args, **kwargs):
                 t = time.perf_counter()
                 try:
-                    return method(*args, **kwargs)
+                    out = method(*args, **kwargs)
+                    if captured:
+                        _note_first_graph()
+                    return out
                 finally:
                     _GRAPH_COSTS["seconds"] += time.perf_counter() - t
                     _GRAPH_COSTS["graphs"] += captured
@@ -2662,6 +2926,12 @@ def _shape_gain(shape):
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
 
 
+def _recomputed_share():
+    """The share of the graphed blocks a checkpoint recomputes."""
+    layers = list(_CUDAGRAPH_STATE["plan"]["layers"])
+    return sum(_gc_kind(layer) == "recompute" for layer in layers) / max(1, len(layers))
+
+
 def _ranks_waiting():
     """Ranks whose batch shapes differ compile and record at different steps, and the others wait each time."""
     return max(1, _auto_world()) if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1
@@ -2680,12 +2950,19 @@ def _run_pays_for_graphs():
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
         if auto.get("packed_recompute"):
             compiling *= 2  # a static packed row's plain recompute: a second new region
+        careful = auto.get("careful")
+        if careful is not None:
+            recomputed = _recomputed_share()
+            careful *= 1 - (1 - _MOE_RECOMPUTED_SHARE) * recomputed
+            gains = [gain * careful for gain in gains]
+            if recomputed and not auto.get("packed_recompute"):
+                compiling *= 2  # a block that later keeps its activations compiles again
     return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "shapes", "note", "late", "collated"):
+    for key in "detail saving launch careful shapes note pending late collated".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -2710,6 +2987,7 @@ def _auto_off(auto, why):
     auto["phase"] = "off"
     auto["why"] = why
     auto["first"] = None
+    auto.pop("pending", None)
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
@@ -2733,6 +3011,11 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
+# SFT's packed rows padded to a bucket take part like padded ones. Each rank records its own row lengths; the others wait
+# in the gradient all_reduce, never for a graph.
+_AUTO_DIST_PACKED = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_DIST_PACKED", "1"
+).strip().lower() not in ("0", "false", "no", "off")
 # DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
 # block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
 _AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
@@ -2982,6 +3265,24 @@ def _auto_ddp_step(ddp, compiling):
         _auto_ddp_agree(auto, session, ddp, live)
 
 
+def _sft_rows():
+    """Rows DPO / KTO / GRPO pack inside the model can sit on a bucket length by chance: only SFT's rows count."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return any(c.__name__.endswith("SFTTrainer") for c in type(trainer).__mro__)
+
+
+def _dist_packed_refusal():
+    """Why packed rows on several ranks get no graphs whatever their layout (None: they may)."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    session = auto["ddp"]
+    if not session:
+        return "distributed, not DDP"
+    kind = session.get("kind", "DDP")
+    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
+        return f"packed / padding-free rows under {kind}"
+    return session["why"]
+
+
 def _auto_ddp_veto(auto, why):
     """This rank's graphs off now; the other ranks follow at the next agreement."""
     if auto["phase"] == "on":
@@ -3063,10 +3364,9 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if session.get("keep") is not None:
                 session["kept"] = True
                 session["keep"](True)
-            _rank0_note(
-                "auto",
+            auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
-                + f" (every {session.get('kind', 'DDP')} rank agreed)",
+                + f" (every {session.get('kind', 'DDP')} rank agreed)"
             )
         session["next"] = count + session["interval"]
         session["interval"] = min(session["interval"] * 2, max(1, _AUTO_DDP_RECHECK))
@@ -3371,6 +3671,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_tensor_parallel(layer, note = False):
+        return "tensor parallel"
     if (
         _flex_block_mask_call(args, kwargs, note = False)
         and not _hf_packed_graphable(kwargs)
@@ -3396,7 +3698,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
+            why = _dist_packed_refusal()
+            if why is None and not _packed_graphable(kwargs):
+                why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
@@ -3501,8 +3805,26 @@ def _auto_decide(auto, device):
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
     auto["launch"] = host
+    auto["careful"] = (
+        _careful_share(host, gpu) if auto["moe"] and _careful_moe_device(device) else None
+    )
     auto["detail"] = detail
     _auto_settle(auto)
+
+
+def _careful_moe_device(device):
+    try:
+        return tuple(torch.cuda.get_device_capability(device)) in _MOE_CAREFUL_CAPS
+    except Exception:
+        return True
+
+
+def _careful_share(host, gpu):
+    """How much of the estimated saving the second MoE estimate leaves, 0 to 1."""
+    saving = _SAVING_PER_LAUNCH * (host - gpu)
+    if saving <= 0:
+        return 0.0
+    return min(1.0, max(0.0, _MOE_STEP_LAUNCH * host - _MOE_STEP_GPU * gpu) / saving)
 
 
 def _auto_settle(auto):
@@ -3530,7 +3852,7 @@ def _auto_settle(auto):
         "UNSLOTH_BLOCK_CUDAGRAPHS=0 keeps them off."
     )
     if not auto["ddp"]:
-        _rank0_note("auto", auto["note"])  # DDP: noted once every rank agreed
+        auto["pending"] = auto["note"]  # DDP: once every rank agreed
 
 
 def _auto_time(call, device):
@@ -3822,6 +4144,27 @@ try:
 except (TypeError, ValueError):
     _PER_CALL_RECOMPILE_LIMIT = False
 
+
+try:
+    _set_lru_cache = torch._C._dynamo.eval_frame._set_lru_cache
+except AttributeError:
+    _set_lru_cache = None
+
+
+@contextlib.contextmanager
+def _oldest_graph_first():
+    """For non-reentrant checkpoints. Dynamo tries the last used graph first. When two graphs fit a layer (one for its
+    own size, a later one for every size), a recompute could then run another graph than its forward and save other
+    tensors (CheckpointError). In the order they were compiled, the graph the forward took stays the first that fits."""
+    previous = _set_lru_cache(False)
+    try:
+        yield
+    finally:
+        _set_lru_cache(previous is not False)
+
+
+if _set_lru_cache is None:
+    _oldest_graph_first = contextlib.nullcontext
 
 _GGUF_MODULE = "unsloth.models.gguf_packed"
 
@@ -4131,6 +4474,14 @@ def _mark_seq_dynamic(
     elif isinstance(obj, dict):
         for o in obj.values():
             _mark_seq_dynamic(seq_len, o, batch)
+    elif isinstance(obj, UserDict):
+        # transformers' KVSharingDict, on purpose not a dict: K/V of an earlier layer. Their last dim is the head width.
+        for value in obj.values():
+            for o in value if isinstance(value, (tuple, list)) else (value,):
+                if isinstance(o, torch.Tensor):
+                    for dim, size in enumerate(o.shape[:-1]):
+                        if size == seq_len:
+                            torch._dynamo.maybe_mark_dynamic(o, dim)
 
 
 def _mark_batch_dynamic(batch, obj):
@@ -4141,7 +4492,7 @@ def _mark_batch_dynamic(batch, obj):
     elif isinstance(obj, (tuple, list)):
         for o in obj:
             _mark_batch_dynamic(batch, o)
-    elif isinstance(obj, dict):
+    elif isinstance(obj, (dict, UserDict)):
         for o in obj.values():
             _mark_batch_dynamic(batch, o)
 
@@ -4978,6 +5329,16 @@ def _gemma4_router_hook():
                     enable_gqa = True,
                 )
                 return out.transpose(1, 2).contiguous(), None
+            segments = getattr(attention_mask, _SEGMENTS_ATTR, None)
+            if (
+                segments is not None
+                and not (dropout and module.training)
+                and kwargs.get("softcap", None) is None
+                and query.dtype == key.dtype == value.dtype
+                and query.dtype in (torch.float16, torch.bfloat16)
+                and query.shape[2] == key.shape[2]
+            ):
+                return _segment_attention(query, key, value, segments, window, scaling), None
             if (
                 window
                 and attention_mask is not None
@@ -5142,7 +5503,7 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     materialised = getattr(mask, _MATERIALISED_ATTR, False)
     if materialised and not (
-        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
+        _seen_by_forward(layer, hidden_states, _INTERVALS_SEEN) and _layer_is_causal(layer) is True
     ):
         return kwargs
     lh = sys.modules.get(_LH_MODULE)
@@ -5171,6 +5532,149 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     prepared = mask.view_as(mask)
     setattr(prepared, _INTERVALS_ATTR, intervals)
+    return {**kwargs, _MASK_KWARG: prepared}
+
+
+_SEGMENTS_ATTR = "_unsloth_block_segments"
+_SEGMENTS_SEEN = "_unsloth_block_segments_seen"
+_SEGMENTS_CACHE = "_unsloth_block_segments_cache"
+
+
+def _segment_attention(query, key, value, segments, window, scaling):
+    batch, _, length, head_dim = query.shape
+    query, key, value = (
+        x.transpose(1, 2).flatten(0, 1).transpose(0, 1).unsqueeze(0) for x in (query, key, value)
+    )
+    scale = scaling if scaling is not None else head_dim**-0.5
+    out = sys.modules[_PACKED_MODULE]._flash_varlen(
+        query, key, value, segments, length, scale, window
+    )
+    return out[0].unflatten(0, (batch, length)).contiguous()
+
+
+def _padded_segments(
+    mask,
+    window,
+    _rows = 1024,
+):
+    batch, heads, length, width = mask.shape
+    if mask.dtype != torch.bool or heads != 1 or length != width or length < 2 or window < 2:
+        return None
+    # A real token is read by the next token; the last token has none, so its own key decides.
+    before = mask.diagonal(offset = -1, dim1 = -2, dim2 = -1)[:, 0]
+    own = mask[:, 0, -1, -1]
+    real = torch.cat([before, (own & (before[:, -1] | ~before.any(-1)))[:, None]], dim = -1)
+    index = torch.arange(length, device = mask.device)
+    wrong = (real[:, 1:] & ~real[:, :-1]).sum(-1).add(real[:, 0]).gt(1).any()
+    for start in range(0, length, _rows):
+        rows = index[start : start + _rows, None]
+        band = (index <= rows) & (index > rows - window)
+        seen = band & real[:, None]
+        other = mask[:, 0, start : start + _rows] != seen
+        # A padding token keeps its own key only where it would see nothing else.
+        wrong = wrong | (other & ((index != rows) | real[:, None] | seen.any(-1, True))).any()
+    first = real.to(torch.uint8).argmax(-1)
+    wrong, *first = torch.cat([wrong[None].to(first.dtype), first]).tolist()
+    if wrong:
+        return None
+    cuts = {row * length + offset for row, start in enumerate(first) for offset in (0, start)}
+    with torch.inference_mode(False):
+        return torch.tensor(sorted(cuts | {batch * length}), dtype = torch.int32, device = mask.device)
+
+
+def _sdpa_state():
+    # What a caller can switch between two calls: read in every layer, so only cheap reads.
+    cuda = torch.backends.cuda
+    return (
+        os.environ.get(_BAND_KERNEL_ENV, ""),
+        torch.are_deterministic_algorithms_enabled(),
+        cuda.flash_sdp_enabled(),
+        cuda.cudnn_sdp_enabled(),
+        cuda.mem_efficient_sdp_enabled(),
+        cuda.math_sdp_enabled(),
+        tuple(getattr(torch._C, "_get_sdp_priority_order", tuple)()),
+    )
+
+
+def _segments_supported(attn, mask, window, dtype):
+    forced = os.environ.get(_BAND_KERNEL_ENV, "")
+    device = mask.device
+    if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
+        return False
+    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
+    if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
+        return False
+    try:
+        from unsloth.utils import hf_packed_attention as packed
+        from unsloth.utils.attention_dispatch import _varlen_backward_overflows_int32
+
+        heads = packed._head_counts(attn, attn.config)
+        shape = (dtype, attn.head_dim, *heads)
+        batch, length = mask.shape[0], mask.shape[-1]
+        return bool(
+            not packed._eager_varlen_rejects(attn, {}, attn.head_dim)
+            and not packed._sdpa_policy_requested(device, *shape)
+            and not _varlen_backward_overflows_int32(
+                2 * batch, batch * length, heads[0], attn.head_dim
+            )
+            and packed._varlen_in_graph(device.index, *shape, window, packed.active_flash_impl())
+        )
+    except torch.OutOfMemoryError:
+        return False
+    except Exception:
+        return False
+
+
+def _segment_mask(layer, hidden_states, kwargs):
+    mask = kwargs.get(_MASK_KWARG)
+    attn = getattr(layer, "self_attn", None)
+    if (
+        mask is None
+        or not getattr(attn, "is_sliding", False)
+        or not type(attn).__name__.startswith("Gemma4")
+        or getattr(mask, "_unsloth_block_band", None) is not False
+        or getattr(mask, _LONG_BAND_ATTR, None) is not False
+        or getattr(getattr(attn, "config", None), "_attn_implementation", None)
+        not in (None, "sdpa")
+        or hidden_states.dtype not in (torch.float16, torch.bfloat16)
+        or mask.shape[0] != hidden_states.shape[0]
+        or mask.requires_grad
+        or mask.is_inference()
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    window = _sliding_window(layer)
+    if not window:
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        _seen_by_forward(layer, hidden_states, _SEGMENTS_SEEN)
+        and _layer_is_causal(layer) is True
+        # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
+        and mask.shape[-1] <= window
+    ):
+        return kwargs
+    # The layers of a step share the mask, so they share its one scan and check, until the SDPA policy changes.
+    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    cached = getattr(mask, _SEGMENTS_CACHE, None)
+    if cached is None or cached[0] != key:
+        segments = None
+        if _segments_supported(attn, mask, window, hidden_states.dtype):
+            try:
+                segments = _padded_segments(mask, window)
+            except torch.OutOfMemoryError:
+                return kwargs
+        if segments is not None:
+            torch._dynamo.maybe_mark_dynamic(segments, 0)
+        cached = (key, segments)
+        setattr(mask, _SEGMENTS_CACHE, cached)
+    segments = cached[1]
+    if not materialised:
+        layer.__dict__[_SEGMENTS_SEEN] = segments is not None
+    if segments is None:
+        return kwargs
+    prepared = mask.view_as(mask)
+    setattr(prepared, _SEGMENTS_ATTR, segments)
     return {**kwargs, _MASK_KWARG: prepared}
 
 
@@ -5220,11 +5724,21 @@ def _precheck_band(
 # each flip recompiles. Once a layer has seen a mask, rebuild None in that layout (same SDPA result).
 _MASK_KWARG = "attention_mask"
 _MASK_SPEC = "_unsloth_block_mask_spec"
+# Qwen4 / Qwen3.8-Flash-Next: the 2D padding mask of linear attention and n-gram layers has its own name.
+_PADDING_KWARG = "conv_mask"
+_PADDING_SPEC = "_unsloth_block_padding_spec"
+_PADDING_REPLAY = "_unsloth_block_padding_replay"
+# How transformers' create_recurrent_attention_mask hands it out: a view of the batch's int64 mask.
+_PADDING_DEFAULT = (2, torch.int64, None, (), True)
+# unsloth_zoo sets it on every layer of a Qwen4 batch without padding; only the indexed attention reads it.
+_DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
+# Qwen4's n-gram layers read the token ids: the batch's own tensor without padding, a new one with it.
+_NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
-# Shared rebuilt mask; held strongly only up to this size.
-_MATERIALISED = [None]
+# Shared rebuilt masks (4D, 2D: one layer may take both); held strongly only up to this size.
+_MATERIALISED = [None, None]
 _MATERIALISED_KEEP_BYTES = 1 << 28
 
 
@@ -5270,7 +5784,8 @@ def _layer_is_causal(layer):
 def _materialise_mask(layout, causal, batch, seq_len, device):
     dim, dtype, heads, broadcast, view = layout
     key = (layout, causal, batch, seq_len, device)
-    cached = _MATERIALISED[0]
+    slot = 1 if dim == 2 else 0
+    cached = _MATERIALISED[slot]
     if cached is not None and cached[0] == key:
         mask = cached[1] if cached[2] else cached[1]()
         if mask is not None:
@@ -5292,8 +5807,96 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
             mask = mask.expand(full)
     setattr(mask, _MATERIALISED_ATTR, True)
     keep = mask.untyped_storage().nbytes() <= _MATERIALISED_KEEP_BYTES
-    _MATERIALISED[0] = (key, mask if keep else weakref.ref(mask), keep)
+    _MATERIALISED[slot] = (key, mask if keep else weakref.ref(mask), keep)
     return mask
+
+
+# Replay record of a block's forward (mask layout, mask flags, *_SEEN): a recompute may see a later batch's (CheckpointError).
+_MASK_REPLAY = "_unsloth_block_mask_replay"
+_SEEN_RECORDS = (_INTERVALS_SEEN, _SEGMENTS_SEEN)
+
+
+def _checkpoint_frame():
+    """torch's own record of the non-reentrant checkpoint being run or recomputed: one object for both, which its
+    saved-tensor hooks hold. None outside one."""
+    try:
+        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = getattr(pack, "__wrapped__", pack)
+        if pack.__module__ != "torch.utils.checkpoint":
+            return None
+        held = dict(zip(pack.__code__.co_freevars, pack.__closure__))
+        if "frame" in held:
+            return held["frame"].cell_contents
+        return held["target_frame_ref"].cell_contents()
+    except Exception:
+        return None
+
+
+def _forward_record(layer, hidden_states):
+    """Where a layer keeps what its forward decided for the recompute. Not on the input: with offload hooks (the
+    default checkpointing) the recompute gets new tensor objects. What the layer itself remembers may be of a later
+    micro-batch by then (pipeline stages run several forwards before the first backward)."""
+    frame = _checkpoint_frame()
+    if frame is None:
+        return hidden_states.__dict__
+    return frame.__dict__.setdefault(_MASK_REPLAY, {}).setdefault(id(layer), {})
+
+
+def _mask_replay(layer, hidden_states):
+    if torch._C._current_graph_task_id() == -1:
+        return None
+    return _forward_record(layer, hidden_states).get(_MASK_REPLAY)
+
+
+def _seen_by_forward(layer, hidden_states, name):
+    replay = _mask_replay(layer, hidden_states)
+    if replay is not None:
+        return replay[2 + _SEEN_RECORDS.index(name)]
+    return layer.__dict__.get(name, False)
+
+
+def _same_keywords(layer, kwargs):
+    """What Dynamo guards on beyond the values, alike for batches with and without padding: the keywords themselves
+    (linear attention layers do not read the dense causal flag) and whether the token ids are a view."""
+    if (
+        _DENSE_CAUSAL_KWARG in kwargs
+        and getattr(getattr(layer, "self_attn", None), "indexer", None) is None
+    ):
+        kwargs = {k: v for k, v in kwargs.items() if k != _DENSE_CAUSAL_KWARG}
+    ids = kwargs.get(_NGRAM_IDS_KWARG)
+    if (
+        isinstance(ids, torch.Tensor)
+        and ids._base is None
+        and getattr(layer, "ple", None) is not None
+    ):
+        kwargs = {**kwargs, _NGRAM_IDS_KWARG: ids.view(ids.shape)}
+    return kwargs
+
+
+def _normalise_padding(layer, hidden_states, kwargs):
+    """_normalise_mask for a layer's second, 2D padding mask: all ones stand in for None, from the first batch on
+    where rows can be padded (two or more), so batches with and without padding share their graphs."""
+    if _PADDING_KWARG not in kwargs or hidden_states.dim() != 3:
+        return kwargs
+    mask = kwargs[_PADDING_KWARG]
+    if mask is not None:
+        if not getattr(mask, _MATERIALISED_ATTR, False):
+            layer.__dict__[_PADDING_SPEC] = _mask_layout(mask, hidden_states.shape[1])
+        return kwargs
+    default = _PADDING_DEFAULT if hidden_states.shape[0] > 1 else None
+    layout = layer.__dict__.get(_PADDING_SPEC, default)
+    # A recompute follows its forward, whatever batch came in between.
+    if torch._C._current_graph_task_id() != -1:
+        layout = _forward_record(layer, hidden_states).get(_PADDING_REPLAY, (layout,))[0]
+    elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
+        _forward_record(layer, hidden_states)[_PADDING_REPLAY] = (layout,)
+    # Packed rows never have one: their kernels read the document lengths instead.
+    if layout is None or layout[0] != 2 or _packed_kwargs(kwargs):
+        return kwargs
+    mask = _materialise_mask(
+        layout, None, hidden_states.shape[0], hidden_states.shape[1], hidden_states.device
+    )
+    return {**kwargs, _PADDING_KWARG: mask}
 
 
 def _normalise_mask(layer, hidden_states, kwargs):
@@ -5309,6 +5912,12 @@ def _normalise_mask(layer, hidden_states, kwargs):
                 layer.__dict__.pop(_MASK_SPEC, None)
         return kwargs
     layout = layer.__dict__.get(_MASK_SPEC)
+    replay = _mask_replay(layer, hidden_states)
+    if replay is not None:
+        layout = replay[0]
+    elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
+        seen = (layer.__dict__.get(name, False) for name in _SEEN_RECORDS)
+        _forward_record(layer, hidden_states)[_MASK_REPLAY] = (layout, None, *seen)
     if layout is None or kwargs.get("is_causal") is not None:
         return kwargs
     causal = _layer_is_causal(layer) if layout[0] == 4 else None
@@ -5320,7 +5929,7 @@ def _normalise_mask(layer, hidden_states, kwargs):
     return kwargs if mask is None else {**kwargs, _MASK_KWARG: mask}
 
 
-def _settle_mask_flags(layer, kwargs):
+def _settle_mask_flags(layer, kwargs, hidden_states):
     # Dynamo guards on fast-path flags: keep one only where the last real mask had it.
     mask = kwargs.get(_MASK_KWARG)
     if not isinstance(mask, torch.Tensor):
@@ -5328,11 +5937,22 @@ def _settle_mask_flags(layer, kwargs):
     if not getattr(mask, _MATERIALISED_ATTR, False):
         layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
         return
+    replay = _mask_replay(layer, hidden_states)
+    if replay is not None and replay[1] is not None:
+        for name, value in zip(_MASK_FLAG_ATTRS, replay[1]):
+            if value is not None:
+                setattr(mask, name, value)
+        return
     flags = layer.__dict__.get(_MASK_FLAGS)
     for i, name in enumerate(_MASK_FLAG_ATTRS):
         if hasattr(mask, name):
             prior = flags[i] if flags is not None else None
             setattr(mask, name, bool(getattr(mask, name)) and prior is True)
+    record = _forward_record(layer, hidden_states)
+    noted = record.get(_MASK_REPLAY)
+    if noted is not None and replay is None and not _IN_TRIAL[0]:
+        settled = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        record[_MASK_REPLAY] = (noted[0], settled, *noted[2:])
 
 
 # Mode of the block being traced (_SPLIT: flex_attention outside); dynamo guards on it.
@@ -5482,6 +6102,14 @@ def _flex_split_hook():
     ALL_ATTENTION_FUNCTIONS["flex_attention"] = flex_attention_forward
 
 
+def _close_abandoned_contexts():
+    try:
+        from ._dynamo_abandoned_contexts import close_abandoned_contexts
+    except ImportError:  # this file loaded on its own
+        return
+    close_abandoned_contexts()
+
+
 def _nf4_in_blocks():
     """bitsandbytes NF4 Linear4bit inside a block: Unsloth's Triton dequantize + F.linear (bit-exact
     to bitsandbytes' dequantize; kernels/bnb_override.py), on every GPU. Outside blocks the
@@ -5554,6 +6182,8 @@ def _shared_kv_scratch(layer, kwargs):
     if shared is None or not hasattr(shared, "update"):
         return kwargs, None
     attn = getattr(layer, "self_attn", None)
+    if "Gemma3n" in type(attn).__name__:
+        _create_gemma3n_kv_leaves(shared)
     # Readers keep the real dict.
     if attn is None or getattr(attn, "is_kv_shared_layer", False):
         return kwargs, None
@@ -5567,6 +6197,30 @@ def _shared_kv_scratch(layer, kwargs):
     return {**kwargs, "shared_kv_states": scratch}, (shared, scratch)
 
 
+def _kv_flag_of_one_graph(layer, shared, kwargs):
+    """transformers flags the last Gemma 4 layer of each type as storing its K/V, and that flag alone splits the graphs.
+    Returns (attention module, flag for this call) if the call should run with the other value, else None.
+    With readers (E2B, E4B) the other layers store too, on a scratch that is thrown away: their K/V are small. Without
+    (12B, 26B, 31B) no layer stores, unless the caller asks for the K/V: large outputs would need zero gradients."""
+    attn = layer.self_attn if shared is not None else None
+    if _kv_role(attn) != "own":
+        return None
+    readers = getattr(getattr(attn, "config", None), "num_kv_shared_layers", None) != 0
+    if not readers and kwargs.get("return_shared_kv_states"):
+        return None
+    return (attn, readers) if attn.store_full_length_kv is not readers else None
+
+
+def _kv_role(attn):
+    """What tells the graphs of layers with shared K/V apart: Gemma 4 layers that own their K/V run one graph."""
+    if (
+        type(attn).__name__ in ("Gemma4TextAttention", "Gemma4UnifiedTextAttention")
+        and getattr(attn, "is_kv_shared_layer", None) is False
+    ):
+        return "own"
+    return getattr(attn, "is_kv_shared_layer", None), getattr(attn, "store_full_length_kv", None)
+
+
 def _create_mistral_large4_kv_state(shared):
     """unsloth_zoo creates it on the first writer's dict. Inside the block that is the scratch, so the readers never saw
     it and the writers lost their K/V gradients under reentrant checkpointing."""
@@ -5578,6 +6232,15 @@ def _create_mistral_large4_kv_state(shared):
 
 # unsloth_zoo's Gemma 3n reentrant-checkpoint gradient leaves: a UserDict attribute (transformers 5.23+), else a dict item.
 _SHARED_KV_LEAVES_KEY = "_unsloth_kv_leaves"
+
+
+def _create_gemma3n_kv_leaves(shared):
+    """Dynamo puts no guard on an attribute that is absent. A graph traced before the first leaf then also fitted later
+    recomputes: a reader replaced the leaves of another key, a writer did not add its readers' gradients (wrong K/V
+    gradients, right loss). An empty dict from the start is guarded."""
+    state = getattr(shared, "__dict__", None)
+    if state is not None:
+        state.setdefault(_SHARED_KV_LEAVES_KEY, {})
 
 
 def _carry_shared_kv_side_state(shared, scratch):
@@ -5619,6 +6282,18 @@ def _layer_kind(layer):
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
+        # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
+        tuple(
+            name
+            for name, module in layer.__dict__.get("_modules", {}).items()
+            if module is not None
+        ),
+    )
+
+
+def _flex_can_leave(layer):
+    return getattr(layer, "linear_attn", None) is None or any(
+        getattr(layer, name, None) is not None for name in ("self_attn", "cross_attn", "attention")
     )
 
 
@@ -5638,8 +6313,12 @@ _RARE_KINDS = weakref.WeakKeyDictionary()
 
 
 def _guard_signature(layer):
-    """What Dynamo guards on for this decoder layer, apart from tensors: its kind and module classes."""
-    return _layer_kind(layer), tuple((name, type(module)) for name, module in layer.named_modules())
+    """What Dynamo guards on for this decoder layer, apart from tensors: its kind, its K/V role and module classes."""
+    return (
+        _layer_kind(layer),
+        _kv_role(getattr(layer, "self_attn", None)),
+        tuple((name, type(module)) for name, module in layer.named_modules()),
+    )
 
 
 def _rare_kind_stays_eager(layer):
@@ -5750,6 +6429,19 @@ def _skip_down_eligible(layer, original):
         return False
 
 
+_FORWARD_THREADS = [0]
+
+
+def _keep_forward_thread_count():
+    """Dynamo guards on torch.get_num_threads(). Autograd's CUDA thread starts with the count any thread set last, and
+    the pin-memory thread of a DataLoader with workers sets 1: each layer's recompute then compiled graphs of its own."""
+    threads = torch.get_num_threads()
+    if torch._C._current_graph_task_id() == -1:
+        _FORWARD_THREADS[0] = threads
+    elif _FORWARD_THREADS[0] not in (0, threads):
+        torch.set_num_threads(_FORWARD_THREADS[0])
+
+
 def _replays(layer):
     try:
         return _fast_lora()._replay_module() is layer
@@ -5793,6 +6485,7 @@ def _wrap(
     compiled = torch.compile(
         original, fullgraph = False, dynamic = None, options = compile_options, **owned, **isolate
     )
+    _FULL_BLOCKS.pop(cls.__name__, None)
     _watch_recompile_limit(cls, original)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
@@ -5991,6 +6684,8 @@ def _wrap(
 
     graph_shapes = set()
     limit_seen = [0]
+    kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
+    keep_order = [False]
 
     def run(
         self,
@@ -6001,21 +6696,40 @@ def _wrap(
         skip_down = False,
         trial = False,
     ):
+        _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
+        flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
+        # Kept layers and no-grad calls in between keep the order too. A reentrant recompute may need another graph than
+        # its forward (shared K/V gradients), so it ends the rule.
+        if _in_nonreentrant_checkpoint():
+            keep_order[0] = True
+        elif keep_order[0] and torch._C._current_graph_task_id() != -1:
+            keep_order[0] = False
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
-        with _gguf_dynamic_params(self), _call_recompile_limit(cls, kinds, may_split, limit_seen):
-            out = _run(self, hidden_states, args, kwargs, mode)
+        if flag is not None:
+            flag[0].store_full_length_kv = kv_unread[0] = flag[1]
+        try:
+            with (
+                _gguf_dynamic_params(self),
+                _call_recompile_limit(cls, kinds, may_split, limit_seen),
+                _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
+                _stance_at_limit() if cls.__name__ in _FULL_BLOCKS else contextlib.nullcontext(),
+            ):
+                out = _run(self, hidden_states, args, kwargs, mode)
+        finally:
+            if flag is not None:
+                flag[0].store_full_length_kv, kv_unread[0] = not flag[1], False
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
             held.update_generation()
         if skip_down and not trial:
             _fast_lora().MLP_DOWN_SKIP_STATS["skipped"] += 1
-        if shared is not None:
+        if shared is not None and flag is None:
             shared[0].update(shared[1])
         return out
 
@@ -6045,7 +6759,10 @@ def _wrap(
                     kwargs = {**kwargs, _HF_VARLEN_KWARG: varlen}
             # Capture hooks (router_logits) append to empty scratch lists: no guard on the layer index.
             scratch = capture_scratch(owner = self) if scratch_takes_owner else capture_scratch()
-            with scratch, _no_ddp_graph_split():
+            routers = _router_scratch(self) if ROUTER_COLLECTORS else _NO_SCRATCH
+            with scratch, routers, _no_ddp_graph_split():
+                if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
+                    return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
@@ -6108,6 +6825,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
@@ -6163,7 +6881,7 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
-        shared_kv = _shared_kv_before(kwargs)
+        shared_kv = None if kv_unread[0] else _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
                 # Non-reentrant: the previous layer recomputes before it reads this gradient.
@@ -6281,6 +6999,9 @@ def _wrap(
             elif _GDN_OP[0]:
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
+        if hidden_states.requires_grad and not torch.is_grad_enabled():
+            # Dynamo guards on the flag, which the embedding hook sets for the first layer only (DPO / KTO reference pass).
+            hidden_states = hidden_states.detach()
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)
         if not self.__dict__.get("_unsloth_block_moe_warm", False):
@@ -6296,12 +7017,15 @@ def _wrap(
         trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
+            kwargs = _same_keywords(self, kwargs)
+            kwargs = _normalise_padding(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
-            _settle_mask_flags(self, kwargs)
+            _settle_mask_flags(self, kwargs, hidden_states)
             # The trial re-enters this forward: give it the caller's mask, not the view built below.
             trial_kwargs = kwargs
             kwargs = _global_interval_mask(self, hidden_states, kwargs)
+            kwargs = _segment_mask(self, hidden_states, kwargs)
             marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
@@ -6366,6 +7090,7 @@ def _wrap(
         cpp_checked = self.__dict__.get("_unsloth_block_cpp_checked", 0)
         if checked & bit and cpp_checked & cpp_bit == cpp_bit:
             return run(self, hidden_states, args, kwargs, mode, skip_down, trial)
+        attempt = _Attempt(self, hidden_states)
         while True:
             try:
                 with _strict_dynamo():
@@ -6394,9 +7119,10 @@ def _wrap(
                 if os.environ.get("UNSLOTH_BLOCK_COMPILE_DEBUG") == "1":
                     import traceback
                     traceback.print_exc()
+                attempt.undo()
                 if python_wrapper_fallback(e):
                     continue
-                mode = _SPLIT if mode == _FULL else _OFF
+                mode = _SPLIT if mode == _FULL and _flex_can_leave(self) else _OFF
                 self.__dict__["_unsloth_block_mode"] = mode
                 kind = _layer_kind(self)
                 state["start"][kind] = max(
@@ -7020,6 +7746,30 @@ def _rebind_hooked_instances(model, cls, before):
     return rebound
 
 
+def disable_block_compile(model):
+    """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
+    count = 0
+    for module in model.modules():
+        if getattr(type(module).forward, _MARK, False):
+            count += module.__dict__.get("_unsloth_block_mode") != _OFF
+            module.__dict__["_unsloth_block_mode"] = _OFF
+            module.__dict__["_unsloth_block_disabled"] = True
+    return count
+
+
+def pin_compile_on_one_rank():
+    """A compiled collective's graph guards on how torch stores compile_on_one_rank. Inductor's first compile leaves a
+    value in the main thread only, so the guard fails in the backward thread's checkpoint recompute (CheckpointError).
+    env_value_force is read by every thread. Never pin True: torch patches the option to False while it traces patterns."""
+    try:
+        from torch.compiler import config
+        entry = config._config["compile_on_one_rank"]
+        if hasattr(entry, "env_value_force") and not config.compile_on_one_rank:
+            entry.env_value_force = False
+    except (AttributeError, ImportError, KeyError):
+        pass  # older torch: no such option
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7040,6 +7790,8 @@ def patch_block_compile(model):
         or _zero3_partitioned()
     ):
         return []
+    if int(os.environ.get("WORLD_SIZE") or 1) > 1:
+        pin_compile_on_one_rank()
     ssm = os.environ.get("UNSLOTH_BLOCK_COMPILE_SSM", "0") == "1"
     compiled_layers = []
     gated = []
@@ -7106,6 +7858,7 @@ def patch_block_compile(model):
         ):
             _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
+    _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()
@@ -7119,14 +7872,16 @@ def patch_block_compile(model):
         if nf4 is not None:
             # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
             _rebind_hooked_instances(model, nf4, before)
-    kinds = {}
+    kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
-    for cls, kind_set in kinds.items():
-        _CLASS_KINDS[cls] = max(_CLASS_KINDS.get(cls, 1), len(kind_set))
+        # Dynamic 4-bit uploads keep some projections in 16-bit: each mix of them compiles graphs of its own.
+        mixes.setdefault(type(layer), set()).add(_guard_signature(layer))
+    for cls, mix_set in mixes.items():
+        _CLASS_KINDS[cls] = max(_CLASS_KINDS.get(cls, 1), len(mix_set))
     if not _ISOLATE_RECOMPILES:
         # Older torch: one global per-code-object limit. 2.13+ sets a limit per region in _wrap.
-        _raise_cache_limit(max(len(k) for k in kinds.values()))
+        _raise_cache_limit(max(len(k) for k in mixes.values()))
     _choose_gguf_shared_graph(compiled_layers, kinds)
     # Placement is decided at each layer's first call (after get_peft_model), so any class holding experts may split.
     may_split = {
@@ -7150,7 +7905,7 @@ def patch_block_compile(model):
             continue
         before = loaded[cls]
         installed = _wrap(
-            cls, _COMPILE_OPTIONS, len(kinds.get(cls, ())) or 1, may_split = cls in may_split
+            cls, _COMPILE_OPTIONS, len(mixes.get(cls, ())) or 1, may_split = cls in may_split
         )
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
@@ -7166,7 +7921,7 @@ def patch_block_compile(model):
             precise = _wrap(
                 type(layer),
                 {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
-                len(kinds.get(type(layer), ())) or 1,
+                len(mixes.get(type(layer), ())) or 1,
                 install = False,
                 may_split = type(layer) in may_split,
             )

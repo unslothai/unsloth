@@ -32,12 +32,13 @@ export async function listSandboxFiles(sessionId: string): Promise<SandboxFile[]
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { files } = (await response.json()) as { files?: unknown };
   if (!Array.isArray(files)) return [];
-  return files.flatMap((entry: { name?: unknown; size?: unknown } | null) => {
+  return files.flatMap((entry: { name?: unknown; size?: unknown; modified?: unknown } | null) => {
     if (!entry || typeof entry.name !== "string" || !entry.name) {
       return [];
     }
     const size = typeof entry.size === "number" && entry.size >= 0 && Number.isSafeInteger(entry.size)
       ? entry.size : null;
-    return [{ name: entry.name, size }];
+    const modified = typeof entry.modified === "number" ? { modified: entry.modified } : {};
+    return [{ name: entry.name, size, ...modified }];
   });
 }

@@ -119,6 +119,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -128,7 +129,7 @@ import {
   useModelMemory,
 } from "@/hooks/use-model-memory";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
-import { fetchSystemInfo } from "@/hooks/use-system";
+import { probeMediaCapabilities } from "@/hooks/use-system";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -239,6 +240,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
 import {
@@ -280,6 +282,7 @@ import {
   isMobileVariant,
   isRecommendableFormat,
   loadScopedGpu,
+  withMediaLoadRam,
   matchesFormatFilter,
   orderRecommendedRows,
   paramsFromId,
@@ -1126,6 +1129,7 @@ function artifactBudget(gpu: {
   systemRamAvailableGb: number;
   denseQuantSchemes?: readonly string[];
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: DeviceBudget["extraOffloadFitTiers"];
   loadDeviceSharesHostMemory?: boolean;
 }): DeviceBudget & { hostPooledMemory?: boolean } {
@@ -1136,6 +1140,7 @@ function artifactBudget(gpu: {
     // Judges a pre-quantised row by that checkpoint's size, not the bf16 shards it replaces.
     denseQuantSchemes: gpu.denseQuantSchemes,
     quantisedStreaming: gpu.quantisedStreaming,
+    mediaCapabilitiesPending: gpu.mediaCapabilitiesPending,
     extraOffloadFitTiers: gpu.extraOffloadFitTiers,
   };
 }
@@ -1270,6 +1275,7 @@ export function ModelRow({
   vramStatus,
   vramEst,
   vramBudget,
+  offloadRamGb,
   gpuGb,
   tooltipText,
   hubUrl,
@@ -1298,6 +1304,8 @@ export function ModelRow({
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
+  /** Free RAM a measured offload tier asks for; replaces the bf16 size in the tooltip. */
+  offloadRamGb?: number;
   gpuGb?: number;
   tooltipText?: ReactNode;
   /** Hugging Face address shown on hover for Hub rows. */
@@ -1337,7 +1345,7 @@ export function ModelRow({
           ? curatedBudgetText(vramEst, gpuGb, vramBudget)
           : `Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`
         : vramStatus === "offload"
-          ? `~${formatGiB(vramEst)} memory. Might be slower with RAM offloading.`
+          ? `${offloadRamGb ? `Needs ~${formatGiB(offloadRamGb)} of free RAM` : `~${formatGiB(vramEst)} memory`}. Might be slower with RAM offloading.`
           : vramStatus === "tight" || vramStatus === "marginal"
             ? `~${formatGiB(vramEst)} VRAM (tight fit on ${formatGiB(gpuGb)})`
             : `~${formatGiB(vramEst)} VRAM`
@@ -3975,7 +3983,17 @@ export function HubModelPicker({
   };
   cpuLoad?: boolean;
 }) {
-  const gpu = useGpuInfo();
+  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
+  // task-scoped but runs its GGUFs under llama.cpp / whisper.
+  const diffusionLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const gpuInfo = useGpuInfo();
+  const gpu = useMemo(
+    () => (diffusionLoad ? withMediaLoadRam(gpuInfo) : gpuInfo),
+    [diffusionLoad, gpuInfo],
+  );
   const inferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
@@ -3994,12 +4012,6 @@ export function HubModelPicker({
       ),
     [task, quantFormatsKey],
   );
-  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
-  // task-scoped but runs its GGUFs under llama.cpp / whisper.
-  const diffusionLoad = useMemo(() => {
-    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
-    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
-  }, [task]);
   const imageLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return (
@@ -4009,7 +4021,10 @@ export function HubModelPicker({
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
-    if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
+    if (!open || !diffusionLoad) return;
+    const closed = new AbortController();
+    void probeMediaCapabilities(closed.signal);
+    return () => closed.abort();
   }, [open, diffusionLoad]);
   // Run settings is the chat load form, which the Images and Video pages never read.
   const onConfigure = diffusionLoad ? undefined : onConfigureProp;
@@ -4612,6 +4627,7 @@ export function HubModelPicker({
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4779,11 +4795,11 @@ export function HubModelPicker({
 
   const curatedRow = useCallback(
     (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
+      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
         name: id,
         tags: [] as string[],
       },
-    [catalog, hostClass, denseQuantSchemes],
+    [catalog, hostClass, denseQuantSchemes, slowRows],
   );
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */
@@ -4920,6 +4936,7 @@ export function HubModelPicker({
           }))
       );
     };
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
     const unslothRows = orderRecommendedRows({
       seeds: catalogSeedRows,
       results: recommendedSearch.results,
@@ -4929,11 +4946,9 @@ export function HubModelPicker({
       familyOf: catalog
         ? (id) => groupForRepoId(id, catalog)?.canonicalId.toLowerCase()
         : undefined,
-      pinnedFamilies: catalog
-        ?.filter((g) => g.pinToTop)
-        .map((g) => g.canonicalId.toLowerCase()),
-      pinnedTogether: catalog
-        ?.filter((g) => g.pinToTop && g.pinRowsTogether)
+      pinnedFamilies: pinned?.map((g) => g.canonicalId.toLowerCase()),
+      pinnedTogether: pinned
+        ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
     });
@@ -5046,6 +5061,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         est: number;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     /** Returns the verdict, not a boolean, so `marginal`/`partial` still badge. */
@@ -5163,6 +5179,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -6823,6 +6840,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         detail: string | null;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
@@ -6838,6 +6856,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           detail: params ? formatCompact(params) : null,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -8877,6 +8896,7 @@ export function HubModelPicker({
                                 vramStatus={info?.status ?? null}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
+                                offloadRamGb={info?.ramGb}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -9006,6 +9026,9 @@ export function HubModelPicker({
                               }
                               vramBudget={
                                 isKnownGgufRepo(id) ? undefined : vram?.budget
+                              }
+                              offloadRamGb={
+                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
                               }
                               gpuGb={
                                 isKnownGgufRepo(id)

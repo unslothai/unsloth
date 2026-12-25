@@ -13,6 +13,7 @@ import {
   queuedJobs,
   queueJobSummary,
   runningJob,
+  runningJobs,
 } from "../src/features/images/lib/generation-queue.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -46,6 +47,20 @@ test("the running job and the waiting ones are told apart; finished jobs are nei
   assert.equal(queueBusy(jobs), true);
   assert.equal(queueBusy([job("d", "done"), job("e", "cancelled")]), false);
   assert.equal(runningJob([job("b", "queued")]), null);
+});
+
+test("a waiting job shows its place in the whole line, other accounts' jobs included", () => {
+  assert.match(readSrc("features/images/generation-queue-panel.tsx"), /label=\{\(job\.place \?\? index\) \+ 1\}/);
+});
+
+test("two jobs that render at once are both running, and the page follows the first", () => {
+  const jobs = [job("a", "running"), job("b", "running"), job("c", "queued")];
+  assert.deepEqual(runningJobs(jobs).map((j) => j.id), ["a", "b"]);
+  assert.equal(runningJob(jobs)?.id, "a");
+  assert.deepEqual(queuedJobs(jobs).map((j) => j.id), ["c"]);
+  // Each gets its own row with its own Stop.
+  const panel = readSrc("features/images/generation-queue-panel.tsx");
+  assert.match(panel, /running\.map\(\(job\) => \(/);
 });
 
 test("a job pending on the last poll, or queued and finished since, counts as newly finished", () => {

@@ -11,7 +11,10 @@ import os
 import re
 import sys
 import threading
+import time
 from typing import Any, Iterable, Iterator, Optional, Sequence
+
+from . import card_room_ahead, page_read_ahead
 
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
@@ -21,6 +24,7 @@ FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 # "0": a Windows ROCm integrated GPU keeps the stock per-tensor ``.to()`` (see _windows_rocm_igpu_ring)
 FAST_UPLOAD_WINDOWS_IGPU_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_WINDOWS_IGPU"
+FAST_UPLOAD_SPARK_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_SPARK"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
@@ -65,12 +69,22 @@ class LoadPrefetch:
     """Handle on a running prefetch: ``stop`` ends the reads at the next request boundary."""
 
     def __init__(
-        self, files: list[str], need: int, threads: list[threading.Thread], stop: threading.Event
+        self,
+        files: list[str],
+        need: int,
+        threads: list[threading.Thread],
+        stop: threading.Event,
+        read: Optional[list] = None,
     ):
         self.files = files
         self.need = need
         self.threads = threads
         self._stop = stop
+        self._read = read if read is not None else []
+
+    @property
+    def read_bytes(self) -> int:
+        return sum(self._read)
 
     def stop(self) -> None:
         self._stop.set()
@@ -148,8 +162,14 @@ def _available_host_mib() -> Optional[int]:
 def _on_rotational_disk(path: str) -> bool:
     """True only when sysfs says the file's block device spins: parallel slice reads would seek-thrash it."""
     try:
-        st = os.stat(path)
-        base = f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+        return _rotational(os.stat(path).st_dev)
+    except Exception:  # noqa: BLE001 - unreadable: not rotational
+        return False
+
+
+def _rotational(device: int) -> bool:
+    try:
+        base = f"/sys/dev/block/{os.major(device)}:{os.minor(device)}"
         for queue in (os.path.join(base, "queue"), os.path.join(base, "..", "queue")):
             flag = os.path.join(queue, "rotational")
             if os.path.isfile(flag):
@@ -158,6 +178,17 @@ def _on_rotational_disk(path: str) -> bool:
     except Exception:  # noqa: BLE001 - unknown (non-Linux, overlay, network): not rotational
         pass
     return False
+
+
+def read_exactly(handle: Any, offset: int, view: memoryview) -> None:
+    """Fill ``view`` from an unbuffered file at ``offset``; OSError when the file ends first."""
+    handle.seek(offset)
+    got = 0
+    while got < len(view):
+        read = handle.readinto(view[got:])
+        if not read:
+            raise OSError(f"{handle.name}: short read at {offset + got}")
+        got += read
 
 
 def _slices(size: int, parts: int) -> list[tuple[int, int]]:
@@ -180,6 +211,7 @@ def start_prefetch(
     thread_prefix: str = _PREFETCH_THREAD_PREFIX,
     what: str = "",
 ) -> Optional[LoadPrefetch]:
+    page_read_ahead.note(paths)  # skipped here or not, the load reads them
     if not prefetch_enabled():
         return None
     try:
@@ -238,8 +270,9 @@ def start_prefetch(
         return None
 
     stop = threading.Event()
+    read = [0] * len(plan)
 
-    def _worker(jobs: list[tuple[str, int, int]]) -> None:
+    def _worker(index: int, jobs: list[tuple[str, int, int]]) -> None:
         if after is not None:
             while not stop.is_set() and not after.join(0.25):
                 pass
@@ -265,6 +298,7 @@ def start_prefetch(
                             if not got:
                                 break
                             at += got
+                            read[index] += got
                 finally:
                     if mapped is not None:
                         mapped.close()
@@ -276,7 +310,7 @@ def start_prefetch(
         if not jobs:
             continue
         thread = threading.Thread(
-            target = _worker, args = (jobs,), name = f"{thread_prefix}-{index}", daemon = True
+            target = _worker, args = (index, jobs), name = f"{thread_prefix}-{index}", daemon = True
         )
         thread.start()
         workers.append(thread)
@@ -288,7 +322,7 @@ def start_prefetch(
             len(workers),
             what,
         )
-    return LoadPrefetch(pending, need, workers, stop)
+    return LoadPrefetch(pending, need, workers, stop, read)
 
 
 def stop_prefetch(handle: Optional[LoadPrefetch]) -> None:
@@ -300,7 +334,10 @@ def stop_prefetch(handle: Optional[LoadPrefetch]) -> None:
 
 
 def _snapshot_dir(
-    base: Optional[str], base_local_dir: Optional[str], cache_dir: Optional[str]
+    base: Optional[str],
+    base_local_dir: Optional[str],
+    cache_dir: Optional[str],
+    revision: Optional[str] = None,
 ) -> Optional[str]:
     if base_local_dir and os.path.isdir(base_local_dir):
         return base_local_dir
@@ -311,7 +348,12 @@ def _snapshot_dir(
     try:
         from huggingface_hub import try_to_load_from_cache
         for root in (cache_dir, None) if cache_dir else (None,):
-            hit = try_to_load_from_cache(base, "model_index.json", cache_dir = root)
+            hit = try_to_load_from_cache(
+                base,
+                "model_index.json",
+                cache_dir = root,
+                **({"revision": revision} if revision else {}),
+            )
             if isinstance(hit, str):
                 return os.path.dirname(hit)
     except Exception:  # noqa: BLE001 - uncached (the load downloads it) or an unreadable cache
@@ -373,6 +415,86 @@ def pipeline_component_files(
                 if os.path.isfile(path):
                     files.append(path)
     return files
+
+
+# A disk is fast from this rate: on an RTX 2080 Ti box a slow one gave one plain reader 350 to 500 MiB/s, 170 beside page faults.
+_SLOW_DISK_BPS = 600 << 20
+_SLOW_DISK_LOOK_BYTES = 256 << 20
+_SLOW_DISK_LOOK_S = 1.0
+
+
+def _wait_on_a_slow_disk(
+    handle: LoadPrefetch,
+    check: Any,
+    logger: Any = None,
+    clock: Any = time.perf_counter,
+) -> None:
+    """Return once the reader is judged fast (600 MiB/s, after 256 MiB or 1 s), else when it has finished; ``check`` raises for a stopped load."""
+    began = clock()
+    slow = None
+    while not handle.join(0.02):
+        if check is not None:
+            check()
+        spent = clock() - began
+        if slow is not None or (
+            handle.read_bytes < _SLOW_DISK_LOOK_BYTES and spent < _SLOW_DISK_LOOK_S
+        ):
+            continue
+        rate = handle.read_bytes / max(spent, 1e-6)
+        if rate >= _SLOW_DISK_BPS:
+            break
+        slow = rate
+    if logger is not None and slow is not None:
+        logger.info(
+            "diffusion.prefetch: slow disk (%d MiB/s at first), the load let the reader finish: %.1f GiB in %.1f s",
+            slow / 2**20,
+            handle.read_bytes / 2**30,
+            clock() - began,
+        )
+
+
+@contextlib.contextmanager
+def component_read_ahead(
+    source: Optional[str],
+    given: Iterable[str],
+    *,
+    cache_dir: Optional[str] = None,
+    revision: Optional[str] = None,
+    check: Any = None,
+    logger: Any = None,
+) -> Iterator[None]:
+    """Around a ``from_pretrained`` of ``source``: one plain reader reads ahead the components it loads itself, not ``given`` (passed in) or the denoiser."""
+    handle = None
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        if prefetch_enabled() and not is_rocm_torch(torch):
+            snapshot = _snapshot_dir(source, None, cache_dir, revision)
+            files = [
+                path
+                for path in pipeline_component_files(
+                    snapshot, skip_denoiser = True, skip_components = tuple(given)
+                )
+                # Wan 2.2 14B has a second denoiser, transformer_2
+                if "transformer" not in os.path.basename(os.path.dirname(path))
+            ]
+            if files:
+                with open(os.path.join(snapshot, "model_index.json"), encoding = "utf-8") as index:
+                    order = list(json.load(index))
+                files.sort(key = lambda path: order.index(os.path.basename(os.path.dirname(path))))
+                handle = start_prefetch(
+                    files, logger = logger, threads = 1, read_bytes = 8 << 20, what = " (video load)"
+                )
+    except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
+        if logger is not None:
+            logger.debug("diffusion.prefetch: skipped (%r)", exc)
+    try:
+        if handle is not None:
+            _wait_on_a_slow_disk(handle, check, logger)
+        yield
+    finally:
+        stop_prefetch(handle)
 
 
 def te_precast_components(fam: Any, base: str, te_quant_mode: Any, target: Any) -> frozenset:
@@ -491,8 +613,13 @@ def start_load_prefetch(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     variant: Optional[str] = None,
+    target: Any = None,
+    resident_with: Optional[Iterable[str]] = None,
 ) -> Optional[LoadPrefetch]:
-    """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises."""
+    """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises.
+
+    ``resident_with``: the text encoder files read beside it when the whole model stays on the card (None: it does not);
+    the card's memory for a hosted denoiser and these files is then taken ahead (``card_room_ahead``)."""
     if not prefetch_enabled():
         return None
     try:
@@ -502,21 +629,27 @@ def start_load_prefetch(
         seeded = False
         if prequant_scheme:
             from .diffusion_denoiser_prequant import denoiser_prequant_source
-            source = denoiser_prequant_source(
-                fam,
-                prequant_scheme,
-                base_repo = prequant_base_repo or base,
-                path_override = prequant_path_override,
-                # Only a cached file is prefetched, so its header is judged from the cache, never the Hub.
-                local_files_only = True,
-                cache_dir = cache_dir,
-            )
-            if source is not None:
-                location = None
+            from .diffusion_prequant import _NATIVE_CONVROT_READ, cached_checkpoint_path
+            from .diffusion_rocm_hosted_int8 import rocm_convrot_source, rocm_native_read_scope
+
+            location = None
+            # A Radeon reads the hosted ConvRot file itself; outside its scope only the dense shards are found.
+            with rocm_native_read_scope(target, prequant_scheme):
+                source = denoiser_prequant_source(
+                    fam,
+                    prequant_scheme,
+                    base_repo = prequant_base_repo or base,
+                    path_override = prequant_path_override,
+                    # Only a cached file is prefetched, so its header is judged from the cache, never the Hub.
+                    local_files_only = True,
+                    cache_dir = cache_dir,
+                )
                 if getattr(source, "kind", None) == "repo":
-                    from .diffusion_prequant import cached_checkpoint_path
+                    if _NATIVE_CONVROT_READ.get():
+                        source = rocm_convrot_source(source) or source
                     location = cached_checkpoint_path(source, cache_dir = cache_dir)
-                else:
+            if source is not None:
+                if getattr(source, "kind", None) != "repo":
                     location = getattr(source, "location", None)
                 if location and os.path.isfile(str(location)):
                     paths.append(str(location))
@@ -539,6 +672,10 @@ def start_load_prefetch(
         )
         if native:
             paths.append(native)
+        if seeded and native is None and resident_with is not None:
+            card_room_ahead.start(
+                [*paths, *resident_with], getattr(target, "torch_device", None), logger
+            )
         return start_prefetch(paths, logger = logger)
     except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
         if logger is not None:
@@ -654,6 +791,44 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
     return rocm_is_integrated(device)
 
 
+def _mapped_only_ring(device: Any) -> bool:
+    """RTX Spark: the ring takes only mapped-file weights, as the stock ``.to()`` faults those in on one thread."""
+    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
+        return False
+    from .host_pinning import cuda_is_integrated
+
+    return cuda_is_integrated(device)
+
+
+def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[Any]:
+    from .mapped_file_read import mapped_file_reader
+
+    reader = mapped_file_reader(sources)
+    if reader is None:
+        return []
+    try:
+        wanted = {id(t) for t in sources if reader.holds(t)}
+    finally:
+        reader.close()
+    for parts in groups:
+        if any(id(part) in wanted for part in parts):
+            wanted.update(id(part) for part in parts)
+    return [t for t in sources if id(t) in wanted]
+
+
+def mapped_upload(
+    modules: Sequence[Any],
+    device: Any,
+    logger: Any = None,
+) -> Any:
+    try:
+        import torch
+        wanted = torch.device(device).type == "cuda" and _mapped_only_ring(device)
+    except Exception:  # noqa: BLE001
+        wanted = False
+    return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
+
+
 def _host_room_for(nbytes: int) -> tuple[bool, str]:
     """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
     of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
@@ -663,8 +838,13 @@ def _host_room_for(nbytes: int) -> tuple[bool, str]:
     return not pressure, reason
 
 
-def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
-    """Device copies of ``sources`` (byte-identical), read through a pinned ring on worker threads."""
+def _ring_copy(
+    sources: list[Any],
+    device: Any,
+    reader: Any = None,
+) -> list[Any]:
+    """Device copies of ``sources`` (byte-identical), read through a pinned ring on worker threads. ``reader`` (a
+    ``MappedFileReader``) takes what still lies in its file from there."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -695,10 +875,14 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     # The targets come from the current stream's pool: wait for its queued work before the side stream writes them.
     stream.wait_stream(torch.cuda.current_stream(device))
 
+    views = [memoryview(buffer.numpy()) for buffer in staging] if reader is not None else []
+
     def _fill(slot: int, src8: Any, offset: int, size: int) -> None:
         event = done[slot]
         if event is not None:
             event.synchronize()
+        if reader is not None and reader.fill(views[slot], src8.data_ptr() + offset, size):
+            return
         staging[slot][:size].copy_(src8[offset : offset + size])
 
     try:
@@ -727,7 +911,7 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
             stream.synchronize()
         except Exception:  # noqa: BLE001
             pass
-        del staging
+        del staging, views
         try:
             torch._C._host_emptyCache()
         except Exception:  # noqa: BLE001 - older torch keeps the ring cached
@@ -735,6 +919,60 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     # The default stream must not read the targets before the side stream wrote them.
     torch.cuda.current_stream(device).wait_stream(stream)
     return targets
+
+
+def upload_mapped(
+    sources: Iterable[Any],
+    device: Any,
+    logger: Any = None,
+) -> dict:
+    """``{id(tensor): device copy}`` of those of ``sources`` that lie in a mapped file, read from it through the ring.
+    Windows only (``mapped_file_read``); empty when that does not apply or fails: the caller copies as before."""
+    import torch
+
+    from .mapped_file_read import mapped_file_read_enabled, mapped_file_reader
+
+    if not (mapped_file_read_enabled() and fast_upload_enabled()):
+        return {}
+    reader = None
+    try:
+        from .host_pinning import host_pinning_allowed
+
+        target = torch.device(device)
+        if not host_pinning_allowed(target):
+            return {}
+        unique = {
+            id(t): t
+            for t in sources
+            if type(t) in (torch.Tensor, torch.nn.Parameter)
+            and t.device.type == "cpu"
+            and t.is_contiguous()
+            and t.numel() * t.element_size() >= _UPLOAD_MIN_TENSOR_BYTES
+        }
+        reader = mapped_file_reader(unique.values())
+        if reader is None:
+            return {}
+        mapped = [t for t in unique.values() if reader.holds(t)]
+        total = sum(t.numel() * t.element_size() for t in mapped)
+        if total < _UPLOAD_MIN_TOTAL_BYTES:
+            return {}
+        with torch.no_grad():
+            copies = _ring_copy(mapped, target, reader)
+        if logger is not None:
+            logger.info(
+                "diffusion.fast_upload: %.1f GiB of resident groups onto %s, %.1f GiB read from the file",
+                total / 2**30,
+                target,
+                reader.read_bytes / 2**30,
+            )
+        return {id(src): dst for src, dst in zip(mapped, copies)}
+    except Exception as exc:  # noqa: BLE001 - each group still copies its own weights
+        if logger is not None:
+            logger.warning("diffusion.fast_upload: groups copy one by one (%s)", exc)
+        return {}
+    finally:
+        if reader is not None:
+            reader.close()
 
 
 def _same_device(a: Any, b: Any) -> bool:
@@ -759,14 +997,15 @@ def fast_upload(
 ) -> Iterator[int]:
     """Inside the block, Tensor.to from CPU goes through a ring upload; placement itself is unchanged."""
     staged: dict[int, tuple[Any, Any]] = {}
-    mode = None
+    mode = copies = None
+    failed = False
+    ahead = 0
     try:
         if fast_upload_enabled():
             import torch
             from .host_pinning import host_pinning_allowed
 
             target = torch.device(device)
-            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on Windows ROCm.
             pinning_ok = (
                 target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target)
             )
@@ -776,7 +1015,13 @@ def fast_upload(
                 and torch.cuda.is_available()
                 and _windows_rocm_igpu_ring(target)
             )
-            if pinning_ok or windows_igpu:
+            mapped_only = (
+                not (pinning_ok or windows_igpu)
+                and target.type == "cuda"
+                and torch.cuda.is_available()
+                and _mapped_only_ring(target)
+            )
+            if pinning_ok or windows_igpu or mapped_only:
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -787,8 +1032,13 @@ def fast_upload(
                         if id(part) not in known:
                             known.add(id(part))
                             sources.append(part)
+                if mapped_only:
+                    sources = _with_mapped_weights(sources, [parts[3] for parts in subclasses])
                 total = sum(t.numel() * t.element_size() for t in sources)
-                room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
+                ahead = card_room_ahead.hand_over()
+                room, room_reason = (
+                    (True, "") if not windows_igpu else _host_room_for(max(0, total - ahead))
+                )
                 if not room:
                     sources = []
                     if logger is not None:
@@ -797,8 +1047,21 @@ def fast_upload(
                             room_reason,
                         )
                 if sources and total >= _UPLOAD_MIN_TOTAL_BYTES:
-                    with torch.no_grad():
-                        copies = _ring_copy(sources, target)
+                    from .mapped_file_read import mapped_file_reader
+
+                    reader = mapped_file_reader(sources)
+                    try:
+                        with torch.no_grad():
+                            copies = (
+                                _ring_copy(sources, target)
+                                if reader is None
+                                else _ring_copy(sources, target, reader)
+                            )
+                    finally:
+                        if reader is not None:
+                            reader.close()
+                    if ahead:
+                        torch.cuda.empty_cache()  # blocks no weight went into
                     staged = {id(src): (src, dst) for src, dst in zip(sources, copies)}
                     wrapped = {
                         id(tensor): (tensor, names, ctx, inner)
@@ -807,16 +1070,22 @@ def fast_upload(
                     mode = _StagedTo(staged, target, wrapped)
                     if logger is not None:
                         logger.info(
-                            "diffusion.fast_upload: staged %.1f GiB in %d tensor(s) onto %s%s",
+                            "diffusion.fast_upload: staged %.1f GiB in %d tensor(s) onto %s%s%s",
                             total / 2**30,
                             len(sources),
                             target,
                             f" ({len(wrapped)} quantized weight(s))" if wrapped else "",
+                            f", {reader.read_bytes / 2**30:.1f} GiB read from the file"
+                            if reader is not None
+                            else "",
                         )
     except Exception as exc:  # noqa: BLE001 - the stock .to() still runs inside the block
         if logger is not None:
             logger.warning("diffusion.fast_upload: falling back to the stock copy (%s)", exc)
-        staged, mode = {}, None
+        failed = True
+    if failed:
+        # out here the traceback no longer holds the partial device copies: the stock copy needs that memory
+        staged, mode, copies = {}, None, None
         try:
             import torch
             torch.cuda.empty_cache()
@@ -824,6 +1093,8 @@ def fast_upload(
             pass
     if mode is None:
         yield 0
+        if ahead:
+            torch.cuda.empty_cache()  # what the stock copy left of it
         return
     with mode:
         yield len(staged)

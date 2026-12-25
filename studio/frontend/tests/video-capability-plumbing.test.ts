@@ -64,13 +64,18 @@ test("the video drain names video when a clip cannot be read", async () => {
   assert.equal(title, "Video");
 });
 
-test("a model without video refuses every dropped clip with one toast", async () => {
+function videoAdapter(characterAnswers: boolean) {
   const ids: unknown[] = [];
   const { VideoAttachmentAdapter } = loadWithStubs<
     typeof import("../src/features/chat/video-attachment-adapter.ts")
   >(new URL("features/chat/video-attachment-adapter.ts", SRC), {
+    "@/features/characters/answering-model": { characterModelAnswers: () => characterAnswers },
     "@/lib/audio-utils": {},
-    "@/lib/video-utils": { VIDEO_ACCEPT: ".mp4" },
+    "@/lib/video-utils": {
+      VIDEO_ACCEPT: ".mp4",
+      getVideoSizeError: () => null,
+      videoMimeForFile: () => "video/mp4",
+    },
     sonner: {
       toast: {
         error: (_: string, options?: { id: string }) => ids.push(options?.id),
@@ -84,11 +89,22 @@ test("a model without video refuses every dropped clip with one toast", async ()
       },
     },
   });
-  const adapter = new VideoAttachmentAdapter();
+  return { adapter: new VideoAttachmentAdapter(), ids };
+}
+
+test("a model without video refuses every dropped clip with one toast", async () => {
+  const { adapter, ids } = videoAdapter(false);
   for (const name of ["a.mp4", "b.mp4"]) {
     await assert.rejects(adapter.add({ file: new File(["clip"], name) }), /text-only cannot accept video/);
   }
   assert.equal(ids.length, 2);
   assert.ok(ids[0]);
   assert.equal(ids[0], ids[1]);
+});
+
+test("a character with its own model takes a clip the loaded model would refuse", async () => {
+  const { adapter, ids } = videoAdapter(true);
+  const attached = await adapter.add({ file: new File(["clip"], "a.mp4") });
+  assert.equal(attached.contentType, "video/mp4");
+  assert.deepEqual(ids, []);
 });

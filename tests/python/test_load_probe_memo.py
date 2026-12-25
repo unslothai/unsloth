@@ -55,10 +55,16 @@ class _ReachedWeights(Exception):
     pass
 
 
+def _unbound(owner, name):
+    """`owner.name` as f(cls, ...), also after a GGUF load replaced the classmethod with a plain function."""
+    method = getattr(owner, name)
+    return getattr(method, "__func__", None) or (lambda _cls, *a, **k: method(*a, **k))
+
+
 def _count_probes(monkeypatch):
     calls = {"autoconfig": [], "peftconfig": []}
-    autoconfig = transformers.AutoConfig.from_pretrained.__func__
-    peftconfig = peft.config.PeftConfigMixin.from_pretrained.__func__
+    autoconfig = _unbound(transformers.AutoConfig, "from_pretrained")
+    peftconfig = _unbound(peft.config.PeftConfigMixin, "from_pretrained")
 
     def _autoconfig(cls, name, *args, **kwargs):
         calls["autoconfig"].append(str(name))

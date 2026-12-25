@@ -122,10 +122,9 @@ def unload_loaded_model(token: str) -> None:
 
 
 def open_apps_page(page):
-    page.get_by_role("button", name = "Apps & Skills", exact = True).click()
-    page.get_by_role("menuitem", name = "Manage Apps & Skills").press("Enter")
+    page.get_by_role("button", name = "MCP servers", exact = True).click()
+    page.get_by_role("menuitem", name = "Manage MCP servers").press("Enter")
     expect(page.locator("[data-connectors-page]")).to_be_visible(timeout = 15_000)
-    page.locator('[data-apps-tab="servers"]').click()
 
 
 def close_settings(page) -> None:
@@ -235,7 +234,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
     page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-    page.get_by_role("button", name = "Apps & Skills", exact = True).or_(
+    page.get_by_role("button", name = "MCP servers", exact = True).or_(
         page.locator("#password, #new-password")
     ).first.wait_for(state = "visible", timeout = 30_000)
     if page.url.startswith(BASE + "/login") or page.url.startswith(BASE + "/change-password"):
@@ -369,7 +368,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     close_settings(page)
 
     step("the composer preset waits for a refresh and recovers from a list error")
-    composer = page.get_by_role("button", name = "Apps & Skills", exact = True)
+    composer = page.get_by_role("button", name = "MCP servers", exact = True)
     expect(composer).to_be_visible()
     composer.click()
     preset = mcp_preset(page)

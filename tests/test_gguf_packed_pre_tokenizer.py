@@ -32,7 +32,13 @@ def _kv_bytes(value):
     return struct.pack("<I", 9), sub_type + struct.pack("<Q", len(value)) + body
 
 
-def _write_tokenizer_gguf(path, pre, tokens, merges):
+def _write_tokenizer_gguf(
+    path,
+    pre,
+    tokens,
+    merges,
+    kinds = None,
+):
     kv = {
         "general.architecture": "llama",
         "llama.context_length": 64,
@@ -45,6 +51,7 @@ def _write_tokenizer_gguf(path, pre, tokens, merges):
         "tokenizer.ggml.tokens": tokens,
         "tokenizer.ggml.merges": merges,
         "tokenizer.ggml.eos_token_id": 0,
+        **({"tokenizer.ggml.token_type": kinds} if kinds else {}),
     }
     blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
     for key, value in kv.items():
@@ -138,3 +145,20 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
     with gp._extra_gguf_config_archs():
         assert pieces() == ["x", "1", "2", "3", " ab"]
     assert pieces() == ["x", "123", " ab"]
+
+
+@pytest.mark.parametrize("pre", ["lfm2", "llama-bpe"])
+def test_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path, pre):
+    # LFM2 and Llama 3 set ignore_merges, as llama.cpp does: vocabulary words stay whole even when merges don't reach them.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    _write_tokenizer_gguf(tmp_path / "tok.gguf", pre, alphabet + ["ab", "xyz"], ["a b"])
+    with gp._extra_gguf_config_archs():
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    assert tokenizer.tokenize("xyz") == ["xyz"]
+    assert tokenizer.tokenize("abx") == ["ab", "x"]

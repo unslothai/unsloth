@@ -328,7 +328,7 @@ def is_active() -> bool:
 # MIOPEN_USER_DB_PATH on the process's first conv, so a warm-up before the db would lock it out for the process.
 WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
 WARM_THREAD = "unsloth-miopen-warm"
-_WARM: dict = {"started": False}
+_WARM: dict = {"started": False, "thread": None}
 
 
 def _warm_conv(device: Any) -> None:
@@ -338,6 +338,39 @@ def _warm_conv(device: Any) -> None:
         w = torch.randn(128, 16, 3, 3, device = device, dtype = torch.bfloat16)
         torch.nn.functional.conv2d(x, w, padding = 1)
         torch.cuda.synchronize(device)
+
+
+def warm_ahead(device: Any = None, logger: Any = None) -> bool:
+    """The same warm-up before a load needs the card: when the Images page has done its imports, else once a load has
+    chosen its files.
+
+    HIP lets no other card work start while the libraries load: a warm-up beside the end of the load held the upload of
+    its weights back for up to 3 s (gfx1151). ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM=late`` keeps it there. Never raises."""
+    try:
+        if (
+            sys.platform != "win32"
+            or _WARM["started"]
+            or (os.environ.get(WARM_ENV) or "").strip().lower() == "late"
+        ):
+            return False
+        from .diffusion_speed import ROCM_AUTO_EAGER_ENV, _enable_miopen_immediate
+
+        # Off, an Auto load may drop the tables before its first conv.
+        if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        if not seed_process(device, logger):
+            return False
+        # Without it the conv takes MIOpen's Find path, which leaves the library to the first image.
+        if not _enable_miopen_immediate(logger):
+            return False
+        return start_conv_warmup(device, logger)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
@@ -374,7 +407,15 @@ def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
                     time.perf_counter() - t0,
                 )
 
-        threading.Thread(target = _run, name = WARM_THREAD, daemon = True).start()
+        thread = threading.Thread(target = _run, name = WARM_THREAD, daemon = True)
+        thread.start()
+        _WARM["thread"] = thread
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def join_conv_warmup() -> None:
+    thread = _WARM.get("thread")
+    if thread is not None and thread is not threading.current_thread():
+        thread.join()

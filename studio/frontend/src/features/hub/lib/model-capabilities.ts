@@ -168,9 +168,9 @@ const TEXT_DIFFUSION_LM_TAGS = new Set([
 const TEXT_DIFFUSION_LM_ID_RE =
   /(?:^|[-_/])(?:llada|dream[-_]v\d|diffucoder|sdar[-_]\d|diffusiongemma|nemotron[-_]labs[-_]diffusion)/;
 
-export function isTextDiffusionLm(modelId: string, tags: readonly string[] = []): boolean {
+export function isTextDiffusionLm(modelId: string, tags?: readonly string[] | null): boolean {
   return (
-    tags.some((tag) => TEXT_DIFFUSION_LM_TAGS.has(tag.toLowerCase())) ||
+    tags?.some((tag) => TEXT_DIFFUSION_LM_TAGS.has(tag.toLowerCase())) ||
     TEXT_DIFFUSION_LM_ID_RE.test(modelId.toLowerCase())
   );
 }

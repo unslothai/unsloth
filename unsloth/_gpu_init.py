@@ -26,6 +26,7 @@ from .import_fixes import (
     fix_triton_module_cache_python_key,
     check_transformers_prequantized_vlm_quant_state,
     fix_torch_check_is_size,
+    settle_mkl_vector_math,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
     disable_unloadable_mslk,
@@ -102,6 +103,7 @@ disable_broken_causal_conv1d()
 disable_broken_vllm()
 fix_message_factory_issue()
 fix_torch_check_is_size()
+settle_mkl_vector_math()
 # The fixes above cover only this process; vLLM's architecture inspector is a subprocess that imports torchao and hits the same ImportError.
 propagate_torchao_fix_to_subprocesses()
 # Warn, do not raise: this only adds the correct remedy just before transformers prints its misleading one.
@@ -110,6 +112,11 @@ check_transformers_dependency_versions()
 check_triton_py_ssize_t_clean()
 # Before triton's driver first compiles and caches cuda_utils (#2760).
 fix_triton_module_cache_python_key()
+# Before unsloth_zoo and every kernel module ask whether Triton is there.
+from ._triton_off import switch_off as _triton_switch_off
+
+_TRITON_OFF = _triton_switch_off()
+del _triton_switch_off
 check_fbgemm_gpu_version()
 torchvision_compatibility_check()
 # Before `import unsloth_zoo`: its patches import torchaudio via transformers, and a broken
@@ -124,6 +131,7 @@ del disable_broken_vllm
 del fix_message_factory_issue
 del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
+del settle_mkl_vector_math
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
 del disable_unloadable_mslk
@@ -506,6 +514,7 @@ from .import_fixes import (
     fix_transformers_fp8_modulelist_experts,
     fix_transformers_fp8_unscaled_checkpoint_linears,
     fix_transformers_quantizer_unquantized_converters,
+    fix_transformers_awq_gptqmodel_meta_import,
     fix_transformers_validate_rope_ignore_keys,
     fix_transformers5_remote_code_legacy_defaults,
     fix_transformers_config_only_remote_code,
@@ -520,6 +529,8 @@ from .import_fixes import (
     fix_vllm_weight_transfer_module,
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
+    fix_compressed_tensors_kv_cache_in_training,
+    fix_compressed_tensors_model_setup,
     fix_torchao_safe_int_mm_repr_probe,
     check_vllm_torch_sm100_compatibility,
     fix_vllm_guided_decoding_params,
@@ -529,6 +540,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
     fix_rocm_wide_head_sdpa,
+    raise_open_file_limit,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
     fix_inductor_reduction_readback_race,
@@ -601,6 +613,7 @@ fix_transformers_rope_scaling_drops_theta()
 fix_transformers_fp8_modulelist_experts()
 fix_transformers_fp8_unscaled_checkpoint_linears()
 fix_transformers_quantizer_unquantized_converters()
+fix_transformers_awq_gptqmodel_meta_import()
 fix_transformers_validate_rope_ignore_keys()
 fix_transformers5_remote_code_legacy_defaults()
 fix_transformers_config_only_remote_code()
@@ -622,6 +635,8 @@ fix_vllm_weight_transfer_module()
 # torchao 0.18.0 moved nf4tensor; torchtune (via xcodec2) imports the old path. Lazy alias.
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
+fix_compressed_tensors_kv_cache_in_training()
+fix_compressed_tensors_model_setup()
 fix_torchao_safe_int_mm_repr_probe()
 # Check vLLM + torch < 2.9.0 + SM100 compatibility BEFORE importing vLLM
 check_vllm_torch_sm100_compatibility()
@@ -636,6 +651,7 @@ fix_cudnn_sdpa_known_bad_shapes()
 fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
 fix_rocm_wide_head_sdpa()
+raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .torch_native_fallback import fix_torch_native_triton_fallback
 
@@ -698,6 +714,7 @@ del fix_transformers_bnb_prequantized_save
 del fix_transformers_fp8_modulelist_experts
 del fix_transformers_fp8_unscaled_checkpoint_linears
 del fix_transformers_quantizer_unquantized_converters
+del fix_transformers_awq_gptqmodel_meta_import
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
 del fix_transformers_remote_rope_scaling_none
@@ -711,6 +728,8 @@ del fix_vllm_lora_tokenizer_module
 del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
+del fix_compressed_tensors_kv_cache_in_training
+del fix_compressed_tensors_model_setup
 del fix_torchao_safe_int_mm_repr_probe
 del check_vllm_torch_sm100_compatibility
 del fix_vllm_guided_decoding_params
@@ -721,6 +740,7 @@ del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
+del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
@@ -837,7 +857,7 @@ else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
 
-if TRITON_IMPORT_ERROR is not None:
+if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:  # _triton_off has said why
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():
         # A real accelerator with no Triton: the fused kernels are gone, so say so loudly.
         warnings.warn(
@@ -973,6 +993,10 @@ from .import_fixes import patch_bitsandbytes_optimizer_step_sync
 
 patch_bitsandbytes_optimizer_step_sync()
 del patch_bitsandbytes_optimizer_step_sync
+from .optimizers.bnb_module_overrides import hold_module_overrides_weakly
+
+hold_module_overrides_weakly()
+del hold_module_overrides_weakly
 try:
     from .optimizers.own_8bit import patch_bitsandbytes_optimizers
     patch_bitsandbytes_optimizers()
@@ -1007,6 +1031,11 @@ def _define_kernels_against_triton_stub():
             return self.fn(*args, **kwargs)
 
         def __getitem__(self, grid):
+            if _TRITON_OFF:
+                raise RuntimeError(
+                    f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` has no PyTorch version, and "
+                    "Triton cannot build its C helper here. The warning at `import unsloth` says what to install."
+                )
             package = "triton-windows" if sys.platform == "win32" else "triton"
             raise RuntimeError(
                 f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` cannot run because "
@@ -1096,6 +1125,12 @@ from unsloth_zoo.rl_environments import (
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from .models._batch_prefetch import install as _install_batch_prefetch
+    _install_batch_prefetch()
 except Exception:
     pass
 

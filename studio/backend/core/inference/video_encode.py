@@ -20,6 +20,8 @@ from typing import Any
 
 from utils.audio_resampler import AudioResampler, free_resampler
 
+from .stop_pacing import StopRequested, check_export_stop
+
 FRAME_THREADS_ENV = "UNSLOTH_STUDIO_VIDEO_FRAME_THREADS"
 # Kill switch: "0" lets libx264 use its AVX-512 kernels again (output then depends on uninitialised heap memory).
 X264_ASM_CAP_ENV = "UNSLOTH_STUDIO_VIDEO_X264_ASM_CAP"
@@ -218,16 +220,20 @@ def encode_x264(
             )
             reformatter = x264_reformatter(av, reference = color)
             for frame in frames:
+                check_export_stop()
                 for packet in stream.encode(
                     x264_frame(av, frame, reference = color, reformatter = reformatter)
                 ):
                     container.mux(packet)
             for packet in stream.encode():
                 container.mux(packet)
+            check_export_stop()
             if audio_stream is not None:
                 write_audio(
                     container, audio_stream, audio, audio_sample_rate, av, reference = reference
                 )
         return True
+    except StopRequested:
+        raise
     except Exception:  # noqa: BLE001 - a partial file is overwritten by the stock exporter
         return False

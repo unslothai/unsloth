@@ -91,6 +91,18 @@ def read(project_id = None):
         conn.close()
 
 
+def copy_project(source_id, project_id):
+    conn = _connection()
+    try:
+        conn.execute(
+            "INSERT INTO learned_memory SELECT ?, ?, 1, entries FROM learned_memory WHERE scope=?",
+            ("project:" + project_id, project_id, "project:" + source_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def size(entries):
     return sum(
         len((key + ": " + entry["value"] + "\n").encode("utf-8")) for key, entry in entries.items()
@@ -147,6 +159,9 @@ def update(
         conn.close()
 
 
+_CLOSING_TAG = re.compile(r"<(\s*)/(?=\s*remembered_facts(?![\w:-]))", re.IGNORECASE)
+
+
 def context(
     thread_id,
     context_length = 4096,
@@ -176,7 +191,9 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(fact["value"], ensure_ascii=False)}\n'
+            # Escaped, the same JSON: a fact cannot close the block it stands in.
+            value = _CLOSING_TAG.sub(r"<\1\/", json.dumps(fact["value"], ensure_ascii = False))
+            line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)

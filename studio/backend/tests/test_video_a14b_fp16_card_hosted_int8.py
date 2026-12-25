@@ -172,7 +172,9 @@ def _plan(
     dense_too_big = True,
 ):
     monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **k: T4)
-    monkeypatch.setattr(V, "_auto_dense_load_exceeds_host_ram", lambda fam, scheme: dense_too_big)
+    monkeypatch.setattr(
+        V, "_auto_dense_load_exceeds_host_ram", lambda fam, scheme, *_a: dense_too_big
+    )
     # main's path past the new branch: no torchao seed on an fp16 card
     monkeypatch.setattr(V, "_video_auto_denoiser_scheme", lambda fam, **k: None)
     backend = V.VideoBackend.__new__(V.VideoBackend)

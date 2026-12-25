@@ -22,6 +22,7 @@ from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from . import diffusion_int8_lora_columns as _lora_columns
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
@@ -53,7 +54,11 @@ _FF_MARK = "_unsloth_i8_gemm_swiglu_prev"
 # fp16 input runs the sm75 prebuilt kernel
 _F16 = "_unsloth_i8_gemm_f16"
 _OP16_NAME = "int8_mm_dequant_f16"
-_SWIGLU_FF_CLASSES = ("QwenImage21SwiGLUFeedForward",)
+# class -> its (gate, value, down) Linears
+_SWIGLU_FF_CLASSES = {
+    "QwenImage21SwiGLUFeedForward": ("gate_layer", "proj", "out"),
+    "Krea2SwiGLU": ("gate", "up", "down"),
+}
 _NO_PREV = object()
 _LOCK = threading.Lock()
 _OP_HANDLE: Any = None
@@ -99,6 +104,9 @@ _SHAPE_MIN_M = 1024
 # Same kernel and epilogue with host TMA descriptors for A / W, one tile for M >= _SHAPE_MIN_M (replaces
 # _SHAPE_TILES there); below that the pointer-load kernel is faster.
 _TMA_CONFIG = {(12, 0): (128, 128, 64, 8, 4, 4)}
+
+
+_LORA_WIDE_K = _lora_columns.WIDE_K
 
 
 def int8_gemm_mode() -> str:
@@ -719,24 +727,27 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
+    # a GEMM widened by LoRA columns runs the tile its layer's own K won with: the race code only sees that K
+    own = _LORA_WIDE_K.get(a.shape[1])
+    ka, kw = (a, w) if own is None else (a[:, :own], w[:, :own])
     notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
     if notes and _CUT_DEFER_KEYS.get(index):
-        _defer_note_rows(index, a, w, xs, ws, bias)
+        _defer_note_rows(index, ka, kw, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
-        _huge_later(index, w, xs, ws, bias)
+        _huge_later(index, kw, xs, ws, bias)
     if index in _CUT_SETTLED:
-        _settle_call(index, w, xs, ws, bias)
+        _settle_call(index, kw, xs, ws, bias)
     elif notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
-                index, a, w, xs, ws, bias
+                index, ka, kw, xs, ws, bias
             )  # an image load: never a race inside the render
         else:
-            _live_row_race(index, a, w, xs, ws, bias)
+            _live_row_race(index, ka, kw, xs, ws, bias)
     mix = _CUT_MIX.get(index)
     if mix is not None:
-        _count_step_call(mix, a, w, xs, ws, bias)
-    tile = _cutlass_tile(index, a, w, xs, ws, bias)
+        _count_step_call(mix, ka, kw, xs, ws, bias)
+    tile = _cutlass_tile(index, ka, kw, xs, ws, bias)
     if tile is not None:
         import torch
         from . import diffusion_int8_cutlass as cut
@@ -746,7 +757,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             if _is_oom(exc):
                 raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
-    cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
+    cfg = tile_for(index, a.shape[0], w.shape[0], ka.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
         tma = tma_tile_for(index, a.shape[0])
         if tma is not None:
@@ -1937,6 +1948,7 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import confirm as _preraced_confirm
     from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
@@ -1980,6 +1992,8 @@ def _plan_or_defer(
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
+            if video_load:
+                _preraced_confirm(index, recs, logger)
         if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
@@ -3538,6 +3552,19 @@ def _unlisted_race(index: int, cfgs: tuple) -> dict:
     return _graph_latency(index, fns, _UNLISTED_RACE_SHAPES, hold_s = _RACE_HOLD_S)
 
 
+def random_int8(rows: int, cols: int, g: Any) -> Any:
+    import torch
+
+    from .diffusion_triton_build import stop_point
+
+    parts, step = [], max(1, (8 << 20) // cols)
+    for at in range(0, rows, step):
+        stop_point()
+        shape = (min(step, rows - at), cols)
+        parts.append(torch.randint(-127, 128, shape, generator = g, dtype = torch.int8))
+    return torch.cat(parts)
+
+
 def _graph_latency(
     index: int,
     fns: dict,
@@ -3547,13 +3574,13 @@ def _graph_latency(
     """{name: us} per CUDA-graph arm: best of seven interleaved rounds, or held ``hold_s`` then timed ``hold_s``."""
     import torch
     from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
     ops = []
     for m, n, k in shapes:
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        a, w = random_int8(m, k, g).to(dev), random_int8(n, k, g).to(dev)
         xs = torch.full((m,), 1e-3, device = dev, dtype = torch.bfloat16)
         ws = torch.full((n,), 1e-3, device = dev, dtype = torch.bfloat16)
         ops.append((a, w, xs, ws))
@@ -3565,10 +3592,12 @@ def _graph_latency(
         with torch.cuda.stream(side):
             for fn in fns.values():
                 for op in ops:
+                    stop_point()
                     fn(*op)  # compile / autotune outside the capture
         torch.cuda.current_stream(dev).wait_stream(side)
         synchronize_outside_capture(dev)
         for name, fn in fns.items():
+            stop_point()
             graph = torch.cuda.CUDAGraph()
             # This card's own capture stream: a bare torch.cuda.graph on a second card records an empty graph.
             with _capturing(index), card_graph(graph, index):
@@ -3587,6 +3616,7 @@ def _graph_latency(
             del graphs
             return best
         for _ in range(7):
+            stop_point()
             for name, graph in graphs.items():
                 start.record()
                 graph.replay()
@@ -3601,11 +3631,14 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
     """us per replay of ``graph`` after ``hold_s`` of back-to-back replays, averaged over ``hold_s`` more."""
     import time
 
+    from .diffusion_triton_build import stop_point
+
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < hold_s:
         graph.replay()
         end.record()
         end.synchronize()
+        stop_point()
     n = 0
     start.record()
     t0 = time.perf_counter()
@@ -3615,6 +3648,7 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
         if n % 2 == 0:
             end.record()
             end.synchronize()
+            stop_point()
     end.record()
     end.synchronize()
     return start.elapsed_time(end) * 1000.0 / n
@@ -3840,11 +3874,14 @@ def _probe(
 ) -> bool:
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     launch = _launch_tma if tma else _launch
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(0)
     try:
         for m, n, k, bias, xs32 in _PROBE_SHAPES:
+            stop_point()
             a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
             w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
             xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16)
@@ -4339,11 +4376,23 @@ def lora_split(module: Any) -> Optional[tuple]:
     return base, names
 
 
+def lora_base(module: Any, off: bool = False) -> Any:
+    """The base Linear of a LoRA layer (``module`` itself when it is none), None for a layer ``lora_split`` refuses and,
+    with ``off``, for one with an active adapter."""
+    split = lora_split(module)
+    return None if split is None or (off and split[1]) else split[0]
+
+
 def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
-    """PEFT's ``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM
-    themselves and then add the adapters exactly as the wrapper would."""
+    """``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM themselves
+    and then add the adapters exactly as the wrapper would (PEFT's sum, or Studio's addmm epilogue once installed)."""
     if not adapters:
         return result
+    if getattr(type(module).forward, "_unsloth_original", None) is not None:
+        from .diffusion_lora_addmm import add_adapters
+        y = add_adapters(module, x, result)
+        if y is not None:
+            return y
     torch_result_dtype = result.dtype
     for name in adapters:
         lora_A = module.lora_A[name]
@@ -4470,6 +4519,26 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
     ]
 
 
+def _rdna_lora_sums(x: Any, linears: tuple, splits: list) -> Optional[list]:
+    """The layers' outputs with their adapters added inside the RDNA GEMMs (``diffusion_rdna_lora``), or None."""
+    if not all(rdna_native_rotated(sp[0]) for sp in splits):
+        return None
+    if any(
+        sp[1] and not hasattr(type(m).forward, "_unsloth_original")
+        for m, sp in zip(linears, splits)
+    ):
+        return None
+    from . import diffusion_lora_addmm, diffusion_rdna_lora
+
+    actives = []
+    for m, sp in zip(linears, splits):
+        active = diffusion_lora_addmm._active(m, x) if sp[1] else []
+        if active is None:
+            return None
+        actives.append(active)
+    return diffusion_rdna_lora.sums(x, tuple(sp[0] for sp in splits), linears, actives)
+
+
 class _MergedWeight:
     """Merged rows as a weight for the CUTLASS race; other attributes come from the first part."""
 
@@ -4580,9 +4649,15 @@ def shared_rotq_linears(
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
-        if merged is not None:
-            return None
-        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits))
+        columns = _lora_columns.active_group(linears)
+        if columns is not None:
+            outs = _shared_with_columns(x, linears, splits, merged, columns)
+            if outs is not None:
+                return outs
+        outs = _rdna_lora_sums(x, linears, splits)
+        if outs is not None:
+            return outs
+        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits), merged)
         if outs is None:
             return None
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
@@ -4611,6 +4686,51 @@ def shared_rotq_linears(
         return None
     xq, xs = q
     return _shared_gemms(xq, xs, x.shape[:-1], x.device, linears, recs, parts, merged)
+
+
+def _shared_with_columns(
+    x: Any, linears: tuple, splits: list, merged: Any, columns: Any
+) -> Optional[list]:
+    import torch
+
+    bases = tuple(sp[0] for sp in splits)
+    recs = [_swapped_rec(m) for m in bases]
+    if any(r is None for r in recs) or x.dtype != torch.bfloat16 or not _lora_columns.on_card(x):
+        return None
+    if x.numel() < _MIN_ROWS * x.shape[-1]:
+        return None
+    from .diffusion_convrot_quant import convrot_act_quant
+
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), recs[0][1], True, columns = columns)
+    if q is None:
+        return None
+    parts = [
+        (_lora_columns.weight_of(columns, m), _payload("v2", r[3])[1])
+        for m, r in zip(linears, recs)
+    ]
+    if merged is not None:
+        merged = None if columns.merged is None else (columns.merged, *merged[1:])
+    return _shared_gemms(q[0], q[1], x.shape[:-1], x.device, bases, recs, parts, merged)
+
+
+def _down_parts(down: Any) -> Optional[tuple]:
+    """(base, swap record, column group or None) of a down projection whose input a fused kernel builds; None for a LoRA layer that needs the input itself."""
+    base, columns = lora_base(down, off = True), None
+    if _lora_columns.REC in down.__dict__:
+        columns = _lora_columns.active_group((down,))
+        if columns is not None:
+            base = lora_base(down)
+    rec = None if base is None else _swapped_rec(base)
+    return None if rec is None else (base, rec, columns)
+
+
+def _down_gemm(down: Any, base: Any, rec: tuple, columns: Any, xq: Any, xs: Any) -> Any:
+    wq, ws = _payload(rec[0], rec[3])
+    if columns is not None:
+        wq = _lora_columns.weight_of(columns, down)
+    if rec[4]:
+        return _OP_HANDLE(xq, wq, xs.reshape(-1), ws, base.bias)
+    return stock_gemm(xq, wq, xs, ws, base.bias)
 
 
 def _shared_gemms(
@@ -4656,38 +4776,34 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     adapter on: its input product is needed; one with its adapters off runs its base Linear)."""
     import torch
 
-    split = lora_split(down)
-    if split is None or split[1]:
+    found = _down_parts(down)
+    if found is None:
         return None
-    down = split[0]
-    rec = _swapped_rec(down)
-    if rec is None:
-        return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     if (
         not rotq
         or gate.dtype != torch.bfloat16
         or value.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or gate.shape[-1] != down.in_features
+        or gate.shape[-1] != base.in_features
         or gate.numel() < _MIN_ROWS * gate.shape[-1]
     ):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_swiglu_act_quant
 
     k = gate.shape[-1]
-    q = convrot_swiglu_act_quant(gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2")
+    q = convrot_swiglu_act_quant(
+        gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2", columns
+    )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*gate.shape[:-1], y.shape[-1])
 
 
@@ -4698,10 +4814,11 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     ``[B, S, H, D]`` as the attention backend returned it."""
     import torch
 
-    rec = _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4711,27 +4828,24 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
     q = convrot_producer_act_quant(
-        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2"
+        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2", columns
     )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
@@ -4741,10 +4855,11 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
     (caller: stock). ``gate``: ``[..., F]`` projection output; ``prefix``: the attention output ``[B, S, H, D]``."""
     import torch
 
-    rec = _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4753,25 +4868,22 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
         or group != 256
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_gelu_act_quant
 
-    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2")
+    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2", columns)
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
@@ -4830,6 +4942,20 @@ def _swiglu_ff_forward(self: Any, hidden_states: Any) -> Any:
     return y
 
 
+def _krea2_ff_forward(self: Any, hidden_states: Any) -> Any:
+    from torch.nn.functional import silu
+
+    pair = shared_rotq_linears(hidden_states, (self.gate, self.up))
+    if pair is None:
+        gate, value = self.gate(hidden_states), self.up(hidden_states)
+    else:
+        gate, value = pair
+    y = _swiglu_down(self.down, gate, value)
+    if y is None:
+        return self.down(silu(gate) * value)
+    return y
+
+
 def _swiglu_on(index: int) -> bool:
     from .diffusion_convrot_quant import _SWIGLU_DEVICE, rotquant_swiglu_enabled
     return rotquant_swiglu_enabled() and bool(_SWIGLU_DEVICE.get(index))
@@ -4838,9 +4964,15 @@ def _swiglu_on(index: int) -> bool:
 def _swiglu_ff_eligible(module: Any) -> bool:
     from torch import nn
 
-    if type(module).__name__ not in _SWIGLU_FF_CLASSES or "forward" in module.__dict__:
+    names = _SWIGLU_FF_CLASSES.get(type(module).__name__)
+    if names is None or "forward" in module.__dict__:
         return False
-    parts = [getattr(module, n, None) for n in ("gate_layer", "proj", "out")]
+    krea2 = names[0] == "gate"
+    if krea2:
+        from .diffusion_krea2_prefix_kv import cuda_shared_swiglu_ok
+        if not cuda_shared_swiglu_ok(type(module)):
+            return False
+    parts = [getattr(module, n, None) for n in names]
     if any(p is None for p in parts):
         return False
     # a baked LoRA's PEFT layers by their swapped base Linears: the forward adds the adapters (shared_rotq_linears) and
@@ -4851,9 +4983,10 @@ def _swiglu_ff_eligible(module: Any) -> bool:
     bases = [sp[0] for sp in splits]
     if any(_REC not in b.__dict__ for b in bases):
         return False
-    act = getattr(module, "activation_fn", None)
-    if type(act) is not nn.SiLU or "forward" in act.__dict__:
-        return False
+    if not krea2:
+        act = getattr(module, "activation_fn", None)
+        if type(act) is not nn.SiLU or "forward" in act.__dict__:
+            return False
     # only a rotated down projection on the fused rotation kernel gains (its input is the product)
     return bool(bases[2].__dict__[_REC][2])
 
@@ -4871,11 +5004,13 @@ def _install_swiglu_ff(
             continue
         if not _swiglu_ff_eligible(module):
             continue
-        card = _weight_card(module.out)
+        names = _SWIGLU_FF_CLASSES.get(type(module).__name__, ("gate_layer", "proj", "out"))
+        card = _weight_card(getattr(module, names[2]))
         if card != index and not (streamed and card is None):
             continue
         module.__dict__[_FF_MARK] = True
-        module.forward = types.MethodType(_swiglu_ff_forward, module)
+        forward = _krea2_ff_forward if names[0] == "gate" else _swiglu_ff_forward
+        module.forward = types.MethodType(forward, module)
         count += 1
     return count
 
@@ -5001,6 +5136,7 @@ ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
         "Flux2Transformer2DModel",
         "QwenImage21Transformer2DModel",
         "MiniMaxH3Transformer3DModel",
+        "Krea2Transformer2DModel",
     }
 )
 
@@ -5258,11 +5394,16 @@ def _stored_verdict(index: int, slot: str) -> Any:
         return None
 
 
-def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+def _unlisted_probe_jobs(
+    index: int,
+    cap: tuple,
+    settled: bool = True,
+) -> list:
     """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
     stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
     thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
-    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own.
+    ``settled`` False: ``native_config``'s race, which also runs where a settled CUTLASS tile is taken."""
     from functools import partial
 
     mode = unlisted_mode()
@@ -5274,7 +5415,9 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
     jobs: list = []
     if not isinstance(fallback, bool):
         jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
-    if mode == "force" or not race_enabled() or _cutlass_settled(index, probe = False):
+    if mode == "force" or not race_enabled():
+        return jobs
+    if settled and _cutlass_settled(index, probe = False):
         return jobs
     cached = _race_cache_load(_race_key(index))
     if cached is None:
@@ -5823,7 +5966,7 @@ def uninstall(transformer: Any = None) -> None:
         for module in transformer.modules():
             if module.__dict__.pop(_FF_MARK, None) is not None:
                 fwd = module.__dict__.get("forward")
-                if getattr(fwd, "__func__", None) is _swiglu_ff_forward:
+                if getattr(fwd, "__func__", None) in (_swiglu_ff_forward, _krea2_ff_forward):
                     module.__dict__.pop("forward", None)
             module.__dict__.pop(_F16, None)
             module.__dict__.pop(_EXACT, None)

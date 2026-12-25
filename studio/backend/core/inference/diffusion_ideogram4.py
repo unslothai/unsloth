@@ -611,6 +611,19 @@ def ideogram4_host_plan(
     )
 
 
+def _round_position_table(model: Any, table: Any = None) -> Any:
+    """Hold Ideogram 4's rotary table as Ideogram's own loader does: rounded to bf16, whatever the compute dtype.
+
+    Image positions start at 65536, so the rounding turns the phases by up to 85 rad, and the checkpoint expects it.
+    With the exact table, or one rounded to fp16 (a T4), images can come out as garbled text or the refusal card."""
+    import torch
+
+    rotary = getattr(model, "rotary_emb", None)
+    if rotary is not None:
+        rotary.inv_freq = (rotary.inv_freq if table is None else table).to(torch.bfloat16)
+    return model
+
+
 def load_ideogram4_transformer(
     repo_id: str,
     subfolder: str,
@@ -661,7 +674,6 @@ def load_ideogram4_transformer(
     if not is_fp8 and vendor_nf4:
         # Ideogram's own -nf4 export: from_pretrained reads its quantization_config but finds no split to_q/to_k/to_v.
         from .diffusion_ideogram4_6 import _load_nf4_transformer
-
         model = _load_nf4_transformer(
             repo_id,
             dtype,
@@ -671,9 +683,7 @@ def load_ideogram4_transformer(
             subfolder = subfolder,
             model_class = model_class,
         )
-        # Rounded as in Ideogram's own loader (and the fp8 path below): the exact table draws the refusal card instead.
-        model.rotary_emb.inv_freq = model.rotary_emb.inv_freq.to(dtype)
-        return model
+        return _round_position_table(model)
     if not is_fp8:
         # Already the diffusers split layout (-nf4-diffusers): let from_pretrained re-apply its quantization_config.
         model_kwargs: dict[str, Any] = {
@@ -681,7 +691,10 @@ def load_ideogram4_transformer(
             "torch_dtype": dtype,
             **_hub_kwargs(token, local_files_only),
         }
-        return model_class.from_pretrained(repo_id, **model_kwargs)
+        model = model_class.from_pretrained(repo_id, **model_kwargs)
+        # Ideogram 4.6 shares this layout but expects the exact table.
+        is_ideogram4 = model_class is diffusers.Ideogram4Transformer2DModel
+        return _round_position_table(model) if is_ideogram4 else model
 
     check_cancelled()
     config.pop("quantization_config", None)
@@ -745,7 +758,10 @@ def load_ideogram4_transformer(
         )
     check_cancelled()
     # Integer-view buffers: a module-wide cast leaves the stored codes and scales untouched.
+    table = model.rotary_emb.inv_freq
     model.to(dtype)
+    if model_class is diffusers.Ideogram4Transformer2DModel:
+        _round_position_table(model, table)  # Ideogram 4.6 restores its exact table instead
     if stored:
         setattr(model, FP8_STORED_ATTR, len(stored))
         logger.info(

@@ -3,7 +3,7 @@
 
 """core-repo-tests-ci.yml does not run for a Studio-only change, so no test in its shards may read Studio's files.
 
-A root test that does belongs in Backend CI's `studio` shard, or the file it reads in the workflow's paths. The
+A root test that does belongs in studio-cross-tests-ci.yml, or the file it reads in the workflow's paths. The
 scan sees paths that are written out; a test that walks the whole repository must be placed by hand."""
 
 import ast
@@ -111,12 +111,12 @@ def test_no_core_shard_test_reads_a_studio_file_that_does_not_start_the_workflow
         if missed:
             outside[path] = missed
     assert not outside, (
-        "a change to these Studio files would not run the test that reads them. Move the test to the `studio` "
-        f"shard of studio-backend-ci.yml, or add the file to core-repo-tests-ci.yml's paths: {outside}"
+        "a change to these Studio files would not run the test that reads them. Name the test in "
+        f"studio-cross-tests-ci.yml, or add the file to core-repo-tests-ci.yml's paths: {outside}"
     )
 
 
-def test_the_scan_finds_what_the_studio_shard_was_given():
+def test_the_scan_finds_what_the_cross_tests_were_given():
     read = _studio_paths((REPO / "tests/test_stale_kernel_hint.py").read_text(encoding = "utf-8"))
     assert "studio/backend/utils/wheel_utils.py" in _leaves(read)
     assert not _triggers("studio/backend/utils/wheel_utils.py", _paths())
@@ -135,12 +135,11 @@ def test_the_tests_left_here_do_run_for_studio_changes_elsewhere():
     assert "tests/security" in str(lint["jobs"])
 
 
-def test_backend_ci_runs_whenever_this_workflow_does():
-    """The root tests moved to its `studio` shard must also run when unsloth/ or tests/ change."""
-    backend = yaml.safe_load(
-        (REPO / ".github" / "workflows" / "studio-backend-ci.yml").read_text(encoding = "utf-8")
+def test_the_cross_tests_run_whenever_this_workflow_does():
+    cross = yaml.safe_load(
+        (REPO / ".github" / "workflows" / "studio-cross-tests-ci.yml").read_text(encoding = "utf-8")
     )
-    paths = (backend.get(True) or backend["on"])["pull_request"]["paths"]
+    paths = (cross.get(True) or cross["on"])["pull_request"]["paths"]
     for changed in (
         "unsloth/save.py",
         "tests/test_a.py",

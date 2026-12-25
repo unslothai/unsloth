@@ -38,6 +38,7 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
   ProjectPatch,
   ProjectRecord,
   ThreadRecord,
@@ -181,6 +182,32 @@ export class StreamInterruptedError extends Error {
         "Use Retry to regenerate.",
     );
     this.name = "StreamInterruptedError";
+  }
+}
+
+type StreamErrorFrame = {
+  message?: string;
+  type?: string;
+  code?: unknown;
+  retry_after?: string;
+  metadata?: { retry_after?: string; terminal?: boolean };
+};
+
+// OpenAI in an open stream (sent on as a 502) and ChatGPT only name the limit.
+const NAMES_RATE_LIMIT =
+  /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
+const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
+
+class ProviderStreamError extends Error {
+  /** Undefined for a used-up quota or a terminal error, which no wait clears. */
+  readonly providerStatus: number | undefined;
+  readonly retryAfter: string | undefined;
+  constructor({ message = "", type, code, retry_after, metadata }: StreamErrorFrame) {
+    super(message || "Stream error");
+    const limited = [type, code, message].some((name) => NAMES_RATE_LIMIT.test(String(name)));
+    if (!metadata?.terminal && !NAMES_USED_UP_QUOTA.test(message))
+      this.providerStatus = limited ? 429 : Number(code);
+    this.retryAfter = retry_after ?? metadata?.retry_after;
   }
 }
 
@@ -415,9 +442,21 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
+function isApiMonitorEntry(
+  entry: ApiMonitorEntry | null | undefined,
+): entry is ApiMonitorEntry {
+  return typeof entry?.id === "string" && typeof entry.endpoint === "string";
+}
+
+// `parseJsonOrThrow` turns a truncated 2xx body into null. Both monitor reads reject it here:
+// callers merge the result in a React state updater, where a throw replaces the page.
 export async function getApiMonitor(): Promise<ApiMonitorResponse> {
   const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+  const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
+  if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
+    throw new Error("Invalid API monitor response");
+  }
+  return snapshot;
 }
 
 export async function getApiMonitorEntry(
@@ -427,7 +466,11 @@ export async function getApiMonitorEntry(
   const response = await authFetch(
     `/api/inference/monitor/${encodeURIComponent(id)}${includePrompt ? "" : "?include_prompt=false"}`,
   );
-  return parseJsonOrThrow<ApiMonitorEntry>(response);
+  const entry = await parseJsonOrThrow<ApiMonitorEntry | null>(response);
+  if (!isApiMonitorEntry(entry)) {
+    throw new Error("Invalid API monitor entry");
+  }
+  return entry;
 }
 
 export async function clearApiMonitor(): Promise<void> {
@@ -966,6 +1009,10 @@ function noteAdvertisedPatchGuards(data: unknown): void {
   if (advertised !== null) advertisedPatchGuards = advertised;
 }
 
+let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
+
+/** Callers asking at once share one answer, only until the current code has run: nobody gets a list older than their
+ *  own change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -982,7 +1029,18 @@ export async function listChatThreads(
     params.set("include_archived", String(args.includeArchived));
   }
   const qs = params.toString();
-  const response = await authFetch(`/api/chat/threads${qs ? `?${qs}` : ""}`);
+  const url = `/api/chat/threads${qs ? `?${qs}` : ""}`;
+  if (askedNow?.url !== url) {
+    askedNow = { url, threads: readChatThreads(url) };
+    queueMicrotask(() => {
+      askedNow = null;
+    });
+  }
+  return [...(await askedNow.threads)];
+}
+
+async function readChatThreads(url: string): Promise<ThreadRecord[]> {
+  const response = await authFetch(url);
   const data = await parseJsonOrThrow<{ threads: ThreadRecord[] }>(response);
   noteAdvertisedPatchGuards(data);
   // Always hand back an array: an older or misbehaving backend may omit it or send a non-array.
@@ -1311,11 +1369,13 @@ export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsWriter?: string;
 };
 
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
+
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1336,7 +1396,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }
@@ -1533,13 +1593,11 @@ export async function searchAllProjectFiles(
 export async function readProjectFile(
   projectId: string,
   path: string,
-  signal?: AbortSignal,
+  folder?: number,
 ): Promise<Blob> {
   const query = new URLSearchParams({ path });
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "files/content")}?${query}`,
-    { signal },
-  );
+  if (folder !== undefined) query.set("folder", String(folder));
+  const response = await authFetch(`${projectFilesUrl(projectId, "files/content")}?${query}`);
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
@@ -1736,38 +1794,77 @@ export async function listChatMessages(
   return data.messages;
 }
 
-/**
- * Batch fetch; falls back to per-thread listChatMessages on 404/405 from older servers.
- * view "search" trims messages to what the search index reads; older backends ignore it.
- */
-export async function batchListChatMessages(
+type MessagesBatch = {
+  messagesByThreadId: Record<string, MessageRecord[]>;
+  revisions?: Record<string, string> | null;
+};
+
+/** Batch fetch; falls back to per-thread listChatMessages on 404/405 from older servers. */
+async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search" } = {},
-): Promise<Map<string, MessageRecord[]>> {
-  const out = new Map<string, MessageRecord[]>();
-  if (threadIds.length === 0) return out;
+  options: { view?: "search"; knownRevisions?: Record<string, string> },
+): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(
-      options.view ? { threadIds, view: options.view } : { threadIds },
-    ),
+    body: JSON.stringify({ threadIds, ...options }),
   });
   if (response.status === 404 || response.status === 405) {
     const per = await Promise.all(
       threadIds.map(async (id) => [id, await listChatMessages(id)] as const),
     );
-    for (const [id, msgs] of per) out.set(id, msgs);
-    return out;
+    return { messagesByThreadId: Object.fromEntries(per) };
   }
-  const data = await parseJsonOrThrow<{
-    messagesByThreadId: Record<string, MessageRecord[]>;
-  }>(response);
+  return parseJsonOrThrow<MessagesBatch>(response);
+}
+
+export async function batchListChatMessages(
+  threadIds: string[],
+): Promise<Map<string, MessageRecord[]>> {
+  const out = new Map<string, MessageRecord[]>();
+  if (threadIds.length === 0) return out;
+  const data = await fetchMessagesBatch(threadIds, {});
   for (const id of threadIds) {
     out.set(id, data.messagesByThreadId[id] ?? []);
     confirmChatMessages(id, out.get(id) ?? []);
   }
   return out;
+}
+
+export interface ChatSearchMessages {
+  /** Threads still at their known revision are left out. */
+  messages: Map<string, MessageRecord[]>;
+  revisions: Map<string, string>;
+}
+
+/** Older backends ignore both options and send full messages; a revision never names two contents. */
+export async function batchListChatSearchMessages(
+  threadIds: string[],
+  known: ReadonlyMap<string, string>,
+): Promise<ChatSearchMessages> {
+  const messages = new Map<string, MessageRecord[]>();
+  const revisions = new Map<string, string>();
+  if (threadIds.length === 0) return { messages, revisions };
+  const knownRevisions: [string, string][] = [];
+  for (const id of threadIds) {
+    const revision = known.get(id);
+    if (revision !== undefined) knownRevisions.push([id, revision]);
+  }
+  const data = await fetchMessagesBatch(threadIds, {
+    view: "search",
+    knownRevisions: Object.fromEntries(knownRevisions),
+  });
+  for (const id of threadIds) {
+    const revision = data.revisions?.[id];
+    if (typeof revision === "string") revisions.set(id, revision);
+    const list = data.messagesByThreadId[id];
+    if (!list && typeof revision === "string" && revision === known.get(id)) {
+      continue;
+    }
+    messages.set(id, list ?? []);
+    confirmChatMessages(id, list ?? []);
+  }
+  return { messages, revisions };
 }
 
 export async function batchCountChatMessages(
@@ -2573,9 +2670,9 @@ export async function* streamChatCompletions(
 
         const parsed = JSON.parse(dataText) as
           | OpenAIChatChunk
-          | { type?: string; content?: string; error?: { message?: string } };
+          | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          throw new Error(parsed.error.message || "Stream error");
+          throw new ProviderStreamError(parsed.error);
         }
         if ("type" in parsed && parsed.type === "skill_load") {
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;

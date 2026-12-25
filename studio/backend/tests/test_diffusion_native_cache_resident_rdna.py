@@ -75,7 +75,9 @@ def rdna(monkeypatch):
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch = None: True)
     monkeypatch.setattr(D, "native_int8_act", lambda target: False)
     monkeypatch.setattr(D, "rdna_auto_w8a8_reason", lambda target, family: None)
-    monkeypatch.setattr(D, "rdna_explicit_w8a8_reason", lambda target, family: "measured W8A8")
+    monkeypatch.setattr(
+        D, "rdna_explicit_w8a8_reason", lambda target, family, **_kw: "measured W8A8"
+    )
 
 
 def _act(**kw):
@@ -223,7 +225,7 @@ def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
 
 
 def test_weight_only_resident_build_keys_apart(base_dir, rdna, monkeypatch):
-    monkeypatch.setattr(D, "rdna_explicit_w8a8_reason", lambda target, family: None)
+    monkeypatch.setattr(D, "rdna_explicit_w8a8_reason", lambda target, family, **_kw: None)
     act = _act()
     assert act is False
     built = _build(base_dir, act)
@@ -269,7 +271,7 @@ def test_build_act_flag_is_the_previous_inline_expression(monkeypatch):
             D, "rdna_auto_w8a8_reason", lambda t, f, v = auto_row: "row" if v else None
         )
         monkeypatch.setattr(
-            D, "rdna_explicit_w8a8_reason", lambda t, f, v = explicit_row: "row" if v else None
+            D, "rdna_explicit_w8a8_reason", lambda t, f, v = explicit_row, **_kw: "row" if v else None
         )
         for scheme, auto, explicit in itertools.product(
             ("int8", "fp8", None), (None, "auto"), (None, "explicit")

@@ -66,6 +66,7 @@ import { grammarWarmed } from "@/components/assistant-ui/code-fence-defer";
 import {
   createGrammarPrewarm,
   type GrammarPrewarm,
+  PREWARM_DONE_MARK,
 } from "@/components/assistant-ui/grammar-prewarm";
 import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight";
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
@@ -81,10 +82,7 @@ import { useSentMessageParts } from "@/components/assistant-ui/sent-message-text
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
-import {
-  keepDraftForProject,
-  useStartInProject,
-} from "@/features/chat/components/folder-chooser";
+import { useStartInProject } from "@/features/chat/components/folder-chooser";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -168,6 +166,7 @@ import {
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   followUpSubmitIntent,
   steeringInsertionIndex,
@@ -336,6 +335,7 @@ import {
   carriedThought,
   incompleteNoticeKey,
   incompleteRemedyKey,
+  continueBlocker,
   isContinuableContent,
   isInterruptedGeneration,
   isProviderReportedReason,
@@ -353,8 +353,8 @@ import {
   holdAutoContinueRun,
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
-import { AppsSkillsComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
-import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
+import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "@/features/chat/skills-composer-button";
 import { openAppsPage } from "@/features/connectors";
 import { pickerAcceptForTextBasenames } from "@/features/chat/text-attachment-accept";
 import {
@@ -379,11 +379,15 @@ import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-me
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
-  chatOwnedSamplingKeys,
   codeToolsOn,
-  settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
+  withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
+import {
+  chatOwnedSamplingKeys,
+  settleThreadScopedSettingsForCopy,
+  withChatMaxTokens,
+} from "@/features/chat/stores/compare-settings-store";
 import {
   forkBoundaryAnchor,
   setForkBoundaryAnchor,
@@ -609,7 +613,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -623,11 +627,12 @@ import {
   clearTemporaryQueryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
+import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
 import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
-import { draftPasteOf } from "@/features/chat/utils/pasted-text";
+import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
@@ -662,6 +667,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
+import { useWindowForm } from "@/stores/window-drafts";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -943,6 +949,9 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   const threadId = item.target.getDocumentThreadId();
   try {
     if (threadId && item.target.usesThreadDocuments) {
+      if (knowledgeBaseUploadCount(threadId) > 0) {
+        return true;
+      }
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
         return true;
@@ -2545,6 +2554,7 @@ const startGrammarPrewarm = (): void => {
         && !inputPointerHeld()
         && performance.now() - lastInputAt >= PREWARM_INPUT_QUIET_MS,
       skip: grammarWarmed,
+      finished: () => performance.mark(PREWARM_DONE_MARK),
     },
   );
   grammarPrewarm.start();
@@ -2631,7 +2641,7 @@ export const Thread: FC<{
     [viewportRef, runtimeThreadId],
   );
 
-  // plain-text copy skips styled data that consumes over 99% of long-thread copy time.
+  // our own copy skips styled data that consumes over 99% of long-thread copy time.
   // thread-fast-copy.ts falls back to browser copying unless the substitution is invisible.
   useEffect(() => {
     if (!viewportEl) return;
@@ -3797,6 +3807,7 @@ const Composer: FC<{
       );
       if (event.defaultPrevented) return;
       const markdown = asMarkdown();
+      rememberInlinePaste(markdown ?? pastedText);
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);
@@ -4062,10 +4073,7 @@ const Composer: FC<{
     disabled,
     cancelQueuedSendRef,
   };
-  const hasMaterializingAudioAttachments = useNativeAttachmentDrain(
-    "Audio",
-    nativeDrop,
-  );
+  const drainingAudio = useNativeAttachmentDrain("Audio", nativeDrop);
   const hasMaterializingVideoAttachments = useNativeAttachmentDrain(
     "Video",
     nativeDrop,
@@ -4081,10 +4089,6 @@ const Composer: FC<{
   );
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
-  const hasMaterializingAttachments =
-    hasMaterializingImageAttachments ||
-    hasMaterializingAudioAttachments ||
-    hasMaterializingVideoAttachments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
   const threadListItemRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
@@ -4133,6 +4137,11 @@ const Composer: FC<{
     (file: File) => aui.composer().addAttachment(file),
     [aui],
   );
+  const cancelHeldSend = useCallback(() => cancelQueuedSendRef.current?.(), []);
+  // Unlike threadEmpty, still true while another chat was asked for but this draft is on screen.
+  const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
+  const requestedThread =
+    threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4142,7 +4151,15 @@ const Composer: FC<{
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
     attachTranscript: attachRecordingTranscript,
+    onRecordingLost: draftEmpty ? cancelHeldSend : undefined,
   });
+  // The first message swaps this box for the docked one, which would stop the transcription.
+  const awaitingTranscript = draftEmpty && audioUpload.transcribingRecording;
+  const hasMaterializingAudioAttachments = drainingAudio || awaitingTranscript;
+  const hasMaterializingAttachments =
+    hasMaterializingImageAttachments ||
+    hasMaterializingAudioAttachments ||
+    hasMaterializingVideoAttachments;
   const cancelAudioUpload = audioUpload.cancelForSend;
   const openRecording = audioUpload.openRecording;
   const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
@@ -4342,9 +4359,11 @@ const Composer: FC<{
       const composer = aui.composer();
       if (!composer.getState().isEditing) return;
       remoteDraftRef.current = text;
+      // Edited in Compare: a held send must not go out with it.
+      if (text !== composer.getState().text) cancelHeldSend();
       composer.setText(text);
     });
-  }, [draftScope, draftSource, shareDraft, aui]);
+  }, [draftScope, draftSource, shareDraft, aui, cancelHeldSend]);
   // The saved-prompt menu and the prompt storage dialog fill the composer
   // directly, bypassing the guard. Text appearing after the send was put there
   // deliberately, so retire. Read live, or a
@@ -4693,6 +4712,7 @@ const Composer: FC<{
     }
     const chatStateAtQueueStart = useChatRuntimeStore.getState();
     const incognitoAtQueueStart = chatStateAtQueueStart.incognito;
+    const memoryOffAtQueueStart = chatStateAtQueueStart.draftMemoryOff.includes("");
     // A chat with no row has no project yet, and the store tracks the on-screen one; read it now.
     const projectIdAtQueueStart = incognitoAtQueueStart
       ? null
@@ -4714,7 +4734,7 @@ const Composer: FC<{
           : chatStateAtQueueStart.params.checkpoint,
       ) === null;
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
-      chatStateAtQueueStart,
+      withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
@@ -4804,7 +4824,7 @@ const Composer: FC<{
       pendingSettingsIds.delete(settingsId);
       discardQueuedChatRunSettings(settingsId);
     };
-    return {
+    const target: PromptQueueTarget = {
       getDocumentThreadId: () => {
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
@@ -4826,6 +4846,10 @@ const Composer: FC<{
           for (const id of getQueueThreadIds()) {
             markThreadIncognito(id);
           }
+        }
+        // Before the prompt's files are prepared: Python is only given them while Tools is on.
+        if (runSettingsAtQueueStart.deepResearchEnabled && target.researchStarted()) {
+          target.consumeDeepResearch();
         }
         const settingsId = registerQueuedChatRunSettings(
           getQueueThreadIds(),
@@ -4852,6 +4876,7 @@ const Composer: FC<{
             claimThreadCreation([state.id, state.remoteId], {
               projectId: projectIdAtQueueStart,
               incognito: incognitoAtQueueStart,
+              memoryOff: memoryOffAtQueueStart,
               modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
               modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
               createdAt: Date.now(),
@@ -4996,9 +5021,10 @@ const Composer: FC<{
       },
       temporary: incognitoAtQueueStart,
       consumeDeepResearch: () => {
-        runSettingsAtQueueStart.deepResearchEnabled = false;
+        Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart));
       },
     };
+    return target;
   }, [aui, referenceThreadId]);
 
   // Whether a pending start will be refused, so a retry replaces it instead of being deduped.
@@ -5349,6 +5375,10 @@ const Composer: FC<{
     dismissWaitToast();
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
+  useDraftReplaced(
+    { thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty },
+    cancelQueuedSend,
+  );
 
   // Cancel before removing a failed photo so a parked prompt cannot go out without it.
   useEffect(() => {
@@ -5396,7 +5426,7 @@ const Composer: FC<{
           : waitingOn === "images"
             ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
-              ? translate("chatComposer.toast.waitingForAudio")
+              ? translate(awaitingTranscript ? "settings.voice.dictation.audioUploadTranscribing" : "chatComposer.toast.waitingForAudio")
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
@@ -5408,7 +5438,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend],
   );
 
   // Consuming the intent makes one press cancel once.
@@ -5569,6 +5599,7 @@ const Composer: FC<{
       claimThreadCreation(preStreamThreadIds, {
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
+        memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
         modelId: chatStateAtSend.params.checkpoint ?? "",
         modelGgufVariant: chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
@@ -6444,7 +6475,15 @@ const Composer: FC<{
       if (take) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
-        const prompts = take();
+        const saved = take();
+        const lostFiles = saved.flatMap((item) => item.lostFiles ?? []);
+        if (lostFiles.length > 0) {
+          toast.error(translate("rewind.restoreFailed"), {
+            description: lostFiles.join(", "),
+            duration: Number.POSITIVE_INFINITY,
+          });
+        }
+        const prompts = saved.filter(queuedPromptHasContent);
         if (prompts.length > 0) {
           restorePromptQueue(prompts, target, createPromptQueueTarget);
         }
@@ -6513,7 +6552,8 @@ const Composer: FC<{
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        <AppsSkillsComposerButton side={effectiveMenuSide} />
+        <McpComposerButton side={effectiveMenuSide} />
+        <SkillsComposerButton side={effectiveMenuSide} />
       </>
     ),
     [effectiveMenuSide, effectiveDeepResearchEnabled],
@@ -6603,10 +6643,11 @@ const Composer: FC<{
     () => (
       <ThreadDocumentsBar
         threadId={referenceThreadId}
+        besideProjectId={detached ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -6691,6 +6732,8 @@ const Composer: FC<{
                 onKeyUpCapture={endPlainPasteChord}
                 onBlurCapture={endPlainPasteChord}
                 addAttachmentOnPaste={false}
+                onCopy={(event) => noteComposerCopy(event.currentTarget)}
+                onCut={(event) => noteComposerCopy(event.currentTarget)}
                 onPaste={handleFilePaste}
               />
               {(showWritingToggle || isWritingExpanded) && (
@@ -6957,6 +7000,7 @@ function useImeComposerInputHandlers({
   }, [justSentRef, setCompositionState]);
 
   const onCompositionUpdate = useCallback(() => {
+    imeSessionOpenRef.current = true;
     refreshStuckTimer();
   }, [refreshStuckTimer]);
 
@@ -7000,6 +7044,7 @@ function useImeComposerInputHandlers({
           // Not user input: a candidate pick continues a composition the send left open.
           composingRef.current = true;
           refreshStuckTimer();
+          if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
           return;
         }
         setCompositionState(false);
@@ -7008,15 +7053,16 @@ function useImeComposerInputHandlers({
         justSentRef.current = markSentTextGuardUserInput(justSentRef.current);
       }
       if (composingRef.current) {
-        // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-        if (e.key === "Enter") {
+        // Candidate-confirming Enter can arrive as non-composing; swallow it once per composition.
+        if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
           if (!e.shiftKey) {
             e.preventDefault();
           }
           refreshStuckTimer();
+          imeSessionOpenRef.current = false;
           return;
         }
-        // A non-IME key while composingRef is stuck (macOS input-method switch): clear immediately.
+        // No composition is open: WebKit's 229 keydown after compositionend armed the ref (#25364).
         setCompositionState(false);
       }
       if (submitOnEnter && !skipEnterRef?.current) {
@@ -7390,11 +7436,6 @@ const ComposerToolsMenu: FC<{
   const { projects } = useChatProjects();
   const recentProjects = sortProjectsByActivity(projects).slice(0, 3);
   const startInProject = useStartInProject();
-  const openProject = (projectId: string) => {
-    keepDraftForProject(projectId);
-    useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    navigate({ to: "/chat", search: { project: projectId } });
-  };
 
   const startCompare = useCallback(() => {
     const store = useChatRuntimeStore.getState();
@@ -7421,6 +7462,8 @@ const ComposerToolsMenu: FC<{
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
   const activeThreadId = useShownThreadId();
+  const createdThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const detached = useInDetachedChat();
   const aui = useAui();
   const composerCanAddAttachments = useAuiState(
     ({ composer }) => composer.isEditing,
@@ -7672,14 +7715,15 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusAppsSkillsSubmenu
+      <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={mcpDisabled}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    memory: <MemoryMenuItem threadId={activeThreadId} />,
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
+    memory: <MemoryMenuItem threadId={createdThreadId} temporary={detached} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -7784,7 +7828,7 @@ const ComposerToolsMenu: FC<{
             recentProjects.map((project) => (
               <DropdownMenuItem
                 key={project.id}
-                onSelect={() => openProject(project.id)}
+                onSelect={() => void startInProject(project.id)}
               >
                 <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
                 <span className="truncate">{project.name}</span>
@@ -8721,16 +8765,19 @@ function useContinuation() {
     { resumesThought: thoughtResumable, managedEngine },
   );
 
-  const canResume =
+  const eligible =
     isLast &&
     !isRunning &&
     !researchRunId &&
     !researchActive &&
-    continuable &&
     modeAllowsContinuation({
       fromAudioInput,
       audioOutputModel,
-    }) &&
+    });
+  const blocker = eligible ? continueBlocker(messageContent) : null;
+  const canResume =
+    eligible &&
+    continuable &&
     Boolean(
       partial.trim() ||
         carriedReasoning.trim() ||
@@ -8786,6 +8833,7 @@ function useContinuation() {
     reason,
     completed: status?.type === "complete",
     canResume,
+    blocker,
     resumedChars: partial.length + carriedReasoning.length,
     reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
       ?.custom?.reasoningCheckpoint,
@@ -9115,6 +9163,14 @@ const AssistantMessage: FC = () => {
   const editingId = useChatRuntimeStore((s) => s.editingMessageId);
   const setEditingId = useChatRuntimeStore((s) => s.setEditingMessageId);
   const isEditing = editingId === messageId;
+  const edit = useWindowForm(isEditing ? `reply:${messageId}` : null, () => ({
+    text: isEditing ? extractTaggedText(messageContent ?? []) : "",
+  }));
+  const [editText, setEditText] = edit.field("text");
+  const closeEdit = () => {
+    edit.forget();
+    setEditingId(null);
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -9125,12 +9181,11 @@ const AssistantMessage: FC = () => {
       el.style.height = `${el.scrollHeight}px`;
     }
   }, []);
-  const markdownPaste = useMarkdownPaste(
-    useCallback((next: string) => {
-      if (textareaRef.current) textareaRef.current.value = next;
-      adjustHeight();
-    }, [adjustHeight]),
-  );
+  const markdownPaste = useMarkdownPaste((next) => {
+    if (textareaRef.current) textareaRef.current.value = next;
+    setEditText(next);
+    adjustHeight();
+  });
 
   useEffect(() => {
     if (isEditing) setTimeout(adjustHeight, 0);
@@ -9159,6 +9214,7 @@ const AssistantMessage: FC = () => {
         newText: finalText,
         isIncognito: incognito,
       });
+      edit.forget();
     } catch (error) {
       console.error("UI: Error during save:", error);
       toast.error(translate("messageActions.toast.saveEditsFailed"));
@@ -9189,7 +9245,8 @@ const AssistantMessage: FC = () => {
           <div className="aui-assistant-edit-root flex w-full flex-col overflow-hidden rounded-3xl bg-muted pb-3">
             <textarea
               ref={textareaRef}
-              defaultValue={extractTaggedText(messageContent ?? [])}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
               className="block min-h-14 w-full max-h-[70dvh] resize-none overflow-y-auto bg-transparent p-4 text-foreground text-sm font-[450] outline-none"
               autoFocus
               onInput={adjustHeight}
@@ -9200,12 +9257,12 @@ const AssistantMessage: FC = () => {
                   handleSave();
                 }
                 if (e.key === 'Escape') {
-                  setEditingId(null); // UX: Close editor on Escape
+                  closeEdit(); // UX: Close editor on Escape
                 }
               }}
             />
             <div className="mx-3 flex items-center gap-2 self-end">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setEditingId(null)}>{t("common.cancel")}</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={closeEdit}>{t("common.cancel")}</Button>
               <Button type="button" size="sm" onClick={handleSave}>{t("common.save")}</Button>
             </div>
           </div>
@@ -9706,14 +9763,37 @@ const ContinueResponseMenuItem: FC = () => {
 
 const ContinueResponseMenuItemForLastMessage: FC = () => {
   const t = useT();
-  const { messageId, reason, completed, canResume, startContinuation } =
+  const { messageId, reason, completed, canResume, blocker, startContinuation } =
     useContinuation();
   const editing = useChatRuntimeStore((s) => s.editingMessageId === messageId);
-  // The sibling carries no citations, and a continuation restarts their [N] numbering.
-  const cited = useAuiState(({ message }) =>
-    message.content.some((part) => part.type === "source"),
-  );
-  if (!completed || reason || !canResume || editing || cited) {
+  if (!completed || reason || editing) {
+    return null;
+  }
+  if (blocker) {
+    return (
+      <ActionBarMorePrimitive.Item
+        disabled={true}
+        className="aui-action-bar-more-item flex select-none items-start gap-2 rounded-md px-3 py-2 text-sm outline-none data-[disabled]:pointer-events-none"
+      >
+        <HugeiconsIcon
+          icon={ContinueArrowIcon}
+          strokeWidth={1.75}
+          className="mt-0.5 size-icon shrink-0 opacity-50"
+        />
+        <span className="flex max-w-56 flex-col">
+          <span className="opacity-50">{t("messageActions.continueResponse")}</span>
+          <span className="text-xs text-muted-foreground">
+            {t(
+              blocker === "tools"
+                ? "messageActions.continueBlockedByTools"
+                : "messageActions.continueBlockedBySources",
+            )}
+          </span>
+        </span>
+      </ActionBarMorePrimitive.Item>
+    );
+  }
+  if (!canResume) {
     return null;
   }
   return (
@@ -9782,6 +9862,7 @@ const AssistantActionBar: FC = () => {
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
+  const projectScope = useChatProjectScope();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9893,9 +9974,11 @@ const AssistantActionBar: FC = () => {
                       state.remoteId ||
                       useChatRuntimeStore.getState().activeThreadId;
                     void (async () => {
-                      const thread = remoteId
-                        ? await getStoredChatThread(remoteId).catch(() => null)
-                        : null;
+                      const thread = inSideChat
+                        ? { projectId: projectScope }
+                        : remoteId
+                          ? await getStoredChatThread(remoteId).catch(() => null)
+                          : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
                         return;

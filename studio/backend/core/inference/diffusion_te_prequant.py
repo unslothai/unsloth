@@ -1048,19 +1048,24 @@ def dense_fp16_encoder_fits_host(
 
         from .diffusion_fp16_guard import fp16_promotes_to_fp32
         from .diffusion_small_host import dense_load_fits, host_commit_mib, host_ram_mib
+        from .gpu_residency import outgoing_host_mib
         from .safetensors_pread import pread_available
 
         comps, source = _base_components(fam, base, supplied)
         if "text_encoder" not in comps:
             return None, "text encoder size unknown"
         total, available = host_ram_mib()
+        commit = host_commit_mib()
+        outgoing = outgoing_host_mib()
+        available = None if available is None else available + outgoing
+        commit = None if commit is None else commit + outgoing
         dtype = torch.float32 if fp16_promotes_to_fp32(fam) else torch.float16
         fits, dense = dense_load_fits(
             comps,
             dtype,
             host_total_mib = total,
             host_available_mib = available,
-            host_commit_mib = host_commit_mib(),
+            host_commit_mib = commit,
             pread_libraries = ("transformers",) if pread_available() else (),
         )
         return fits, (
@@ -2597,7 +2602,11 @@ def _tag_full_reload(encoder: Any, reload_whole: Any) -> None:
 
 def _tag_weight_files(encoder: Any, path: Any) -> None:
     """Record the source file so a release reloads matching tensors from it instead of snapshotting."""
+    from . import page_read_ahead
+
+    page_read_ahead.note((path,))
     from .diffusion_te_release import WEIGHT_FILES_ATTR
+
     if str(path).endswith(".safetensors"):
         setattr(encoder, WEIGHT_FILES_ATTR, (str(path),))
 
@@ -2915,11 +2924,6 @@ def _has_meta_tensors(module: Any) -> bool:
         return False
 
 
-_DISK_FULL_TEXT = re.compile(
-    r"no space left on device|\[errno 28\]|os error 28|disk quota exceeded|\[errno 122\]|"
-    r"not enough space on the disk|\[winerror 112\]|os error 112",
-    re.I,
-)
 _TE_FALLBACK_NOTES: list = []
 
 
@@ -2942,7 +2946,9 @@ def disk_full_detail(
     local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
     """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
-    matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
+    from hub.utils.disk_full import is_disk_full_text
+
+    matched = is_disk_full_text(failure)
     if not matched and not downloading:
         return None
     if local_files_only is None:

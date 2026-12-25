@@ -107,6 +107,8 @@ export interface DiffusionStatus {
   lora_after_reload?: boolean;
   // Whether the loaded model + quantisation can apply LoRA adapters (drives the LoRA picker enabled state).
   supports_lora?: boolean;
+  // Native sd.cpp only: false = this model's encoder brackets and (word:1.2) are plain text. Unset on older backends.
+  parses_prompt_attention?: boolean | null;
   // Why supports_lora is false, shown in the LoRA slot when no reload would turn LoRA on.
   lora_unavailable_reason?: string | null;
   supports_controlnet?: boolean;
@@ -184,6 +186,8 @@ export interface DiffusionGenerateProgress {
   preview_seq?: number;
   // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  // Gallery ids of the images the running batch has finished, oldest first. Absent on an older backend.
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {
@@ -341,6 +345,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {
@@ -598,6 +604,7 @@ export interface DiffusionDownloadPlan {
   checkpoint_bytes?: number;
   /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
+  memory_notice?: string | null;
   /** Absent on an older backend. */
   incompatible_code?: string | null;
   /** Per transformer scheme, why the planned family or card refuses it (null = nothing known); absent on older backends. */
@@ -720,6 +727,8 @@ export interface ImageQueueJob {
   status: ImageQueueStatus;
   /** 0-based place among the queued jobs; null once started. */
   position: number | null;
+  /** 0-based place in the whole line, other accounts' jobs included; missing on an older Studio. */
+  place?: number | null;
   prompt: string;
   width: number;
   height: number;

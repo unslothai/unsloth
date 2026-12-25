@@ -14,6 +14,7 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
 @custom-variant hover {
 	@media (hover: hover) {
@@ -68,6 +69,45 @@
 @utility size-control {
 	width: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
 	height: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+}
+
+@utility page-title {
+	font-size: var(--text-ui-30);
+	font-weight: 600;
+	line-height: 1.04;
+	letter-spacing: -0.028em;
+	color: var(--foreground);
+	@media (width >= 40rem) {
+		font-size: var(--text-ui-34);
+	}
+	@variant phone {
+		padding-inline-start: calc(var(--spacing) * 9);
+		font-size: var(--text-ui-21);
+		line-height: calc(2.4rem * var(--ui-font-scale, 1));
+		letter-spacing: -0.02em;
+	}
+}
+@utility page-top {
+	padding-top: calc(var(--spacing) * 8);
+	@variant phone {
+		padding-top: calc(4px * var(--ui-space-scale, 1));
+	}
+}
+/* Cards, charts and tables on large monitors, as `3xl:page-wide`. Forms and reading columns keep their own caps. */
+@utility page-wide {
+	max-width: clamp(1440px * var(--ui-space-scale, 1), 90%, 2560px * var(--ui-space-scale, 1));
+}
+@utility phone-icon-action {
+	@media (width < 40rem) {
+		&& {
+			flex-shrink: 0;
+			gap: 0;
+			width: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+			height: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+			padding-inline: 0;
+			font-size: 0;
+		}
+	}
 }
 
 @layer components {
@@ -472,9 +512,11 @@
 	--container-7xl: calc(80rem * var(--ui-space-scale, 1));
 
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
-	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
-	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
-	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
+	--studio-chat-header-height: calc(44px * var(--ui-space-scale, 1));
+	--studio-chat-control-height: calc(30px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(7px * var(--ui-space-scale, 1));
+	--chat-header-fade-tail: calc(28px * var(--ui-space-scale, 1));
+	--studio-top-bar-end: calc(10px + 2px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
@@ -3547,6 +3589,12 @@ html[data-chat-font] .aui-root {
 	.dark :is(.composer-pill-btn, .unsloth-thinking-pill, .unsloth-composer-plus):is(:hover:not(:disabled), [data-state="open"]) {
 		background-color: color-mix(in srgb, var(--accent) 60%, var(--card));
 	}
+	/* These dark accents are close to grey and dimmer than the ink, so the on pill looked off: dim the off pills.
+	   A lowered contrast slider already fades --foreground, so ease off there or the label is unreadable. */
+	:root:is([data-palette="earl-grey"], [data-palette="espresso"], [data-palette="gingerbread"], [data-palette="oat-milk"]).dark
+		.composer-pill-btn[data-active="false"]:not(:disabled, .opacity-40) {
+		color: color-mix(in oklab, var(--foreground) calc(60% / min(1, var(--contrast-wash-gain, 1))), transparent);
+	}
 	/* Permission-level pill: higher-contrast grey than the resting pills so
 	   the active level stays legible (darker in light mode, lighter in dark).
 	   Full access looks like every other level. */
@@ -3895,7 +3943,7 @@ html[data-chat-font] .aui-root {
 		}
 
 		/* Only once the fit hook collapsed labels, or labelled pills measure as fitting and overflow. */
-		.unsloth-composer-left[data-pill-compact="true"] > button.composer-pill-btn,
+		.unsloth-composer-left[data-pill-compact="true"] > button.composer-pill-btn:not([data-keep-label]),
 		.unsloth-composer-left[data-pill-compact="first"]
 			> button.composer-pill-btn.composer-pill-permissions {
 			width: calc(1.75rem * var(--ui-space-scale, 1));
@@ -5287,7 +5335,11 @@ html[data-chat-font] .aui-root {
 	}
 
 	@media (hover: none) {
+		.aui-md-table:has(> .aui-md-table-actions) {
+			padding-top: calc(var(--spacing) * 8);
+		}
 		.aui-md-table-actions {
+			top: 0;
 			opacity: 1;
 			pointer-events: auto;
 		}
@@ -7154,8 +7206,23 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	& svg.h-4 { height: var(--ui-icon-size); }
 	& svg.w-5 { width: var(--ui-icon-size); }
 	& svg.h-5 { height: var(--ui-icon-size); }
-	/* Sonner's close button keeps its compact 12px glyph. */
-	& button:not([class*=':size-3'], [data-close-button]) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
+	/* Sonner's close button keeps its 12px glyph; list every ":size-3" spelling (class-attribute-ancestors.test.ts). */
+	& button:not(
+			.\[\&\:\:-moz-range-thumb\]\:size-3\.5,
+			.\[\&\:\:-webkit-slider-thumb\]\:size-3\.5,
+			.\[\&\>svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&\>svg\]\:size-3,
+			.\[\&\>svg\]\:size-3\!,
+			.\[\&\>svg\]\:size-3\.5,
+			.\[\&_\[data-slot\=dropdown-menu-radio-item-indicator\]_svg\]\:size-3\.5,
+			.\[\&_img\]\:size-3\.5,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&_svg\]\:size-3,
+			.\[\&_svg\]\:size-3\.5,
+			.group-data-\[size\=lg\]\/avatar\:size-3,
+			[data-close-button]
+		) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
 		width: var(--ui-icon-size);
 		height: var(--ui-icon-size);
 	}
@@ -7301,6 +7368,28 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	/* Align the arrow with page content while keeping its hit area. */
 	.settings-back-button {
 		margin-inline-start: calc(-0.75rem * var(--ui-space-scale, 1));
+	}
+}
+
+@media (hover: none) and (pointer: coarse) {
+	:is([data-slot="dropdown-menu-shortcut"], [data-slot="context-menu-shortcut"], [data-slot="command-shortcut"], .shortcut-kbd, .plus-item-kbd) {
+		display: none;
+	}
+}
+
+/* !important: Radix places its wrapper with inline styles. */
+@media (width < 48rem) {
+	html:not(.tauri) [data-radix-popper-content-wrapper]:has(> .composer-model-picker) {
+		inset: auto 0 0 !important;
+		transform: none !important;
+	}
+	html:not(.tauri) .unsloth-plus-menu.composer-model-picker[data-slot] {
+		width: 100vw;
+		max-width: none;
+		height: min(calc(36rem * var(--ui-space-scale, 1)), 100dvh - 4rem);
+		max-height: none;
+		border-radius: var(--radius-2xl) var(--radius-2xl) 0 0 !important;
+		box-shadow: 0 -8px 32px -8px rgb(0 0 0 / 0.2);
 	}
 }
 
@@ -7857,16 +7946,39 @@ html[data-chat-compare] :is([data-wallpaper-workspace], [data-chat-content-root]
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:has(> .aui-thread-welcome-root > .aui-thread-welcome-center) {
   background: transparent;
 }
+/* The mask stops below are this fade's complement: change both. */
+:is(.chat-header-fade, .thread-glass-cover) {
+  --chat-header-fade-fill: linear-gradient(
+    to bottom in oklab,
+    var(--background) 24%,
+    color-mix(in oklab, var(--background) 95%, transparent) 38%,
+    color-mix(in oklab, var(--background) 75%, transparent) 52%,
+    color-mix(in oklab, var(--background) 22%, transparent) 75%,
+    color-mix(in oklab, var(--background) 4%, transparent) 90%,
+    transparent
+  );
+}
+.aui-thread-viewport {
+  --thread-fade-height: calc(var(--studio-chat-header-height, 48px) + var(--chat-header-fade-tail));
+  --thread-fade-end: calc(var(--thread-masked-header-offset, calc(-1 * var(--chat-header-fade-tail))) + var(--chat-header-fade-tail));
+  --thread-header-mask-stops:
+    transparent calc(var(--thread-fade-end) - .76 * var(--thread-fade-height)),
+    rgb(0 0 0 / .05) calc(var(--thread-fade-end) - .62 * var(--thread-fade-height)),
+    rgb(0 0 0 / .25) calc(var(--thread-fade-end) - .48 * var(--thread-fade-height)),
+    rgb(0 0 0 / .78) calc(var(--thread-fade-end) - .25 * var(--thread-fade-height)),
+    rgb(0 0 0 / .96) calc(var(--thread-fade-end) - .1 * var(--thread-fade-height)),
+    #000 var(--thread-fade-end);
+}
 /* The header is see-through here, so the thread fades out under it; the second layer keeps a classic scrollbar's strip. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *, .character-novel-dialogue *),
 html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem)),
+    linear-gradient(to bottom, var(--thread-header-mask-stops)),
     linear-gradient(#000, #000);
   mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
   mask-repeat: no-repeat;
-  --thread-masked-header-offset: var(--thread-header-offset, -1.5rem);
+  --thread-masked-header-offset: var(--thread-header-offset, calc(-1 * var(--chat-header-fade-tail)));
 }
 /* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
 @property --thread-composer-clip {
@@ -7938,10 +8050,9 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *, .chara
 html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
   --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
   --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
-  --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
   --thread-composer-reveal: 0;
   mask-image:
-    linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
+    linear-gradient(to bottom, var(--thread-header-mask-stops), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
     linear-gradient(#000, #000);
   mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
@@ -7952,7 +8063,7 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
+    linear-gradient(to bottom, var(--thread-header-mask-stops), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
@@ -7987,10 +8098,10 @@ html[data-glass-plain][data-glass-motion]:not([data-glass="macos"], [data-glass-
     --cover-right: var(--thread-composer-right, 0px);
     --cover-bottom: var(--thread-composer-bottom, 0px);
     --cover-radius: var(--thread-composer-radius, 0px);
-    --cover-header: calc(var(--thread-header-offset, -1.5rem) + 1.5rem);
+    --cover-header: calc(var(--thread-header-offset, calc(-1 * var(--chat-header-fade-tail))) + var(--chat-header-fade-tail));
     display: block;
     background-image:
-      linear-gradient(to bottom, var(--background) var(--thread-header-offset, -1.5rem), transparent),
+      var(--chat-header-fade-fill),
       linear-gradient(var(--background), var(--background)),
       linear-gradient(to bottom, transparent, var(--background) var(--thread-composer-fade, 0px)),
       radial-gradient(circle at 100% 100%, var(--background) var(--cover-radius), transparent calc(var(--cover-radius) + 1px)),
@@ -8084,6 +8195,9 @@ html[data-composer-outline="off"] .wallpaper-preview-composer {
 }
 [data-thread-scrolled] > :is(.chat-header-fade, .compare-pane-fade) {
   opacity: 1;
+}
+.chat-header-fade {
+  background: var(--chat-header-fade-fill);
 }
 /* Plain glass already uses the page colour; only image wallpapers need the header contrast fade. */
 .chat-wallpaper:not([data-glass-backdrop])::after {
@@ -8602,25 +8716,23 @@ html[data-glass="macos"] [data-slot="chat-settings-panel"] {
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 /* Not WebKitGTK < 2.54 glass: its strip mask keeps only the caption. */
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
-  --chat-settings-top: 0px;
-  padding-top: var(--studio-custom-titlebar-height, 0px);
-}
 html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-resize-handle"] {
   top: var(--studio-custom-titlebar-height, 0px);
 }
-/* The strip's glass covers this column: two adjacent backdrop blurs always show a seam. */
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
+/* The strip covers only the docked column. The popover over chat needs its own glass. */
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] {
+  --chat-settings-top: 0px;
+  padding-top: var(--studio-custom-titlebar-height, 0px);
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
 }
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]::before {
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"]::before {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] > [data-chat-settings-content] {
   border-left-color: transparent;
 }
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] .bg-panel-surface,
@@ -8639,13 +8751,13 @@ html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat
 html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
   box-shadow: inset 1px 0 0 rgb(255 255 255 / .08);
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] {
   transition: border-top-left-radius .2s ease;
 }
-html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-sidebar-glass-frame]) aside[data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-sidebar-glass-frame]) aside[data-chat-settings-layout="docked"] {
   border-top-left-radius: min(14px, var(--studio-custom-titlebar-height, 0px));
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {
+html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] > [data-chat-settings-content] {
   border-top-left-radius: inherit;
 }
 
@@ -9218,9 +9330,9 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* A lit row shell and its button would stack two translucent pills. No :has() over this [class*] subject. */
-html[data-glass] [class*="hover:bg-sidebar-accent"]:is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
-html[data-glass] [class*="hover:bg-sidebar-accent"] [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
+/* A lit row shell and its button would stack two translucent pills. Spell the classes out, not [class*=] (class-attribute-ancestors.test.ts). */
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;
 }
 

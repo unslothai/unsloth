@@ -403,5 +403,8 @@ def test_a_reprompt_after_a_compacted_turn_stays_after_the_item(executed):
     transport.sanitizes_provider_frames = True
     _run(transport, nudge_tool_calls = True)
     replayed = transport.requests[1]["messages"]
-    assert [m["role"] for m in replayed] == ["assistant", "assistant", "user"]
-    assert "extra_content" in replayed[0] and "web_search" in replayed[2]["content"]
+    # The model also sees its own reply, once, between the item and the nudge (#25779).
+    assert [m["role"] for m in replayed] == ["assistant", "assistant", "assistant", "user"]
+    assert "extra_content" in replayed[0] and "web_search" in replayed[3]["content"]
+    assert replayed[2]["content"] == "I'll search the web."
+    assert json.dumps(replayed).count("I'll search the web.") == 1

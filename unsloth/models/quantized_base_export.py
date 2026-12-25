@@ -11,10 +11,12 @@ import torch
 
 __all__ = [
     "quantized_base_format",
+    "has_bnb_weights",
     "write_base_checkpoint_16bit",
     "dense_state_dict",
     "saved_as_dense",
     "refuse_merged_4bit",
+    "refuse_packed_merge",
 ]
 
 _PACKED = ".weight_packed"
@@ -23,6 +25,9 @@ _COMPANIONS = (
     "input_global_scale", "input_scale", "input_scale_ub", "input_zero_point", "output_scale", "output_zero_point",
     "activation_scale",
 )  # fmt: skip
+_EXPERT_STACKS = ("experts.gate_up_proj", "experts.down_proj")
+# transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
+_DECODE_OPS = ("Dequantize", "DecompressExperts")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
 
 
@@ -46,6 +51,55 @@ def _method(quant):
         else getattr(quant, "quant_method", None)
     )
     return str(getattr(method, "value", method)).lower().replace("_", "-")
+
+
+def _bnb_weights(model):
+    """(name, param, scale) of every weight bitsandbytes holds as codes, also after merge_and_unload(). `scale` is the
+    row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
+    if _method(_quantization_config(model)) != "bitsandbytes":
+        return
+    # Every alias: the state dict names each of them.
+    for prefix, module in model.named_modules(remove_duplicate = False):
+        for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
+            if param.is_floating_point():
+                continue
+            scale = getattr(param, "SCB", None)
+            if scale is None and param.dtype == torch.int8:
+                scale = getattr(getattr(module, "state", None), "SCB", None)
+            if scale is not None or getattr(param, "quant_state", None) is not None:
+                yield f"{prefix}.{name}" if prefix else name, param, scale
+
+
+def has_bnb_weights(model):
+    return next(_bnb_weights(model), None) is not None
+
+
+def _dense_bnb_state_dict(model, dtype):
+    import bitsandbytes.functional as bnb_F
+
+    print(
+        "Unsloth: this model's weights are in bitsandbytes 4-bit or 8-bit, so they are written as the 16-bit values "
+        "they decode to. To merge a LoRA into the original 16-bit weights instead, call save_pretrained_merged or "
+        "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
+    )
+    out = model.state_dict()
+    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
+    for key in list(out):
+        # weight.absmax, weight.quant_state.bitsandbytes__nf4
+        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
+            del out[key]
+    for name, (param, scale) in weights.items():
+        base, _, _ = name.rpartition(".")
+        if scale is None:
+            dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
+            # A fused expert stack keeps its 3D shape beside the quant state.
+            dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
+        else:
+            dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
+        out.pop(f"{base}.SCB", None)
+        out.pop(f"{base}.weight_format", None)
+        out[name] = dense.to(device = "cpu", dtype = dtype)
+    return out
 
 
 def quantized_base_format(model):
@@ -73,6 +127,38 @@ def refuse_merged_4bit(model):
         f"Unsloth: merged_4bit writes a bitsandbytes 4-bit model, but `{name}` was loaded from an FP8 / NVFP4 "
         'checkpoint. Nothing was written. Use `save_method = "merged_16bit"`, or `save_method = "lora"` for the adapter.'
     )
+
+
+def refuse_packed_merge(
+    model,
+    save_method,
+    token = None,
+):
+    """unsloth_zoo's refusal to merge into a GPTQ, AWQ or otherwise packed checkpoint, before a Hub repository exists."""
+    from peft import PeftModel
+    from unsloth_zoo import saving_utils
+    from ..save import _is_adapter_save_method, _merge_base_resolver
+
+    refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
+    quant = _quantization_config(model)
+    if refuse is None or quant is None or not isinstance(model, PeftModel):
+        return
+    if _is_adapter_save_method(save_method):
+        return
+    name = getattr(model.config, "_name_or_path", "")
+    if "merged_4bit" in save_method:
+        refuse(quant, name, "merged_4bit")
+        return
+    try:
+        refuse(quant, name, save_method)
+        return
+    except RuntimeError:
+        pass
+    # The merge reads this checkpoint, which is not packed when the model was quantized while loading.
+    name = _merge_base_resolver(False)(name, load_in_4bit = False)
+    name = saving_utils._merge_source_name(name, save_method)
+    source = saving_utils._source_config_dict(name, token)
+    refuse(saving_utils._find_quantization_config(source), name, save_method)
 
 
 def _unchanged_checkpoint_folder(model, token = None):
@@ -140,6 +226,10 @@ def write_base_checkpoint_16bit(
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
         return False
+    from .loader_utils import checkpoint_folder_quant_method
+
+    if checkpoint_folder_quant_method(folder) == "bitsandbytes":
+        return False  # already 4-bit or 8-bit on disk: decoded from the loaded weights instead
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
@@ -161,16 +251,17 @@ def write_base_checkpoint_16bit(
 
 class _Tensors:
     def __init__(self, tensors):
-        self.get_tensor = tensors.__getitem__
+        self.get_tensor = lambda key: tensors[key].cpu()
 
 
 def _dense_state_dict(state_dict, quant, dtype):
     from unsloth_zoo import saving_utils
+    from unsloth_zoo.packed_experts import is_packed_expert_param
 
     if not isinstance(quant, dict):
         quant = quant.to_dict()
     block_size = saving_utils._fp8_block_size_of(quant)
-    out = {}
+    out, scales = {}, []
     for key, value in state_dict.items():
         base, _, leaf = key.rpartition(".")
         quantized = base + ".weight" in state_dict or base + _PACKED in state_dict
@@ -196,17 +287,17 @@ def _dense_state_dict(state_dict, quant, dtype):
                 base + ".weight",
                 saving_utils._nvfp4_dequantize(value.cpu(), *parts).to(dtype),
             )
+        elif is_packed_expert_param(value):
+            value = value.dequantize(dtype = dtype).cpu()
         elif value.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-            tensors = {
-                k: state_dict[k].cpu()
-                for k in (key, *(f"{base}.{s}" for s in _COMPANIONS))
-                if k in state_dict
-            }
-            value, _ = saving_utils._fp8_dequantize_weight(
-                _Tensors(tensors), tensors, key, block_size
+            value, companions = saving_utils._fp8_dequantize_weight(
+                _Tensors(state_dict), state_dict, key, block_size
             )
+            scales.extend(companions)
             value = value.to(dtype)
         out[key] = value
+    for key in scales:
+        out.pop(key, None)
     return out
 
 
@@ -216,24 +307,81 @@ def dense_state_dict(
     dtype = None,
 ):
     dtype = dtype or _export_dtype(model)
+    if state_dict is None and has_bnb_weights(model):
+        return _dense_bnb_state_dict(model, dtype)
     state_dict = model.state_dict() if state_dict is None else state_dict
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
-@contextlib.contextmanager
-def saved_as_dense(model):
-    from ..save import _detach_hf_quantizers
+def _release_conversions(model):
+    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
+    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
+    conversions = vars(model).get("_weight_conversions")
 
-    detached = _detach_hf_quantizers(model)
-    popped = []
-    for config in (model.config, getattr(model.config, "text_config", None)):
-        # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
-        for name in ("quantization_config", "_pre_quantization_dtype"):
-            if config is not None and name in vars(config):
-                popped.append((config, name, vars(config).pop(name)))
+    def targets(conversion):
+        patterns = getattr(conversion, "_original_target_patterns", None)
+        patterns = patterns or getattr(conversion, "target_patterns", None)
+        return tuple(str(p).rstrip("$") for p in patterns or ())
+
+    def decodes(conversion):
+        ops = getattr(conversion, "operations", None) or ()
+        return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
+
+    wanted = {targets(c) for c in conversions or () if decodes(c)}
+    per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
+    if not wanted and not per_expert:
+        return conversions
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    kept = [c for c in conversions or () if not decodes(c)]
+    present = {targets(c) for c in kept}
+    for conversion in get_model_conversion_mapping(model, None, None):
+        names = targets(conversion)
+        merges = per_expert and any(n.endswith(_EXPERT_STACKS) for n in names)
+        if names and names not in present and (merges or names in wanted):
+            kept.append(conversion)
+    return kept
+
+
+@contextlib.contextmanager
+def saved_as_dense(
+    model,
+    state_dict = None,
+    save_directory = None,
+):
+    """state_dict: what dense_state_dict decoded, so unsloth_zoo's save does not decode the packed experts again."""
+    from unsloth_zoo.packed_experts import is_packed_expert_param
+
+    from ..save import _detach_hf_quantizers
+    from .modelopt_nvfp4 import FP8_TABLES_SAVED_ATTR
+
+    conversions = vars(model).get("_weight_conversions")
+    release = _release_conversions(model) if conversions is not None else None
+    detached, popped, swapped = [], [], []
     try:
+        detached = _detach_hf_quantizers(model)
+        for config in (model.config, getattr(model.config, "text_config", None)):
+            for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
+                if config is not None and name in vars(config):
+                    popped.append((config, name, vars(config).pop(name)))
+        for name, param in model.named_parameters() if state_dict is not None else ():
+            if is_packed_expert_param(param) and name in state_dict:
+                owner, _, leaf = name.rpartition(".")
+                swapped.append((model.get_submodule(owner), leaf, param, state_dict[name]))
+        if release is not None:
+            model._weight_conversions = release
+        for owner, leaf, _, dense in swapped:
+            owner._parameters[leaf] = torch.nn.Parameter(dense, requires_grad = False)
         yield
+        if save_directory is not None:
+            # An earlier quantized export's: it would mark the 16-bit weights as FP8 / NVFP4.
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(save_directory, "hf_quant_config.json"))
     finally:
+        for owner, leaf, param, _ in swapped:
+            owner._parameters[leaf] = param
+        if conversions is not None:
+            model._weight_conversions = conversions
         for config, name, value in popped:
             setattr(config, name, value)
         for owner, quantizer in detached:

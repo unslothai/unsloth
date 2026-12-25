@@ -158,7 +158,7 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
         (FLUX3, "gfx1151", True),
         (FLUX3, "gfx1100", False),
         (FLUX3, "gfx1200", True),
-        (FLUX3, "gfx1201", False),
+        (FLUX3, "gfx1201", True),
         (FLUX3, "gfx1101", False),
         (FLUX3, "", False),
         (QWEN21, "gfx1151", True),

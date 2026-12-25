@@ -162,7 +162,7 @@ def fused_qkv_disabled() -> bool:
 
 
 def _merged_qkv(attn: Any) -> Any:
-    """Merged Q / K / V rows while the projections are still the merged modules (LoRA / replaced: three GEMMs)."""
+    """Merged Q / K / V rows while the projections are still the merged modules (replaced: three GEMMs)."""
     rec = attn.__dict__.get(_QKV_ATTR)
     if rec is None:
         return None
@@ -208,7 +208,8 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
             count += 1
             continue
         parts = (m.to_q, m.to_k, m.to_v)
-        merged = _gemm.merge_payloads(parts, logger)
+        bases = tuple(_gemm.lora_base(p) for p in parts)
+        merged = None if None in bases else _gemm.merge_payloads(bases, logger)
         if merged is not None:
             m.__dict__[_QKV_ATTR] = (*parts, merged)
             count += 1
@@ -290,8 +291,11 @@ def _has(fn: Any, key: str) -> bool:
 
 
 def _rotated(lin: Any) -> bool:
-    """``lin`` is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a native int8 Linear on
-    the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
+    """``lin`` (a LoRA layer: its base) is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a
+    native int8 Linear on the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its quant)."""
+    lin = _gemm.lora_base(lin)
+    if lin is None:
+        return False
     if _gemm.rdna_native_rotated(lin):
         return True
     if (
@@ -1254,6 +1258,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
     ):
         return result
     try:
+        _gemm.resolve_peft_forward()  # before any trace: the gates look through LoRA layers
         result["rotated"] = _rotated_linears(transformer)
         if not result["rotated"]:
             if type(transformer).__name__ == "Flux3Transformer2DModel" and _merged_candidates(

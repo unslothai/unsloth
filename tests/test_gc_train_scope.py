@@ -62,6 +62,16 @@ def test_frozen_during_train_unfrozen_after(scope):
     assert gc.get_freeze_count() == 0
 
 
+def test_frozen_after_an_earlier_collection(scope):
+    # Python 3.12 then counts its own ~375 immortal objects as frozen: not a caller's freeze.
+    gc.collect()
+    Trainer = _make_trainer(scope)
+    t = Trainer()
+    t.train()
+    assert t.seen > 2048
+    assert gc.get_freeze_count() == 0
+
+
 @pytest.mark.parametrize("exc_type", [RuntimeError, KeyboardInterrupt])
 def test_unfrozen_after_exception(scope, exc_type):
     def body(self):

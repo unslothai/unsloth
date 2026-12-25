@@ -889,6 +889,53 @@ def test_hosted_loader_rebuilds_a_comfy_file_into_studios_int8_weights(
     assert "not a fp8 checkpoint" in (pq.last_prequant_failure() or "")
 
 
+def test_a_comfy_file_also_loads_with_a_float_text_projection(comfy_file, monkeypatch, tmp_path):
+    """The hosted twin of a published int8 file may be in this format (``COMFY_PREQUANT_TAG``)."""
+    pytest.importorskip("torchao")
+    import core.inference.diffusion_int8_text_input as text_input
+    import core.inference.diffusion_prequant as pq
+
+    path, dense, _tensors = comfy_file
+    monkeypatch.setenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
+    monkeypatch.setattr(text_input, "_float_inputs", lambda *a: {"blocks.0.to_out": DIM})
+    model = pq.load_prequantized_transformer(
+        _Tiny,
+        "base/repo",
+        pq.PrequantSource(kind = "path", location = path),
+        device = "cpu",
+        dtype = torch.float32,
+        scheme = "int8",
+        family = "z-image",
+    )
+    layer, want = model.blocks[0].to_out, dense.blocks[0].to_out
+    assert type(layer) is nn.Linear and type(layer.weight) is nn.Parameter
+    assert (layer.weight - want.weight).norm() < 0.02 * want.weight.norm()
+    assert torch.equal(layer.bias, want.bias)
+    assert is_rotated_linear(model.blocks[1].to_out)
+
+
+@pytest.mark.parametrize("backend, act", [("torchao", True), ("native", True), ("native", False)])
+def test_a_community_int8_file_reads_its_text_projection_unrounded(
+    comfy_file, monkeypatch, backend, act
+):
+    if backend == "torchao":
+        pytest.importorskip("torchao")
+    import core.inference.diffusion_int8_text_input as text_input
+
+    path, dense, _tensors = comfy_file
+    monkeypatch.setattr(text_input, "_float_inputs", lambda *a: {"blocks.0.to_out": DIM})
+    monkeypatch.setattr(tq, "native_int8_act", lambda target: act)
+    model = _load(path, int8_backend = backend, target = types.SimpleNamespace(device = "cpu"))
+    layer, want = model.blocks[0].to_out, dense.blocks[0].to_out
+    if not act:  # a weight-only build never rounds an input: nothing to undo
+        assert type(layer).__name__ == "NativeWeightOnlyLinear"
+        return
+    assert type(layer) is nn.Linear and type(layer.weight) is nn.Parameter
+    assert (layer.weight - want.weight).norm() < 0.02 * want.weight.norm()
+    assert torch.equal(layer.bias, want.bias)
+    assert type(model.blocks[1].to_out) is not nn.Linear
+
+
 def test_resident_size_is_priced_from_the_header_not_the_name(tmp_path, comfy_file):
     """Kept int8 / fp8 layers cost their stored bytes, dequantized ones twice that; the file name is not read."""
     int8_path, _, tensors = comfy_file

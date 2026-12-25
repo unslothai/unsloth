@@ -388,9 +388,14 @@ def _jobs(linears: list, index: int) -> list:
     return sorted(jobs - _READY.get(index, frozenset()))
 
 
-def start_builds(linears: list, index: int) -> Any:
+def start_builds(
+    linears: list,
+    index: int,
+    stopped: Any = None,
+    threads: int = 8,
+) -> Any:
     """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
-    launch: nothing else on the card is disturbed. Returns the pool to hand to ``prepare``, or None."""
+    launch. ``stopped()`` true skips what has not started; the pool goes to ``prepare``, or None."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -400,6 +405,8 @@ def start_builds(linears: list, index: int) -> Any:
         return None
 
     def build(job: tuple) -> None:
+        if stopped is not None and stopped():
+            return
         name, k = job
         fmt, nbytes = (_BF16, 2 * _GROUP) if name == "bf16" else _FORMATS[name]
         device = torch.device("cuda", index)
@@ -416,7 +423,7 @@ def start_builds(linears: list, index: int) -> Any:
         except Exception:  # noqa: BLE001 - ``prepare`` launches it and decides
             pass
 
-    workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
+    workers = max(1, min(threads, os.cpu_count() or 1, len(jobs)))
     pool = ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq")
     for job in jobs:
         pool.submit(build, job)
@@ -432,6 +439,8 @@ def prepare(
     through; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     if builds is not None:
         builds.shutdown(wait = True)
     if _kernels() is None:
@@ -439,10 +448,12 @@ def prepare(
     device = torch.device("cuda", index)
     passed = set()
     for job in _jobs(linears, index):
+        stop_point()
         try:
             with torch.inference_mode(False), torch.no_grad(), torch.cuda.device(index):
                 if _matches(*job, device):
                     passed.add(job)
+                    _READY[index] = _READY.get(index, frozenset()) | {job}
         except Exception:  # noqa: BLE001 - no verdict: this load unpacks that format first
             continue
     _READY[index] = ready = _READY.get(index, frozenset()) | passed

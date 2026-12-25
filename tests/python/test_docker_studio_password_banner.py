@@ -9,6 +9,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -141,18 +142,23 @@ def test_a_stale_file_from_an_interrupted_launch_is_not_printed(tmp_path: Path):
 
 @behavioural
 def test_the_summary_carries_the_jupyter_note_and_port(tmp_path: Path):
-    res = _run(
-        tmp_path,
-        env = {
-            "UNSLOTH_STUDIO_PASSWORD_STATE": "initial",
-            "JUPYTER_PORT": "9999",
-            "UNSLOTH_JUPYTER_NOTE": "generated password: abc123",
-        },
-    )
+    note = tmp_path / "jupyter-note"
+    note.write_text("generated password: abc123", encoding = "utf-8")
+    env = {
+        "UNSLOTH_STUDIO_PASSWORD_STATE": "initial",
+        "JUPYTER_PORT": "9999",
+        "UNSLOTH_JUPYTER_NOTE_FILE": str(note),
+    }
+    res = _run(tmp_path, env = env)
     assert (
         "JupyterLab  http://localhost:9999   generated password: abc123" in res.stdout
     ), res.stdout
     assert res.stdout.rstrip().endswith("=" * 72)
+    assert not note.exists()
+    again = _run(tmp_path, env = env)
+    assert (
+        "JupyterLab  http://localhost:9999   password set or printed" in again.stdout
+    ), again.stdout
 
 
 @behavioural
@@ -292,6 +298,41 @@ def test_a_stored_password_is_reported_at_once(tmp_path: Path):
     assert time.monotonic() - started < 20
     assert "already set on an earlier boot" in res.stdout, res.stdout
     assert "reset-password" in res.stdout
+
+
+def _mount_check(home: Path, *mounts: str) -> None:
+    source = REPO_ROOT / "studio/backend/utils/docker_data.py"
+    table = home / "mountinfo"
+    table.write_text(
+        "\n".join(["1 0 0:1 / / rw - overlay overlay rw", *mounts]) + "\n", encoding = "utf-8"
+    )
+    target = home / "src/studio/backend/utils/docker_data.py"
+    target.parent.mkdir(parents = True)
+    text = source.read_text(encoding = "utf-8")
+    assert '"/proc/self/mountinfo"' in text
+    target.write_text(text.replace('"/proc/self/mountinfo"', repr(str(table))), encoding = "utf-8")
+
+
+@behavioural
+def test_the_summary_warns_when_the_data_goes_with_the_container(tmp_path: Path):
+    _mount_check(tmp_path)
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert "WARNING: accounts, chats, projects and trained models are lost" in res.stdout
+    assert f"-v unsloth-studio:{tmp_path}\n" in res.stdout, res.stdout
+    assert res.stdout.rstrip().endswith("=" * 72)
+
+
+@behavioural
+def test_the_summary_does_not_warn_when_the_data_is_on_a_volume_or_unknown(tmp_path: Path):
+    unknown = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    volume = "/var/lib/docker/volumes/unsloth-studio/_data"
+    _mount_check(tmp_path, f"2 1 8:1 {volume} {os.path.realpath(tmp_path)} rw - ext4 /dev/sda1 rw")
+    kept = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    for res in (unknown, kept):
+        assert res.returncode == 0, res.stderr
+        assert "Unsloth container ready" in res.stdout
+        assert "WARNING" not in res.stdout + res.stderr, res.stdout + res.stderr
 
 
 def _run_wrapper(
@@ -472,6 +513,60 @@ def test_a_fresh_home_without_the_env_generates(tmp_path: Path):
     assert got["file"] is None
     assert got["state"] == "generated"
     assert "generated password printed below" in got["note"]
+
+
+def _launch_jupyter(tmp_path: Path, password: str | None) -> dict:
+    """The launcher's JupyterLab parts, verbatim, then what a service started after them inherits."""
+    source = LAUNCH.read_text(encoding = "utf-8")
+    setup = source[source.index("JUPYTER_CONFIG_DIR=") : source.index("PUBLIC_SSH_KEY=")]
+    end = source.index("# UNSLOTH_STUDIO_PASSWORD only sets")
+    handover = source[source.rindex("\nfi\n", 0, end) + 4 : end]
+    config = tmp_path / "jupyter"
+    note = tmp_path / "run/jupyter-note"
+    bin_dir = tmp_path / "stub-bin"
+    _stub(
+        bin_dir,
+        "python",
+        f'[[ "$1" == -c ]] && exec "{sys.executable}" "$@"\ncat > /dev/null\n'
+        'echo "hash of $JUPYTER_PASSWORD"\n',
+    )
+    env = _clean_env(bin_dir)
+    env.pop("JUPYTER_PASSWORD", None)
+    env.update(UNSLOTH_SKIP_NOTEBOOK_VIEW = "1", UNSLOTH_JUPYTER_NOTE_FILE = str(note))
+    if password is not None:
+        env["JUPYTER_PASSWORD"] = password
+    script = f"set -euo pipefail\n{setup.replace('/root/.jupyter', str(config))}\n{handover}\nenv\n"
+    res = subprocess.run(
+        ["bash", "-c", script], capture_output = True, text = True, env = env, timeout = 30
+    )
+    assert res.returncode == 0, res.stderr
+    text = (config / "jupyter_lab_config.py").read_text(encoding = "utf-8")
+    return {
+        "env": res.stdout,
+        "password": text.split('"hash of ', 1)[1].split('"', 1)[0],
+        "note": note.read_text(encoding = "utf-8") if note.exists() else None,
+        "mode": (note.stat().st_mode & 0o777) if note.exists() else None,
+    }
+
+
+@behavioural
+def test_the_generated_jupyter_password_goes_to_a_private_note_not_supervisord(tmp_path: Path):
+    got = _launch_jupyter(tmp_path, None)
+    assert len(got["password"]) == 16
+    assert got["password"] not in got["env"]
+    assert got["note"] == f"generated password: {got['password']}"
+    assert got["mode"] == 0o600
+
+
+@behavioural
+def test_a_given_jupyter_password_is_used_and_not_passed_on(tmp_path: Path):
+    first = _launch_jupyter(tmp_path, "hunter22hunter")
+    assert first["password"] == "hunter22hunter"
+    assert first["note"] == "password from JUPYTER_PASSWORD env"
+    restart = _launch_jupyter(tmp_path, "hunter22hunter")
+    assert restart["note"] == "existing jupyter config reused"
+    for got in (first, restart):
+        assert "hunter22hunter" not in got["env"]
 
 
 def test_the_image_wires_the_scripts_in():

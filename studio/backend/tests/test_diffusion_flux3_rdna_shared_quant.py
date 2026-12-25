@@ -202,7 +202,7 @@ def _target(device = "cuda", dtype = None):
         ("gfx1151", True),
         ("gfx1100", False),
         ("gfx1101", False),
-        ("gfx1201", False),
+        ("gfx1201", True),
         ("gfx1200", True),
         ("", False),
     ],
