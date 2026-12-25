@@ -1671,7 +1671,6 @@ export const it = {
       fromAppsDescription:
         "Queste app sono state rilevate su questo computer. Controlla cosa vuoi trasferire prima di importare.",
       lastImported: "Ultima importazione: {when}",
-      reviewFirst: "Controlla gli elementi disponibili prima di importare",
       recents: "Chat fuori dai progetti",
       chatCount: "{count} chat",
       chatCountOne: "1 chat",
@@ -1707,7 +1706,26 @@ export const it = {
       addedInstructions: "Istruzioni aggiunte alla memoria.",
       addedMcpServer: "1 server MCP aggiunto e lasciato disattivato.",
       addedMcpServers: "{count} server MCP aggiunti e lasciati disattivati.",
-      notFound: "Nessuna chat di {source} trovata su questo computer.",
+      notFound: "Nessun'altra app con chat trovata su questo computer.",
+      unreadable:
+        "{source} è presente, ma non è stato possibile leggere le sue chat. Chiudila e riprova.",
+      checkingApps: "Ricerca delle app su questo computer…",
+      llamaCppDescription:
+        "Le sue chat sono nel browser, quindi esportale prima",
+      llamaCppTitle: "Importa da llama.cpp",
+      llamaCppIntro:
+        "llama.cpp conserva le chat nel browser in cui lo usi, dove le altre app non possono leggerle. Esportarle richiede solo un attimo.",
+      llamaCppOpen: "Apri llama.cpp nel browser in cui chatti.",
+      llamaCppExport:
+        "Vai su Settings > Data, scegli Everything e fai clic su Export.",
+      llamaCppChoose:
+        "Scegli qui il file scaricato. Se lo rifai più avanti, viene aggiunto solo ciò che è nuovo.",
+      chooseFile: "Scegli file…",
+      importAlreadyHere: "Già in Unsloth, nessuna novità: {count}.",
+      importKnown:
+        "Già in Unsloth: {updated} con nuovi messaggi, {unchanged} senza novità.",
+      skippedChats:
+        "Escluse: {count} senza messaggi o già eliminate da Unsloth.",
       fromFileSection: "Importa da file",
       importFiles: "File…",
       importFolder: "Cartella…",
@@ -2319,6 +2337,16 @@ export const it = {
         sttLoaded: "Caricato",
         sttUnavailable:
           "Non installato su questo server. Esegui `unsloth studio update` per abilitare la dettatura locale.",
+        sttWhisperCppPending:
+          "whisper.cpp non è ancora installato, quindi la dettatura usa Transformers. Studio lo installa in background appena è disponibile una versione compatibile.",
+        sttWhisperCppMissing:
+          "whisper.cpp non è installato, quindi la dettatura usa Transformers.",
+        sttWhisperCppIncomplete:
+          "A whisper.cpp mancano dei file, quindi la dettatura usa Transformers.",
+        sttWhisperCppRepair:
+          "Esegui `unsloth studio update` per ripararlo.",
+        sttWhisperCppFailed:
+          "whisper.cpp non ha funzionato, quindi la dettatura usa Transformers fino al riavvio di Studio.",
         sttRetry: "Riprova",
         sttDownloadChecking: "Verifica dello stato del download…",
         sttNotDownloaded: "Non scaricato",
@@ -7832,6 +7860,16 @@ export const it = {
       title: "Benvenuto in Unsloth",
       titleName: "Ciao, {name}",
       body: "Esegui e addestra modelli aperti, direttamente sul tuo computer.",
+    },
+    import: {
+      title: "Porta con te le tue chat",
+      body: "Trovate su questo computer. Gli originali restano dove sono.",
+      doneTitle: "Importate",
+      doneBody: "Le tue chat sono nella barra laterale",
+      failed:
+        "Impossibile importare da {sources}. Puoi riprovare nelle Impostazioni.",
+      partial:
+        "Non è stato possibile importare alcune chat da {sources}. Puoi riprovare nelle Impostazioni.",
     },
     profile: {
       label: "Il tuo nome",

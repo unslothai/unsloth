@@ -3585,7 +3585,8 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "[x-unsloth] When false, a tool call identical to one that already "
             "succeeded in this response runs again instead of being answered "
-            "with a duplicate notice. Default on."
+            "with a duplicate notice. A repeated terminal or python command always "
+            "runs again until its output has stopped changing. Default on."
         ),
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = Field(
@@ -6600,6 +6601,10 @@ class ImageQueueJob(BaseModel):
     position: Optional[int] = Field(
         None, description = "0-based place among your queued jobs; null once started"
     )
+    place: Optional[int] = Field(
+        None,
+        description = "0-based place in the whole line, other accounts' jobs included; null once started",
+    )
     prompt: str
     width: int
     height: int
@@ -6903,7 +6908,7 @@ class DiffusionDownloadPlanResponse(BaseModel):
     memory_notice: Optional[str] = Field(
         None,
         description = "What to know before the download of a pick that loads but runs slowly here: its weights do "
-        "not fit free RAM and are read from disk. Null when nothing is known.",
+        "not fit free RAM and are read from disk, or a clip may take an hour or more on its chip. Null when nothing is known.",
     )
     incompatible_code: Optional[str] = Field(
         None,
@@ -7266,6 +7271,11 @@ class DiffusionStatusResponse(BaseModel):
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
         "(the binary itself is checked when a load asks for it).",
+    )
+    gguf_diffusers_allowed: Optional[bool] = Field(
+        None,
+        description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
+        "engine only. Null unless native_engine_eligible.",
     )
     lora_via_native: bool = Field(
         False,
@@ -8406,7 +8416,8 @@ class VideoLoadRequest(BaseModel):
         description = "LoRA adapters to BAKE into the denoiser at load time, by discovery id (the same "
         "catalog the Images load reads, family-gated by the adapter's sidecar). Each is merged into the "
         "dense bfloat16 DiT before any quantisation, compile or offload, so changing the set or a weight "
-        "needs a reload. Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
+        "needs a reload (on MiniMax-H3 a load that only changes weights is applied to the loaded model). "
+        "Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
         "pre-quantized denoiser (the dense load peak is paid) and, on MiniMax-H3, pins the released "
         "bfloat16 denoiser. null / empty / all weights 0 = a plain load.",
     )
@@ -9189,7 +9200,11 @@ class VideoStatusResponse(BaseModel):
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "
-        "it: baked (merged into the bf16 denoiser at load, the only video LoRA path); null without LoRAs",
+        "it: baked (merged into the bf16 denoiser at load) or side_branch (kept beside the weights); null without LoRAs",
+    )
+    lora_strength_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
     lora_refusal: Optional[str] = Field(
         None,

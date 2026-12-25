@@ -35,6 +35,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,
     demote_for_training,
@@ -82,6 +83,7 @@ from ._utils import (
     EXPERT_LORA_NOTE_ATTR,
     EXPERT_LORA_RANK_ATTR,
     cap_expert_lora_rank,
+    make_room_for_expert_lora,
     raise_if_expert_lora_shortfall,
 )
 from .loader_utils import (
@@ -711,9 +713,13 @@ def _fast_prepare_inputs_for_generation(
     if kwargs.get("position_ids", None) is None:
         if original_attention_mask is not None and original_attention_mask.dim() == 2:
             position_ids = original_attention_mask.long().cumsum(-1) - 1
+            # Before the fill: after right padding the next token continues the count, not the 1.
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
             position_ids.masked_fill_(original_attention_mask == 0, 1)
             position_ids = position_ids[:, -seq_length:]
-            if _decode_graphs.enabled():
+            if end is not None:
+                position_ids._unsloth_position_end = end
+            elif _decode_graphs.enabled():
                 # Positions from the mask stay below its length: graphed decode skips a host read.
                 position_ids._unsloth_position_bound = original_attention_mask.shape[-1]
             kwargs["position_ids"] = position_ids
@@ -723,7 +729,18 @@ def _fast_prepare_inputs_for_generation(
                 cp = cp.unsqueeze(0).expand(bs, -1)
             kwargs["position_ids"] = cp
     else:
-        kwargs["position_ids"] = _slice_position_ids(kwargs["position_ids"], seq_length)
+        # transformers 5.2+: generate() makes the positions and appends one per token.
+        position_ids = kwargs["position_ids"]
+        kwargs["position_ids"] = _slice_position_ids(position_ids, seq_length)
+        if position_ids.numel():
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
+            if end is not None:
+                kwargs["position_ids"]._unsloth_position_end = end
+
+    if attention_mask is original_attention_mask and getattr(attention_mask, "ndim", 0) == 2:
+        full = _decode_graphs.full_mask(self, attention_mask, seq_length == 1)
+        if full is not None:
+            attention_mask._unsloth_full = full
 
     result = {
         "attention_mask": attention_mask,
@@ -2111,7 +2128,7 @@ def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
     """The decode step's attention mask: None, or a bool keep mask for every layer."""
     if attention_mask is None:
         return None
-    attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+    attention_mask = _decode_graphs.step_sdpa_mask(
         attention_mask,
         (bsz, q_len),
         X,
@@ -2167,7 +2184,7 @@ def _LlamaModel_fast_forward_inference(
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
         elif attention_mask is not None:
-            attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask = _decode_graphs.step_sdpa_mask(
                 attention_mask,
                 (bsz, q_len),
                 X,
@@ -2184,7 +2201,7 @@ def _LlamaModel_fast_forward_inference(
         if static is not None:
             rotary_seq_len = static.rope_len
         else:
-            rotary_seq_len = int(position_ids.max().item()) + 1
+            rotary_seq_len = _decode_graphs.step_positions(position_ids)
             # LongRoPE picks factors from positions, as prefill does, not the (padded) KV length.
             if not isinstance(getattr(self.model, "rotary_emb", None), LongRopeRotaryEmbedding):
                 rotary_seq_len = max(kv_seq_len, rotary_seq_len)
@@ -2868,7 +2885,7 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
         and floor >= max_position_embeddings
     ):
         return kv_seq_len
-    return max(kv_seq_len, int(position_ids.max().item()) + 1)
+    return max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
 
 class _PerDeviceRopeCache:
@@ -5481,8 +5498,10 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                generate_with_decode_promote(
-                    unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                with_generation_blas(
+                    generate_with_decode_promote(
+                        unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                    )
                 ),
                 model,
             )
@@ -5676,6 +5695,11 @@ class FastLlamaModel:
             if _same_layered:
                 peft_config["layers_to_transform"] = layers_to_transform
                 peft_config["layers_pattern"] = layers_pattern
+            elif peft_config["layers_pattern"] and not layers_pattern:
+                # The first call may have added the pattern, possibly on an older PEFT.
+                from .vision import _outer_layer_stacks
+                if peft_config["layers_pattern"] == _outer_layer_stacks(model.get_base_model()):
+                    layers_pattern = peft_config["layers_pattern"]
             check_parameters = [
                 "r",
                 "lora_alpha",
@@ -6025,7 +6049,11 @@ class FastLlamaModel:
             if _total_layers is not None and _total_layers > 0:
                 _n = max(1, min(int(finetune_last_n_layers), _total_layers))
                 layers_to_transform = list(range(_total_layers - _n, _total_layers))
-        from .vision import _regex_targets_as_names, _target_parameters_in_layers
+        from .vision import (
+            _outer_layers_pattern,
+            _regex_targets_as_names,
+            _target_parameters_in_layers,
+        )
 
         _expanded = isinstance(final_modules, str) and layers_to_transform is not None
         final_modules = _regex_targets_as_names(
@@ -6037,6 +6065,8 @@ class FastLlamaModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
@@ -6116,6 +6146,7 @@ class FastLlamaModel:
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
+        make_room_for_expert_lora(model, lora_config)
         with (
             fast_lora_init() as fast,
             block_swap_shaped(

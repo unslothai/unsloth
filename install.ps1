@@ -4918,9 +4918,14 @@ function Install-UnslothStudio {
         }
     }
 
+    function Test-SmartAppControlOn {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
+    }
+
     # Does Application Control deny this launcher here? Windows cannot be asked without
-    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC and Smart App
-    # Control expose nothing. A denial is free (CreateProcess fails synchronously, no
+    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC exposes nothing.
+    # A denial is free (CreateProcess fails synchronously, no
     # child, the policy code straight back); an unaffected machine pays one `--version`,
     # measured at a quarter second. A process that started is not blocked whatever it does next,
     # so the timeout path still answers "not blocked" and just stops waiting.
@@ -4928,6 +4933,8 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Path)
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+        # Not tried: each refused start shows a Windows notification.
+        if (Test-SmartAppControlOn) { return $true }
         # Both the PATH-shadow warning and the launch instructions ask, and the answer
         # cannot change between them.
         if ($null -ne $script:ShimLaunchBlockedCache -and
@@ -5047,8 +5054,7 @@ function Install-UnslothStudio {
     }
 
     # Write bin\unsloth.cmd, but only when the bytes would change, so a re-run is a
-    # no-op. Never fatal: the .exe shim is still the primary launcher and nothing
-    # requires this file to exist.
+    # no-op. Never fatal: without it, `python -I -m unsloth_cli` still starts Unsloth.
     function Write-UnslothCmdShim {
         param(
             [Parameter(Mandatory = $true)][string]$ShimDir,
@@ -5682,6 +5688,13 @@ exit 0
         }
         if (Test-Path -LiteralPath $ShortcutShimDir -PathType Container) {
             Write-UnslothCmdShim -ShimDir $ShortcutShimDir -PythonPath $ShortcutPython
+            # As in a full install: an .exe from before would win over the .cmd and be refused.
+            $ShortcutShimExe = Join-Path $ShortcutShimDir "unsloth.exe"
+            if ((Test-SmartAppControlOn) -and
+                (Test-Path -LiteralPath $ShortcutShimExe -PathType Leaf) -and
+                (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
+                Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
+            }
             # Older installers put Scripts on PATH instead; add the shim dir (idempotent). Env mode
             # never writes the registry.
             if ($StudioRedirectMode -ne 'env') {
@@ -7012,11 +7025,6 @@ exit 0
         return $true
     }
 
-    function Test-SmartAppControlOn {
-        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
-        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
-    }
-
     function Resolve-SignedManagedPython {
         param([string]$Minor, [string]$Patch = "", [string]$Arch = "x86_64", [switch]$CacheOnly)
         $package = Get-SignedPythonPackage -Minor $Minor -Patch $Patch -Arch $Arch
@@ -8198,6 +8206,8 @@ exit 0
             foreach ($wheel in @(Get-ChildItem -LiteralPath $script:WoaWheelhouse -Filter "*.whl" -ErrorAction SilentlyContinue)) {
                 if ($wheel.Name -like "pyarrow-*") { continue }
                 if ($wheel.Name -notlike "*win_arm64*" -and $wheel.Name -notlike "*-any.whl") { continue }
+                # Built for another Python: pandas has one wheel for each.
+                if ($wheel.Name -match '-(cp3\d+t?)-win_arm64\.whl$' -and $Matches[1] -ne $_woaExtraAbi) { continue }
                 if (Test-WoaWheelhouseWheelIsRedundant -Name $wheel.Name -PyTag $_woaExtraTag -AbiTag $_woaExtraAbi) {
                     $_woaRedundantKey = (($wheel.Name -split '-')[0] -replace '[-_.]+', '-').ToLowerInvariant()
                     if (-not $script:WoaPyPIProvided.ContainsKey($_woaRedundantKey)) { $script:WoaPyPIProvided[$_woaRedundantKey] = @() }
@@ -8228,6 +8238,7 @@ exit 0
                     $name = $match.Value
                     if ($name -like "pyarrow-*") { continue }
                     if ($name -notlike "*win_arm64*" -and $name -notlike "*-any.whl") { continue }
+                    if ($name -match '-(cp3\d+t?)-win_arm64\.whl$' -and $Matches[1] -ne $_woaExtraAbi) { continue }
                     if (Test-WoaWheelhouseWheelIsRedundant -Name $name -PyTag $_woaExtraTag -AbiTag $_woaExtraAbi) {
                         $_woaRedundantKey = (($name -split '-')[0] -replace '[-_.]+', '-').ToLowerInvariant()
                         if (-not $script:WoaPyPIProvided.ContainsKey($_woaRedundantKey)) { $script:WoaPyPIProvided[$_woaRedundantKey] = @() }
@@ -8307,6 +8318,7 @@ exit 0
             if (-not $WoaWheelNames.ContainsKey($_woaWheelKey)) { $WoaWheelNames[$_woaWheelKey] = @() }
             $WoaWheelNames[$_woaWheelKey] += $parts[1]
         }
+        $_woaSignedPandas = $WoaWheelNames['pandas'] | Where-Object { $_ -match '\.post\d+$' } | Select-Object -Last 1
         # Still available for win_arm64, or the drop list below excludes it on ARM64 entirely.
         foreach ($_woaProvided in $script:WoaPyPIProvided.Keys) {
             if (-not $WoaWheelNames.ContainsKey($_woaProvided)) { $WoaWheelNames[$_woaProvided] = @() }
@@ -8349,6 +8361,8 @@ exit 0
             }
             $WoaOverrideLines += "$candidate ; platform_machine == `"AMD64`""
         }
+        # Our signed copy: Smart App Control refuses PyPI's, a newer one and one already installed too.
+        if ($_woaSignedPandas) { $WoaOverrideLines += "pandas==$_woaSignedPandas" }
         # Released unsloth metadata caps torch below the win_arm64 CUDA builds (2.14.0+cu134 on the GA index, 2.16 dev on the nightly one).
         $WoaOverrideLines += 'torch>=2.4'
         $WoaOverrideLines += 'torchvision>=0.19'
@@ -11690,11 +11704,14 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $shimUpdated = $false
     try {
         if (Test-Path -LiteralPath $ShimExe) { Remove-Item -LiteralPath $ShimExe -Force -ErrorAction Stop }
-        try {
-            # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
-            New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
-        } catch {
-            Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+        # With Smart App Control on only unsloth.cmd: beside an .exe, typing "unsloth" would start the .exe.
+        if (-not (Test-SmartAppControlOn)) {
+            try {
+                # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
+                New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop
+            }
         }
         $shimUpdated = $true
     } catch {
@@ -11773,7 +11790,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 substep "to use this install, call the absolute path above,"
                 substep "or put its dir earlier on PATH."
                 # That path is the console script a policy denies; name the launcher that works.
-                if (Test-ShimLaunchBlocked -Path $ShimExe) {
+                if ((Test-SmartAppControlOn) -or (Test-ShimLaunchBlocked -Path $ShimExe)) {
                     substep "(Windows blocks that file here; use $_ourCmdShim instead)"
                 }
                 Write-StudioLine ""

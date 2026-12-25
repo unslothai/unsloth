@@ -1918,7 +1918,6 @@ export const ja = {
       fromAppsSection: "他のアプリからインポート",
       fromAppsDescription: "このコンピューターで検出されたアプリです。インポート前に取り込む内容を確認できます。",
       lastImported: "最終インポート：{when}",
-      reviewFirst: "インポート前に利用可能な項目を確認",
       recents: "プロジェクトに属さないチャット",
       chatCount: "チャット {count} 件",
       chatCountOne: "チャット 1 件",
@@ -1949,7 +1948,21 @@ export const ja = {
       addedInstructions: "指示をメモリーに追加しました。",
       addedMcpServer: "MCP サーバー 1 件を無効の状態で追加しました。",
       addedMcpServers: "MCP サーバー {count} 件を無効の状態で追加しました。",
-      notFound: "このコンピューターに {source} のチャットが見つかりませんでした。",
+      notFound: "このコンピューターに、チャットのある他のアプリは見つかりませんでした。",
+      unreadable: "{source} は見つかりましたが、チャットを読み取れませんでした。アプリを終了してもう一度お試しください。",
+      checkingApps: "このコンピューターでアプリを探しています…",
+      llamaCppDescription: "チャットはブラウザ内にあるため、先にエクスポートしてください",
+      llamaCppTitle: "llama.cpp からインポート",
+      llamaCppIntro:
+        "llama.cpp はチャットを使用中のブラウザ内に保存するため、他のアプリからは読み取れません。エクスポートはすぐに終わります。",
+      llamaCppOpen: "チャットに使っているブラウザで llama.cpp を開きます。",
+      llamaCppExport: "Settings > Data で Everything を選び、Export をクリックします。",
+      llamaCppChoose: "ダウンロードしたファイルをここで選択します。後でもう一度行うと、新しい分だけが追加されます。",
+      chooseFile: "ファイルを選択…",
+      importAlreadyHere: "すでに Unsloth にあり、新しい内容なし: {count} 件。",
+      importKnown:
+        "すでに Unsloth にあるチャット: 新着メッセージあり {updated} 件、変更なし {unchanged} 件。",
+      skippedChats: "対象外: メッセージがないか、以前 Unsloth から削除されたもの {count} 件。",
       fromFileSection: "ファイルからインポート",
       importFiles: "ファイル…",
       importFolder: "フォルダー…",
@@ -2551,6 +2564,16 @@ export const ja = {
         sttLoaded: "読み込み済み",
         sttUnavailable:
           "このサーバーにはインストールされていません。ローカルの音声入力を有効にするには `unsloth studio update` を実行してください。",
+        sttWhisperCppPending:
+          "whisper.cpp はまだインストールされていないため、音声入力は Transformers で動作します。対応するバージョンが公開され次第、Studio がバックグラウンドでインストールします。",
+        sttWhisperCppMissing:
+          "whisper.cpp がインストールされていないため、音声入力は Transformers で動作します。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp のファイルが不足しているため、音声入力は Transformers で動作します。",
+        sttWhisperCppRepair:
+          "修復するには `unsloth studio update` を実行してください。",
+        sttWhisperCppFailed:
+          "whisper.cpp が失敗したため、Studio を再起動するまで音声入力は Transformers で動作します。",
         sttRetry: "再試行",
         sttDownloadChecking: "ダウンロード状況を確認中…",
         sttNotDownloaded: "未ダウンロード",
@@ -7691,6 +7714,14 @@ export const ja = {
       title: "Unsloth へようこそ",
       titleName: "ようこそ、{name} さん",
       body: "オープンモデルを、お使いのコンピューターで実行・学習できます。",
+    },
+    import: {
+      title: "チャットを引き継ぐ",
+      body: "このコンピューターで見つかりました。元のデータはそのまま残ります。",
+      doneTitle: "インポートしました",
+      doneBody: "チャットはサイドバーにあります",
+      failed: "{sources} からインポートできませんでした。設定からもう一度お試しください。",
+      partial: "{sources} の一部のチャットをインポートできませんでした。設定からもう一度お試しください。",
     },
     profile: {
       label: "お名前",

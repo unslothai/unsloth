@@ -223,7 +223,7 @@ def _loras_property(offers: list[_ChatLora]) -> dict:
 
 
 def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
-    if raw is None or (isinstance(raw, list) and not raw):
+    if raw in (None, "", []):
         # Models often send [] for "omitted": keep the load's adapters, don't drop them.
         return None
     if not isinstance(raw, list):
@@ -421,8 +421,8 @@ def _snap_size(arguments: dict, status: dict) -> tuple[int, int]:
         return min(max_side, max(min_side, int(round(int(value) / multiple)) * multiple))
 
     default_w, default_h = _default_size(status)
-    w = snap(arguments.get("width") if arguments.get("width") is not None else default_w)
-    h = snap(arguments.get("height") if arguments.get("height") is not None else default_h)
+    # Some models write 0 for what they leave out.
+    w, h = snap(arguments.get("width") or default_w), snap(arguments.get("height") or default_h)
     while w * h > max_pixels and max(w, h) > min_side:
         if w >= h:
             w -= multiple
@@ -441,9 +441,9 @@ def _build_request(
 
     # Omitted steps and guidance stay unset so the core uses the loaded model's own defaults.
     fields: dict[str, Any] = {"prompt": prompt}
-    if arguments.get("width") is not None or arguments.get("height") is not None:
+    if arguments.get("width") or arguments.get("height"):
         fields["width"], fields["height"] = _snap_size(arguments, status)
-    if arguments.get("seed") is not None:
+    if arguments.get("seed") not in (None, ""):
         fields["seed"] = arguments["seed"]
     negative = arguments.get("negative_prompt")
     if status.get("supports_negative_prompt") and isinstance(negative, str) and negative.strip():

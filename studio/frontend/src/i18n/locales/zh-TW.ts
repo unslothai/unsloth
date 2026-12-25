@@ -1976,7 +1976,6 @@ export const zhTW = {
       fromAppsSection: "從其他應用程式匯入",
       fromAppsDescription: "已在這部電腦上偵測到這些應用程式。請在匯入前確認要匯入的內容。",
       lastImported: "上次匯入：{when}",
-      reviewFirst: "匯入前檢視可用項目",
       recents: "專案以外的聊天",
       chatCount: "{count} 個聊天",
       chatCountOne: "1 個聊天",
@@ -2007,7 +2006,19 @@ export const zhTW = {
       addedInstructions: "已將指示加入記憶。",
       addedMcpServer: "已加入 1 部 MCP 伺服器，目前停用。",
       addedMcpServers: "已加入 {count} 部 MCP 伺服器，目前皆停用。",
-      notFound: "在這部電腦上找不到來自 {source} 的聊天。",
+      notFound: "在這部電腦上找不到其他有聊天的應用程式。",
+      unreadable: "已找到 {source}，但無法讀取其中的對話。請關閉該應用程式後再試一次。",
+      checkingApps: "正在尋找這部電腦上的應用程式…",
+      llamaCppDescription: "對話儲存在瀏覽器中，請先匯出",
+      llamaCppTitle: "從 llama.cpp 匯入",
+      llamaCppIntro: "llama.cpp 將對話儲存在你使用它的瀏覽器中，其他應用程式無法讀取。匯出只需片刻。",
+      llamaCppOpen: "在你聊天所用的瀏覽器中開啟 llama.cpp。",
+      llamaCppExport: "前往 Settings > Data，選擇 Everything，然後點選 Export。",
+      llamaCppChoose: "在此選擇下載的檔案。日後再次匯入時只會加入新內容。",
+      chooseFile: "選擇檔案…",
+      importAlreadyHere: "已在 Unsloth 中且沒有新內容：{count} 個。",
+      importKnown: "已在 Unsloth 中：{updated} 個有新訊息，{unchanged} 個沒有新內容。",
+      skippedChats: "已略過 {count} 個沒有訊息或先前已從 Unsloth 刪除的對話。",
       fromFileSection: "從檔案匯入",
       importFiles: "檔案…",
       importFolder: "資料夾…",
@@ -2623,6 +2634,16 @@ export const zhTW = {
         sttLoaded: "已載入",
         sttUnavailable:
           "此伺服器尚未安裝。執行 `unsloth studio update` 以啟用本機聽寫。",
+        sttWhisperCppPending:
+          "尚未安裝 whisper.cpp，因此聽寫改用 Transformers。一有相符的版本，Studio 就會在背景自動安裝。",
+        sttWhisperCppMissing:
+          "未安裝 whisper.cpp，因此聽寫改用 Transformers。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 缺少檔案，因此聽寫改用 Transformers。",
+        sttWhisperCppRepair:
+          "執行 `unsloth studio update` 即可修復。",
+        sttWhisperCppFailed:
+          "whisper.cpp 執行失敗，在 Studio 重新啟動之前聽寫改用 Transformers。",
         sttRetry: "重試",
         sttDownloadChecking: "正在檢查下載狀態…",
         sttNotDownloaded: "尚未下載",
@@ -7813,6 +7834,14 @@ export const zhTW = {
       title: "歡迎使用 Unsloth",
       titleName: "歡迎，{name}",
       body: "在你自己的電腦上執行與訓練開放模型。",
+    },
+    import: {
+      title: "帶上你的對話",
+      body: "在這部電腦上找到。原始對話會留在原處。",
+      doneTitle: "已匯入",
+      doneBody: "你的對話在側邊欄中",
+      failed: "無法從 {sources} 匯入。你可以在設定中再試一次。",
+      partial: "{sources} 中的部分對話無法匯入。你可以在設定中再試一次。",
     },
     profile: {
       label: "你的名字",

@@ -4,16 +4,19 @@
 """Smart App Control refuses a library with error 4551, often only on its first load. Simulated here: no Windows."""
 
 import ctypes
+import hashlib
 import importlib
 import importlib.resources
 import importlib.util
 import inspect
 import os
 import pickle
+import re
 import subprocess
 import sys
 import textwrap
 import time
+import types
 import zipfile
 from importlib.machinery import ExtensionFileLoader, ModuleSpec, SourceFileLoader
 from pathlib import Path
@@ -83,6 +86,7 @@ def windows(monkeypatch):
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils._runtime", None)
     del sys.modules["huggingface_hub.utils._runtime"]
+    monkeypatch.delitem(sys.modules, "triton.runtime.build", raising = False)
     module = _load()
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
@@ -509,3 +513,286 @@ def test_cpu_training_with_an_optional_library_refused_for_good(tmp_path, packag
     assert "TRAINED 2" in done.stdout
     if package != "sklearn":  # transformers 5 imports scikit-learn only for assisted generation
         assert f"going on without {package}" in done.stderr
+
+
+_NVIDIA, _AMD = "int cuda;\n", 'hipLibSearchPaths[] = {"%s"};\n'
+_ENTRIES = {
+    "3.8": "def _compile_so(src, src_path, name, load_module = True):\n    return 'built here', name\n",
+    "3.7": "def compile_module_from_src(src, name, library_dirs = None):\n    return 'built here', name\n",
+}
+
+
+def _triton_loads(tmp_path, monkeypatch, entry, sources):
+    module = _load()
+    monkeypatch.setattr(importlib.machinery, "EXTENSION_SUFFIXES", [".py"])
+    for folder, body in (("triton", ""), ("triton/runtime", ""), ("unsloth_triton_helper", "")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "__init__.py").write_text(body)
+    (tmp_path / "triton" / "runtime" / "build.py").write_text(_ENTRIES[entry])
+    for name, source in (
+        ("cuda_utils", _NVIDIA),
+        ("hip_utils", _AMD % "/*py_libhip_search_path*/"),
+    ):
+        folder = (
+            tmp_path / "unsloth_triton_helper" / hashlib.sha256(source.encode()).hexdigest()[:16]
+        )
+        folder.mkdir()
+        (folder / f"{name}.py").write_text(
+            "import os\nlibhip = os.environ.get('UNSLOTH_TRITON_LIBHIP')\nsigned = True\n"
+        )
+    for name in ("triton", "triton.runtime", "triton.runtime.build", "unsloth_triton_helper"):
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", [module._Finder(), *sys.meta_path])
+    monkeypatch.delenv("UNSLOTH_TRITON_LIBHIP", raising = False)
+    build = importlib.import_module("triton.runtime.build")
+    if entry == "3.8":
+        return [build._compile_so(src = s.encode(), src_path = "x.c", name = n) for n, s in sources]
+    return [build.compile_module_from_src(src = s, name = n) for n, s in sources]
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_triton_loads_the_signed_helper_and_builds_only_what_is_missing(
+    tmp_path, monkeypatch, entry
+):
+    hip = _AMD % r"C:\\venv\\torch\\lib\\amdhip64_7.dll"
+    cuda, amd, newer, other = _triton_loads(
+        tmp_path,
+        monkeypatch,
+        entry,
+        [
+            ("cuda_utils", _NVIDIA.replace("\n", "\r\n")),
+            ("hip_utils", hip),
+            ("cuda_utils", "int a_newer_triton;\n"),
+            ("something_else", _NVIDIA),
+        ],
+    )
+    assert cuda.signed and amd.signed
+    assert amd.libhip == r"C:\venv\torch\lib\amdhip64_7.dll"
+    assert newer == ("built here", "cuda_utils") and other == ("built here", "something_else")
+
+
+def test_a_triton_imported_before_unsloth_gets_the_signed_helper_too(windows, monkeypatch):
+    build = SimpleNamespace(_compile_so = lambda src, **kwargs: "built here")
+    monkeypatch.setitem(sys.modules, "triton.runtime.build", build)
+    monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _load().install() is True
+    assert getattr(build._compile_so, windows.module._MARK, False)
+
+
+def test_triton_builds_its_own_helper_when_the_signed_one_does_not_load(
+    tmp_path, monkeypatch, capsys
+):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    sources = [("cuda_utils", _NVIDIA)]
+    monkeypatch.setattr(
+        importlib.util,
+        "module_from_spec",
+        _raise_for("cuda_utils", importlib.util.module_from_spec),
+    )
+    assert _triton_loads(folder, monkeypatch, "3.8", sources) == [("built here", "cuda_utils")]
+    assert "the signed one does not load" in capsys.readouterr().err
+
+
+def _raise_for(name, original):
+    def module_from_spec(spec):
+        if spec.name == name:
+            raise ImportError("DLL load failed")
+        return original(spec)
+
+    return module_from_spec
+
+
+_CLOUD_LIBRARIES = {
+    "pyarrow._azurefs": "arrow_azure",
+    "pyarrow._gcsfs": "arrow_gcs",
+    "pyarrow._s3fs": "arrow_s3",
+}
+_CLOUD = """
+import importlib.util, os, pickle, sys
+import pyarrow as pa
+spec = importlib.util.spec_from_file_location("refused", os.environ["MODULE"])
+refused = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: os.environ["SAC"] == "1"
+sys.meta_path.insert(0, refused._Finder())
+import pyarrow.parquet as pq, pyarrow.dataset as ds, pyarrow.fs as fs
+pq.write_table(pa.table({"a": [1, 2]}), "a.parquet")
+print("READ", pq.read_table("a.parquet")["a"].to_pylist(), ds.dataset("a.parquet").count_rows(), fs.LocalFileSystem().type_name)
+print("AT IMPORT", *sorted(name for name in sys.modules if name in ("pyarrow._azurefs", "pyarrow._gcsfs", "pyarrow._s3fs")))
+"""
+_S3_USES = {
+    "nothing": "",
+    "attribute": """
+from pyarrow.fs import S3FileSystem, S3LogLevel
+assert S3FileSystem(anonymous = True, region = "us-east-1").type_name == "s3"
+assert fs.S3FileSystem is S3FileSystem
+try:
+    fs.nothing_of_this_name
+except AttributeError as error:
+    assert "nothing_of_this_name" in str(error)
+""",
+    # pickle, and PyArrow for an s3:// address, load the module without pyarrow.fs
+    "module": """
+from pyarrow._s3fs import S3FileSystem
+pickle.loads(pickle.dumps(S3FileSystem(anonymous = True, region = "us-east-1")))
+""",
+    # S3 starts inside arrow.dll, then the address turns out to be wrong
+    "address": """
+try:
+    fs.FileSystem.from_uri("s3://bucket/key?no_such_option=1")
+except pa.ArrowInvalid:
+    pass
+""",
+}
+
+
+@pytest.mark.parametrize("use", _S3_USES)
+@pytest.mark.parametrize("enforced", [True, False])
+def test_pyarrow_loads_cloud_storage_only_when_it_is_used(tmp_path, enforced, use):
+    """Smart App Control refuses arrow_s3.dll and arrow_gcs.dll; reading a local file needs neither."""
+    _needs("pyarrow")
+    _needs("pyarrow._s3fs")
+    folder = Path(importlib.util.find_spec("pyarrow").origin).parent
+    at_import = [
+        part
+        for part, library in _CLOUD_LIBRARIES.items()
+        if importlib.util.find_spec(part) and not (enforced and any(folder.glob(f"*{library}.*")))
+    ]
+    done = subprocess.run(
+        [sys.executable, "-c", _CLOUD + _S3_USES[use]],
+        env = dict(os.environ, MODULE = str(MODULE), SAC = str(int(enforced))),
+        cwd = tmp_path,
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    # S3 that is not shut down crashes the process at its end.
+    assert done.returncode == 0 and "FinalizeS3" not in done.stderr, done.stderr[-3000:]
+    assert done.stdout.splitlines() == [
+        "READ [1, 2] 2 local",
+        " ".join(["AT IMPORT", *at_import]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "files, waiting",
+    [
+        (["arrow.dll"], []),  # 23 to 25: all of it is in arrow.dll
+        (["arrow.dll", "arrow_s3.dll", "arrow_s3.lib"], ["pyarrow._s3fs"]),  # 26
+        (["arrow_azure.dll", "arrow_gcs.dll", "arrow_s3.dll"], sorted(_CLOUD_LIBRARIES)),  # 27
+    ],
+)
+def test_only_a_cloud_library_of_its_own_waits(windows, monkeypatch, tmp_path, files, waiting):
+    for file in files:
+        (tmp_path / file).touch()
+    for part in _CLOUD_LIBRARIES:
+        monkeypatch.setitem(sys.modules, part, None)
+        del sys.modules[part]
+    at_exit = []
+    monkeypatch.setattr(windows.module.atexit, "register", at_exit.append)
+    fs = types.ModuleType("pyarrow.fs")
+    fs.__file__ = str(tmp_path / "fs.py")
+    fs.__getattr__ = own = lambda name: name
+    seen = []
+    windows.module._load_cloud_storage_on_first_use(
+        lambda module: seen.extend(part for part in _CLOUD_LIBRARIES if part in sys.modules), fs
+    )
+    assert seen == waiting and not sys.modules.keys() & _CLOUD_LIBRARIES.keys()
+    assert (fs.__getattr__ is own) is (not waiting) and fs.anything_else == "anything_else"
+    assert len(at_exit) == ("pyarrow._s3fs" in waiting)
+    for shut_down in at_exit:
+        shut_down()  # S3 was never used
+        done = []
+        sys.modules["pyarrow._s3fs"] = SimpleNamespace(ensure_s3_finalized = lambda: done.append(1))
+        shut_down()
+        assert done == [1]
+        del sys.modules["pyarrow._s3fs"]
+
+    def refuse(name):
+        raise _refusal(name)
+
+    monkeypatch.setattr(windows.module.importlib, "import_module", refuse)
+    for part in waiting:
+        with pytest.raises(ImportError, match = part.rpartition(".")[2]):
+            getattr(fs, windows.module._CLOUD_STORAGE[part][1][0])
+
+
+@pytest.mark.parametrize("devel", (False, True))
+@pytest.mark.parametrize("imported_before", (False, True))
+def test_triton_never_starts_the_unsigned_rocm_sdk(
+    windows, monkeypatch, tmp_path, devel, imported_before
+):
+    started = []
+
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        started.append(command)
+        if command[0] == "rocm-sdk":
+            raise _Refused("refused")
+        return b"C:/rocm"
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    amd = tmp_path / "triton" / "backends" / "amd"
+    amd.mkdir(parents = True)
+    for folder in (amd, amd.parent, amd.parent.parent):
+        (folder / "__init__.py").write_text("")
+    (amd / "driver.py").write_text(
+        "import subprocess\n"
+        "def root():\n"
+        "    try:\n"
+        "        return subprocess.check_output(['rocm-sdk', 'path', '--root'], stderr = -3)\n"
+        "    except (subprocess.CalledProcessError, FileNotFoundError):\n"
+        "        return None\n"
+        "ROOT = root() if not __import__('os').environ.get('LATER') else None\n"
+    )
+    for name in ("rocm_sdk", *(("rocm_sdk_devel",) if devel else ())):
+        (tmp_path / f"{name}.py").write_text("")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if imported_before:
+        monkeypatch.setenv("LATER", "1")
+        importlib.import_module("triton.backends.amd.driver")
+        monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: None)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert _load().install() is True
+    driver = importlib.import_module("triton.backends.amd.driver")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    assert driver.root() == (b"C:/rocm" if devel else None)
+    assert bool(started) is devel and all(command[0] == sys.executable for command in started)
+
+
+def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeypatch):
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        raise _Refused(command[0])
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    windows.module._ask_rocm_sdk_without_its_exe()
+    with pytest.raises(FileNotFoundError):
+        subprocess.check_output(["rocm-sdk", "path", "--root"], stderr = subprocess.DEVNULL)
+    with pytest.raises(_Refused):
+        subprocess.check_output(["rocm-sdk", "version"])
+
+
+def test_both_files_read_the_same_switch():
+    """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
+    bodies = [
+        re.search(
+            r"def _smart_app_control_is_on\(\):\n    \"\"\".*?\"\"\"\n(.*?)\n\n\n",
+            path.read_text("utf-8"),
+            re.S,
+        )[1]
+        for path in (MODULE, ROOT / "unsloth" / "import_fixes.py")
+    ]
+    assert bodies[0] == bodies[1]

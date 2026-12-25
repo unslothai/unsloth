@@ -16,6 +16,9 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
 # Measured on one chip only (Krea-2: R9700).
 ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {"krea-2": frozenset({"gfx1201"})}
+# With a LoRA the bf16 model stays: Z-Image-Turbo's int8 pictures were further from bf16 with one than without (LPIPS 0.079
+# against 0.044, 8 prompts, paired +0.035 [0.011, 0.057], RX 9060 XT).
+ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
 # The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
 
@@ -55,8 +58,13 @@ def _rocm_target(target: Any) -> bool:
 
 
 def _card_discrete(target: Any) -> bool:
-    """True only for a card positively classified discrete (not an APU); unreadable is False."""
+    """True only for a card positively classified discrete (not an APU), or an APU whose pool this load treats as a
+    card; unreadable is False."""
     try:
+        from .diffusion_memory import apu_pool_is_card
+
+        if apu_pool_is_card():
+            return True
         from .diffusion_layer_split_plan import _rocm_card_unified
 
         ordinal = getattr(target, "ordinal", None)
