@@ -3294,12 +3294,6 @@ def _defer_after(index: int, owner: Any = None) -> int:
     return sum(1 for k_ in mine if k_ in plan)
 
 
-def deferred_race_status() -> dict:
-    """The deferred CUTLASS race: state none / pending / running / done / cancelled, wall times, shape counts."""
-    from . import diffusion_int8_cutlass_defer as defer
-    return defer.status()
-
-
 def cancel_deferred_race(owner: Any = None) -> None:
     """Unload / a new load (``owner`` None): drop every queued shape; a failed load: only the shapes its own arm queued.
     They race again on the next load that needs them. Returns once a unit or finalizer of theirs in flight ended."""
@@ -3322,11 +3316,6 @@ def cancel_deferred_race(owner: Any = None) -> None:
         _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
-
-
-def cutlass_call_count() -> int:
-    from . import diffusion_int8_cutlass as cut
-    return cut._CALLS[0]
 
 
 def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:

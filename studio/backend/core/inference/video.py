@@ -205,6 +205,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
@@ -13469,7 +13470,7 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The unified-memory refusal the load would end with, before its files are fetched: the load's own price,
-        against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
+        against all the memory the device can give it. Never stricter than the load: a size it cannot know is no refusal."""
         if fam is None or getattr(fam, "modular_workflow", None):
             return None
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
@@ -13510,7 +13511,11 @@ class VideoBackend:
                         encoder_from_file = getattr(target, "device", None) == "mps",
                     )
 
-                capacity = unified_capacity_memory(now)
+                # A Mac: with the least macOS and Studio hold, as image models are judged. An empty one does not exist.
+                at_best = (
+                    mac_memory_at_best(target) if getattr(target, "device", None) == "mps" else None
+                )
+                capacity = at_best or unified_capacity_memory(now)
                 plan = _plan(capacity)
                 if plan is None or unified_memory_shortfall_message(plan) is None:
                     return None
@@ -16721,6 +16726,22 @@ class VideoBackend:
                 logger = logger,
             ):
                 speed_optims += (diffusion_gguf_w8a8.SPEED_OPTIM,)
+                from .diffusion_attention import _auto_request
+                from .diffusion_int8_attention import BACKEND as INT8_ATTENTION
+                from .diffusion_int8_attention_dispatch import install_ltx2_gguf
+
+                if (
+                    attention_engaged != INT8_ATTENTION
+                    and _auto_request(attention_backend)
+                    and install_ltx2_gguf(
+                        pipe,
+                        types.SimpleNamespace(device = target.device, dtype = dtype),
+                        logger = logger,
+                        speed_active = effective_speed != SPEED_OFF,
+                        policy = int8_policy,
+                    )
+                ):
+                    attention_engaged = INT8_ATTENTION
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
             # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
             # workers as fit beside the mapped host weights its first onloads will pin.
@@ -17418,7 +17439,7 @@ class VideoBackend:
         return bool(from_file)
 
     def _keeps_loras(self, loras: Any) -> bool:
-        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        """A load without a LoRA above 0 is a plain one, unless it switches off those the resident build holds."""
         return video_lora.has_active(loras) or video_lora.names_side_branch(
             getattr(self._state, "pipe", None), loras
         )
@@ -17430,7 +17451,8 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
+        """Apply a load that only changes LoRA strengths, or leaves LoRAs out, to the resident MiniMax-H3 build.
+        False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
@@ -17463,11 +17485,15 @@ class VideoBackend:
                         return False
                 start = time.monotonic()
                 try:
+                    denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
                     layers = video_lora.rescale_side_branch_(
-                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
-                        files,
-                        family = state.family.name,
+                        denoiser, files, family = state.family.name
                     )
+                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                        denoiser, off = not any(w for _path, w in files)
+                    ):
+                        from .diffusion_cuda_graph import reset_all
+                        reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
                     logger.warning("video.lora_strength: loading the model instead: %s", exc)
                     return False
@@ -23437,6 +23463,7 @@ class VideoBackend:
                 "transformer_quant": None,
                 "baked_loras": [],
                 "baked_lora_specs": [],
+                "switchable_loras": [],
                 "lora_refusal": None,
                 "transformer_quant_backend": None,
                 "transformer_quant_backend_reason": None,
@@ -23533,6 +23560,7 @@ class VideoBackend:
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
+            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

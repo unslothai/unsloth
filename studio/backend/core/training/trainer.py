@@ -1696,11 +1696,15 @@ class UnslothTrainer:
             import tempfile
 
             from utils.paths import tmp_root
+
             self._audio_rows_dir = tempfile.TemporaryDirectory(
                 prefix = "audio-rows-",
                 dir = str(ensure_dir(tmp_root())),
                 ignore_cleanup_errors = True,
             )
+            from core.export.reap import _register_staging
+
+            _register_staging(self._audio_rows_dir.name)
         return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
 
     def _cleanup_audio_artifacts(self):
