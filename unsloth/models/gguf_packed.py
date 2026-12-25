@@ -1029,7 +1029,7 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
-    # FastLanguageModel's fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
+    # The fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
     _unsloth_fp8_dgrad = True
     _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
@@ -1283,9 +1283,50 @@ def _gguf_int8_auto_margin(device):
     return max(4 << 30, _gguf_int8_capped_total(device) // 4)
 
 
+def _peft_forward_asks_base():
+    """Whether PEFT's lora.Linear forward, as unsloth_zoo rewrote it, lets the base run base + LoRA in one op."""
+    try:
+        from peft.tuners.lora.layer import Linear
+        return "_unsloth_fused_lora_forward" in str(Linear.forward.__code__.co_consts)
+    except Exception:
+        return False
+
+
+def mark_gguf_fused_lora(model):
+    """FastModel: PEFT layers on a packed GGUF base train through the fused LoRA op. Returns the layers marked."""
+    from ..kernels.fast_lora import packed_gguf_lora_forward
+
+    try:
+        from .float8_training import _block_swapped_modules
+        swapped = _block_swapped_modules(model)
+    except Exception:
+        swapped = set()
+    wanted = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "1") != "0" and _peft_forward_asks_base()
+    marked = 0
+    for module in model.modules():
+        base = module._modules.get("base_layer")
+        if not isinstance(base, UnslothGGUFLinear) or "lora_A" not in module._modules:
+            continue
+        if wanted and id(base) not in swapped:
+            base.__dict__["_unsloth_fused_lora_forward"] = packed_gguf_lora_forward
+            marked += 1
+        else:
+            base.__dict__.pop("_unsloth_fused_lora_forward", None)
+    return marked
+
+
+def _marked_gguf_bases(model):
+    return {
+        id(module)
+        for module in model.modules()
+        if isinstance(module, UnslothGGUFLinear)
+        and "_unsloth_fused_lora_forward" in module.__dict__
+    }
+
+
 def _gguf_int8_fused_bases(model):
-    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: the
-    other LoRA bases (FastModel's PEFT forward, e.g. Gemma 4) gained less and lost more accuracy when measured."""
+    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: with the
+    LoRA added after the base's rounding the others gained less and lost more accuracy when measured."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1715,6 +1756,7 @@ def prepare_gguf_int8(model):
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
+    mark_gguf_fused_lora(model)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
@@ -1729,6 +1771,8 @@ def prepare_gguf_int8(model):
     marked = False
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
     fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    if fused is not None and not fsdp:
+        fused = fused | _marked_gguf_bases(model)
     unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")

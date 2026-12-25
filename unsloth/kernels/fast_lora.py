@@ -2411,6 +2411,71 @@ def frozen_base_lora_forward(proj, x, args, kwargs):
     return out if x.dim() == 3 else out.reshape(*shape[:-1], out.shape[-1])
 
 
+PACKED_GGUF_LORA_STATS = collections.Counter()
+
+
+def _packed_gguf_lora_declined(proj, x, args, kwargs):
+    if args or kwargs:
+        return "call arguments"
+    if not proj.training:
+        return "not training"  # generation and evaluation keep the packed kernels for few rows
+    if _is_compiling() and not TRACE_LORA_FUNCTIONS:
+        return "compiling before torch 2.11"
+    if (
+        proj.disable_adapters
+        or proj.merged
+        or _has_multiple_active_adapters(proj)
+        or _has_active_dora_adapter(proj)
+        or _has_activation_fake_quantizer(proj)
+    ):
+        return "no or several adapters, DoRA or fake quantization"
+    base = proj.base_layer
+    if not getattr(type(base), "_unsloth_gguf_packed_linear", False):
+        return "no longer packed"
+    # LoRA_W calls no submodule: a replaced forward (accelerate's offload hook) would be skipped.
+    if "forward" in base.__dict__ or "_hf_hook" in base.__dict__:
+        return "hooks"
+    if (
+        base.__dict__.get("_unsloth_gguf_packed_home", base._parameters["weight_packed"].device)
+        != x.device
+    ):
+        return "devices"
+    return None
+
+
+def packed_gguf_lora_forward(proj, x, args, kwargs):
+    """PEFT lora.Linear forward on a packed GGUF base in training: the fused LoRA_W op of FastLanguageModel's projections,
+    so base + LoRA is rounded once. unsloth_zoo's PEFT forward calls it first; None: PEFT's forward runs."""
+    reason = _packed_gguf_lora_declined(proj, x, args, kwargs)
+    if reason is None:
+        kind = "cuda" if x.is_cuda else x.device.type
+        dtype = torch.get_autocast_dtype(kind) if torch.is_autocast_enabled(kind) else x.dtype
+        extras = _lora_dropout_and_bias((proj,), x) if dtype is torch.bfloat16 else None
+        W, W_quant, A, B, S = get_lora_parameters(proj)
+        # With dropout or a bias LoRA_W adds LoRA after the base, as PEFT does.
+        if (
+            extras is None
+            or extras[0] is not None
+            or extras[1][0] is not None
+            or not x.is_floating_point()
+            or not _lora_traced_ok(A, B, X = x)
+            or not _lora_fused_ok(W, W_quant, dtype)
+        ):
+            reason = "dtype, dropout or bias"
+    if reason is not None:
+        if not _is_compiling():
+            PACKED_GGUF_LORA_STATS[reason] += 1
+        return None
+    if not _is_compiling():
+        PACKED_GGUF_LORA_STATS["fused"] += 1
+    shape, X = x.shape, x if x.dtype is dtype else x.to(dtype)
+    # LoRA_W's backward reads (batch, tokens, hidden).
+    out = _apply(LoRA_W, X if len(shape) == 3 else X.reshape(1, -1, shape[-1]), W, W_quant, A, B, S)
+    if proj.base_layer.bias is not None:
+        out = out + proj.base_layer.bias.to(dtype)
+    return out if len(shape) == 3 else out.reshape(*shape[:-1], out.shape[-1])
+
+
 IDENTITY_DROPOUT = torch.nn.Identity
 
 
