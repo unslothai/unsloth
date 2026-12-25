@@ -35,6 +35,7 @@ _MAX_UNIT_ELEMENTS = 200_000  # one streamed row or string
 _MAX_XML_DEPTH = 512
 # Text a document may add by repeating cells and rows.
 _MAX_REPEATED_CHARS = 32 * 1024 * 1024
+_FREE_GAP = 32  # empty columns before a value that are not charged to it
 
 _NS = {
     "s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -1038,12 +1039,13 @@ def _odf_row(row: ET.Element, budget: _Budget) -> list[str]:
             # Empty runs before content keep their width; trailing ones are dropped.
             gap += max(int(cell.get(_q("table", "number-columns-repeated"), "1") or 1), 0)
             continue
-        cells += [""] * min(gap, _MAX_COLUMNS - len(cells))
+        gap = min(gap, max(_MAX_COLUMNS - len(cells), 0))
+        budget.spend(len(" | ") * max(gap - _FREE_GAP, 0))
+        cells += [""] * gap
         gap = 0
-        room = _MAX_COLUMNS - len(cells)
+        # A value past the last column is kept; only its position is lost.
+        room = max(_MAX_COLUMNS - len(cells), 1)
         cells += [text] * _odf_repeat(cell, "number-columns-repeated", text, room, budget)
-        if len(cells) >= _MAX_COLUMNS:
-            break
     line = _row(cells)
     if not line:
         return []
@@ -1097,10 +1099,16 @@ def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
     return lines
 
 
+# Other entries can be encrypted while the text is not, such as a macro library with a password.
+_ODF_ENCRYPTED = re.compile(
+    rb"""full-path=["'](?:content\.xml|encrypted-package)["'][^>]*>\s*<[\w:]*encryption-data"""
+)
+
+
 def opendocument(path: str) -> list[Section]:
     with _Archive(path) as zf:
         manifest = "META-INF/manifest.xml"
-        if zf.has(manifest) and b"encryption-data" in zf.read(manifest):
+        if zf.has(manifest) and _ODF_ENCRYPTED.search(zf.read(manifest)):
             raise ValueError("file is password protected")
         budget = _Budget()
         if zf.has("mimetype") and zf.read("mimetype").strip().endswith(

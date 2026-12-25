@@ -2268,6 +2268,51 @@ def test_ods_refuses_runaway_repeats(tmp_path):
         parsers.parse(str(path))
 
 
+def _gap_rows(
+    rows,
+    gap,
+    tail = "",
+):
+    cells = f'<table:table-cell table:number-columns-repeated="{gap}"/><table:table-cell><text:p>1</text:p></table:table-cell>'
+    row = f"<table:table-row>{cells}{tail}</table:table-row>"
+    return f'<office:spreadsheet><table:table table:name="S">{row * rows}</table:table></office:spreadsheet>'
+
+
+def test_ods_refuses_runaway_empty_columns(tmp_path, monkeypatch):
+    """Each row asks for 1023 empty columns in a few bytes: 450 KB of zip took 10 GB."""
+    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 100_000)
+    assert _text(_odf(tmp_path / "sparse.ods", _gap_rows(200, 32))).count("1") == 200
+    with pytest.raises(ValueError, match = "repeats too much"):
+        parsers.parse(str(_odf(tmp_path / "gaps.ods", _gap_rows(200, 1023))))
+
+
+def test_ods_keeps_values_past_the_last_expanded_column(tmp_path):
+    tail = (
+        '<table:table-cell table:number-columns-repeated="9"><text:p>2</text:p></table:table-cell>'
+    )
+    path = _odf(tmp_path / "wide.ods", _gap_rows(1, 1999, tail))
+    assert _text(path).split(" | ")[-2:] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "entry, encrypted",
+    [("Basic/Lib/Module1.xml", False), ("content.xml", True), ("encrypted-package", True)],
+)
+def test_ods_with_a_password_on_its_macros_only_is_read(tmp_path, entry, encrypted):
+    path = build_ods(tmp_path / "macros.ods")
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr(
+            "META-INF/manifest.xml",
+            f'<manifest:manifest><manifest:file-entry manifest:full-path="{entry}" manifest:size="9">\n'
+            "  <manifest:encryption-data/></manifest:file-entry></manifest:manifest>",
+        )
+    if encrypted:
+        with pytest.raises(ValueError, match = "password protected"):
+            parsers.parse(str(path))
+    else:
+        assert "Zebramarker" in _text(path)
+
+
 @pytest.mark.parametrize("codec", ["utf-8", "utf-16-le", "utf-16-be"])
 def test_xml_entities_are_refused(tmp_path, codec):
     xml = '<!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'
