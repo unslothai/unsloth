@@ -521,6 +521,7 @@ def _case_train(
     args_coef = "unset",
     probe_refusal = False,
     gc = "none",
+    kept = 0,
     packed = None,
     eval_only = False,
     eval_no_grad = False,
@@ -532,6 +533,7 @@ def _case_train(
     weights_changed = False,
     fp32 = False,
     base = None,
+    int8 = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -664,6 +666,14 @@ def _case_train(
             model._unsloth_full_finetuning = True
     if formats is not None:
         base_calls = formats.attach_base(model, base)
+    int8_ran = None
+    if int8 is not None:
+        # The automatic int8 LoRA base, decided at the first step (tests/test_int8_lora_ddp_gloo.py).
+        from _int8_lora_ddp_worker import pend
+        int8_ran = pend(model, rank, world, **int8)
+    if kept:
+        from unsloth.models._utils import _mark_checkpoint_skips
+        _mark_checkpoint_skips(model, kept)
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -1017,6 +1027,7 @@ def _case_train(
         "n_layers": int(trainer.model.config.num_hidden_layers),
         "gdn_calls": len(gdn_calls),
         "base_calls": None if base_calls is None else base_calls(),
+        "int8": None if int8_ran is None else int8_ran(trainer),
         "cp_aux_calls": len(aux_calls),
         "aux_scaler": any(
             "unsloth_ga_scale_aux_loss" in fn.__code__.co_names
@@ -1697,6 +1708,19 @@ def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
         _checkpoint_engaged(res, gc)
         _close(res, ref, what = (flag, gc, rank), state_atol = _STATE_ATOL[arch])
+
+
+@_UNSLOTH_GC
+def test_kept_layers_under_cp_exchange_once_and_match_one_process(gc):
+    """Layers that keep their activations are not recomputed, so their exchanges run once in the forward."""
+    ref = _ref(1)
+    full = _spawn("train", 2, bs = 1, cp = 2, gc = gc)
+    kept = _spawn("train", 2, bs = 1, cp = 2, gc = gc, kept = "max")
+    for rank in (0, 1):
+        _checkpoint_engaged(full[rank], gc)
+        assert kept[rank]["gc"]["checkpoint_calls"] == 0, kept[rank]["gc"]
+        assert 0 < kept[rank]["ulysses_calls"] < full[rank]["ulysses_calls"]
+        _close(kept[rank], ref, what = (gc, rank))
 
 
 @_CP_TP_ARCHES

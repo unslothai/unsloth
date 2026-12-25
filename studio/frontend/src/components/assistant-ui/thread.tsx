@@ -66,6 +66,7 @@ import { grammarWarmed } from "@/components/assistant-ui/code-fence-defer";
 import {
   createGrammarPrewarm,
   type GrammarPrewarm,
+  PREWARM_DONE_MARK,
 } from "@/components/assistant-ui/grammar-prewarm";
 import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight";
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
@@ -377,12 +378,15 @@ import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-me
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
-  chatOwnedSamplingKeys,
   codeToolsOn,
-  settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
   withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
+import {
+  chatOwnedSamplingKeys,
+  settleThreadScopedSettingsForCopy,
+  withChatMaxTokens,
+} from "@/features/chat/stores/compare-settings-store";
 import {
   forkBoundaryAnchor,
   setForkBoundaryAnchor,
@@ -2549,6 +2553,7 @@ const startGrammarPrewarm = (): void => {
         && !inputPointerHeld()
         && performance.now() - lastInputAt >= PREWARM_INPUT_QUIET_MS,
       skip: grammarWarmed,
+      finished: () => performance.mark(PREWARM_DONE_MARK),
     },
   );
   grammarPrewarm.start();
@@ -4728,7 +4733,7 @@ const Composer: FC<{
           : chatStateAtQueueStart.params.checkpoint,
       ) === null;
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
-      chatStateAtQueueStart,
+      withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),

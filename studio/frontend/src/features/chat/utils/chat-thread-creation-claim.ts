@@ -61,7 +61,3 @@ export function readThreadCreationClaim(
     createdAt: claim.createdAt,
   };
 }
-
-export function __resetThreadCreationClaimsForTests(): void {
-  claimsByThreadId.clear();
-}

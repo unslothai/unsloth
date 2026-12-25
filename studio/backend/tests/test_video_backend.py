@@ -15803,8 +15803,16 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
     # Like the image backend: inside the load an unknown name only aborted the speed layer and ran it unoptimised.
     import threading
 
-    started = []
-    monkeypatch.setattr(threading, "Thread", lambda *a, **k: started.append(1))
+    started, caller, real_thread = [], threading.get_ident(), threading.Thread
+
+    def thread(*args, **kwargs):
+        # Background work left by an earlier test may start its own threads meanwhile.
+        if threading.get_ident() != caller:
+            return real_thread(*args, **kwargs)
+        started.append(kwargs.get("name") or kwargs.get("target"))
+        return types.SimpleNamespace(start = lambda: None)
+
+    monkeypatch.setattr(threading, "Thread", thread)
     with pytest.raises(ValueError, match = "Unsupported attention_backend"):
         VideoBackend().begin_load(
             "Wan-AI/Wan2.2-TI2V-5B-Diffusers", attention_backend = "_native_bogus"
