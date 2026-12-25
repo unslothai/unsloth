@@ -7,6 +7,7 @@ const OVERLAP = 3;
 /** Rate limits count by the minute, so a longer wait does not help. */
 const PACE_CAP_MS = 60_000;
 
+// One reply at a time, or one context window shared by all of them.
 const ONE_AT_A_TIME = new Set([
   "claude_agent",
   "lemonade",
@@ -166,6 +167,7 @@ export function runParts<T>(options: {
           fail(part);
           throw error;
         }
+        // Again once, alone, and no sooner than one at a time would have sent it.
         alone = true;
         wait = refusal;
       } finally {
