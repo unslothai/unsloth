@@ -8,6 +8,7 @@ import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import remend from "remend";
 import type { Definition, RootContent } from "mdast";
+import { cjkEmphasis } from "../../lib/cjk-emphasis.ts";
 import { markdownBlockFallback } from "./markdown-block-fallback.ts";
 import { ownString } from "./own-string.ts";
 import { ReasoningCodeIndex } from "./reasoning-code-index.ts";
@@ -95,7 +96,11 @@ export function resolveReasoningAnchor(
   const texts = fragments.map((fragment) =>
     fragment.code
       ? fragment.text
-      : plain(fromMarkdown(fragment.renderText ?? fragment.text)),
+      : plain(
+          fromMarkdown(fragment.renderText ?? fragment.text, {
+            extensions: [cjkEmphasis],
+          }),
+        ),
   );
   const source = texts.join("");
   let start = -1;

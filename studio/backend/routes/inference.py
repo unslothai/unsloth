@@ -4950,6 +4950,12 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
+def _fill_preserve_thinking(payload, flags) -> None:
+    """A request without the field renders with the default that load and status report."""
+    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
+        payload.preserve_thinking = True
+
+
 def _detect_safetensors_features(
     backend,
     chat_template: Optional[str],
@@ -7890,9 +7896,9 @@ _TOOL_XML_RE = _re.compile(
     # Truncated [TOOL_CALLS] array (lost ']' to EOS): strip its tail.
     r"|\[TOOL_CALLS\]\s*\[.*\Z"
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
-    r"|\[TOOL_CALLS\]\s*[\w-]+(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
+    r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS)|(?:\.[\w-]+)*\s*(?:\[ARGS\]\s*)?(?:\{|(?:\[[A-Z_]*)?\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
-    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
+    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]{1,128})\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
     r"|"
     + _DS_OPEN_SRC
@@ -8158,16 +8164,53 @@ _PENDING_INLINE_MAX_CHARS = 4096
 _PENDING_MASK_WINDOW = 2048
 _PENDING_THINK_WINDOW = 65536
 # Call-shaped only: the strip removes ``NAME[ARGS]{``, never a bare ``NAME[ARGS]`` mention.
-_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
+_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]{1,128})\[ARGS\]\s*\{")
 # A name, or a name and part of ``[ARGS]`` before its ``{``, that the next chunk could still make call-shaped.
-_PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
+_PENDING_REHEARSAL_TAIL_RE = _re.compile(
+    r"\b([\w-]{1,128})(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z"
+)
+
+
+_CALL_OPENERS = (
+    "[TOOL_CALLS]",
+    "<tool_call",
+    "<function",
+    "<|tool_call",
+    "<|python_tag|>",
+    "<｜tool",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+)
+_CALL_OPENER_PREFIXES = frozenset(o[:n] for o in _CALL_OPENERS for n in range(1, len(o) + 1))
+_PENDING_OPENER_RE = _re.compile(
+    r"(?:\[TOOL_CALLS\]\s*(?:[\w.-]+\s*)?(?:\[[A-Z_]*\]?\s*)?|<function(?:[=\s][^<>`\n]{0,64})?|<tool_call|(?:<[|｜]tool[^<>`\n]{0,40}(?:>\s*)?)+)\Z"
+)
+_PENDING_OPENER_MAX_CHARS = 128
+
+
+def _pending_opener_cut(text: str, end: int) -> int:
+    lo = max(0, end - _PENDING_OPENER_MAX_CHARS)
+    last = max(text.rfind("<", lo, end), text.rfind("[", lo, end))
+    if last < 0:
+        return -1
+    partial = text[last:end] in _CALL_OPENER_PREFIXES
+    # A whole opener right before a partial one stays held with it, else its text would be taken back.
+    if any(text.find(word, lo, end) >= 0 for word in ("tool", "TOOL_CALLS]", "<function")):
+        whole = _PENDING_OPENER_RE.search(text, lo, last if partial else end)
+        if whole is not None:
+            return whole.start()
+    return last if partial else -1
 
 
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal is held back, else -1. The
-    cut keeps the backticks, so for a tag the strip would remove anyway the held display equals the full strip."""
+    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
+    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
+    held display equals the full strip."""
     cut = _pending_tag_cut(text)
-    return cut if cut >= 0 else _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    if cut < 0:
+        cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    opener = _pending_opener_cut(text, cut if cut >= 0 else len(text))
+    return opener if opener >= 0 else cut
 
 
 def _pending_tag_cut(text: str) -> int:
@@ -21427,9 +21470,13 @@ def _hub_access_warnings(token_rejections) -> list[str]:
     return warnings
 
 
-def _with_token_rejected_warning(response, token_rejections):
+def _with_token_rejected_warning(
+    response,
+    token_rejections,
+    notices = (),
+):
     """Tell the user the model loaded without their token, or from a copy the Hub now refuses."""
-    warnings = _hub_access_warnings(token_rejections)
+    warnings = [*notices, *_hub_access_warnings(token_rejections)]
     if not warnings or not isinstance(response, LoadResponse):
         return response
     existing = response.memory_warning
@@ -21437,10 +21484,13 @@ def _with_token_rejected_warning(response, token_rejections):
     return response.model_copy(update = {"memory_warning": warning})
 
 
-def _remember_hub_access_warning(response, token_rejections) -> None:
-    """Keep a GGUF load's Hub notice for /status, whose warning the client re-shows after a load."""
+def _remember_hub_access_warning(
+    response,
+    token_rejections,
+    notices = (),
+) -> None:
     if isinstance(response, LoadResponse) and response.is_gguf:
-        warnings = _hub_access_warnings(token_rejections)
+        warnings = [*notices, *_hub_access_warnings(token_rejections)]
         get_llama_cpp_backend().hub_access_warning = " ".join(warnings) or None
 
 
@@ -21454,6 +21504,50 @@ def _status_load_warning(llama_backend) -> Optional[str]:
 _load_warnings_reach_user: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "load_warnings_reach_user", default = False
 )
+
+
+_restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "restart_notices", default = None
+)
+
+
+def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
+    from core.inference import pc_restart_guard
+
+    entry = pc_restart_guard.interrupted_load(
+        (*names, request._override_alias_id), request.gguf_variant
+    )
+    if entry is None:
+        return request
+    if not _load_warnings_reach_user.get():
+        message = pc_restart_guard.blocked_message(entry)
+        path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        if path and path.startswith("/v1/"):
+            message = error_body_for_path(
+                path, message, status = 409, code = "model_not_loaded", param = "model"
+            )
+        raise HTTPException(status_code = 409, detail = message)
+    from core.inference.llama_server_args import parse_ctx_override, strip_shadowing_flags
+
+    from_args = parse_ctx_override(request.llama_extra_args)
+    notice = pc_restart_guard.auto_context_notice(
+        entry, pc_restart_guard.asked_context(request.max_seq_length, from_args)
+    )
+    if notice is None:
+        return request
+    notices = _restart_notices.get()
+    if notices is not None:
+        notices.append(notice)
+    update: dict[str, Any] = {"max_seq_length": 0, "max_seq_length_auto_derived": False}
+    if from_args is not None:
+        update["llama_extra_args"] = strip_shadowing_flags(
+            request.llama_extra_args,
+            strip_cache = False,
+            strip_spec = False,
+            strip_template = False,
+            strip_split_mode = False,
+        )
+    return request.model_copy(update = update)
 
 
 def _owner_session(fastapi_request) -> bool:
@@ -21505,6 +21599,8 @@ async def _run_tracked_load_model_impl(
         if attempt.cancel_event.is_set():
             raise HTTPException(status_code = 409, detail = "Model load cancelled")
         warnings_token = _load_warnings_reach_user.set(not background)
+        notices: list[str] = []
+        notices_token = _restart_notices.set(notices)
         try:
             with collecting_hub_token_rejections() as token_rejections:
                 response = await _load_model_impl(
@@ -21518,8 +21614,9 @@ async def _run_tracked_load_model_impl(
                 )
         finally:
             _load_warnings_reach_user.reset(warnings_token)
-        response = _with_token_rejected_warning(response, token_rejections)
-        _remember_hub_access_warning(response, token_rejections)
+            _restart_notices.reset(notices_token)
+        response = _with_token_rejected_warning(response, token_rejections, notices)
+        _remember_hub_access_warning(response, token_rejections, notices)
         return response
     finally:
         if follow is not None:
@@ -23247,6 +23344,13 @@ async def _load_model_impl(
 
         # Keep the inventory ref public while loading the materialized artifact.
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
+        request = await asyncio.to_thread(
+            _careful_after_pc_restart,
+            request,
+            (public_model_identifier, model_identifier, request.model_path, _requested_model_id),
+            fastapi_request,
+        )
+        extra_llama_args = request.llama_extra_args
         # Only when unset: auto-switch and the idle stash own their scope. Walks snapshots/, so off-loop.
         if not request._gguf_companion_roots and not request._gguf_companion_roots_set:
             request._gguf_companion_roots = await asyncio.to_thread(
@@ -31544,6 +31648,7 @@ async def transcribe_audio_source(
             stream_transcript(
                 lambda _on_progress: _external_source_transcript(body, source, request),
                 body.title or source.name,
+                body.persist,
             ),
             media_type = "application/x-ndjson",
             headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -31600,7 +31705,7 @@ async def transcribe_audio_source(
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
-        stream_transcript(_run, body.title or source.name),
+        stream_transcript(_run, body.title or source.name, body.persist),
         media_type = "application/x-ndjson",
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -38761,6 +38866,7 @@ async def produce_openai_chat_completions(
         stopped = stopped,
     )
     from core.inference.chat_media_swap import request_image_model
+    from core.inference.temporary_media import temporary_chat
 
     if payload.image_generator and (
         current_account().via_api_key
@@ -38773,6 +38879,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -39071,6 +39178,11 @@ async def produce_openai_chat_completions(
             payload._scheduled_reasoning_effort, False, _flags
         ).items():
             setattr(payload, _field, _value)
+    if payload._scheduled_pictures:
+        from core.scheduled_tasks.scheduler import serving_model_reads_pictures, show_pictures
+        if serving_model_reads_pictures():
+            show_pictures(payload)
+            _pre_parsed = None
 
     from core.inference.npu_backend import peek_npu_backend
 
@@ -42290,6 +42402,8 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
+        _fill_preserve_thinking(payload, _sf_model_info.get("reasoning_flags"))
+
         response = await managed_tool_chat(
             payload,
             request,
@@ -42479,6 +42593,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
+    _fill_preserve_thinking(payload, _sf_features)
     # The safetensors thinking mode is only known from the template classified above.
     if _sf_features.get("supports_reasoning"):
         _fill_recommended_sampling_openai(
@@ -44408,10 +44523,10 @@ def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
 
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
-    from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
+    from core.inference.tools import get_sandbox_workdir, reply_workdir
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
-    resolver = get_sandbox_workdir if create else resolve_sandbox_workdir
+    resolver = get_sandbox_workdir if create else reply_workdir
     try:
         return os.path.realpath(resolver(session_id))
     except ProjectWorkspaceUnavailableError as exc:
@@ -44426,6 +44541,8 @@ from core.inference.tools import (
     _MAX_SNAPSHOT_FILES,
     _servable_segment,
     _user_path_parts,
+    reply_session,
+    split_folder_session,
 )
 from utils.paths.path_utils import is_appledouble_metadata
 
@@ -44441,7 +44558,7 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
             raise HTTPException(status_code = 404, detail = "Not found")
         if not _re.fullmatch(r"[^/\\\x00-\x1f]{1,255}", part):
             raise HTTPException(status_code = 404, detail = "Not found")
-    sandbox_dir = _sandbox_dir_for(session_id, create = False)
+    sandbox_dir = _sandbox_dir_for(reply_session(session_id, "/".join(parts)), create = False)
     # The lexical check above is the cheap refusal; this one knows the real scratch dir.
     if len(_user_path_parts(parts, sandbox_dir)) > _MAX_SANDBOX_PATH_SEGMENTS:
         raise HTTPException(status_code = 404, detail = "Not found")
@@ -44518,8 +44635,9 @@ async def list_sandbox_files(
     request: Request,
     token: Optional[str] = None,
     session: Optional[str] = None,
+    file: Optional[str] = None,
 ):
-    """Where this chat's files are, and what is in there.
+    """Where this chat's files are, or the one named, and what is in there.
 
     The path answers "where did my file go"; before this the only way to find
     one was to search the filesystem by hand.
@@ -44530,10 +44648,11 @@ async def list_sandbox_files(
 
     def _resolve_and_list() -> "tuple[str, list[dict]]":
         # The query form allows ids with a slash; ASGI decodes %2F before route matching.
-        sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+        named = reply_session(session or session_id, file or "")
+        sandbox_dir = _sandbox_dir_for(named, create = False)
         if not os.path.isdir(sandbox_dir):
             # The legacy-tree background move can race resolve; one more resolve finds it.
-            sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+            sandbox_dir = _sandbox_dir_for(named, create = False)
         return sandbox_dir, _sandbox_listing(sandbox_dir)
 
     # Resolving scans the root; keep it off the event loop for slow filesystems.
@@ -44765,9 +44884,8 @@ async def create_sandbox_download_link(
     try:
         await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
-        if exc.status_code != 404 or not remote_unsloth.ran_remotely(
-            session_id, current_account_id()
-        ):
+        plain, _ = await run_in_threadpool(split_folder_session, session_id)
+        if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
     target = media_link_target(_sandbox_download_id(session_id, filename))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
@@ -44854,8 +44972,9 @@ async def serve_sandbox_file(
             raise
 
         async def _fetch_remote():
+            plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), session or session_id, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id()
             )
 
         remote_bytes = await (
@@ -51573,6 +51692,9 @@ async def _mlx_count_chat_tokens(
         return None
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
+    # A managed engine declines to count with the field, so set it only where it changes the prompt.
+    if not managed or any(m.reasoning_content for m in payload.messages):
+        _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
     if entry.get("engine") == "sglang":
         raise HTTPException(
             status_code = 503,
@@ -60576,7 +60698,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery
+    from core.inference import finished_images, image_gallery, temporary_media
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -60900,7 +61022,13 @@ async def _generate_diffusion_image_run(
                         if request.controlnet
                         else None
                     ),
-                    **_live_preview_kwarg(backend.generate, request.live_preview),
+                    **_live_preview_kwarg(
+                        backend.generate,
+                        # The Images page would show it.
+                        False
+                        if temporary_media.temporary_chat.get() is not None
+                        else request.live_preview,
+                    ),
                     **_sampler_kwargs(backend.generate, request.sampler, request.schedule_type),
                     **_sd_controls_kwargs(backend.generate, request),
                     **_shift_kwargs(backend.generate, request),

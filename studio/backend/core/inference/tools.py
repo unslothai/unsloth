@@ -10430,6 +10430,10 @@ def _build_safe_env(
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
+        # unsloth/_onednn_amx_env.py sets it where AMX is broken: torch in the child would die on a bfloat16 product.
+        for name in ("ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"):
+            if name in os.environ:
+                env[name] = os.environ[name]
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -12375,6 +12379,10 @@ def _get_project_workdir(session_id: str) -> str | None:
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    return _project_folder(project)
+
+
+def _project_folder(project: dict) -> str | None:
     from storage.studio_db import require_project_directory, require_project_working_folder
 
     working_folder = require_project_working_folder(project)
@@ -12393,11 +12401,90 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    if project.get("workingFolder"):
-        # The linked folder may have disappeared after ensure skipped the managed workspace.
-        require_project_directory(root_real)
-        require_project_directory(sandbox_real)
+    # The linked folder may have disappeared after ensure skipped the managed workspace.
+    require_project_directory(root_real)
+    require_project_directory(sandbox_real)
     return sandbox_real
+
+
+_FOLDER_SESSION = re.compile(r"(project-.+)@(managed|[0-9]{1,6})", re.DOTALL)
+
+
+def split_folder_session(session_id: str) -> "tuple[str, str | None]":
+    """``project-<id>@<n>`` is the project's n-th folder, ``@managed`` Studio's own: (session id, that folder)."""
+    from storage.studio_db import get_chat_project
+
+    named = _FOLDER_SESSION.fullmatch(session_id)
+    if not named or _thread_exists(session_id):
+        return session_id, None
+    ids = [id[len(_PROJECT_SESSION_PREFIX) :] for id in (session_id, named[1])]
+    if get_chat_project(ids[0]) and not get_chat_project(ids[1]):
+        return session_id, None
+    return named.groups()
+
+
+def _project_of_session(session_id: str) -> "dict | None":
+    from storage.studio_db import get_chat_project
+    if (
+        not session_id.startswith(_PROJECT_SESSION_PREFIX)
+        or not is_owner_context()
+        or _thread_exists(session_id)
+    ):
+        return None
+    return get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
+
+
+def managed_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    project = _project_of_session(session_id)
+    if not project or not project["workingFolder"]:
+        return resolve_sandbox_workdir(session_id)
+    folder = _project_folder({**project, "workingFolder": None})
+    if not folder:
+        path = project.get("rootPath") or ""
+        raise ProjectWorkspaceUnavailableError(path, FileNotFoundError(path))
+    return folder
+
+
+def reply_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named == "managed":
+        return managed_workdir(session)
+    project = _project_of_session(session) if named else None
+    for folder in project["folders"][int(named) :][:1] if project else ():
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            found = None if folder.get("unsure") else _project_folder({**project, **folder})
+            if found:
+                return found
+    return resolve_sandbox_workdir(session)
+
+
+def reply_session(session_id: str, name: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named not in (None, "managed"):
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+                return session
+    return session_id
+
+
+def _folder_sentinel(session_id: "str | None", workdir: str) -> str:
+    project = _project_of_session(session_id or "")
+    folders = list(enumerate(project["folders"])) if project else []
+    ran_in = os.path.normcase(os.path.realpath(workdir))
+    # The one in use first: an earlier one may have been at its path.
+    for at, folder in sorted(folders, key = lambda known: known[0] != project["folder"]):
+        path = folder["workingFolder"] or project["sandboxPath"]
+        if folder.get("unsure"):
+            continue
+        if len(folders) > 1 and path and os.path.normcase(os.path.realpath(path)) == ran_in:
+            return f"\n__FOLDER__:{at}"
+    return ""
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -17112,7 +17199,7 @@ def execute_tool(
         from storage.studio_db import ProjectWorkspaceUnavailableError
         try:
             with _session_in_flight(session_id):
-                _get_workdir(session_id)
+                folder = _folder_sentinel(session_id, _get_workdir(session_id))
         except ProjectWorkspaceUnavailableError as exc:
             return f"Error: {exc}"
     if name == "view_image":
@@ -17124,15 +17211,13 @@ def execute_tool(
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                _edit_file(
-                    arguments,
-                    session_id = session_id,
-                    disable_sandbox = disable_sandbox,
-                    edit_version = edit_version,
-                ),
-                name,
+            result = _edit_file(
+                arguments,
+                session_id = session_id,
+                disable_sandbox = disable_sandbox,
+                edit_version = edit_version,
             )
+            return _fit_result_to_room(_with_folder(result, folder), name)
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
@@ -17140,14 +17225,16 @@ def execute_tool(
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
         with _session_in_flight(session_id):
+            workdir = _get_workdir(session_id)
+            folder = _folder_sentinel(session_id, workdir)
             result = run_media_tool(
                 arguments,
-                workdir = _get_workdir(session_id),
+                workdir = workdir,
                 cancel_event = cancel_event,
                 timeout = effective_timeout,
             )
             note_generated(session_id, result)
-            return _fit_result_to_room(result, name)
+            return _fit_result_to_room(_with_folder(result, folder), name)
     return f"Unknown tool: {name}"
 
 
@@ -18535,7 +18622,7 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+# PDF and Office texts by a hash of the downloaded bytes: a hit is only ever a file this caller just fetched.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
 _WEB_PDF_TEXTS_MAX = 8
@@ -18560,6 +18647,32 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
+_STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+_WIKIMEDIA_DOMAINS = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "wikifunctions.org",
+    "mediawiki.org",
+    "w.wiki",
+)
+
+
+def _user_agent_for(host: str, browser_ua: str) -> str:
+    from .web_access_policy import _matches_domain
+
+    host = host.rstrip(".").lower()
+    wikimedia = any(_matches_domain(host, domain) for domain in _WIKIMEDIA_DOMAINS)
+    return _STUDIO_USER_AGENT if wikimedia else browser_ua
+
 
 _tls_ctx = ssl.create_default_context()
 
@@ -19627,6 +19740,7 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
+            headers["User-Agent"] = _user_agent_for(current_host, headers["User-Agent"])
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
@@ -19806,12 +19920,16 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, "document")
             try:
-                document = document_text(
-                    raw_bytes,
-                    _MAX_FETCH_BYTES,
-                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
-                )
+                document = _kept_web_pdf_text(text_key)
+                if document is None:
+                    document = document_text(
+                        raw_bytes,
+                        _MAX_FETCH_BYTES,
+                        lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                    )
+                    _kept_web_pdf_text(text_key, document)
             except Exception as exc:
                 logger.debug("web document text extraction failed (%s)", type(exc).__name__)
                 unreadable = "(document could not be read; not readable as text)"
@@ -21167,7 +21285,6 @@ def _wikipedia_search(query, max_results, timeout, deadline, cancel_event, websi
         cancel_event = cancel_event,
         website_policy = website_policy,
         raw_bytes_max = 1024 * 1024,
-        extra_headers = {"User-Agent": "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"},
     )
     if error:
         raise RuntimeError(error)
@@ -25251,10 +25368,16 @@ def _model_text_fits(text: str) -> bool:
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
     """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
-    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    markers = ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
+    starts = [i for i in map(result.find, markers) if i != -1]
     if not starts:
         return result, ""
     return result[: min(starts)], result[min(starts) :]
+
+
+def _with_folder(result: str, folder: str) -> str:
+    body, envelope = _split_ui_envelope(result)
+    return body + folder + envelope
 
 
 def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
@@ -25925,6 +26048,87 @@ def _is_attachment_copy(sandbox: str, parent: str, name: str) -> bool:
         return False
     digest = _file_digest(path)
     return digest is not None and digest.startswith(prefix)
+
+
+def drop_attachment_copies(
+    files: "Iterable[tuple[str, str]]",
+    thread_ids: "Iterable[str]" = (),
+    deleted_project: "dict | None" = None,
+) -> None:
+    """Delete the unedited copies of these (sha256, name) attachments from the folders of these chats
+    and of every project, except where a chat using the folder still holds the file. Never raises."""
+    from storage.studio_db import available_project_working_folder, list_chat_projects
+
+    copies = {sandbox_attachment_path(sha256, name): sha256 for sha256, name in files}
+    if not copies:
+        return
+    try:
+        folders: "dict[str, set[str]]" = {}
+        for thread_id in thread_ids:
+            folder = os.path.realpath(resolve_sandbox_workdir(thread_id))
+            folders.setdefault(folder, set()).add(thread_id)
+        projects = list_chat_projects(include_archived = True)
+        for project in [*projects, deleted_project] if deleted_project else projects:
+            session = project_session_id(project["id"])
+            if is_owner_context():
+                # Also Studio's own and the earlier ones, which an earlier chat may have used.
+                used = (project, *({**project, **folder} for folder in project["folders"]))
+                paths = (*map(available_project_working_folder, used), project.get("sandboxPath"))
+            else:
+                paths = (resolve_sandbox_workdir(session),)
+            for path in paths:
+                if path and not os.path.islink(path):
+                    folders.setdefault(os.path.realpath(path), set()).add(session)
+        for folder, sessions in folders.items():
+            if not os.path.isdir(os.path.join(folder, _ATTACHMENTS_DIR)) or not any(
+                os.path.lexists(os.path.join(folder, path)) for path in copies
+            ):
+                continue
+            if not _drop_attachment_copies(folder, sessions, copies, wait = False):
+                account_thread(
+                    target = _drop_attachment_copies,
+                    args = (folder, sessions, copies, True),
+                    name = "attachment-copies",
+                    daemon = True,
+                ).start()
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not delete the copies of deleted attachments", exc_info = True)
+
+
+def _drop_attachment_copies(
+    folder: str, sessions: "set[str]", copies: "dict[str, str]", wait: bool
+) -> bool:
+    from storage.studio_db import chat_attachment_files
+
+    keys = {_session_key(session) for session in sessions}
+    with _sessions_free:
+        while any(key in _active_sessions or key in _removing_sessions for key in keys):
+            if not wait:
+                return False
+            _sessions_free.wait(0.5)
+        _removing_sessions.update(keys)
+    try:
+        held = {
+            sandbox_attachment_path(sha256, name).casefold()
+            for sha256, name in chat_attachment_files(sessions)
+        }
+        for path, sha256 in copies.items():
+            copy = os.path.join(folder, *path.split("/"))
+            parent = os.path.dirname(copy)
+            if (
+                path.casefold() in held
+                or os.path.realpath(parent) != parent
+                or _file_digest(copy) != sha256
+            ):
+                continue
+            _quiet_unlink(copy)
+            with contextlib.suppress(OSError):
+                os.rmdir(parent)
+    finally:
+        with _sessions_free:
+            _removing_sessions.difference_update(keys)
+            _sessions_free.notify_all()
+    return True
 
 
 def _forget_spill_record(path: str) -> None:
@@ -26758,8 +26962,8 @@ _HANDOFF_OPENINGS = (
 
 
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
-    for marker in ("\n__FILES__:", "\n__IMAGES__:"):
+    """Adds a space before printed sentinel and handoff lines, so the program cannot fake them."""
+    for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:
         for opening in _HANDOFF_OPENINGS:
@@ -26981,6 +27185,7 @@ def _snapshot_and_history_begin(
     workdir: "str | None", call_token: dict, session_id: "str | None"
 ) -> dict:
     """The pre-run files snapshot, then `_history_begin`, from one walk when history is on."""
+    call_token["folder"] = _folder_sentinel(session_id, workdir)
     if file_history.current_turn() is None or call_token.get("workdir") != workdir:
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
@@ -27084,9 +27289,10 @@ def _created_file_sentinels(
 ) -> str:
     """Sentinels for files this call created or overwrote: __IMAGES__ renders inline, __FILES__
     gives each file's size for download; both are stripped before the model sees the result."""
+    folder = (token or {}).get("folder", "")
     if token is not None and token.get("shared") and token.get("history") is None:
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
-        return ""
+        return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
         after, walked = _snapshot_workdir_views(workdir, (False, True))
         _history_end(token, walked)
@@ -27095,7 +27301,7 @@ def _created_file_sentinels(
         _history_end(token)
     if token is not None and token.get("shared"):
         # Calls started mid-walk write into `after`, indistinguishable from ours; only known sharing skips.
-        return ""
+        return folder
     # ``exclude`` matches this call's scratch script by exact name, not a reserved pattern.
     with _scratch_lock:
         scratch = set(_active_scratch)
@@ -27108,7 +27314,7 @@ def _created_file_sentinels(
         and (name not in before or _snapshot_differs(before[name], key))
     )
     if not changed:
-        return ""
+        return folder
 
     import json as _json
 
@@ -27124,7 +27330,7 @@ def _created_file_sentinels(
         entries.append({"name": name, "size": size})
 
     # __IMAGES__ stays last: older clients slice from it to the end.
-    out = f"\n__FILES__:{_json.dumps(entries)}"
+    out = f"{folder}\n__FILES__:{_json.dumps(entries)}"
     if images:
         out += f"\n__IMAGES__:{_json.dumps(images)}"
     return out

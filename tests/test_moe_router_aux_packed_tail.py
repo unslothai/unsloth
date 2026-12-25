@@ -297,13 +297,10 @@ def test_statistics_install_after_packing_keeps_both(restore_globals):
     base = getattr(base, "_unsloth_statistics_original", base)
     scope["load_balancing_loss_func"] = base
     assert _install(model)
-    installed = moe_router_aux.install_statistics_load_balancing_loss(_model())
+    assert moe_router_aux.install_statistics_load_balancing_loss(_model())
     current = scope["load_balancing_loss_func"]
     inner = current._unsloth_packed_mask_original
-    if "one_hot" in base.__code__.co_names:
-        assert installed and inner._unsloth_statistics_original is base
-    else:
-        assert not installed and inner is base
+    assert inner._unsloth_statistics_original is base
     assert modeling_qwen3_moe is not None
 
 

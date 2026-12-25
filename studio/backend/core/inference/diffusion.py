@@ -3794,7 +3794,9 @@ def _untiled_encode_shortfall_mib(vae: Any, x: Any) -> Optional[int]:
         per_latent = encode_mib_per_latent(ratio, _fused(vae), type(vae).__name__)
         if per_latent is None or ratio <= 0:
             return None
-        free, total = torch.cuda.mem_get_info(x.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(x.device)
         free += cuda_reusable_cache_bytes(x.device)
         free -= user_budget_reserve_bytes(x.device, total)
         elem = next(vae.encoder.parameters()).element_size()
@@ -16369,8 +16371,19 @@ class DiffusionBackend:
                         install_ref_preprocess(pipe, logger = logger)
                     except Exception as exc:  # noqa: BLE001 - optional: stock CPU path stays
                         logger.warning("diffusion.ref_preprocess: not installed: %s", exc)
-                    # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
+                    gguf_fp16_engaged = False
                     if gguf_transformer:
+                        # Volta / Turing: the float32 blocks multiply in float16. After AdaLN moved the modulation
+                        # layers (it skips wrapped ones), before the offload hooks capture ``forward``.
+                        if speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF:
+                            from .diffusion_gguf_fp16 import install_gguf_fp16
+                            gguf_fp16_engaged = (
+                                install_gguf_fp16(
+                                    pipe, target.torch_device, logger = logger, attention = False
+                                )
+                                > 0
+                            )
+                        # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
                         try:
                             from . import diffusion_gguf_dense_cache as gguf_dense_cache
                             gguf_dense_cache.install(
@@ -16536,6 +16549,8 @@ class DiffusionBackend:
                         transformer_quant_decline = gguf_int8.reason(gguf_filename)
                     elif gguf_int8.waits_for_check(pipe):
                         transformer_quant_decline = gguf_int8.FIRST_START_REASON
+                    if gguf_fp16_engaged:
+                        speed_applied["gguf_fp16"] = True
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -20171,6 +20186,9 @@ class DiffusionBackend:
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            from .diffusion_fp16_attention import admit
+
+            admit(cn_model, logger)
             self._cn_models[resolved_cn.id] = cn_model
             self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
@@ -20890,6 +20908,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "gguf_fp16" in state.speed_optims:
+            speed_applied["gguf_fp16"] = True
         if "rocm_weight_pitch" in state.speed_optims:
             speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
