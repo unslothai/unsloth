@@ -3060,10 +3060,10 @@ def test_edit_without_a_size_lets_the_backend_match_image_1(client, monkeypatch)
 
 def test_generate_schema_bounds_for_unified_editing(client):
     _post_load(client, model_path = "x/z-image", gguf_filename = "q.gguf")
-    nine = _post_generate(client, prompt = "p", init_image = "QUJD", reference_images = ["QUJD"] * 9)
-    assert nine.status_code == 200
-    ten = _post_generate(client, prompt = "p", init_image = "QUJD", reference_images = ["QUJD"] * 10)
-    assert ten.status_code == 422
+    most = _post_generate(client, prompt = "p", init_image = "QUJD", reference_images = ["QUJD"] * 15)
+    assert most.status_code == 200
+    over = _post_generate(client, prompt = "p", init_image = "QUJD", reference_images = ["QUJD"] * 16)
+    assert over.status_code == 422
     assert _post_generate(client, prompt = "p", workflow = "inpaint").status_code == 422
     # The transport ceiling admits every family's largest side; the loaded family enforces its own.
     from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE

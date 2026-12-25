@@ -3324,12 +3324,15 @@ export function ImagesPage({
 
   // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
+  // Remounts the painter: the same picture picked again is a fresh start too.
+  const [paintRound, setPaintRound] = useState(0);
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
     sourceEpoch.current += 1;
     setInitImage(dataUrl);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
     setMaskImage(null);
     inpaintPaint.current = editPaint.current = null;
+    setPaintRound((n) => n + 1);
     setStageView("paint");
   }, []);
   const restoreInputs = useCallback(
@@ -8526,7 +8529,7 @@ export function ImagesPage({
           )}
           {painter && initImage && (
             <PaintStage
-              key={painter}
+              key={`${painter}-${paintRound}`}
               image={initImage}
               mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
               hidden={!paintShown}

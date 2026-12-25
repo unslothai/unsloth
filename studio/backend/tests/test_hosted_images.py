@@ -157,6 +157,14 @@ def test_only_the_providers_own_api_and_offered_settings_are_used():
         hosted_images.checked_choices(spec, {"quality": "best"})
 
 
+def test_the_request_takes_every_input_a_connected_model_offers():
+    from models.inference import DiffusionGenerateRequest
+    for provider, own in (("openai", OPENAI), ("gemini", GEMINI)):
+        for model in hosted_images.provider_models(provider, own):
+            extras = ["x"] * (model.max_inputs - 1)
+            DiffusionGenerateRequest(prompt = "p", init_image = "x", reference_images = extras)
+
+
 @pytest.fixture
 def chat(monkeypatch, tmp_path):
     from core.inference import chat_media_swap, generate_image_tool, image_gallery, media_chat_tools
