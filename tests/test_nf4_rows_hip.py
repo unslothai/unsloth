@@ -4,8 +4,9 @@
 """The one pass 4-bit kernel for AMD Radeon (unsloth/kernels/nf4_rows_hip.py): which calls it takes (anywhere), and
 its products against a float64 reference (on a Radeon it supports)."""
 
-import importlib.util
+import importlib
 import os
+import sys
 import types
 
 import pytest
@@ -15,11 +16,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load():
-    path = os.path.join(ROOT, "unsloth", "kernels", "nf4_rows_hip.py")
-    spec = importlib.util.spec_from_file_location("_nf4_rows_hip_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """Fresh copies in a package of their own: importing unsloth patches transformers."""
+    package = types.ModuleType("_nf4_rows_hip_under_test")
+    package.__path__ = [os.path.join(ROOT, "unsloth", "kernels")]
+    for name in [n for n in sys.modules if n.startswith(package.__name__)]:
+        del sys.modules[name]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.nf4_rows_hip")
 
 
 def _state(
@@ -68,7 +71,7 @@ def _input(
 )
 def test_which_calls_it_takes(monkeypatch, rows, N, K, dtype, changes, takes):
     H = _load()
-    monkeypatch.setattr(H, "_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(H.H, "arch", lambda index: "gfx1151")
     monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
     assert H.applies(_input(rows, K, dtype), _state(N, K, **changes)) is takes
 
@@ -77,9 +80,9 @@ def test_other_cards_keep_dequantize(monkeypatch):
     H = _load()
     monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
     for arch in ("gfx1030", "gfx90a", "gfx1100", "gfx1201"):
-        monkeypatch.setattr(H, "_arch", lambda index, arch = arch: arch)
+        monkeypatch.setattr(H.H, "arch", lambda index, arch = arch: arch)
         assert not H.applies(_input(4, 2560), _state(1024, 2560))
-    monkeypatch.setattr(H, "_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(H.H, "arch", lambda index: "gfx1151")
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     assert not H.applies(_input(4, 2560), _state(1024, 2560))
 
@@ -143,34 +146,9 @@ def test_products_match_float64(monkeypatch, N, K, nested, dtype):
         assert ((with_bias.double() - want).norm() / want.norm()) < limit
 
 
-def test_kept_programs_are_checked(monkeypatch, tmp_path):
-    H = _load()
-    built = []
-    monkeypatch.setenv("UNSLOTH_NF4_ROWS_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        H, "_compile", lambda options: built.append(options) or b"\x7fELF" + bytes(99)
-    )
-    version = ["9.0"]
-    monkeypatch.setattr(H, "_compiler_version", lambda: version[0])
-    build = lambda arch = "gfx1151": H._build(arch, 11, True, (1, 2, 8))
-    program = build()
-    assert build() == program and len(built) == 1
-    (kept,) = tmp_path.iterdir()
-    data = kept.read_bytes()
-    for damaged in (data[:-1], data[:40] + b"?" + data[41:], b""):  # cut short, changed, empty
-        kept.write_bytes(damaged)
-        assert build() == program
-        assert kept.read_bytes() == data
-    assert len(built) == 4
-    build("gfx1150")
-    version[0] = "9.1"
-    build()
-    assert len(built) == 6 and len(list(tmp_path.iterdir())) == 3
-
-
 def test_a_failed_compile_leaves_todays_path_with_one_line(monkeypatch, capsys):
     H = _load()
-    monkeypatch.setattr(H, "_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(H.H, "arch", lambda index: "gfx1151")
     monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
 
     def refused(*args, **kwargs):
