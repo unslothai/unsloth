@@ -5,6 +5,8 @@ import cardDark from "@/assets/side-panel-card-dark.webp?inline";
 import cardLight from "@/assets/side-panel-card-light.webp?inline";
 import introDark from "@/assets/side-panel-intro-dark.webp?inline";
 import introLight from "@/assets/side-panel-intro-light.webp?inline";
+import introNarrowDark from "@/assets/side-panel-intro-narrow-dark.webp?inline";
+import introNarrowLight from "@/assets/side-panel-intro-narrow-light.webp?inline";
 import "@/i18n/en/surfaces";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
@@ -61,6 +63,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type FC,
+  Fragment,
   type ReactNode,
   useRef,
   useState,
@@ -121,14 +124,15 @@ const CLOSE =
 const INSET =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
 
-/**
- * The soft green artwork, as small ready-made pictures. Drawn live it was eight nested blurs, and
- * WebKitGTK holds GPU surfaces for each: about 200 MB of video memory while the card is on screen.
- */
+/** Pictures: live blurs held 190 MB of video memory in WebKitGTK while on screen. */
 const ARTWORK = {
-  card: [cardLight, cardDark],
-  intro: [introLight, introDark],
+  card: [{ light: cardLight, dark: cardDark, at: "" }],
+  intro: [
+    { light: introLight, dark: introDark, at: "max-[440px]:hidden" },
+    { light: introNarrowLight, dark: introNarrowDark, at: "min-[440px]:hidden" },
+  ],
 };
+const PICTURE = "absolute inset-0 bg-[length:100%_100%] forced-colors:hidden";
 
 const Backdrop: FC<{ art: keyof typeof ARTWORK; className?: string }> = ({
   art,
@@ -140,15 +144,17 @@ const Backdrop: FC<{ art: keyof typeof ARTWORK; className?: string }> = ({
       className,
     )}
   >
-    {ARTWORK[art].map((picture, dark) => (
-      <span
-        key={picture}
-        className={cn(
-          "absolute inset-0 bg-[length:100%_100%]",
-          dark ? "hidden dark:block" : "dark:hidden",
-        )}
-        style={{ backgroundImage: `url("${picture}")` }}
-      />
+    {ARTWORK[art].map(({ light, dark, at }) => (
+      <Fragment key={light}>
+        <span
+          className={cn(PICTURE, at, "dark:hidden")}
+          style={{ backgroundImage: `url("${light}")` }}
+        />
+        <span
+          className={cn(PICTURE, at, "not-dark:hidden")}
+          style={{ backgroundImage: `url("${dark}")` }}
+        />
+      </Fragment>
     ))}
   </span>
 );
