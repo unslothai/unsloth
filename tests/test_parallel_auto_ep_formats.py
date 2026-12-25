@@ -407,6 +407,35 @@ def test_a_load_that_picks_streamed_expert_parallel_asks_for_the_layers(clean):
     assert got == "ep" and 0 < kwargs["offload_layers"] < L, auto._STATE["reason"]
 
 
+@pytest.mark.parametrize(
+    "asked, more",
+    [
+        ({}, 0),
+        ({"prefetch_depth": 1}, 0),
+        ({"prefetch_depth": "auto"}, 0),
+        ({"prefetch_depth": 8}, 6),
+        ({"device_map_planner_kwargs": {"prefetch_depth": 8}}, 6),
+    ],
+)
+def test_a_deeper_prefetch_offloads_more_layers(clean, asked, more):
+    mp, _, auto = clean
+    _ep_env(mp, auto, QWEN, budget_gib = 20)
+    mp.setattr(auto, "_block_swap_refusal", lambda call: None)
+    mp.setattr(auto, "_checkpoint_block_swap_refusal", lambda *a: "DDP cannot stream it")
+    mp.setattr(auto, "_host_share", lambda: 64 * _GiB)
+    mp.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"))
+    counts = []
+    for extra in ({}, asked):
+        auto._STATE.update(choice = None, reason = None, offload = False)
+        for key in ("UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "UNSLOTH_PARALLEL_AUTO_RESOLVED"):
+            os.environ.pop(key, None)
+        kwargs = {"load_in_4bit": True, **extra}
+        loader = lambda model_name, load_in_4bit = True, **kwargs: None
+        assert auto.resolve_for_load(loader, (QWEN,), kwargs) == "ep", auto._STATE["reason"]
+        counts.append(kwargs["offload_layers"])
+    assert counts[1] - counts[0] == more
+
+
 def test_too_little_system_ram_keeps_fsdp2_and_says_what_to_free(clean, capsys):
     mp, _, auto = clean
     mp.setenv("RANK", "0")

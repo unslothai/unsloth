@@ -66,7 +66,7 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 _ACTIVATION_SHARE = 0.2
 # Qwen4-35B in 4-bit on a 24 GB card reserved 22.2 GiB over 48 steps; _ACTIVATION_SHARE would allow only 20.7.
 _EP_ACTIVATION_SHARE = 0.27
-# Layers' worth of slots that offload_layers = N keeps on the GPU.
+# Layers' worth of slots that offload_layers = N keeps on the GPU: the running layer and prefetch_depth (2) more.
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3
@@ -810,7 +810,8 @@ def _ep_offload_plan(ep, need, capacity):
         return None, ep["refusal"], 0
     if ep["weights"] + ep["state"] > capacity:
         return None, "one rank's part does not fit while it loads", 0
-    count = -(-(int(need) - int(capacity)) // max(int(ep["layer"]), 1)) + _EP_SWAP_SLOTS
+    count = -(-(int(need) - int(capacity)) // max(int(ep["layer"]), 1))
+    count += ep.get("slots", _EP_SWAP_SLOTS)
     if count >= ep["layers"]:
         return None, f"it would take {count} of the {ep['layers']} layers", 0
     streamed = count * ep["layer"]
@@ -1685,6 +1686,14 @@ def _ep_layers(tensors, routed, sizing, ep):
     return dict(layers = layers, layer = (whole - experts + experts // ep) // layers)
 
 
+def _ep_swap_slots(call):
+    """_EP_SWAP_SLOTS, or more when the load asks for a deeper prefetch."""
+    depth = call.get("prefetch_depth")
+    if depth is None:
+        depth = (call.get("device_map_planner_kwargs") or {}).get("prefetch_depth")
+    return max(_EP_SWAP_SLOTS, depth + 1) if isinstance(depth, int) else _EP_SWAP_SLOTS
+
+
 def _ep_load_refusal(call, base):
     if call.get("fast_inference"):
         return "vLLM (fast_inference) is on"
@@ -1764,7 +1773,7 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
         state = ep_state,
     )
-    probe["ep"].update(_ep_layers(tensors, routed, sizing, ep))
+    probe["ep"].update(_ep_layers(tensors, routed, sizing, ep), slots = _ep_swap_slots(call))
     probe["ep"]["refusal"] = _block_swap_refusal(call) or (
         "it is not measured with packed or FP8 experts" if kind is not None else None
     )
