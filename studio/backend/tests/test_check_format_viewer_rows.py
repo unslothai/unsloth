@@ -188,9 +188,9 @@ def test_any_doubt_streams_as_before(hub, change):
     assert _streamed(hub)
 
 
-@pytest.mark.parametrize("name", ["train.json", "train.jsonl"])
-def test_a_json_file_read_by_name_keeps_its_column_order(hub, monkeypatch, name):
-    heads = [json.dumps(ROWS)[:200], json.dumps([dict(reversed(ROWS[0].items()))])]
+@pytest.mark.parametrize("name", ["train.json", "train.jsonl", "rows.jsonl"])
+def test_a_json_file_must_start_with_the_viewers_first_row(hub, monkeypatch, name):
+    heads = [json.dumps(ROWS)[:200], json.dumps([{**ROWS[0], "output": "newer"}])]
     monkeypatch.setattr(formatting, "_repo_file_head", lambda *a: heads.pop(0))
     hub.files, hub.card = [name], None
     _check()

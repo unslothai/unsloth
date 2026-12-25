@@ -561,8 +561,8 @@ def _fetch_streamed_rows_from_viewer(
     if response.status_code != 200 or response.headers.get("x-revision") != info.sha:
         return None
     rows = exact_rows(response.json(), card, source, preview_size)
-    # The viewer may order a JSON file's columns differently, or give them another split's number types.
-    if rows and source.file_by_name and source.first_file.lower().endswith((".json", ".jsonl")):
+    # For JSON files the viewer may serve older rows, another column order, or another split's number types.
+    if rows and source.first_file.lower().endswith((".json", ".jsonl")):
         head = _repo_file_head(request.dataset_name, source.first_file, info.sha, hf_token)
         if not starts_with_row(head, rows[0]):
             return None
