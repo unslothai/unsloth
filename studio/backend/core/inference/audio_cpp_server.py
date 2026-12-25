@@ -588,9 +588,7 @@ class AudioCppServer:
             else (vulkan_amd_device(binary) if backend == "vulkan" else None)
         )
         child_gpu_index = (
-            gpu_index
-            if backend != "vulkan" and gpu_index is not None and not force_cpu
-            else None
+            gpu_index if backend != "vulkan" and gpu_index is not None and not force_cpu else None
         )
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
@@ -673,7 +671,6 @@ class AudioCppServer:
         env = child_env(binary)
         if gpu_index is not None:
             from core.inference.audio_device import mask_accelerators_for_gpu_audio
-
             mask_accelerators_for_gpu_audio(env, gpu_index)
         if model.family in _NO_CUDA_GRAPH_FAMILIES:
             env.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
