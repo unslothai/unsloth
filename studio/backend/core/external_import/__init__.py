@@ -111,11 +111,9 @@ class Source:
     # Outside state read_transcript depends on; None if a change could go unseen. Leave unset when
     # the source also reads a database or attachments: those are always read again.
     stamp: Optional[Callable[[Path], Optional[tuple]]] = None
-    # (project, its id here if new, its new chats, summary, what holds back indexing)
+    # (project, is it new, {chat with new messages: is it new}, summary, what holds back indexing)
     copy_documents: Optional[
-        Callable[
-            [SourceProject, Optional[str], list[Path], ImportSummary, threading.Semaphore], None
-        ]
+        Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
     ] = None
 
     def session_id(self, path: Path) -> str:
@@ -859,9 +857,9 @@ def _import_project(
         project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
-    added = []
+    changed = {}
     for path in project.sessions:
-        new_chats = summary.new_chats
+        new_chats, messages = summary.new_chats, summary.messages
         moved_from = project.moved_from.get(path)
         if moved_from is not None:
             moved_from = project_id_for(source, moved_from)
@@ -876,11 +874,11 @@ def _import_project(
             raise  # storage failure, not a corrupt file
         except Exception as exc:
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
-        if summary.new_chats > new_chats:
-            added.append(path)
-    if added and source.copy_documents:
-        new_project_id = None if existing else project_id
-        source.copy_documents(project, new_project_id, added, summary, indexing)
+        if (summary.new_chats, summary.messages) != (new_chats, messages):
+            changed[path] = summary.new_chats > new_chats
+    if changed and source.copy_documents:
+        new_project = bool(project_id) and not existing
+        source.copy_documents(project, new_project, changed, summary, indexing)
     if project_id is None:
         summary.chats += imported
     elif studio_db.list_chat_threads(project_id = project_id):

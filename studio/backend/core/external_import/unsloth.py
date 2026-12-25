@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import closing
 from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Optional
@@ -22,6 +23,7 @@ from core.external_import import (
     Source,
     SourceProject,
     Transcript,
+    project_id_for,
     read_only_db,
     stable_id,
     table_names,
@@ -283,26 +285,37 @@ def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
             _copy_row(conn, "chat_cast", {**member, **row})
 
 
+def _document_here(scope: str, sha256: Optional[str]) -> Optional[str]:
+    from core.rag import ingestion, store
+    try:
+        with closing(ingestion.rag_db.get_connection()) as conn:
+            return store.document_by_hash(conn, scope, sha256)
+    except Exception:
+        logger.warning("external_import_document_lookup_failed", exc_info = True)
+        return None
+
+
 def copy_documents(
     project: SourceProject,
-    new_project_id: Optional[str],
-    chats: list[Path],
+    new_project: bool,
+    chats: dict[Path, bool],
     summary: ImportSummary,
     indexing: threading.Semaphore,
 ) -> None:
     from core.rag import ingestion, store
 
-    rag = chats[0].parent.parent / "rag"
+    rag = next(iter(chats)).parent.parent / "rag"
     if not (rag / "rag.db").is_file():
         return
-    threads = {path.name: thread_id_for(SOURCE, path.name) for path in chats}
+    threads = {path: thread_id_for(SOURCE, path.name) for path in chats}
     scopes = [
-        (store.thread_scope(old), store.thread_scope(new), new, None)
-        for old, new in threads.items()
+        (store.thread_scope(path.name), store.thread_scope(new), new, None, chats[path])
+        for path, new in threads.items()
     ]
-    if new_project_id:
-        new_scope = store.project_scope(new_project_id)
-        scopes.append((store.project_scope(project.slug), new_scope, None, new_project_id))
+    if project.slug is not None:
+        project_id = project_id_for(SOURCE, project.slug)
+        new_scope = store.project_scope(project_id)
+        scopes.append((store.project_scope(project.slug), new_scope, None, project_id, new_project))
     documents = []
     try:
         with read_only_db(rag / "rag.db") as conn:
@@ -317,9 +330,13 @@ def copy_documents(
             summary.missing_documents.append("rag.db")
         return
     copies = {}
-    for document, scope, thread_id, project_id in documents:
+    for document, scope, thread_id, project_id, is_new in documents:
         # The other install does not show a document that failed either.
         if document.get("linked_folder_id") or document.get("status") == "failed":
+            continue
+        if not is_new:
+            if here := _document_here(scope, document.get("sha256")):
+                copies[document["id"]] = here
             continue
         stored = None
         try:

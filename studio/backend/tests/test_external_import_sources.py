@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
 import json
 import os
 import re
@@ -580,7 +581,7 @@ def _add_source_documents(other, documents):
             conn,
             scope = scope,
             filename = name,
-            sha256 = f"{number:064x}",
+            sha256 = hashlib.sha256((text or "").encode()).hexdigest(),
             status = status,
             stored_path = f"C:\\Users\\me\\.unsloth\\studio\\rag\\uploads\\{number}.txt",
             document_id = f"old-doc-{number}",
@@ -649,6 +650,42 @@ def test_unsloth_import_keeps_project_and_chat_documents(
     assert (again["new_chats"], again["missing_documents"]) == (0, [])
     assert _indexed_documents(store.project_scope(t1["projectId"])) == project
     assert _indexed_documents(store.thread_scope(t2["id"])) == chat
+
+
+def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
+                ("cat.txt", "The cat is called Whisker.", {"thread_id": "t2"}),
+            ],
+        )
+    run_import(unsloth.SOURCE, home = other)
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    scopes = (store.project_scope(t1["projectId"]), store.thread_scope(t2["id"]))
+    lease, cat = copied = [d for s in scopes for d in _indexed_documents(s).values()]
+
+    call = {"type": "tool-call", "toolCallId": "c1", "toolName": "search", "args": {}}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        t3 = {"id": "t3", "title": "Chat t3", "modelType": "base", "modelId": "m"}
+        studio_db.upsert_chat_thread({**t3, "projectId": "p1", "createdAt": 50})
+        for tid, cited in (("t1", "old-doc-0"), ("t2", "old-doc-1"), ("t3", "old-doc-0")):
+            content = [{**call, "result": [{"documentId": cited}]}]
+            reply = _msg(tid, 9, None, "assistant", content)
+            studio_db.sync_chat_messages(tid, [reply], prune_missing = False)
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (summary.new_chats, summary.messages, summary.indexing_documents) == (1, 3, {})
+    for tid, document in (("t1", lease), ("t2", cat), ("t3", lease)):
+        reply = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])[-1]
+        assert reply["content"][0]["result"] == [{"documentId": document["id"]}]
+    assert [d for s in scopes for d in _indexed_documents(s).values()] == copied
 
 
 def test_unsloth_import_indexes_a_few_documents_at_a_time(other, monkeypatch, stub_embeddings):
