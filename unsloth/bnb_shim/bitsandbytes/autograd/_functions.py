@@ -77,8 +77,7 @@ _TRACES_4BIT = tuple(int(x) for x in torch.__version__.split(".")[:2]) >= (2, 8)
 
 
 def _traced_linear(A, decode, weight, bias):
-    """The decoded weight as a checkpoint: torch.compile would save it from the forward to the backward, for every
-    layer at once, which is the whole model in 16 bit."""
+    """Checkpointed: torch.compile would otherwise save every layer's decoded 16-bit weight for the backward."""
     import torch.utils.checkpoint
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
@@ -87,8 +86,6 @@ def _traced_linear(A, decode, weight, bias):
 
 
 class _State:
-    """What the kernels read off a QuantState, from the operands of _nf4_matmul."""
-
     quant_type = "nf4"
     nested = False
     state2 = offset = None
@@ -127,8 +124,6 @@ def _nf4_matmul(
     blocksize: int,
     blocksize2: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """A @ W.T (+ bias) as one step of a compiled graph, and what the backward needs of W: the decoded weight while the
-    GPU has room for it, else the same tensor with its memory given back, and the backward decodes again."""
     state = _packed_state(
         A.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
     )
@@ -178,10 +173,8 @@ def _nf4_matmul_backward_fake(
     return G.new_empty((*G.shape[:-1], K))
 
 
-# Rows up to which reading the packed weight in one pass beats keeping the decoded one for the backward.
 _ONE_PASS_ROWS = 256
-# Decoded weights stay until the backward, as they always did, unless they leave less than this share of the GPU free:
-# activations, gradients and fragmentation need about that much, so there a step was about to run out of memory.
+# Decoded weights stay only while this share of the GPU stays free: activations and fragmentation need about that much.
 _MIN_FREE = 0.15
 _ROOM = {}
 
@@ -193,7 +186,6 @@ def _free_above_limit(device):
 
 
 def _room_to_keep(W):
-    """Whether this decoded weight may stay until the backward, asked every half second and counted down in between."""
     now, (until, left) = time.monotonic(), _ROOM.get(W.device, (0.0, 0))
     if now >= until:
         until, left = now + 0.5, _free_above_limit(W.device)
@@ -215,16 +207,14 @@ def _radeon_kernels():
     return _RADEON[0]
 
 
-LAYERS = weakref.WeakSet()  # every Linear4bit
+LAYERS = weakref.WeakSet()
 _FITS = {}
 
 
 @torch._dynamo.assume_constant_result
 def _fits(index):
-    """Whether the decoded weights of the whole model may stay on this GPU. Asked once per model: a later trace already
-    finds some of them decoded."""
+    """Whether the model's decoded weights may stay on this GPU. Cached: a later trace finds some already decoded."""
     weights = [layer.weight for layer in list(LAYERS)]
-    # 16 bit takes 4 times the packed bytes.
     decoded = 4 * sum(
         w.numel() * w.element_size() for w in weights if w.is_cuda and w.device.index == index
     )
@@ -235,8 +225,6 @@ def _fits(index):
 
 @torch._dynamo.assume_constant_result
 def _compiled_route(index):
-    """How torch.compile runs the 4-bit layers of this GPU. "one step": the kernel of _nf4_matmul is fast here. "keep":
-    decoded once, the weights stay until the backward. "twice": they do not, where the GPU has no room for them."""
     kernels = _radeon_kernels() if torch.version.hip is not None else None
     if kernels is not None and kernels.most_rows(index) > 0:
         return "one step"
@@ -252,7 +240,7 @@ def _one_step(A, quant_state):
         and quant_state.code is not None
         and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))
         and _compiled_route(A.device.index) == "one step"
-        # More rows than the kernel takes: the graph keeps the decoded weight by itself, if there is room.
+        # More rows than one pass takes (_ONE_PASS_ROWS): the graph keeps the decoded weight by itself, if there is room.
         and (A.numel() <= A.shape[-1] * _ONE_PASS_ROWS or not _fits(A.device.index))
     )
 

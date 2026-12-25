@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The one pass 4-bit kernel for AMD Radeon (unsloth/kernels/nf4_rows_hip.py): which calls it takes (anywhere), and
-its products against a float64 reference (on a Radeon it supports)."""
-
 import importlib
 import os
 import sys
@@ -95,7 +92,6 @@ def test_work_groups_fit_the_weight():
                 for N, K in ((32, 64), (896, 1536), (1024, 2560), (9728, 2560)):
                     row_tiles, column_tiles, split = H._config(rows, N, K, gfx, bf16)
                     assert split * 2 <= max(2, K // 64) or split == 1
-                    # More than 8 accumulators do not fit the registers.
                     assert row_tiles * column_tiles <= (8 if bf16 else 4)
 
 
@@ -137,7 +133,6 @@ def test_products_match_float64(monkeypatch, N, K, nested, dtype):
         X = torch.randn(rows, K, generator = g).to(dtype).cuda()
         want = X.double() @ W.t()
         got = H.nf4_rows(X, packed.cuda(), *parts, levels.cuda(), N)
-        # One rounding of the levels to 16 bit and one of the result.
         limit = 4e-3 if dtype is torch.bfloat16 else 6e-4
         error = (got.double() - want).norm(dim = 1) / want.norm(dim = 1)
         assert error.max() < limit, (rows, error.max())
@@ -161,4 +156,4 @@ def test_a_failed_compile_leaves_todays_path_with_one_line(monkeypatch, capsys):
     assert H.nf4_linear(x, torch.zeros(4096, dtype = torch.uint8), state) is None
     printed = capsys.readouterr().out
     assert printed.count("\n") == 1 and "no hiprtc library" in printed
-    assert not H.applies(_input(2, 128), _state(64, 128))  # not tried again
+    assert not H.applies(_input(2, 128), _state(64, 128))
