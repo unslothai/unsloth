@@ -3,6 +3,8 @@
 """4-bit base + LoRA in one launch on NVIDIA (unsloth/kernels/nf4_lora_rows_cuda.py): the kernel builds for every card
 generation (needs only NVRTC), what it computes against float32 (needs a card), which PEFT layers take it."""
 
+import copy
+import pickle
 from types import SimpleNamespace
 
 import pytest
@@ -104,6 +106,41 @@ def test_the_result_is_float32_rounded_once(everywhere, dtype, nested, N, K, row
 
 
 @needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("N, K", [(250, 1536), (1536, 8192)])
+@pytest.mark.parametrize("rows", [1, 3, 24, 33, 40, 100, 256])
+def test_the_base_alone_and_many_rows(everywhere, dtype, N, K, rows):
+    w = _weight(N, K, True, dtype)
+    g = torch.Generator("cuda").manual_seed(0)
+    X, A = (torch.randn(n, K, generator = g, device = "cuda").to(dtype) for n in (rows, 20))
+    B, bias = (torch.randn(*s, generator = g, device = "cuda").to(dtype) for s in ((N, 20), (N,)))
+    base = X.float() @ _float32(w).t()
+    for adapters, exact in (
+        ((None, None, 0.0), base),
+        ((A, B, 0.01), base + 0.01 * (X.float() @ A.float().t()) @ B.float().t()),
+    ):
+        exact = exact + bias.float()
+        once = (exact.to(dtype).float() - exact).norm()
+        wide = torch.full((rows, N + 7), 7.0, device = "cuda", dtype = dtype)
+        out = L.nf4_lora_linear(X, w.t(), w.quant_state, *adapters, bias, wide[:, :N])
+        assert (out.float() - exact).norm() < 1.25 * once and (wide[:, N:] == 7).all()
+        assert torch.equal(L.nf4_lora_linear(X, w, w.quant_state, *adapters, bias), out)
+    copy.deepcopy(w.quant_state)
+    assert everywhere() == {"calls": 4, "refused": 0}
+
+
+def test_blocks_of_rows_cover_every_row():
+    for M in range(1, L.MAX_ROWS + 1):
+        tiles, blocks = L._row_tiles(M)
+        assert 1 <= tiles <= 4 and 8 * tiles * (blocks - 1) < M <= 8 * tiles * blocks
+
+
+def test_the_kept_launch_is_not_copied():
+    kept = L._Kept({(1, True): L._Arguments.__new__(L._Arguments)})
+    assert copy.deepcopy(kept) == {} == pickle.loads(pickle.dumps(kept))
+
+
+@needs_gpu
 def test_rows_that_lie_apart_and_an_output_buffer(everywhere):
     w = _weight(256, 128, True, torch.float16)
     wide = torch.randn(4, 1, 300, device = "cuda", dtype = torch.float16)
@@ -156,13 +193,13 @@ def test_other_cards_and_the_switch_leave_it_off(monkeypatch):
     monkeypatch.setattr(L.C, "arch", lambda index: 80 if index else 75)
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
-    assert (L.most_rows(0), L.most_rows(1)) == (8, 0)
+    assert (L.most_rows(0), L.most_rows(1), L.most_rows(0, False)) == (8, 0, 0)
     monkeypatch.setattr(L, "_TAKES", {})
     monkeypatch.setattr(L, "_ENV", "0")
     assert L.most_rows(0) == 0
     monkeypatch.setattr(L, "_TAKES", {})
     monkeypatch.setattr(L, "_ENV", "16")
-    assert (L.most_rows(0), L.most_rows(1)) == (16, 16)
+    assert (L.most_rows(0), L.most_rows(1), L.most_rows(1, False)) == (16, 16, 16)
 
 
 def test_an_x_on_the_cpu_is_left_alone():

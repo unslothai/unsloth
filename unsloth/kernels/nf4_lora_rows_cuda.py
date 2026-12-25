@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One decode step of a 4-bit layer with LoRA on NVIDIA in a single launch:
-out[M, N] = X[M, K] @ dequant(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for a few rows.
+"""One decode step of a 4-bit layer on NVIDIA in a single launch, with or without LoRA:
+out[M, N] = X[M, K] @ dequant(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for up to 256 rows.
 
 Base and LoRA one by one are three launches and more per layer, and at a few rows a launch costs more than the
 arithmetic. One pass over K multiplies the packed weight and sums X @ A; the LoRA part joins the fp32 sum before the one
 rounding. The 16-bit NF4 levels enter the products without the block's scale, which multiplies the fp32 sum. They are
 stored times LEVEL, the factor in 1 to 2 for which the 16-bit levels are closest to the exact ones: 0.4 of the error of
-the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off, 2 to 32 takes it up to that
+the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off, 2 to 256 takes it up to that
 many rows on any card."""
 
 import ctypes
@@ -20,14 +20,13 @@ from . import cuda_runtime as C
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "most_rows", "MAX_ROWS", "STATS"]
 
-MAX_ROWS = 32
+MAX_ROWS = 256
 MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
-# Most rows per compute capability where it was timed against base and LoRA one by one.
-_ROWS = {75: 8}
+# Most rows per compute capability where it was timed: (with LoRA, the base alone).
+_ROWS = {75: (8, 0)}
 _FAILED = []
-_TWO_STEPS = "faster in two steps"
 _KERNELS = {}
 _TAKES = {}
 
@@ -42,7 +41,8 @@ __device__ __forceinline__ u32 word(const uint4* v, int j) {
 }
 
 // A warp owns 16 rows of N per tile and one share of K in blocks of 64: lane 4 g + t takes rows g and g + 8 and the 16
-// of K from 16 t, the same 16 of the rows g, g + 8, ... (MT of them) of X. The order of K within a product does not matter to its sum.
+// of K from 16 t, the same 16 of the rows g, g + 8, ... (MT of them) of X. The order of K within a product does not
+// matter to its sum. blockIdx.y counts blocks of 8 MT rows.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const u16* __restrict__ X, const u8* __restrict__ W, const void* __restrict__ absmax,
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offset,
@@ -61,10 +61,10 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     if (nested) scale2[i] = code2[i];
   }
   const float off = nested ? *offset : 0.0f;
-  const int bn = blockIdx.x * WN * 16, units = K / 64, first = blockIdx.x % units;
+  const int bn = blockIdx.x * WN * 16, bm = blockIdx.y * MT * 8, units = K / 64, first = blockIdx.x % units;
   const u16* x[MT];
 #pragma unroll
-  for (int e = 0; e < MT; e++) x[e] = X + (size_t)min(8 * e + g, M - 1) * step + 16 * t;
+  for (int e = 0; e < MT; e++) x[e] = X + (size_t)min(bm + 8 * e + g, M - 1) * step + 16 * t;
   __syncthreads();
 
   auto load = [&](int i, Loaded& v) {
@@ -168,7 +168,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #endif
   for (int o = threadIdx.x; o < WN * 128 * MT; o += SPLIT * 32) {
     const int n = o / (8 * MT), m = o % (8 * MT), c = bn + n;
-    if (m >= M || c >= N) continue;
+    if (bm + m >= M || c >= N) continue;
     float sum = 0.0f;
 #pragma unroll
     for (int w = 0; w < SPLIT; w++) sum += part[w][n][m];
@@ -181,27 +181,28 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #elif PRE
     float lora = 0.0f;
     const u16* b = B + (size_t)c * R;
-    for (int q = 0; q < R; q++) lora += low_rank[8 * MT * q + m] * widen(b[q]);
+    for (int q = 0; q < R; q++) lora += low_rank[R * bm + 8 * MT * q + m] * widen(b[q]);
     sum += alpha * lora;
 #endif
     if (bias) sum += widen(bias[c]);
-    Y[(size_t)m * stride + c] = round16(sum);
+    Y[(size_t)(bm + m) * stride + c] = round16(sum);
   }
 }
 
 #if PRE
-// low_rank [R, 8 MT] = (X @ A.T).T, 16 of R per block.
+// low_rank [blocks of rows, R, 8 MT] = (X @ A.T).T, 16 of R per block.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
     const u16* __restrict__ X, const u16* __restrict__ A, float* __restrict__ low_rank, int M, int K, int R, int step) {
   __shared__ float rank[SPLIT][16][MT * 8];
   const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, g = lane >> 2, t = lane & 3, units = K / 64;
+  const int bm = blockIdx.y * MT * 8;
   const u16* a = A + (size_t)min(16 * (int)blockIdx.x + g, R - 1) * K + 16 * t;
   const u16* b = A + (size_t)min(16 * (int)blockIdx.x + g + 8, R - 1) * K + 16 * t;
   const u16* x[MT];
   float low[MT][4];
 #pragma unroll
   for (int e = 0; e < MT; e++) {
-    x[e] = X + (size_t)min(8 * e + g, M - 1) * step + 16 * t;
+    x[e] = X + (size_t)min(bm + 8 * e + g, M - 1) * step + 16 * t;
 #pragma unroll
     for (int j = 0; j < 4; j++) low[e][j] = 0.0f;
   }
@@ -225,13 +226,20 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
     float sum = 0.0f;
 #pragma unroll
     for (int w = 0; w < SPLIT; w++) sum += rank[w][q][m];
-    low_rank[8 * MT * r + m] = sum;
+    low_rank[R * bm + 8 * MT * r + m] = sum;
   }
 }
 #endif
 """
 
 _FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch before), for timing
+
+
+def _row_tiles(M):
+    """(tiles of 8 rows per block, blocks) for M rows."""
+    tiles = -(M // -8)
+    blocks = -(tiles // -4)
+    return -(tiles // -blocks), blocks
 
 
 def _config(N, K, capability):
@@ -312,14 +320,14 @@ class _Arguments:
     """One kernel's launch: CUDA copies the values at the launch; PyDLL keeps the GIL, so no other thread writes them in
     between."""
 
-    __slots__ = ("function", "blocks", "threads", "slots", "pointers", "launch")
+    __slots__ = ("function", "blocks", "rows", "threads", "slots", "pointers", "launch")
 
     def __init__(self, function, blocks, threads, slots):
         self.slots = slots
         self.pointers = (ctypes.c_void_p * len(slots))(
             *(ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in slots)
         )
-        self.function, self.blocks, self.threads = function, blocks, threads
+        self.function, self.blocks, self.rows, self.threads = function, blocks, 1, threads
         self.launch = C.library("cuda").cuLaunchKernel
         self.launch.argtypes = [
             ctypes.c_void_p,
@@ -329,36 +337,57 @@ class _Arguments:
 
     def __call__(self, stream):
         code = self.launch(
-            self.function, self.blocks, 1, 1, self.threads, 1, 1, 0, stream, self.pointers, None
+            self.function,
+            self.blocks,
+            self.rows,
+            1,
+            self.threads,
+            1,
+            1,
+            0,
+            stream,
+            self.pointers,
+            None,
         )
         C.check(code, "cuLaunchKernel")
 
 
 class _Launch:
-    """The kernel for one weight with its adapters: only X, out and their row strides change between calls."""
+    """The kernel for one weight with its adapters: only X, its rows, out and the row strides change between calls."""
 
     __slots__ = ("main", "low", "scratch")
 
     def __init__(self, main, low, scratch):
         self.main, self.low, self.scratch = main, low, scratch
 
-    def __call__(self, x, out, stride, step):
+    def __call__(self, x, out, stride, step, M, blocks):
         stream = torch.cuda.current_stream().cuda_stream
         low, slots = self.low, self.main.slots
         if low is not None:
-            low.slots[0].value, low.slots[6].value = x, step
+            low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
+            low.rows = blocks
             low(stream)
         slots[0].value, slots[8].value, slots[18].value, slots[19].value = x, out, stride, step
+        slots[13].value, self.main.rows = M, blocks
         self.main(stream)
+
+
+class _Kept(dict):
+    """A weight's launches hold addresses: copies and pickles of the model build their own."""
+
+    def __reduce__(self):
+        return (_Kept, ())
 
 
 def _address(t):
     return None if t is None else t.data_ptr()
 
 
-def _prepare(index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias):
+def _prepare(
+    index, bf16, row_tiles, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias
+):
     R = 0 if A is None else A.shape[0]
-    tiles, row_tiles = -(R // -16), -(M // -8)
+    tiles = -(R // -16)
     config = _fitted(_config(N, K, C.arch(index)), tiles, row_tiles)
     pointer, number = ctypes.c_void_p, ctypes.c_int
     low = scratch = None
@@ -366,9 +395,10 @@ def _prepare(index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, A,
         function = _function("nf4_lora_rows", index, bf16, config, tiles, row_tiles)
         if config[3] and R:
             with torch.inference_mode(False):
-                scratch = torch.empty((R, 8 * row_tiles), dtype = torch.float32, device = A.device)
+                size = R * (MAX_ROWS + 8 * row_tiles)
+                scratch = torch.empty(size, dtype = torch.float32, device = A.device)
             values = [pointer(None), pointer(A.data_ptr()), pointer(scratch.data_ptr())]
-            values += [number(n) for n in (M, K, R, 0)]
+            values += [number(n) for n in (0, K, R, 0)]
             low = _Arguments(
                 _function("nf4_lora_low", index, bf16, config, tiles, row_tiles),
                 tiles,
@@ -377,7 +407,7 @@ def _prepare(index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, A,
             )
     tensors = (None, W, absmax, code2, absmax2, offset, levels, bias, None, A, B, scratch)
     values = [pointer(_address(t)) for t in tensors] + [ctypes.c_float(scale)]
-    values += [number(n) for n in (M, N, K, int(code2 is not None), R, 0, 0)]
+    values += [number(n) for n in (0, N, K, int(code2 is not None), R, 0, 0)]
     main = _Arguments(function, -(N // -(16 * config[0])), 32 * config[1], values)
     return _Launch(main, low, scratch)
 
@@ -402,10 +432,11 @@ def nf4_lora_rows(
     fp32 or, with code2 / absmax2 / offset, its 8-bit codes; blocks of 64."""
     M, K = X.shape
     index = X.device.index
+    row_tiles, blocks = _row_tiles(M)
     launch = _prepare(
         index,
         X.dtype is torch.bfloat16,
-        M,
+        row_tiles,
         N,
         K,
         W,
@@ -422,13 +453,13 @@ def nf4_lora_rows(
     if out is None:
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
     with torch.cuda.device(index):
-        launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0))
+        launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
     return out
 
 
-def most_rows(index):
-    """Rows up to which the kernel replaces base and LoRA one by one on card `index`; 0: not at all."""
-    rows = _TAKES.get(index)
+def most_rows(index, lora = True):
+    """Rows up to which the kernel replaces base and LoRA one by one, or the base alone, on card `index`; 0: not at all."""
+    rows = _TAKES.get((index, lora))
     if rows is None:
         rows = 0
         if _ENV != "0" and torch.version.cuda is not None and not is_rocm_torch(torch):
@@ -437,8 +468,8 @@ def most_rows(index):
             elif _ENV.isdigit() and int(_ENV) > 1:
                 rows = min(int(_ENV), MAX_ROWS)
             else:
-                rows = _ROWS.get(C.arch(index), 0)
-        _TAKES[index] = rows
+                rows = _ROWS.get(C.arch(index), (0, 0))[0 if lora else 1]
+        _TAKES[index, lora] = rows
     return 0 if _FAILED else rows
 
 
@@ -480,8 +511,23 @@ def _tensors(quant_state):
     return quant_state.absmax, state2.code, state2.absmax, quant_state.offset, quant_state.code
 
 
-def _checked(X, W, quant_state, A, B, scale, bias):
-    """The launch for this weight, these adapters and this number of rows, or None where the kernel does not apply."""
+def _adapters_fit(A, B, scale, N, K, dtype, device):
+    return (
+        type(scale) in (int, float)
+        and scale != 0  # BLAS never reads the adapters then: 0 * NaN
+        and A.dim() == 2
+        and B.dim() == 2
+        and 0 < A.shape[0] <= MAX_RANK
+        and A.shape[1] == K
+        and B.shape == (N, A.shape[0])
+        and _plain(A, dtype, device)
+        and _plain(B, dtype, device)
+        and not A.data_ptr() & 15
+    )
+
+
+def _checked(X, row_tiles, W, quant_state, A, B, scale, bias):
+    """The launch for this weight, these adapters and this many tiles of rows, or None where the kernel does not apply."""
     if (
         X.dtype not in (torch.bfloat16, torch.float16)
         or (X.dtype is torch.bfloat16 and C.arch(X.device.index) < 80)
@@ -493,23 +539,14 @@ def _checked(X, W, quant_state, A, B, scale, bias):
         return None
     dtype, device = X.dtype, X.device
     N, K = (int(n) for n in quant_state.shape)
-    if not _pays(X.shape[0], N, K, C.arch(device.index)):
-        return _TWO_STEPS
     tensors = _tensors(quant_state)
     if (
-        type(scale) not in (int, float)
-        or scale == 0  # BLAS never reads the adapters then: 0 * NaN
-        or X.shape[-1] != K
-        or A.dim() != 2
-        or B.dim() != 2
-        or not 0 < A.shape[0] <= MAX_RANK
-        or A.shape[1] != K
-        or B.shape != (N, A.shape[0])
-        or not (_plain(A, dtype, device) and _plain(B, dtype, device))
+        X.shape[-1] != K
+        or (A is not None and not _adapters_fit(A, B, scale, N, K, dtype, device))
         or (bias is not None and not (_plain(bias, dtype, device) and bias.shape == (N,)))
         or W.device != device
         or W.numel() * 2 != N * K
-        or (W.data_ptr() | A.data_ptr()) & 15
+        or W.data_ptr() & 15
         or not isinstance(tensors[0], torch.Tensor)
         or not isinstance(tensors[4], torch.Tensor)
         or (tensors[1] is not None and not isinstance(tensors[3], torch.Tensor))
@@ -519,7 +556,7 @@ def _checked(X, W, quant_state, A, B, scale, bias):
     return _prepare(
         device.index,
         dtype is torch.bfloat16,
-        X.shape[0],
+        row_tiles,
         N,
         K,
         W,
@@ -541,34 +578,44 @@ def nf4_lora_linear(
     bias = None,
     out = None,
 ):
-    """X [M, 1, K] through a bitsandbytes NF4 weight with LoRA A [R, K], B [N, R], or None: the caller runs base and
-    LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
+    """X [M, 1, K] or [M, K] through a bitsandbytes NF4 weight with LoRA A [R, K], B [N, R] (A and B None: the base alone),
+    or None: the caller takes its other route. W may be the packed bytes in any
+    view. Written to `out` (shape as X, last size N, rows may lie apart) if given. No gradient flows through it."""
     device = X.device
+    if X.dim() == 2:
+        wide = None if out is None else out.unsqueeze(1)
+        wide = nf4_lora_linear(X.unsqueeze(1), W, quant_state, A, B, scale, bias, wide)
+        return wide if wide is None else wide.squeeze(1) if out is None else out
     if (
         device.type != "cuda"
         or X.dim() != 3
         or X.shape[1] != 1
-        or not 0 < X.shape[0] <= most_rows(device.index)
+        or not 0 < X.shape[0] <= most_rows(device.index, A is not None)
         or type(quant_state) is list
         or quant_state.quant_type != "nf4"
     ):
         return None
     M = X.shape[0]
     tensors = _tensors(quant_state)
-    key = (X.dtype, W.data_ptr(), A.data_ptr(), B.data_ptr(), _address(bias), scale, A.shape[0])
-    kept = quant_state.__dict__.setdefault("_unsloth_lora_rows", {})
-    plan = kept.get(M)
+    row_tiles, blocks = _row_tiles(M)
+    if A is None:
+        key = (X.dtype, W.data_ptr(), None, None, _address(bias), 0.0, 0)
+    else:
+        key = (X.dtype, W.data_ptr(), A.data_ptr(), B.data_ptr(), _address(bias), scale, A.shape[0])
+    kept = quant_state.__dict__.setdefault("_unsloth_lora_rows", _Kept())
+    place = (row_tiles, A is not None)
+    plan = kept.get(place)
     if plan is None or plan[0] != key or any(a is not b for a, b in zip(plan[1], tensors)):
         try:
-            launch = _checked(X, W, quant_state, A, B, scale, bias)
+            launch = _checked(X, row_tiles, W, quant_state, A, B, scale, bias)
         except torch.OutOfMemoryError:
             raise
         except Exception as error:
             _failed(error)
             return None
-        plan = kept[M] = (key, tensors, launch, *(int(n) for n in quant_state.shape))
+        plan = kept[place] = (key, tensors, launch, *(int(n) for n in quant_state.shape))
     _, _, launch, N, K = plan
-    if launch is _TWO_STEPS:
+    if M <= 2 and launch is not None and not _pays(M, N, K, C.arch(device.index)):
         return None
     if launch is None or not _rows(X, K) or (out is not None and not _writable(out, X, N)):
         STATS["refused"] += 1
@@ -581,10 +628,10 @@ def nf4_lora_linear(
         torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
     try:
         if torch.cuda.current_device() == device.index:
-            launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0))
+            launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
         else:
             with torch.cuda.device(device.index):
-                launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0))
+                launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
     except Exception as error:
         _failed(error)
         return None
