@@ -581,6 +581,7 @@ def test_swap_keeps_lion_and_ademamix_and_refuses_them_when_local_is_off(optim, 
 def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
     import bitsandbytes as bnb
 
+    _load_native()  # unsloth.models without `import unsloth`, which needs a GPU
     from unsloth.models.fsdp2_bnb_optim import supports_local_shards
 
     p = [torch.nn.Parameter(torch.zeros(8))]
