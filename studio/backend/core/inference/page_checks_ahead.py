@@ -44,35 +44,16 @@ def _busy() -> bool:
     return bool(page_read_ahead._busy())
 
 
-def _int8_card() -> Optional[tuple]:
-    """(device target, families that load as INT8 by Auto on this Radeon), or None without such a family."""
+def _int8_card() -> Any:
+    """The device target of a Radeon where Auto loads some family as INT8, else None."""
     from .diffusion_device import resolve_diffusion_device_target
     from .diffusion_transformer_quant import _FAMILY_RDNA_AUTO_W8A8, rdna_auto_w8a8_row
 
     target = resolve_diffusion_device_target()
     if getattr(target, "device", None) != "cuda":
         return None
-    rows = {name for name in _FAMILY_RDNA_AUTO_W8A8 if rdna_auto_w8a8_row(target, name) is not None}
-    return (target, rows) if rows else None
-
-
-def _local_family(rows: set) -> Any:
-    """The family of a local image model that loads as INT8, else None. A model whose INT8 files come from another repo is
-    not found by its folder; the checks run all the same, they belong to the card and not to the model."""
-    from utils.torch_warmup import _MEDIA_PREWARM_TASKS
-
-    from .media_locality import detected_image_family
-    from .media_model_index import available_media_model_ids, resolve_local_media_model
-
-    task = _MEDIA_PREWARM_TASKS[0]
-    for model_id in available_media_model_ids(task):
-        pick = resolve_local_media_model(model_id, task = task)
-        if pick is None or pick.gguf_filename:
-            continue
-        fam = detected_image_family(pick)
-        if getattr(fam, "name", None) in rows:
-            return fam
-    return None
+    rows = (rdna_auto_w8a8_row(target, name) for name in _FAMILY_RDNA_AUTO_W8A8)
+    return target if any(row is not None for row in rows) else None
 
 
 def _make_way(index: int, stop: Callable[[], bool]) -> None:
@@ -80,7 +61,7 @@ def _make_way(index: int, stop: Callable[[], bool]) -> None:
     from . import diffusion_int8_gemm as gemm
     while gemm.early_builds_running(index) and not stop():
         if _busy():
-            gemm.skip_early_builds()
+            gemm.stop_early_probe_prewarm()  # joined, so a later load can start them again
             return
         time.sleep(_WATCH_S)
 
@@ -121,24 +102,22 @@ def start_checks(
         # Speed off by hand compiles nothing
         if page_read_ahead.last_speed_off() or not _once("checks"):
             return None
-        card = _int8_card()
-        if card is None:
+        target = _int8_card()
+        if target is None:
             if logger is not None:
                 logger.info("media page: no Radeon start checks: no INT8 image load on this card")
             return None
-        target, rows = card
         import torch
 
         from . import diffusion_int8_gemm
-        from .diffusion import _first_start_attention
         from .diffusion_attention import rocm_sdpa_answer_ahead
         from .diffusion_native_w8a8_rdna import first_start
 
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
-        # Child processes: they share nothing with the imports of this one. Before the model list and also when a load
-        # has just begun: it asks for this answer last, and would then wait for all of it.
+        # Child processes: they share nothing with the imports of this one. Also when a load has just begun: it asks
+        # for this answer last, and would then wait for all of it.
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,
             args = (f"cuda:{index}", getattr(target, "dtype", None) or torch.bfloat16),
@@ -150,17 +129,13 @@ def start_checks(
         # loaded: only where the card uses the PC's memory.
         if not _shares_the_pc_memory(index):
             return None
-        fam = None if stop() else _local_family(rows)
         if stop():
             return None
         if first_start(torch.device("cuda", index)):
-            diffusion_int8_gemm.start_early_probe_prewarm(
-                index,
-                rotated = False,
-                producer = False,
-                logger = logger,
-                attention = None if fam is None else _first_start_attention(fam, index),
-            )
+            if diffusion_int8_gemm.start_early_probe_prewarm(
+                index, rotated = False, producer = False, logger = logger
+            ):
+                diffusion_int8_gemm._EARLY_AHEAD.add(index)
             threading.Thread(
                 target = _make_way,
                 args = (index, stop),
@@ -172,9 +147,11 @@ def start_checks(
             try:
                 if stop() or _busy():
                     return
+                from .diffusion_compiling import install as install_thread_compiling
                 from .diffusion_rocm_compile import rocm_block_compile_probe
                 from .diffusion_speed import rocm_compile_probe_passes  # noqa: F401 - the load's own imports
 
+                install_thread_compiling()
                 rocm_block_compile_probe(index)
                 if logger is not None:
                     logger.info(

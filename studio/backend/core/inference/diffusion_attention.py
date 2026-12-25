@@ -283,7 +283,8 @@ def _sdpa_child_store() -> Any:
     return _SDPA_CHILD_STORE[0]
 
 
-# One set of children per card and dtype: a load that comes while the open page runs them waits for their answer.
+# One set of children per card and dtype: a load that comes while the open page runs them waits for their answer, also
+# for none (up to 90 s): it does not start a second set.
 _SDPA_CHILD_TURNS: dict = {}
 
 
@@ -297,9 +298,22 @@ def rocm_sdpa_answer_ahead(device: str, dtype: Any) -> bool:
 
 def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
     with _SDPA_CHILD_STORE_LOCK:
-        turn = _SDPA_CHILD_TURNS.setdefault((str(device), str(dtype)), threading.Lock())
-    with turn:
-        return _rocm_sdpa_children_answer(device, dtype)
+        turn, unanswered = _SDPA_CHILD_TURNS.setdefault(
+            (str(device), str(dtype)), (threading.Lock(), threading.Event())
+        )
+    waited = not turn.acquire(blocking = False)
+    if waited:
+        turn.acquire()
+    try:
+        if waited and unanswered.is_set():
+            return ()
+        unanswered.clear()
+        answer = _rocm_sdpa_children_answer(device, dtype)
+        if not answer:
+            unanswered.set()
+        return answer
+    finally:
+        turn.release()
 
 
 def _rocm_sdpa_children_answer(device: str, dtype: Any) -> tuple[str, ...]:

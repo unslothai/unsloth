@@ -5431,6 +5431,9 @@ def _unlisted_probe_jobs(
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
 _EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
+_EARLY_AHEAD: set = (
+    set()
+)  # cards an open page warmed for no model: the load adds its attention builds
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5556,6 +5559,13 @@ def _rdna_parity_run(
             builds.join()
 
 
+def _rdna_attention_run(index: int, attention: tuple, stop: Any, earlier: Any) -> None:
+    from .diffusion_int8_attention import prebuild_check_kernels
+    prebuild_check_kernels(index, *attention, stop)
+    if earlier is not None:
+        earlier.join()
+
+
 def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
     """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
     makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
@@ -5566,12 +5576,18 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         if rdna_triton_disabled():
             return False
         with _EARLY_LOCK:
-            if index in _EARLY_PREWARM or index in _EARLY_DONE:
-                return False
             stop = threading.Event()
+            target, args = _rdna_parity_run, (index, attention, stop)
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                if attention is None or index not in _EARLY_AHEAD:
+                    return False
+                _EARLY_AHEAD.discard(index)
+                stop = _EARLY_STOP.get(index, stop)
+                target = _rdna_attention_run
+                args = (index, attention, stop, _EARLY_PREWARM.get(index))
             thread = threading.Thread(
-                target = _rdna_parity_run,
-                args = (index, attention, stop),
+                target = target,
+                args = args,
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5586,13 +5602,6 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         return False
 
 
-def skip_early_builds() -> None:
-    """Skip the ROCm builds that have not started; a later load builds what is missing."""
-    with _EARLY_LOCK:
-        for stop in _EARLY_STOP.values():
-            stop.set()
-
-
 def early_builds_running(index: int) -> bool:
     with _EARLY_LOCK:
         thread = _EARLY_PREWARM.get(index)
@@ -5601,7 +5610,9 @@ def early_builds_running(index: int) -> bool:
 
 def stop_early_probe_prewarm() -> None:
     """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
-    skip_early_builds()
+    with _EARLY_LOCK:
+        for stop in _EARLY_STOP.values():
+            stop.set()
     join_early_probe_prewarm()
 
 

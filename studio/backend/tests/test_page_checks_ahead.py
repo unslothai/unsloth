@@ -29,8 +29,7 @@ def radeon(monkeypatch):
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
     target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
-    monkeypatch.setattr(ahead, "_int8_card", lambda: (target, {"x"}))
-    monkeypatch.setattr(ahead, "_local_family", lambda rows: types.SimpleNamespace(name = "x"))
+    monkeypatch.setattr(ahead, "_int8_card", lambda: target)
     from core.inference import (
         diffusion_attention,
         diffusion_int8_gemm,
@@ -44,6 +43,7 @@ def radeon(monkeypatch):
         "start_early_probe_prewarm",
         lambda index, **kw: calls.append("int8"),
     )
+    monkeypatch.setattr(diffusion_int8_gemm, "_EARLY_AHEAD", set())
     monkeypatch.setattr(
         diffusion_attention,
         "rocm_sdpa_answer_ahead",
@@ -80,19 +80,8 @@ def test_a_load_that_began_keeps_its_own_checks(radeon):
     assert ("compile", 0) not in radeon
 
 
-@pytest.mark.parametrize("when", ["before", "while the models are listed"])
-def test_a_load_in_the_first_moment_still_gets_the_attention_answer_early(
-    radeon, monkeypatch, when
-):
-    begun = [1] if when == "before" else []
-
-    def listing(rows):
-        assert when != "before"  # the load is waiting for this thread
-        begun.append(1)
-        return None
-
-    monkeypatch.setattr(ahead, "_local_family", listing)
-    assert ahead.start_checks(stop = lambda: bool(begun)) is None
+def test_a_load_in_the_first_moment_still_gets_the_attention_answer_early(radeon):
+    assert ahead.start_checks(stop = lambda: True) is None
     _settle()
     assert radeon == [("cuda:0", torch.bfloat16)]
 
@@ -144,6 +133,60 @@ def test_a_load_waits_for_running_attention_children(monkeypatch):
     assert attn._rocm_sdpa_children_stored("cuda:0", torch.bfloat16) == ("math", "flash")
     page.join()
     assert runs == ["cuda:0"]
+
+
+def test_a_load_does_not_repeat_children_that_gave_no_answer(monkeypatch):
+    from core.inference import diffusion_attention as attn
+
+    runs = []
+    monkeypatch.setattr(attn, "_SDPA_CHILD_TURNS", {})
+    began, hang = threading.Event(), threading.Event()
+
+    def answer(device, dtype):
+        runs.append(device)
+        began.set()
+        hang.wait(10)
+        return ()
+
+    monkeypatch.setattr(attn, "_rocm_sdpa_children_answer", answer)
+    page = threading.Thread(target = attn.rocm_sdpa_answer_ahead, args = ("cuda:0", torch.bfloat16))
+    page.start()
+    began.wait(10)
+    threading.Timer(0.2, hang.set).start()
+    assert attn._rocm_sdpa_children_stored("cuda:0", torch.bfloat16) == ()
+    page.join()
+    assert runs == ["cuda:0"]
+    attn._rocm_sdpa_children_stored("cuda:0", torch.bfloat16)
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize("page_done", [True, False])
+def test_the_load_adds_its_attention_builds_once(monkeypatch, page_done):
+    from core.inference import diffusion_int8_attention, diffusion_native_w8a8_rdna
+    from core.inference import diffusion_int8_gemm as gemm
+
+    built = []
+    release = threading.Event()
+    earlier = threading.Thread(target = release.wait, args = (10,), daemon = True)
+    earlier.start()
+    monkeypatch.setattr(diffusion_native_w8a8_rdna, "rdna_triton_disabled", lambda: False)
+    monkeypatch.setattr(
+        diffusion_int8_attention, "prebuild_check_kernels", lambda *a: built.append(a[:3])
+    )
+    monkeypatch.setattr(gemm, "_EARLY_PREWARM", {} if page_done else {0: earlier})
+    monkeypatch.setattr(gemm, "_EARLY_DONE", {0: ("rdna_parity",)} if page_done else {})
+    monkeypatch.setattr(gemm, "_EARLY_STOP", {})
+    monkeypatch.setattr(gemm, "_EARLY_AHEAD", {0})
+    assert not gemm._start_rdna_parity_prewarm(0, None)
+    assert gemm._start_rdna_parity_prewarm(0, (32, 128))
+    assert not gemm._start_rdna_parity_prewarm(0, (32, 128))
+    thread = gemm._EARLY_PREWARM[0]
+    if not page_done:
+        thread.join(0.1)
+        assert thread.is_alive()
+    release.set()
+    thread.join(10)
+    assert not thread.is_alive() and built == [(0, 32, 128)]
 
 
 def test_the_page_starts_the_checks_before_its_imports_and_ends_them_after(monkeypatch):
@@ -255,6 +298,10 @@ def test_chat_that_begins_meanwhile_ends_the_checks(radeon, monkeypatch):
     assert not stopped.is_set()
     busy[0] = "chat needs the PC"
     assert stopped.wait(5)
+    for thread in threading.enumerate():
+        if thread.name == "unsloth-page-checks-watch":
+            thread.join(10)
+    assert gemm._EARLY_PREWARM == {}  # a later load starts its own
     finish()
     assert ("compile", 0) not in radeon
 
