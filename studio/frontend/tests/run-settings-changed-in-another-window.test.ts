@@ -1516,3 +1516,17 @@ test("a New chat whose model keeps MCP off still gets the apps picked in another
   assert.deepEqual(state().mcpChatServerIds, ["notion"]);
   assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), JSON.stringify(["notion"]));
 });
+
+test("an MCP edit from another tab brings its own app list", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  localStorageFake.delete(CROSS_WINDOW_EDIT_KEY);
+  state().selectMcpServers(["notion", "docs"]);
+  const sent = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "{}");
+  assert.equal(sent.apps, JSON.stringify(["notion", "docs"]));
+  state().resetDraftChatSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["older"]));
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "true", apps: JSON.stringify(["linear"]) }));
+  assert.deepEqual(state().mcpChatServerIds, ["linear"]);
+  assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), JSON.stringify(["linear"]));
+});

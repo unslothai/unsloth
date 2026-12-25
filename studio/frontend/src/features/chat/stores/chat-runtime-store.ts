@@ -1030,7 +1030,8 @@ function persistGlobalSetting(
     const keys = affected
       ? MODEL_PILL_KEYS.filter((field) => field in affected).map((field) => MIRRORED_SETTINGS[field].storageKey)
       : [key];
-    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, checkpoint, ...nextEditOrder(keys) }));
+    const apps = key === CHAT_MCP_ENABLED_KEY ? readStorageValue(CHAT_MCP_SERVER_IDS_KEY) : undefined;
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, checkpoint, apps, ...nextEditOrder(keys) }));
   }
 }
 
@@ -1124,7 +1125,12 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
 /** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
-  if (incognito) return;
+  const defaults = changedPills("mcpEnabledForChat", enabled);
+  if (incognito) {
+    // Settings still loading must not undo the click.
+    for (const key of MODEL_PILL_KEYS) if (key in defaults) scalarSettingMutationVersions[key] += 1;
+    return;
+  }
   const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
   const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
   // First: other windows read the list when the switch below is published.
@@ -1137,7 +1143,6 @@ function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
     rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", deepResearchEnabled, false);
   }
-  const defaults = changedPills("mcpEnabledForChat", enabled);
   if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
   if (pairingWindowDefaults) pairingWindowDefaults = { ...pairingWindowDefaults, ...defaults };
   for (const [key, value] of Object.entries(defaults)) {
@@ -8279,6 +8284,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       checkpoint?: unknown;
       rememberedMaxTokens?: unknown;
       forgetKeys?: unknown;
+      apps?: unknown;
       samplingHolds?: unknown;
     };
     try {
@@ -8321,7 +8327,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
       if (field === "mcpEnabledForChat") {
-        // Shared storage holds the newest list, whichever window picked it.
+        // Settings that finished loading here may have put an older list back.
+        if (typeof edit.apps === "string") writeStorageValue(CHAT_MCP_SERVER_IDS_KEY, edit.apps);
         const ids = MCP_SERVER_IDS_SETTING.decode(readStorageValue(CHAT_MCP_SERVER_IDS_KEY) ?? "");
         scalarSettingMutationVersions.mcpChatServerIds += 1;
         for (const patch of queuedSettingsPatches()) {
