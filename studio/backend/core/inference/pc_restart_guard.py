@@ -215,13 +215,17 @@ def interrupted_load(
     return None
 
 
+def asked_context(max_seq_length: Optional[int], from_args: Optional[int]) -> int:
+    """The context a load asks for: 0 is Auto, -1 the model's full context (its own ``--ctx-size 0``)."""
+    return int(max_seq_length or 0) if from_args is None else from_args or -1
+
+
 def note_load(owner: object, model: str, variant: Optional[str], context: int) -> None:
     """Call right before *owner* starts the process that holds *model*."""
     with _lock:
         if _left_over is None:
             return
         _left_over[:] = [entry for entry in _left_over if not _same_model(entry, [model], variant)]
-        context = int(context or 0)
         _running[id(owner)] = {
             "model": model,
             "variant": variant,
@@ -266,6 +270,8 @@ def auto_context_notice(entry: dict, context: int) -> Optional[str]:
         return None
     _set_aside[_repo(entry["model"]).lower()] = context
     running = f" with a {entry['context']:,} token context" if entry["context"] else ""
+    if entry["context"] < 0:
+        running = " with its full context"
     return (
         f"The PC restarted while {_name(entry)} was running{running}. "
         "It now starts with an automatic context. You can set it back in the model settings."

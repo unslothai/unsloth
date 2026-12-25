@@ -65022,13 +65022,10 @@ class LlamaCppBackend:
         intent = getattr(self, "_restart_guard_intent", None)
         if intent is None:
             return
-        context = parse_ctx_override(intent.extra_args)
-        pc_restart_guard.note_load(
-            self,
-            intent.model_identifier,
-            intent.hf_variant,
-            intent.n_ctx if context is None else context,
+        context = pc_restart_guard.asked_context(
+            intent.n_ctx, parse_ctx_override(intent.extra_args)
         )
+        pc_restart_guard.note_load(self, intent.model_identifier, intent.hf_variant, context)
 
     def _note_server_pid(self, pid: int) -> None:
         if getattr(self, "_owns_pidfile", True):

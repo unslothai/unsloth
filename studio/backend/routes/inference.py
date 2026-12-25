@@ -21492,7 +21492,7 @@ def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> L
     from_args = parse_ctx_override(request.llama_extra_args)
     # A context other than the one from before the restart is the user's new choice.
     notice = pc_restart_guard.auto_context_notice(
-        entry, request.max_seq_length if from_args is None else from_args
+        entry, pc_restart_guard.asked_context(request.max_seq_length, from_args)
     )
     if notice is None:
         return request

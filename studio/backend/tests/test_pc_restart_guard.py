@@ -163,6 +163,19 @@ def test_a_context_in_the_extra_arguments_gives_way_too(pc):
     assert checked.max_seq_length == 0 and len(notices) == 1
 
 
+def test_the_full_context_a_model_was_given_by_ctx_size_zero_is_not_auto(pc):
+    backend = LlamaCppBackend(manages_processes = False)
+    args = ["-c", "0", "--top-k", "20"]
+    backend._restart_guard_intent = GgufLoadIntent(
+        model_identifier = REPO, hf_variant = QUANT, n_ctx = 0, extra_args = args
+    )
+    backend._note_restart_guard()
+    pc.restart()
+    checked, notices = load(context = 0, llama_extra_args = args)
+    assert checked.llama_extra_args == ["--top-k", "20"]
+    assert "was running with its full context. It now starts" in notices[0]
+
+
 def test_a_load_that_was_on_auto_loads_as_before_without_a_notice(pc):
     run(object(), context = 0)
     pc.restart()
