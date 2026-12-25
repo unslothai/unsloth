@@ -7,6 +7,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from storage import research_runs_db as research_db
@@ -95,6 +96,7 @@ def _run(
     search: str = SEARCH,
     status: str = "completed",
     audit: str = "not json",
+    refuse = None,
 ):
     from core import research_runs as worker
 
@@ -131,7 +133,9 @@ def _run(
 
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
-        prompts.setdefault(phase, []).append(messages)
+        prompts.setdefault(phase, []).append([dict(message) for message in messages])
+        if refuse:
+            refuse(phase, messages)
         if phase == "planning":
             return json.dumps(PLAN), "", "stop", None
         if phase == "synthesis":
@@ -361,6 +365,53 @@ def test_attachments_take_room_from_evidence_not_past_the_budget(tmp_path, monke
         sizes[name] = [len(_text(prompts, phase)) for phase in ("synthesis", "synthesis_audit")]
 
     assert all(w <= wo for w, wo in zip(sizes["with"], sizes["without"]))
+
+
+@pytest.mark.parametrize(
+    "refused, error",
+    [
+        ("synthesis_audit", RuntimeError("context exceeded")),
+        ("synthesis_audit", httpx.ReadTimeout("too slow")),
+        ("synthesis", RuntimeError("context exceeded")),
+    ],
+)
+def test_a_refused_long_attachment_is_retried_shorter(research_home, monkeypatch, refused, error):
+    from core import research_runs as worker
+
+    def refuse(phase, messages):
+        if phase == refused and len(messages[-1]["content"]) > 20_000:
+            raise error
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(CONTRACT, "contract.pdf")])],
+        context_length = 65_536,
+        refuse = refuse,
+    )
+
+    whole, retried = (_attachment_block({"p": [asked]}, "p") for asked in prompts[refused])
+    assert whole == CONTRACT
+    assert len(retried) <= worker._MAX_ATTACHMENT_CHARS
+    assert _attachment_block({"p": prompts["synthesis"][-1:]}, "p") == retried
+    assert research_db.get_run("run-1")["report"].endswith(
+        "*Read only in part, because of length: `contract.pdf`*"
+    )
+
+
+def test_a_short_attachment_is_not_retried(research_home, monkeypatch):
+    def refuse(phase, _messages):
+        if phase == "synthesis_audit":
+            raise RuntimeError("refused")
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(PDF)])],
+        context_length = 65_536,
+        status = "failed",
+        refuse = refuse,
+    )
+
+    assert len(prompts["synthesis_audit"]) == 1
 
 
 def _attachment_block(prompts: dict, phase: str = "synthesis") -> str:

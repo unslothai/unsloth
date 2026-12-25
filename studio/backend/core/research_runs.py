@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import string
 import threading
 import time
 import uuid
@@ -143,7 +144,7 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 # Digits, punctuation and non-ASCII letters can take a token each.
-_DENSE_CHARS = re.compile(r"[^A-Za-z ]")
+_SPARSE_CHARS = string.ascii_letters + " "
 # So do the letters of embedded base64, such as the images in an exported Markdown file.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
@@ -1092,7 +1093,7 @@ def _bounded_synthesis_evidence(
 
 def _prompt_cost(text: str) -> int:
     text = _ENCODED_RUN.sub(lambda run: "0" * len(run[0]), text)
-    return len(text) + 2 * len(_DENSE_CHARS.findall(text))
+    return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
 
 
 def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
@@ -3398,40 +3399,60 @@ class ResearchSupervisor:
         )
         # The audit is written after the attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        attachment_floor = min(
+            _MAX_ATTACHMENT_CHARS,
+            _trimmable_budget(
+                total_budget,
+                max(len(audit_system), len(report_system))
+                + len(question)
+                + len(plan_json)
+                + len(source_catalog)
+                + len(document_source_catalog),
+                _MAX_SYNTHESIS_EVIDENCE_CHARS,
+            )
+            // 2,
+        )
         attachment_text = (
             _fit_attachments(
                 list(attachments),
                 (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
-                min(
-                    _MAX_ATTACHMENT_CHARS,
-                    _trimmable_budget(
-                        total_budget,
-                        max(len(audit_system), len(report_system))
-                        + len(question)
-                        + len(plan_json)
-                        + len(source_catalog)
-                        + len(document_source_catalog),
-                        _MAX_SYNTHESIS_EVIDENCE_CHARS,
-                    )
-                    // 2,
-                ),
+                attachment_floor,
             )
             if attachments
             else ""
         )
-        partly_read_files = [
-            name for text, name in attachments.items() if text not in attachment_text
-        ]
         if (
             attachments_are_only_evidence
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
         ):
             raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-        attachments_block = (
-            f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
-            if attachment_text
-            else ""
-        )
+
+        def _attachments_block() -> str:
+            if not attachment_text:
+                return ""
+            return (
+                f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
+            )
+
+        attachments_block = _attachments_block()
+
+        def _shorten_attachments(messages: list[dict]) -> bool:
+            """Cut the files to their floor: some scripts, rate limits and slow machines need less than the window."""
+            nonlocal attachment_text, attachments_block
+            if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
+                return False
+            logger.warning(
+                "research.attachments_shortened run_id=%s chars=%s",
+                run["id"],
+                len(attachment_text),
+                exc_info = True,
+            )
+            whole = attachments_block
+            attachment_text = _bounded_synthesis_evidence(list(attachments), attachment_floor)
+            attachments_block = _attachments_block()
+            messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
+            return True
+
         audit_scaffold_chars = (
             len(audit_system)
             + len(attachments_block)
@@ -3454,50 +3475,60 @@ class ResearchSupervisor:
                 _MAX_CONTEXT_CHARS,
             ),
         )
-        (
-            audit_response,
-            audit_reasoning,
-            _audit_finish_reason,
-            _audit_usage,
-        ) = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": audit_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"<conversation_context_json>\n"
-                        f"{_shield_untrusted(audit_conversation_context)}\n"
-                        f"</conversation_context_json>\n\n"
-                        f"<research_question>\n{_shield_untrusted(question)}\n"
-                        f"</research_question>\n\n"
-                        f"{attachments_block}"
-                        f"<approved_plan>\n"
-                        f"{_shield_untrusted(plan_json)}\n"
-                        f"</approved_plan>\n\n"
-                        f"<source_catalog>\n"
-                        f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                        f"</source_catalog>\n\n"
-                        f"<document_source_catalog>\n"
-                        f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                        f"</document_source_catalog>\n\n"
-                        f"<untrusted_research_state_json>\n"
-                        f"{_shield_untrusted(audit_state_json)}\n"
-                        f"</untrusted_research_state_json>\n\n"
-                        f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
-                        f"</untrusted_evidence>"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "synthesis_audit",
-            max_tokens = _SYNTHESIS_AUDIT_MAX_TOKENS,
-            enable_thinking = False,
-        )
+        audit_messages = [
+            {
+                "role": "system",
+                "content": audit_system,
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"<conversation_context_json>\n"
+                    f"{_shield_untrusted(audit_conversation_context)}\n"
+                    f"</conversation_context_json>\n\n"
+                    f"<research_question>\n{_shield_untrusted(question)}\n"
+                    f"</research_question>\n\n"
+                    f"{attachments_block}"
+                    f"<approved_plan>\n"
+                    f"{_shield_untrusted(plan_json)}\n"
+                    f"</approved_plan>\n\n"
+                    f"<source_catalog>\n"
+                    f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
+                    f"</source_catalog>\n\n"
+                    f"<document_source_catalog>\n"
+                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
+                    f"</document_source_catalog>\n\n"
+                    f"<untrusted_research_state_json>\n"
+                    f"{_shield_untrusted(audit_state_json)}\n"
+                    f"</untrusted_research_state_json>\n\n"
+                    f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
+                    f"</untrusted_evidence>"
+                ),
+            },
+        ]
+        while True:
+            try:
+                (
+                    audit_response,
+                    audit_reasoning,
+                    _audit_finish_reason,
+                    _audit_usage,
+                ) = await self._stream_completion(
+                    run,
+                    audit_messages,
+                    json_mode = True,
+                    report_progress = False,
+                    phase = "synthesis_audit",
+                    max_tokens = _SYNTHESIS_AUDIT_MAX_TOKENS,
+                    enable_thinking = False,
+                )
+                break
+            except (RunCancelled, LeaseLost):
+                raise
+            except Exception:
+                if not _shorten_attachments(audit_messages):
+                    raise
+            await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
         for candidate in (audit_response, audit_reasoning):
             if not candidate.strip():
@@ -3576,7 +3607,7 @@ class ResearchSupervisor:
                 _validate_report(draft, sources, document_sources),
                 sources,
                 unread,
-                *partly_read_files,
+                *(name for text, name in attachments.items() if text not in attachment_text),
             )
 
         def _keep_draft(
@@ -3608,45 +3639,36 @@ class ResearchSupervisor:
             )
             _keep_draft(draft, finish_reason)
 
-        try:
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
-        except (RunCancelled, LeaseLost, httpx.ReadTimeout):
-            raise
-        except Exception:
-            if synthesis_max_tokens <= _SYNTHESIS_MAX_TOKENS:
+        while True:
+            try:
+                (
+                    report,
+                    synthesis_reasoning,
+                    synthesis_finish_reason,
+                    synthesis_usage,
+                ) = await self._stream_completion(
+                    run,
+                    synthesis_messages,
+                    phase = "synthesis",
+                    max_tokens = synthesis_max_tokens,
+                    on_partial = _keep_partial,
+                )
+                break
+            except (RunCancelled, LeaseLost, httpx.ReadTimeout):
                 raise
-            # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
-            logger.warning(
-                "research.synthesis_budget_refused run_id=%s budget=%s",
-                run["id"],
-                synthesis_max_tokens,
-                exc_info = True,
-            )
+            except Exception:
+                if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS:
+                    # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
+                    logger.warning(
+                        "research.synthesis_budget_refused run_id=%s budget=%s",
+                        run["id"],
+                        synthesis_max_tokens,
+                        exc_info = True,
+                    )
+                    synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
+                elif not _shorten_attachments(synthesis_messages):
+                    raise
             await self._check_active(run["id"])
-            synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
         report = _select_synthesis_report(report, synthesis_reasoning)
         # Before the checks below, which can fail once the report already exists.
         _keep_draft(report, synthesis_finish_reason)
