@@ -122,8 +122,10 @@ def test_short_packed_weights_shard_save_and_resume():
         pytest.skip("this torch's FSDP2 upcasts float packed storage")
     results = _run(guard = True)
     all_true = [True] * len(_LAYERS)
+    # Unsloth's stand-in allocates enough by itself: no guard, the same results.
+    needs_guard = not getattr(bnb, "__unsloth_shim__", False)
     for rank, r in results.items():
-        assert r["guarded"] and r["storage"] == ["torch.bfloat16"] * len(_LAYERS), r
+        assert r["guarded"] == needs_guard and r["storage"] == ["torch.bfloat16"] * len(_LAYERS), r
         assert r["byte_storage_dequant_bitwise"] == all_true, r
         assert r["dequant_bitwise"] == all_true and r["single_dequant_bitwise"] == all_true, r
         for key in _SAME:
@@ -135,6 +137,8 @@ def test_short_packed_weights_shard_save_and_resume():
 
 def test_without_the_guard_the_release_cannot_build_them():
     bnb = pytest.importorskip("bitsandbytes")
+    if getattr(bnb, "__unsloth_shim__", False):
+        pytest.skip("Unsloth's stand-in sizes its own storage")
     if not harness._load("fsdp2_qlora")._quantize_4bit_underallocates():
         pytest.skip(f"bitsandbytes {bnb.__version__} sizes float storage itself")
     results = _run(guard = False)
