@@ -363,6 +363,30 @@ def output_head_weight(lm_head_module):
     return weight, weight
 
 
+@functools.lru_cache(maxsize = None)
+def _head_as_gemm(device):
+    """The Radeon 8060S (gfx1151): rocBLAS multiplies the output head with one vector 2 to 7 times slower than with a
+    one-row matrix, on Linux and Windows. Other cards are not measured. UNSLOTH_ROCM_HEAD_GEMM=0 keeps the vector."""
+    if device.type != "cuda" or torch.version.hip is None:
+        return False
+    if os.environ.get("UNSLOTH_ROCM_HEAD_GEMM", "1") == "0":
+        return False
+    try:
+        from ..kernels.hip_runtime import arch
+        index = torch.cuda.current_device() if device.index is None else device.index
+        return arch(index) == "gfx1151"
+    except Exception:
+        return False
+
+
+def one_token_logits(lm_head, hidden_states):
+    """[1, 1, vocab] logits of one hidden state through a plain output head weight."""
+    x = hidden_states.ravel()
+    if _head_as_gemm(lm_head.device):
+        return torch.mm(x.unsqueeze(0), lm_head.t()).unsqueeze(0)
+    return torch.mv(lm_head, x).unsqueeze(0).unsqueeze(0)
+
+
 def output_head_device(lm_head_meta, hidden_states):
     """Where the head runs; accelerate moves the inputs of an offloaded head itself."""
     device = lm_head_meta.device
@@ -2435,7 +2459,7 @@ def _decode_logits(self, hidden_states):
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(dtype)).unsqueeze(0).unsqueeze(0)
+        logits = one_token_logits(lm_head, hidden_states.to(dtype))
     else:
         logits = self.lm_head(hidden_states.to(dtype))
     logits = logits.to(_get_dtype(dtype_from_config(self.config)))
@@ -2595,8 +2619,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             and self.lm_head.bias is None
             and not getattr(self.lm_head, "_unsloth_vocab_parallel", False)
         ):
-            logits = torch.mv(lm_head, hidden_states.ravel().to(dtype))
-            logits = logits.unsqueeze(0).unsqueeze(0)
+            logits = one_token_logits(lm_head, hidden_states.to(dtype))
         elif num_logits_to_keep != 0:
             logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(dtype))
         else:
