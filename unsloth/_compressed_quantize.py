@@ -54,12 +54,23 @@ def _has_mtp(config):
     return False
 
 
+# What turns images and audio into input for the text model, by the names that models give it.
+_TOWERS = (
+    "visual visual_tokenizer vision_tower vision_model vision_encoder vision_adapter vision_projection vision_embed_tokens "
+    "audio_tower embed_vision embed_audio projector multi_modal_projector mm_projector connector aligner merger mlp_AR "
+    "resampler_model"
+).split()
+
+
 def compressed_ignore_patterns(config):
     """Unquantized modules; stdlib-only, run by file path so save.py shares them. A re: prefix is
     re.match on qualified name, else exact or parent class (compressed-tensors is_match)."""
-    ignore = ["lm_head"]
+    ignore = ["lm_head", "re:.*\\.lm_head$"]
     # Skip what RedHatAI/NVIDIA skip for Qwen3.5 / Qwen3-Next: shapes not divisible by group_size.
-    ignore += ["re:.*\\.linear_attn\\..*", "re:.*\\.visual\\..*", "re:.*mtp.*"]
+    ignore += ["re:.*\\.linear_attn\\..*", "re:.*mtp.*"]
+    # The widths of image and audio parts may not be divisible either. And calibration on text never runs them: llm-compressor
+    # would write their weights as zeros.
+    ignore.append(f"re:(?:.*\\.)?(?:{'|'.join(_TOWERS)})(?:\\..*)?$")
     if _is_moe(config):
         ignore += ["re:.*\\.gate$", "re:.*\\.shared_expert_gate$"]
     return ignore
@@ -548,6 +559,11 @@ def _export(args):
     config = getattr(model, "config", None)
     is_moe = _is_moe(config)
     ignore = compressed_ignore_patterns(config)
+    if args.needs_calibration:
+        # Text does not run the layers of Llama 3.2 Vision that look at the image either.
+        text_config = getattr(config, "text_config", None)
+        for layer in getattr(text_config, "cross_attention_layers", None) or ():
+            ignore.append(f"re:.*\\.layers\\.{layer}\\..*")
     moe_kwargs = {"moe_calibrate_all_experts": True} if is_moe else {}
 
     def _make_recipe():
@@ -647,6 +663,12 @@ def _export(args):
     if "quantization_config" not in cfg:
         print(f"Unsloth: ERROR - no quantization_config written to {cfg_path}", flush = True)
         sys.exit(2)
+    # compressed-tensors names the layers it skipped as this transformers does, without the output layer of an
+    # nn.MultiheadAttention. A version that names a tower's layers differently would look for quantized ones.
+    names = cfg["quantization_config"].get("ignore") or []
+    cfg["quantization_config"]["ignore"] = names + [p for p in ignore if p not in names]
+    with open(cfg_path, "w", encoding = "utf-8") as f:
+        json.dump(cfg, f, indent = 2)
     shards = glob.glob(os.path.join(args.out, "*.safetensors"))
     qfmt = cfg["quantization_config"].get("format")
     print(

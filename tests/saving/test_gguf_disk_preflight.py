@@ -2029,6 +2029,24 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         assert S._unquantized_parameter_bytes(model) == 2 * GB
         assert logical, "the embedding weight was measured without the helper"
 
+    def test_a_head_trained_in_full_is_counted_once(self, logical):
+        """PEFT's `modules_to_save` keeps the original beside the trained copy, and only the copy is written."""
+        trained = _embedding(1 * GB)
+        copies = _NamedModule(children = {"default": _NamedModule([trained.weight])})
+        original = _NamedModule([_FakeParameter(1 * GB)])
+        head = _NamedModule(children = {"original_module": original, "modules_to_save": copies})
+        model = _ShapedModel(
+            children = {
+                "base_model": _NamedModule(
+                    children = {"model": _NamedModule(children = {"lm_head": head})},
+                ),
+            },
+            config = _Config(),
+            output_embeddings = trained,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == 2 * GB
+
     def test_a_module_that_cannot_name_its_parameters_still_counts(self, logical):
         """`_FakeModule` has no `named_parameters`, and must still be sized."""
         model = _ShapedModel(

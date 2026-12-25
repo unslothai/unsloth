@@ -1,0 +1,127 @@
+"""Compressed exports (w4a16, fp8, nvfp4, ...) quantize the text model only, whatever a model calls its image and audio parts."""
+
+import importlib.util
+import json
+import re
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+transformers = pytest.importorskip("transformers")
+
+_CHILD = Path(__file__).resolve().parents[1] / "unsloth" / "_compressed_quantize.py"
+_spec = importlib.util.spec_from_file_location("compressed_quantize_towers", _CHILD)
+child = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(child)
+
+
+def _matches(name, patterns):
+    """As compressed-tensors, transformers and vLLM do."""
+    return any(re.match(p[3:], name) if p.startswith("re:") else p == name for p in patterns)
+
+
+@pytest.mark.parametrize(
+    "family",
+    "Gemma3 Gemma4 Mistral3 Llama4 Lfm2Vl Qwen2_5_VL InternVL Voxtral Kimi_K25".split(),
+)
+def test_only_the_text_model_is_quantized(family):
+    cls = getattr(transformers, f"{family}ForConditionalGeneration", None)
+    if cls is None:
+        pytest.skip(f"this transformers has no {family}")
+    # Gemma 4 has no towers by default.
+    towers = {"vision_config": {}, "audio_config": {}} if family == "Gemma4" else {}
+    config = cls.config_class(**towers)
+    with torch.device("meta"):
+        model = cls(config)
+    linear = {n for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
+    text = {n for n in linear if "language_model." in n and not n.endswith("lm_head")}
+    assert text and any(n not in text and not n.endswith("lm_head") for n in linear)
+    ignore = child.compressed_ignore_patterns(config)
+    assert {n for n in linear if not _matches(n, ignore)} == text
+
+
+def test_a_name_counts_only_as_a_whole():
+    ignore = child.compressed_ignore_patterns(None)
+    for name in (
+        "vision_tower.blocks.0.attn",
+        "model.vision_encoder.layers.0.fc1",
+        "model.vision_adapter.fc1",
+        "model.vision_projection.linear_1",
+        "model.vision_embed_tokens",
+        "visual_tokenizer.head.0",
+        "base_model.model.model.audio_tower.layers.0.fc1",
+        "model.embed_vision.embedding_projection",
+        "model.embed_audio.embedding_projection",
+        "model.projector.linear_1",
+        "mm_projector.linear_1",
+        "model.connector.modality_projection.proj",
+        "model.aligner.fc1",
+        "model.merger.linear_1",
+        "mlp_AR.linear_1",
+        "model.resampler_model.mlp",
+        "language_model.lm_head",
+    ):
+        assert _matches(name, ignore), name
+    for name in (
+        "model.layers.0.mlp.down_proj",
+        "model.language_model.layers.0.mlp.vision_moe.experts.0.up_proj",
+        "model.layers.0.self_attn.q_proj_vision_model",
+    ):
+        assert not _matches(name, ignore), name
+
+
+def _export(
+    monkeypatch,
+    tmp_path,
+    *flags,
+    config = None,
+    written = None,
+):
+    """The modules that llm-compressor is told to skip, and the config.json left behind."""
+    recipe = {}
+    fake = types.ModuleType("llmcompressor.modifiers.quantization")
+    fake.QuantizationModifier = lambda **kwargs: recipe.update(kwargs)
+    fake.oneshot = lambda **_: None
+    for name in ("llmcompressor", "llmcompressor.modifiers", fake.__name__):
+        monkeypatch.setitem(sys.modules, name, fake)
+    written = written or {"quantization_config": {}}
+    model = torch.nn.Module()
+    model.config = config
+    model.save_pretrained = lambda out, **_: Path(out, "config.json").write_text(
+        json.dumps(written)
+    )
+    tokenizer = types.SimpleNamespace(save_pretrained = lambda out: None)
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *_, **__: tokenizer)
+    monkeypatch.setattr(child, "_from_pretrained", lambda *_: model)
+    monkeypatch.setattr(child, "_use_the_cpu_without_a_card", lambda: None)
+    monkeypatch.setattr(child, "_build_calibration_dataset", lambda *_: None)
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["x", "--model", str(tmp_path), "--out", str(out), *flags])
+    child.main()
+    return recipe["ignore"], json.loads((out / "config.json").read_text())
+
+
+def test_calibration_on_text_skips_the_layers_that_look_at_the_image(tmp_path, monkeypatch):
+    # Llama 3.2 Vision has them between those of its text model.
+    text = types.SimpleNamespace(cross_attention_layers = [3, 8])
+    config = types.SimpleNamespace(text_config = text)
+    for flags in (["--scheme", "NVFP4", "--needs-calibration"], ["--scheme", "FP8_DYNAMIC"]):
+        ignore, _ = _export(monkeypatch, tmp_path, *flags, config = config)
+        skipped = [i for i in range(40) if _matches(f"model.language_model.layers.{i}.mlp", ignore)]
+        assert skipped == ([3, 8] if len(flags) == 3 else [])
+
+
+def test_the_export_is_read_right_under_other_names(tmp_path, monkeypatch):
+    layer = "model.vision_tower.vision_model.encoder.layers.0.mlp.fc1"
+    written = {"model_type": "gemma3", "quantization_config": {"ignore": [layer, "lm_head"]}}
+    _, config = _export(monkeypatch, tmp_path, "--scheme", "FP8_DYNAMIC", written = written)
+    ignore = config["quantization_config"]["ignore"]
+    assert config["model_type"] == "gemma3" and ignore[:2] == [layer, "lm_head"]
+    assert len(set(ignore)) == len(ignore)
+    # transformers 5 has no `vision_model` there, and compressed-tensors leaves out nn.MultiheadAttention.
+    assert _matches(layer.replace("vision_model.", ""), ignore)
+    assert _matches("model.vision_tower.vision_model.head.attention.out_proj", ignore)
+    assert not _matches("model.language_model.layers.0.mlp.fc1", ignore)
