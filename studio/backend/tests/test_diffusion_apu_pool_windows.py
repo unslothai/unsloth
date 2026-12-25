@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Ryzen AI PCs with 32 GB of RAM: HIP names 19.2 GB for the GPU, Windows lets it use 16.3 GB of them. An image
-model too large for that keeps its weights in ordinary RAM."""
+"""Windows Ryzen AI PCs with 32 GB of RAM: Windows shares 15.5 GB with the GPU, HIP names 12.1 GB, 10.2 GB of them are
+safe to use. An image model too large for that keeps its weights in ordinary RAM."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .test_diffusion_apu_pool_offload import GIB, _backend, _pc, fake_runtime  #
 from .test_diffusion_backend import _load_into
 
 ROCM = lambda: "2.11.0+rocm7.14.0"  # noqa: E731
-HIP_TOTAL, SHARE = 19680, 16693  # MiB, of a PC with 32 GB
+HIP_TOTAL, SHARE = 12416, 10494  # MiB, of a PC with 32 GB
 CACHE = rocm_pal_env.GPU_RESOURCE_CACHE_ENV
 
 
@@ -63,29 +63,14 @@ def test_the_refusal_stands(fake_runtime, monkeypatch, tmp_path, why):
         _load(monkeypatch, tmp_path, 5, 9)
 
 
-@pytest.mark.parametrize(
-    "denoiser, share, policy",
-    [
-        (
-            4.2,
-            (SHARE - 180, SHARE),
-            "group",
-        ),  # passes HIP's total, its first picture passes the share
-        (1.5, (SHARE - 180, SHARE), "none"),
-        (
-            4.2,
-            (9000, 65000),
-            "none",
-        ),  # a larger PC with another program's model on the GPU: as before
-        (4.2, None, "none"),
-    ],
-)
-def test_a_picture_that_passes_the_share_streams(
-    fake_runtime, monkeypatch, tmp_path, denoiser, share, policy
-):
-    _windows_pc(monkeypatch, share = share)
-    status, _plans = _load(monkeypatch, tmp_path, denoiser, 7)
-    assert status["loaded"] is True and status["cpu_offload"] is (policy != "none")
+@pytest.mark.parametrize("denoiser", [1.5, 3])
+def test_a_load_that_main_lets_through_is_unchanged(fake_runtime, monkeypatch, tmp_path, denoiser):
+    _windows_pc(monkeypatch)
+    status, plans = _load(monkeypatch, tmp_path, denoiser, 4)
+    assert status["offload_policy"] == "none" and len(plans) == 1
+    assert plans[0].device_memory == DeviceMemory(
+        "cuda", "cuda", "unified_memory", HIP_TOTAL - 300, HIP_TOTAL
+    )
 
 
 @pytest.mark.parametrize("weights_gib, loads", [(20, True), (60, True), (84, True), (90, False)])
@@ -109,10 +94,11 @@ def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(
-        device_memory = DeviceMemory("rocm", "cuda", "unified_memory", 19500, HIP_TOTAL),
-        estimates = dict(model_dense_mib = 11686, base_overhead_mib = 2048, safe_device_budget_mib = 15583),
+        device_memory = DeviceMemory("rocm", "cuda", "unified_memory", 12200, HIP_TOTAL),
+        estimates = dict(model_dense_mib = 9000, base_overhead_mib = 2048, safe_device_budget_mib = 9717),
     )
-    dm.raise_on_unified_memory_shortfall(plan, family = "z-image")
+    with pytest.raises(UnifiedMemoryShortfallError):
+        dm.raise_on_unified_memory_shortfall(plan, family = "ltx-2")
 
 
 def test_the_servers_own_ram_counts_once(monkeypatch):
@@ -207,7 +193,7 @@ def _reader(
     monkeypatch.setattr(hw, "_rocm_props_are_positively_unified", lambda p: unified)
     monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda *a: [(7, 1)])
     monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", lambda luid: used)
-    record = {"shared_memory_bytes": 25558 << 20, "dedicated_memory_bytes": 336 << 20}
+    record = {"shared_memory_bytes": 15872 << 20, "dedicated_memory_bytes": 336 << 20}
     monkeypatch.setattr(
         hw, "_windows_amd_adapter_records_by_luid", lambda **k: records or {7: record}
     )
@@ -223,7 +209,7 @@ def _reader(
 
 
 def test_the_share_is_read_from_windows(monkeypatch):
-    size = 336 + int(25558 * 0.64)
+    size = 336 + int(15872 * 0.64)
     assert _reader(monkeypatch, used = 2000 << 20) == (
         size - 2000,
         size,

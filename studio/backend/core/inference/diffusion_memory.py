@@ -3827,28 +3827,6 @@ def apu_pool_takes(
     raise ApuPoolReplan("planned again with the GPU's pool as a card")
 
 
-def windows_apu_picture_does_not_fit(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether a load that the check by HIP's total lets through would pass the whole share in its first picture
-    (Z-Image-Turbo's GGUF on a 32 GB PC). By the size, not by what is free: Windows moves idle programs out."""
-    if _APU_POOL_CARD.get() is not False:
-        return False
-    share = windows_apu_share_mib()
-    if share is None:
-        return False
-    try:
-        estimates = plan.estimates
-        measured = calibrated_image_activation(family, max_speed = False)
-        working = (
-            measured.headroom(False)
-            if measured is not None
-            else estimates.get("runtime_headroom_mib")
-        )
-        overhead = int(estimates.get("base_overhead_mib") or 0)
-        return int(estimates["model_dense_mib"]) + int(working or 0) + overhead > share[1]
-    except Exception:  # noqa: BLE001 - unreadable: load as before
-        return False
-
-
 def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
     """``memory`` as the unified memory it is, for the checks of the second run."""
     if apu_pool_is_card() and memory.memory_kind == "discrete_vram":
@@ -3919,11 +3897,7 @@ def raise_on_unified_memory_shortfall(
     if apu_pool_is_card():  # plan may be a stand-in elsewhere
         plan = replace(plan, device_memory = shared_pool_memory(plan.device_memory))
     message = _unified_memory_shortfall_text(plan, family)
-    if message is None:
-        if windows_apu_picture_does_not_fit(plan, family):
-            apu_pool_takes(plan, family = family, logger = logger)
-        return
-    if apu_pool_takes(plan, family = family, logger = logger):
+    if message is None or apu_pool_takes(plan, family = family, logger = logger):
         return
     if _unified_oversize_override():
         if logger is not None:
