@@ -687,6 +687,17 @@ def _too_old_for_mxc() -> str | None:
     )
 
 
+def _windows_update_note() -> str | None:
+    try:
+        from core.inference import mxc_policy, sandbox_setup_plan
+        update = sandbox_setup_plan.windows_builtin_container_update()
+        if update is None or mxc_policy.dacl_fallback_enabled():
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return f"Windows build {update[1]} or newer turns the sandbox on; this PC runs {update[0]}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--install-dir", type = Path)
@@ -747,6 +758,9 @@ def main(argv: list[str] | None = None) -> int:
         if changed
         else f"[mxc-prebuilt] MXC {version} already matches"
     )
+    note = None if pin in mxc_runtime.BASE_CONTAINER_PINS else _windows_update_note()
+    if note:
+        print(f"[mxc-prebuilt] windows update: {note}")
     return 0
 
 

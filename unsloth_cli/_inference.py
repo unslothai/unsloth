@@ -803,6 +803,7 @@ def resolve_model_config(
 ):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
+    from utils.models.model_config import LocalModelMissingError
 
     from unsloth_cli.commands.studio import _split_repo_variant
 
@@ -815,6 +816,20 @@ def resolve_model_config(
         model_config = ModelConfig.from_identifier(
             model_id = repo, hf_token = hf_token, gguf_variant = variant
         )
+    except LocalModelMissingError as exc:
+        # The server may run where this path exists (WSL, a container), so let it answer first.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = Path(repo).name or repo,
+                is_gguf = repo.lower().endswith(".gguf"),
+                is_lora = False,
+                path = repo,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     except ValueError as exc:
         if not variant:
             raise
