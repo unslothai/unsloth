@@ -29,7 +29,6 @@ class Caller:
     profile: CallerProfile = AGENT
     # False for a chat on an inference only key, whose routes refuse every load.
     may_load: bool = True
-    # The id of the temporary chat this call answers.
     temporary_chat: Optional[str] = None
 
     @property
