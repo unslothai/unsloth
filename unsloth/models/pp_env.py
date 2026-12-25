@@ -1469,8 +1469,11 @@ def _window_rows(stage, window):
         plan_lengths = lengths
     plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
     packed = None
-    stage.__dict__["_unsloth_packs_windows"] = _pack_requested() and _packs_documents(stage)
-    if stage._unsloth_packs_windows and _dp_agree(stage, _plain_rows(rows), 0):
+    packs = _pack_requested() and _packs_documents(stage)
+    if packs:
+        from ._block_compile import packed_windows_take_no_graphs
+        packed_windows_take_no_graphs()
+    if packs and _dp_agree(stage, _plain_rows(rows), 0):
         # The documents packed back to back into equal-length rows when that is cheaper than the length
         # groups. Planned from the dp-shared lengths: every replica's i-th longest row is at most the shared
         # i-th, so its rows fit the same bins.
@@ -1752,9 +1755,6 @@ def _pp_window_step(self, model, stage, window, n, scaler):
     stats["batches"] += len(window)
     if packed is not None:
         m, width, where, floor = packed
-        from ._block_compile import stage_batch_length
-
-        width = stage_batch_length(width)
         stats["packed"] = stats.get("packed", 0) + 1
         stats["schedule_steps"] += 1
         stats["plans"] = (stats["plans"] + [[max(m, floor), width]])[-8:]

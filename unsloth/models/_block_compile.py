@@ -773,6 +773,8 @@ def graph_buckets_wanted():
     turned them off yet, and some decoder block class is compiled."""
     if _BUCKETS_PER_OCTAVE <= 0 or not _WRAPPED_CLASSES:
         return False
+    if _CUDAGRAPH_STATE["auto"].get("packed_windows"):
+        return False
     stages = _CUDAGRAPH_STATE["auto"]["ddp"]
     if stages and stages.get("kind") == "PP":
         # Every stage collates the same batch and has to pad it alike: only what all of them agreed on counts.
@@ -798,6 +800,11 @@ def stage_batch_length(length, limit = None):
         return length
     target = graph_bucket_length(length)
     return length if isinstance(limit, int) and 0 < limit < target else target
+
+
+def packed_windows_take_no_graphs():
+    """A pipeline may pack its accumulation windows (every stage agreed on that): no graphs and no bucket padding."""
+    _CUDAGRAPH_STATE["auto"]["packed_windows"] = True
 
 
 def _quiet_layout():
@@ -4066,7 +4073,7 @@ def pipeline_step(stage, group, micro):
         session["per_step"] = max(micro, passes)
         passes = micro
     session["running"] = (now, passes)
-    if stage.__dict__.get("_unsloth_packs_windows") and session["why"] is None:
+    if session["auto"].get("packed_windows") and session["why"] is None:
         # Any later accumulation window may come as packed rows, which end the graphs right after they were recorded.
         session["why"] = "accumulation windows may be packed under PP"
     if not session["done"]:

@@ -209,7 +209,11 @@ def test_stages_that_keep_the_activations_of_waiting_micro_batches_stay_plain(pa
 
 
 def test_accumulation_windows_that_may_be_packed_record_no_graphs(path, tmp_path):
-    for r in _run(str(tmp_path), "packs", path, {"ga": 2}):
+    off = _run(str(tmp_path), "off", path, {"ga": 2}, UNSLOTH_BLOCK_CUDAGRAPHS = "0")
+    for r, plain in zip(_run(str(tmp_path), "packs", path, {"ga": 2}), off):
+        assert (
+            r["calls"] == plain["calls"] and r["loss"] == plain["loss"]
+        )  # no bucket padding either
         assert r["phase"] == "off" and r["done"] and "may be packed" in r["why"], r["why"]
         assert not any(":graphs:" in key for key in r["calls"])
 
