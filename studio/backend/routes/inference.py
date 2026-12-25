@@ -30277,6 +30277,31 @@ def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
     return resolved
 
 
+def _log_stt_engine_fallback(requested_engine: Optional[str], serving_engine: str) -> None:
+    """The reply is a normal 200, so the log must name the engine that produced it."""
+    if serving_engine != "transformers" or _resolve_stt_engine(requested_engine) != "gguf":
+        return
+    from core.inference import stt_ggml_sidecar
+
+    logger.warning(
+        "whisper.cpp was chosen for speech-to-text but cannot run (%s): using Transformers instead",
+        stt_ggml_sidecar.unavailable_reason(),
+    )
+
+
+def _whisper_cpp_problem() -> Optional[str]:
+    from core.inference import stt_ggml_sidecar
+
+    reason = stt_ggml_sidecar.unavailable_reason()
+    if reason != "not_installed":
+        return reason
+    try:
+        from utils.whisper_cpp_update import first_install_dir
+        return "pending" if first_install_dir() is not None else reason
+    except Exception:  # noqa: BLE001
+        return reason
+
+
 def _prepare_runtime_fallback_checkpoint(
     requested_engine: Optional[str],
     serving_engine: str,
@@ -30649,6 +30674,7 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
+    whisper_cpp_problem = _whisper_cpp_problem()
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -30684,7 +30710,8 @@ async def stt_status(
             },
             # whisper.cpp (GGUF) engine.
             "gguf": {
-                "available": stt_ggml_sidecar.is_available(),
+                "available": whisper_cpp_problem is None,
+                "unavailable_reason": whisper_cpp_problem,
                 "loaded_model": ggml.loaded_model,
                 "loading": ggml.is_loading(),
                 "device": ggml.device,
@@ -30816,6 +30843,7 @@ async def stt_load(
     )
 
     engine = _resolve_serving_stt_engine(payload.engine)
+    _log_stt_engine_fallback(payload.engine, engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         payload.engine,
@@ -31015,6 +31043,7 @@ async def _transcribe_audio_result(
         source_path = None
         if not raw:
             raise HTTPException(status_code = 400, detail = "Audio is empty.")
+    _log_stt_engine_fallback(engine, serving_engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         engine,
@@ -58753,16 +58782,20 @@ async def diffusion_download_plan(
             gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
+        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
-            predict_engine(
-                fam,
-                model_kind = kind,
-                gpu_ordinal = gpu_ordinal,
-                gguf_filename = request.gguf_filename,
-                engine = request.engine,
-                with_loras = _has_active_loras(request.loras),
-                mlx_blocker = _mlx_load_blocker(request),
-                **await _outgrows_mac_kwarg(request, fam, kind),
+            await asyncio.to_thread(
+                lambda: predict_engine(
+                    fam,
+                    model_kind = kind,
+                    gpu_ordinal = gpu_ordinal,
+                    gguf_filename = request.gguf_filename,
+                    engine = request.engine,
+                    with_loras = _has_active_loras(request.loras),
+                    mlx_blocker = _mlx_load_blocker(request),
+                    **outgrows_mac,
+                )
             )
             if fam is not None
             else None
@@ -59158,15 +59191,17 @@ async def load_diffusion_model_gated(
         try:
             # Card-scoped like the activation below, or the wrong engine's preflight runs.
             pending_name = (
-                predict_engine(
-                    fam,
-                    model_kind = kind,
-                    gpu_ordinal = gpu_ordinal,
-                    gguf_filename = request.gguf_filename,
-                    engine = request.engine,
-                    with_loras = _has_active_loras(request.loras),
-                    mlx_blocker = _mlx_load_blocker(request),
-                    **outgrows_mac,
+                await asyncio.to_thread(
+                    lambda: predict_engine(
+                        fam,
+                        model_kind = kind,
+                        gpu_ordinal = gpu_ordinal,
+                        gguf_filename = request.gguf_filename,
+                        engine = request.engine,
+                        with_loras = _has_active_loras(request.loras),
+                        mlx_blocker = _mlx_load_blocker(request),
+                        **outgrows_mac,
+                    )
                 )
                 if fam is not None
                 else None
