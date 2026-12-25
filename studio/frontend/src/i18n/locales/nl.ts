@@ -1406,7 +1406,6 @@ export const nl = {
       exportDescription: "Modellen exporteren",
       trainChecking:
         "Deze computer controleren op ondersteuning voor training...",
-      videoChecking: "Deze computer controleren op ondersteuning voor video...",
       more: "Meer",
       customizeSidebar: "Zijbalk aanpassen",
       customizeProfileMenu: "Profielmenu aanpassen",

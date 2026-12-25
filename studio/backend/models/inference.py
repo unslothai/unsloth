@@ -8626,6 +8626,13 @@ class VideoGenerateRequest(BaseModel):
         "external::<provider_id>::<model id>. The clip is then made there: no local model is "
         "loaded, waited for or unloaded. Omit for the loaded model.",
     )
+    request_id: Optional[str] = Field(
+        None,
+        min_length = 8,
+        max_length = 64,
+        description = "Made by the caller, one per clip. Sending the same request again with it, after a lost "
+        "answer, returns the clip it already started instead of starting (and paying for) another.",
+    )
     connection_options: Optional[Dict[str, str]] = Field(
         None,
         description = "Settings of the connection's own model, as offered by "
@@ -9022,6 +9029,10 @@ class VideoGenerateProgressResponse(BaseModel):
         description = "The connection making this clip; step and total are then its own percentage, "
         "or 0 when it reports none",
     )
+    can_cancel: Optional[bool] = Field(
+        None,
+        description = "False when the connection's provider goes on making, and charging for, a clip it has taken",
+    )
 
 
 class ConnectedVideoModel(BaseModel):
@@ -9043,6 +9054,12 @@ class ConnectedVideoModel(BaseModel):
     supports_negative_prompt: bool = False
     supports_seed: bool = False
     has_audio: bool = False
+    can_cancel: bool = Field(True, description = "The provider can stop a clip it has started")
+    second_prices: Dict[str, float] = Field(
+        default_factory = dict,
+        description = "USD per second of clip by '<resolution>|<on or off for sound>', where the provider "
+        "publishes it",
+    )
 
 
 class ConnectedVideoModelsResponse(BaseModel):

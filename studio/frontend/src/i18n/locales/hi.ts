@@ -1296,7 +1296,6 @@ export const hi = {
       audioDescription: "ऑडियो बनाएँ",
       exportDescription: "मॉडल एक्सपोर्ट करें",
       trainChecking: "इस मशीन पर ट्रेनिंग सपोर्ट की जाँच हो रही है...",
-      videoChecking: "इस मशीन पर वीडियो सपोर्ट की जाँच हो रही है...",
       more: "अधिक",
       customizeSidebar: "साइडबार कस्टमाइज़ करें",
       customizeProfileMenu: "प्रोफ़ाइल मेनू कस्टमाइज़ करें",

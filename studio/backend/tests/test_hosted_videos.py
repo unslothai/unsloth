@@ -9,6 +9,7 @@ import io
 import json
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ from core.inference.external_provider import ExternalProviderClient  # noqa: E40
 from core.inference.providers import get_base_url  # noqa: E402
 from core.inference.video_families import VIDEO_CANCELLED_MSG  # noqa: E402
 from storage import credential_secrets, providers_db, studio_db  # noqa: E402
+from utils.paths import storage_roots  # noqa: E402
 from utils.account_context import (  # noqa: E402
     OWNER,
     AccountContext,
@@ -94,6 +96,7 @@ class Cloud:
         self.fail = self.percent = self.submit_reply = None
         self.clip = CLIP
         self.poll_replies: list = []
+        self.prices = None
         self.file_replies: list = []
 
     def bodies(self):
@@ -103,8 +106,11 @@ class Cloud:
         return [f"{r.method} {r.url.raw_path.decode()}" for r in self.sent]
 
     def provider(self, request):
-        self.sent.append(request)
         path = request.url.path
+        if path.endswith("/videos/models"):
+            assert not any(KEY in value for value in request.headers.values())
+            return httpx.Response(200, json = self.prices) if self.prices else httpx.Response(503)
+        self.sent.append(request)
         if path.endswith("/cancel"):
             return httpx.Response(200, json = {"id": "job-1", "status": "cancelled"})
         if path.endswith("/content") or ":download" in path:
@@ -164,6 +170,7 @@ def cloud(monkeypatch):
     monkeypatch.setattr(hosted_video_jobs, "_FIRST_POLL_S", 0.01)
     monkeypatch.setattr(hosted_video_jobs, "_LAST_POLL_S", 0.02)
     monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
+    monkeypatch.setattr(hosted_videos, "_prices", (0.0, {}))
     return fake
 
 
@@ -178,6 +185,7 @@ def studio(cloud, monkeypatch, tmp_path):
     monkeypatch.setattr(video_routes, "_queued_account_active", lambda account: True)
     monkeypatch.setattr(video_routes, "_VIDEO_QUEUE", [])
     monkeypatch.setattr(video_routes, "_jobs", {})
+    monkeypatch.setattr(video_routes, "_named_answers", {})
     (tmp_path / "videos").mkdir()
     monkeypatch.setattr(gallery, "gallery_dir", lambda: tmp_path / "videos")
     backend = _GatedBackend()
@@ -517,6 +525,7 @@ def test_stop_cancels_at_the_provider_or_says_it_cannot(studio, provider_type, s
 
 def test_clips_wait_their_turn_and_a_waiting_one_can_be_dropped(studio, monkeypatch):
     monkeypatch.setattr(hosted_video_jobs, "MAX_WAITING", 2)
+    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 1)
     studio.cloud.finish = False
     connect("openrouter")
     first, second, third = (generate(studio, "openrouter").json() for _ in range(3))
@@ -535,6 +544,212 @@ def test_clips_wait_their_turn_and_a_waiting_one_can_be_dropped(studio, monkeypa
     for job in (first, third):
         assert ended(studio, job["video_id"])["phase"] == "completed"
     assert studio.cloud.paths().count("POST /api/v1/videos") == 2
+
+
+def orders(studio) -> int:
+    return studio.cloud.paths().count("POST /api/v1/videos")
+
+
+def test_three_clips_run_at_once_and_each_is_ordered_once(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(5)]
+    until(lambda: orders(studio) == 3)
+    queue = studio.client.get(f"{API}/queue").json()
+    assert [j["video_id"] for j in queue["running"]] == ids[:3]
+    assert [j["video_id"] for j in queue["jobs"]] == ids[3:]
+    studio.client.post(f"{API}/generate/cancel", json = {"video_id": ids[1]})
+    ended(studio, ids[1])
+    until(lambda: orders(studio) == 4)
+    studio.cloud.finish = True
+    phases = [ended(studio, video_id)["phase"] for video_id in ids]
+    assert phases == ["completed", "failed", "completed", "completed", "completed"]
+    assert orders(studio) == 5
+
+
+def store(studio, account = OWNER) -> Path:
+    return run_as(account, storage_roots.workspace_root) / "cloud_clips.json"
+
+
+def restart(studio, monkeypatch):
+    """What a new process knows: the disk, and nothing else."""
+    for job in [j for jobs in hosted_video_jobs._jobs.values() for j in jobs]:
+        studio.client.portal.call(job.task.cancel)
+    until(lambda: all(j.task.done() for js in hosted_video_jobs._jobs.values() for j in js))
+    monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
+    monkeypatch.setattr(video_routes, "_named_answers", {})
+    studio.client.portal.call(video_routes.resume_cloud_videos)
+
+
+def test_a_restart_follows_ordered_clips_and_never_orders_waiting_ones(studio, monkeypatch):
+    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 2)
+    studio.cloud.finish = False
+    connect("openrouter")
+    given = {"first_frame": frame(), "request_id": "request-1"}
+    ids = [generate(studio, "openrouter", **given).json()["video_id"]]
+    ids += [generate(studio, "openrouter").json()["video_id"] for _ in range(2)]
+    until(lambda: progress(studio, ids[1])["phase"] == "rendering" and orders(studio) == 2)
+    kept = store(studio).read_text()
+    assert KEY not in kept and "base64" not in kept and len(kept) < 4000
+    restart(studio, monkeypatch)
+    assert {j["video_id"] for j in studio.client.get(f"{API}/queue").json()["running"]} == set(
+        ids[:2]
+    )
+    assert "nothing was charged" in progress(studio, ids[2])["error"]
+    # The page asking again for the reply it never got finds the same clip.
+    assert generate(studio, "openrouter", **given).json()["video_id"] == ids[0]
+    studio.cloud.finish = True
+    done = ended(studio, ids[0])
+    assert done["phase"] == "completed" and done["video"]["conditioning"] == "i2va"
+    assert ended(studio, ids[1])["phase"] == "completed"
+    assert orders(studio) == 2 and not store(studio).exists()
+
+
+def test_a_restart_in_the_middle_of_an_order_says_it_may_be_charged(studio, monkeypatch):
+    connect("openrouter")
+    entered = threading.Event()
+
+    async def never(*_):
+        entered.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(hosted_videos, "submit", never)
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    assert entered.wait(5)
+    restart(studio, monkeypatch)
+    error = progress(studio, video_id)["error"]
+    assert "My openrouter may have taken the order" in error and not store(studio).exists()
+
+
+def test_a_restart_copes_with_a_removed_provider_a_saved_clip_and_a_broken_file(
+    studio, monkeypatch
+):
+    studio.cloud.finish = False
+    connect("openrouter")
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    kept = store(studio).read_text()
+    providers_db.delete_provider("p-openrouter")
+    restart(studio, monkeypatch)
+    error = ended(studio, video_id)["error"]
+    assert "no longer connected" in error and "still be in your My openrouter account" in error
+
+    connect("openrouter")
+    studio.cloud.finish = True
+    done = ended(studio, generate(studio, "openrouter").json()["video_id"])["video"]
+    store(studio).write_text(kept.replace(video_id, done["id"]))
+    sent = len(studio.cloud.sent)
+    restart(studio, monkeypatch)
+    assert ended(studio, done["id"])["video"]["id"] == done["id"]
+    assert len(studio.cloud.sent) == sent
+
+    store(studio).write_text("{not json")
+    restart(studio, monkeypatch)
+    assert studio.client.get(f"{API}/queue").json()["running"] == []
+    assert (store(studio).parent / "cloud_clips.json.unreadable").exists()
+
+
+def test_nothing_is_ordered_when_the_order_cannot_be_kept(studio, monkeypatch):
+    connect("openrouter")
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("utils.image_files.atomic_write_bytes", full)
+    done = ended(studio, generate(studio, "openrouter").json()["video_id"])
+    assert "was not ordered" in done["error"] and studio.cloud.sent == []
+
+
+def test_a_request_sent_again_returns_the_clip_it_started(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    first = generate(studio, "openrouter", request_id = "request-1").json()
+    assert generate(studio, "openrouter", request_id = "request-1").json() == first
+    assert generate(studio, "openrouter", request_id = "request-2").json() != first
+    until(lambda: orders(studio) == 2)
+    # A refusal ordered nothing, so its name can be used again.
+    refused = {"request_id": "request-3", "duration_s": 99}
+    assert generate(studio, "openrouter", **refused).status_code == 400
+    assert generate(studio, "openrouter", request_id = "request-3").status_code == 200
+    studio.backend.loaded = True
+    studio.backend.gate.clear()
+    local = {"prompt": "local", "request_id": "request-4"}
+    here = [studio.client.post(f"{API}/generate", json = local).json() for _ in range(2)]
+    assert here[0] == here[1] and here[0]["status"] == "started"
+    studio.client.post(f"{API}/generate/cancel", json = {"video_id": here[0]["video_id"]})
+    until(lambda: not studio.backend.generate_progress()["active"])
+
+
+def test_the_page_is_told_which_providers_cannot_stop_a_clip(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    connect("gemini")
+    models = studio.client.get(f"{API}/connected-models").json()["models"]
+    assert {(m["provider_type"], m["can_cancel"]) for m in models} == {
+        ("openrouter", False),
+        ("gemini", True),
+    }
+    for provider_type, can in (("openrouter", False), ("gemini", True)):
+        video_id = generate(studio, provider_type).json()["video_id"]
+        until(lambda: progress(studio, video_id)["phase"] == "rendering")
+        assert progress(studio, video_id)["can_cancel"] is can
+
+
+def test_removing_an_account_stops_its_clips_and_leaves_no_folder(studio, monkeypatch):
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    monkeypatch.setattr(gallery, "gallery_dir", lambda: storage_roots.workspace_root() / "videos")
+    studio.cloud.finish = False
+    connect("gemini", models = [MODELS["gemini"]], shared = True)
+    studio.account = ALICE
+    folder = store(studio, ALICE).parent
+    folder.mkdir(parents = True)
+    ids = [generate(studio, "gemini").json()["video_id"] for _ in range(4)]
+    until(lambda: all(progress(studio, i)["phase"] == "rendering" for i in ids[:3]))
+    assert store(studio, ALICE).exists()
+    assert hosted_video_jobs.stop_account(ALICE.account_id) is False
+    assert not store(studio, ALICE).exists()
+    folder.rename(folder.with_name("retired"))
+    studio.cloud.finish = True
+    until(lambda: studio.cloud.paths().count("POST /v1beta/interactions/job-1/cancel") == 3)
+    assert studio.cloud.paths().count("POST /v1beta/interactions") == 3
+    until(lambda: all(j.task.done() for j in hosted_video_jobs._jobs[ALICE.account_id]))
+    assert not folder.exists()
+
+
+def test_prices_come_from_what_openrouter_publishes(studio):
+    veo = {"duration_seconds_with_audio": "0.40", "duration_seconds_with_audio_4k": "0.60"}
+    rows = {
+        "google/veo-3.1": {**veo, "duration_seconds_without_audio": "0.20"},
+        "x-ai/grok-imagine-video-1.5": {"cents_per_video_output_second_720p": "14"},
+        "runway/gen-4.5": {"cents_per_second_output": "12"},
+        "bytedance/seedance-2.6": {"video_tokens": "0.0000117"},
+    }
+    studio.cloud.prices = {"data": [{"id": k, "pricing_skus": v} for k, v in rows.items()]}
+    connect("openrouter")
+    listed = studio.client.get(f"{API}/connected-models").json()["models"]
+    prices = {m["id"]: m["second_prices"] for m in listed}
+    assert prices["google/veo-3.1"]["720p|on"] == prices["google/veo-3.1"]["1080p|on"] == 0.4
+    assert prices["google/veo-3.1"]["4K|on"] == 0.6 and prices["google/veo-3.1"]["720p|off"] == 0.2
+    assert prices["x-ai/grok-imagine-video-1.5"] == {"720p|on": 0.14, "720p|off": 0.14}
+    assert prices["runway/gen-4.5"] == {"720p|on": 0.12}
+    # Priced by tokens, and one that is not listed at all.
+    assert prices["bytedance/seedance-2.6"] == prices["alibaba/wan-3.0"] == {}
+
+
+def test_a_full_disk_or_a_broken_file_says_the_clip_was_made(studio, monkeypatch):
+    connect("minimax")
+    studio.cloud.clip = b"not a video"
+    done = ended(studio, generate(studio, "minimax").json()["video_id"])
+    assert "My minimax made this clip, but Studio could not download it" in done["error"]
+    downloads = [r for r in studio.cloud.sent if r.url.host == "203.0.113.7"]
+    assert len(downloads) == hosted_video_jobs._READ_TRIES
+
+    async def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(hosted_videos, "fetch", full)
+    done = ended(studio, generate(studio, "minimax").json()["video_id"])
+    assert "My minimax made this clip" in done["error"] and "free disk space" in done["error"]
 
 
 def test_a_cloud_clip_and_a_local_render_go_side_by_side(studio):
@@ -597,7 +812,8 @@ def test_another_account_cannot_see_or_stop_a_cloud_clip(studio):
     assert "stopped following" in ended(studio, video_id)["error"]
 
 
-def test_a_connection_removed_while_a_clip_waits_is_not_used(studio):
+def test_a_connection_removed_while_a_clip_waits_is_not_used(studio, monkeypatch):
+    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 1)
     studio.cloud.finish = False
     connect("openrouter")
     first, second = (generate(studio, "openrouter").json()["video_id"] for _ in range(2))
@@ -622,12 +838,25 @@ def test_bad_requests_are_refused_without_a_call(studio):
     assert studio.cloud.sent == []
 
 
-def _fetch(cloud, url, tmp_path):
-    client = ExternalProviderClient(provider_type = "xai", base_url = get_base_url("xai"), api_key = KEY)
+def _fetch(
+    cloud,
+    url,
+    tmp_path,
+    provider = "xai",
+):
+    client = ExternalProviderClient(
+        provider_type = provider, base_url = get_base_url(provider), api_key = KEY
+    )
     dest = tmp_path / "clip.mp4"
     report = hosted_videos.Report(done = True, url = url)
-    asyncio.run(hosted_videos.fetch(client, spec_of("xai"), report, dest))
+    asyncio.run(hosted_videos.fetch(client, spec_of(provider), report, dest))
     return dest.read_bytes()
+
+
+def test_a_signed_link_on_the_providers_own_host_goes_without_the_key(cloud, tmp_path):
+    link = "https://ai-gateway.vercel.sh/v4/ai/video-model/content?token=signed"
+    assert _fetch(cloud, link, tmp_path, "vercel") == CLIP
+    assert all(KEY not in v for r in cloud.sent for v in r.headers.values())
 
 
 def test_redirects_are_followed_without_the_key(cloud, tmp_path):

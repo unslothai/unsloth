@@ -87,13 +87,26 @@ import {
   connectedVideoId,
   connectedVideoRequest,
   findConnectedVideo,
-  NO_CONNECTED_SETTINGS,
+  parseConnectedSettings,
 } from "./connected-video";
+import { OrderClipsDialog, type OrderAsk, StopClipsDialog, type StopAsk } from "./clip-dialogs";
+import {
+  chargesAfterStop,
+  CONFIRM_ABOVE_CLIPS,
+  isSecondClick,
+  isUnanswered,
+  newRequestId,
+  orderNotice,
+  orderSummary,
+  requestToSend,
+  sendClip,
+  type StoppableClip,
+} from "./clip-order";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { ConnectedVideoFields, VideoRunOn } from "./video-run-on";
-import { runSeeds } from "./more-clips";
+import { type MoreClip, runSeeds } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { galleryVideoFrame } from "./video-frame-api";
 import { VideoQueuePanel } from "./video-queue-panel";
@@ -254,6 +267,7 @@ import {
 import { nvfp4SelectionFallback, type SelectOption, withNvfp4Option } from "@/lib/nvfp4-options";
 import type {
   ModelOption,
+  ExternalModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import { ParamSlider } from "@/features/chat";
@@ -395,11 +409,11 @@ import {
   fetchGalleryVideoThumbnail,
   generateVideo,
   getVideoGallery,
-  getVideoCloudRunning,
   getVideoGenerateProgress,
   readVideoSettings,
   getVideoLoadProgress,
   getVideoQueue,
+  getVideoQueueState,
   getVideoDownloadPlan,
   getVideoStatus,
   loadVideoModel,
@@ -1323,7 +1337,11 @@ function RecipeRow({
   );
 }
 
-type Busy = "loading" | "unloading" | "generating" | null;
+// What the model on this computer is doing; the clip on the stage is tracked apart, as a provider can be making it.
+type Busy = "loading" | "unloading" | null;
+type FollowedClip = Pick<StoppableClip, "provider" | "canCancel">;
+const CLIP_HERE: FollowedClip = { provider: null, canCancel: true };
+const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
 type H3Task = NonNullable<VideoLoadRequest["h3_task"]>;
 type VideoLoadOptions = {
@@ -1566,9 +1584,34 @@ function VideoGenerator({
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [runs, setRuns] = useState(1);
-  const [generator, setGenerator] = useState<string | null>(null);
+  const [generator, setGenerator] = usePersistedChoice("unsloth_video_run_on", "");
   const hosted = findConnectedVideo(connectedModels, generator);
-  const [connectedSettings, setConnectedSettings] = useState<ConnectedVideoSettings>(NO_CONNECTED_SETTINGS);
+  const [connectedSettings, setConnectedSettings] = useState<ConnectedVideoSettings>(() => {
+    try {
+      return parseConnectedSettings(localStorage.getItem(CONNECTED_SETTINGS_KEY));
+    } catch {
+      return parseConnectedSettings(null);
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(CONNECTED_SETTINGS_KEY, JSON.stringify(connectedSettings));
+    } catch {
+      // Storage can be disabled.
+    }
+  }, [connectedSettings]);
+  const externalModels = useMemo<ExternalModelOption[]>(
+    () =>
+      connectedModels.map((m) => ({
+        id: connectedVideoId(m),
+        name: m.label,
+        description: m.note,
+        providerId: m.provider_id,
+        providerName: m.provider_name,
+        providerType: m.provider_type,
+      })),
+    [connectedModels],
+  );
   const [addingRuns, setAddingRuns] = useState(false);
   const runsStopped = useRef(false);
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
@@ -1656,13 +1699,20 @@ function VideoGenerator({
   const [loraCatalog, setLoraCatalog] = useState<DiffusionLoraInfo[]>([]);
 
   const [busy, setBusy] = useState<Busy>(null);
+  const [followed, setFollowed] = useState<FollowedClip | null>(null);
+  const generating = followed !== null;
   const [stopping, setStopping] = useState(false);
   useEffect(() => {
-    if (busy !== "generating") setStopping(false);
-  }, [busy]);
+    if (!generating) setStopping(false);
+  }, [generating]);
+  const [stopAsk, setStopAsk] = useState<StopAsk | null>(null);
+  const [orderAsk, setOrderAsk] = useState<OrderAsk | null>(null);
+  const submittedAt = useRef<number | null>(null);
+  // A request that never got its answer: the clip may exist.
+  const unanswered = useRef<VideoGenerateRequest | null>(null);
   const [genStep, setGenStep] = useState<VideoGenerateProgress | null>(null);
   const genPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Set while our job waits in the server queue; busy stays "generating" so the Cancel control shows.
+  // Set while our job waits in the server queue.
   const [queuedVideo, setQueuedVideo] = useState<QueuedVideo | null>(null);
   const queuePollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const queuedIdRef = useRef<string | null>(null);
@@ -1828,13 +1878,13 @@ function VideoGenerator({
     }
   }, []);
   const livePreviewSrc =
-    busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
+    generating && livePreview ? (genStep?.preview ?? undefined) : undefined;
   const [pickedDuringRun, setPickedDuringRun] = useState(false);
   const pickedDuringRunRef = useRef(false);
   useEffect(() => {
     pickedDuringRunRef.current = pickedDuringRun;
   }, [pickedDuringRun]);
-  if (pickedDuringRun && busy !== "generating") setPickedDuringRun(false);
+  if (pickedDuringRun && !generating) setPickedDuringRun(false);
   const pickVideo = useCallback((id: string) => {
     galleryCache.selectedId = id;
     setSelectedId(id);
@@ -2977,7 +3027,8 @@ function VideoGenerator({
         );
         return;
       }
-      setGenerator(null);
+      // Where nothing renders here, the connected model stays picked.
+      if (localRefusal === null) setGenerator("");
       if (video.steps != null) setSteps(video.steps);
       if (video.guidance != null) setGuidance(video.guidance);
       if (video.flow_shift != null) setFlowShift(video.flow_shift);
@@ -3043,7 +3094,7 @@ function VideoGenerator({
         toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
       }
     },
-    [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator],
+    [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3382,16 +3433,22 @@ function VideoGenerator({
     setGenStep(null);
     const next = takeNextClip();
     if (!next) {
-      setBusy((prev) => (prev === "generating" ? null : prev));
+      setFollowed(null);
       return;
     }
+    setFollowed({ provider: next.provider, canCancel: next.canCancel });
     setStopping(next.stopping === true);
     storeVideoJob(next.videoId);
-    startQueuePollRef.current({ videoId: next.videoId, position: next.position, etaSeconds: next.etaSeconds });
+    startQueuePollRef.current({
+      videoId: next.videoId,
+      position: next.position,
+      etaSeconds: next.etaSeconds,
+      provider: next.provider ?? undefined,
+    });
   }, [storeVideoJob, takeNextClip]);
 
   // Shared with the mount-time resume.
-  const startGenPoll = useCallback((videoId: string | null = null) => {
+  const startGenPoll = useCallback((videoId: string | null = null, provider: string | null = null) => {
     stopGenPoll();
     genVideoId.current = videoId;
     let pollInFlight = false;
@@ -3423,6 +3480,12 @@ function VideoGenerator({
           if (prev && sameGenerateProgress(prev, p)) return prev;
           return p;
         });
+        if (p.active) {
+          const seen = { provider: p.provider ?? null, canCancel: p.can_cancel ?? true };
+          setFollowed((prev) =>
+            prev && (prev.provider !== seen.provider || prev.canCancel !== seen.canCancel) ? seen : prev,
+          );
+        }
       } catch {
         // transient; keep polling
       } finally {
@@ -3433,8 +3496,10 @@ function VideoGenerator({
       if (document.visibilityState === "visible") void pollGenerateOnce();
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
-    const timer = setInterval(() => void pollGenerateOnce(), 300);
+    // A provider is asked every few seconds at most, and its clip has no live preview to keep up with.
+    const timer = setInterval(() => void pollGenerateOnce(), provider === null ? 300 : 1500);
     genPollTimer.current = timer;
+    if (provider !== null) void pollGenerateOnce();
   }, [endFollowed, showNewClip, stopGenPoll, storeVideoJob]);
 
   const stopQueuePoll = useCallback(() => {
@@ -3470,7 +3535,7 @@ function VideoGenerator({
           setQueuedVideo(null);
           setGenStep(null);
           if (next.kind === "started") {
-            startGenPoll(job.videoId);
+            startGenPoll(job.videoId, job.provider ?? null);
             return;
           }
           storeVideoJob(null, job.videoId);
@@ -3493,16 +3558,15 @@ function VideoGenerator({
   }, [startQueuePoll]);
   // A clip can end before the next run's POST answers: the idle page then picks the queue up again.
   useEffect(() => {
-    if (busy !== null || recoveringVideo || moreClips.length === 0) return;
-    setBusy("generating");
+    if (generating || recoveringVideo || moreClips.length === 0) return;
     endFollowed();
-  }, [busy, endFollowed, moreClips.length, recoveringVideo]);
+  }, [endFollowed, generating, moreClips.length, recoveringVideo]);
 
   useEffect(() => {
-    if (busy === "generating") return;
+    if (generating) return;
     stopQueuePoll();
     setQueuedVideo(null);
-  }, [busy, stopQueuePoll]);
+  }, [generating, stopQueuePoll]);
 
   useEffect(() => {
     const recoveryController = new AbortController();
@@ -3542,20 +3606,24 @@ function VideoGenerator({
       const findMoreClips = async () => {
         if (signal.aborted) return;
         try {
-          const followed = queuedIdRef.current ?? genVideoId.current;
-          for (const job of await getQueue()) {
+          const onStage = queuedIdRef.current ?? genVideoId.current;
+          const { jobs, running } = await getVideoQueueState(signal);
+          for (const job of jobs) {
             const waits = job.status === "queued" || job.status === "starting";
             if (signal.aborted) return;
-            if (waits && job.source === "page" && job.video_id !== followed) {
-              addMoreClip(job.video_id, job.prompt, job.queue_position);
+            if (waits && job.source === "page" && job.video_id !== onStage) {
+              addMoreClip(job.video_id, job.prompt, { position: job.queue_position, provider: job.provider ?? null });
             }
           }
-          for (const clip of await getVideoCloudRunning(signal)) {
-            if (signal.aborted) return;
-            if (clip.video_id !== followed) addMoreClip(clip.video_id, clip.prompt);
+          for (const clip of running) {
+            if (clip.video_id !== onStage) {
+              addMoreClip(clip.video_id, clip.prompt, { status: "rendering", provider: clip.provider });
+            }
           }
           const local = await getProgress();
-          if (local.active && local.video_id && local.video_id !== followed) addMoreClip(local.video_id, null);
+          if (local.active && local.video_id && local.video_id !== onStage) {
+            addMoreClip(local.video_id, null, { status: "rendering", provider: local.provider ?? null });
+          }
         } catch {
           // Older backends have no queue route.
         }
@@ -3573,7 +3641,7 @@ function VideoGenerator({
         if (signal.aborted) return;
         if (recovery.kind !== "progress") {
           if (recovery.kind === "queued") {
-            setBusy("generating");
+            setFollowed({ ...CLIP_HERE, provider: recovery.job.provider ?? null });
             startQueuePoll(recovery.job);
           } else {
             if (savedJob) storeVideoJob(null, savedJob);
@@ -3585,9 +3653,9 @@ function VideoGenerator({
         const g = recovery.progress;
         if (g.active) {
           resumedRender = true;
-          setBusy("generating");
+          setFollowed({ provider: g.provider ?? null, canCancel: g.can_cancel ?? true });
           setGenStep(g.phase === "queued" ? null : g);
-          startGenPoll(g.video_id ?? g.video?.id ?? null);
+          startGenPoll(g.video_id ?? g.video?.id ?? null, g.provider ?? null);
         } else if (g.phase === "completed" && g.video) {
           if (savedJob) storeVideoJob(null, savedJob);
           // The terminal record persists until the next job, covering a finish after the mount fetch.
@@ -3614,7 +3682,7 @@ function VideoGenerator({
         try {
           const queued = oldestQueuedVideo(await getQueue());
           if (queued && !signal.aborted) {
-            setBusy("generating");
+            setFollowed({ ...CLIP_HERE, provider: queued.provider ?? null });
             setGenStep(null);
             startQueuePoll(queued);
           }
@@ -4297,17 +4365,21 @@ function VideoGenerator({
     loaded: status?.loaded === true,
     loading: busy === "loading",
     build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_variant ?? ""}|${resolvedKey}`,
-    settings: [
+    settings: {
       memoryMode,
       speedMode,
       attentionBackend,
       int8Attention,
       transformerCache,
-      status?.model_kind === "pipeline" ? transformerQuant : "",
+      transformerQuant: status?.model_kind === "pipeline" ? transformerQuant : "",
       textEncoderQuant,
       familyOverride,
       selectedGpu,
-    ].join("|"),
+    },
+    engaged: {
+      transformerQuant: clipPrecisionSelection(status?.transformer_quant, status?.model_kind),
+      textEncoderQuant: clipTextEncoderPrecisionSelection(status?.text_encoder_quant, status?.model_kind),
+    },
   });
 
   // Every pick supersedes the last: a staged download outlives its pick and plans may be in flight.
@@ -4320,9 +4392,23 @@ function VideoGenerator({
     dismissLoadAnyway();
   }, [pickToast, dismissLoadAnyway]);
 
+  // Only a clip on this computer holds the model: a provider's goes on whatever is loaded here.
+  const clipHere =
+    (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
+      if (meta.source === "external") {
+        setGenerator(id);
+        return;
+      }
       if (busy !== null) return;
+      if (clipHere) {
+        toast.info("A clip is being made on this computer", {
+          description: "Wait for it or cancel it, then pick another model.",
+        });
+        return;
+      }
+      setGenerator("");
       beginPick();
       // Before any branch, since staging never sets `busy`.
       const token = pickGuard.claim();
@@ -4474,6 +4560,7 @@ function VideoGenerator({
       applyVideoModelDefaults,
       beginPick,
       busy,
+      clipHere,
       currentLoadAdvanced,
       handleLoad,
       familyOverride,
@@ -4516,8 +4603,8 @@ function VideoGenerator({
   // Deploy from a Train panel: load the family's base with the adapter baked in, as a fresh pick.
   const handleDeployVideoAdapter = useCallback(
     (args: AdapterDeployRequest) => {
-      if (busy !== null) {
-        toast.error("Finish the current model load before deploying the adapter.");
+      if (busy !== null || clipHere) {
+        toast.error(`Finish the current ${clipHere ? "clip" : "model load"} before deploying the adapter.`);
         return;
       }
       const loraId = trainedLoraId(args.catalogPath);
@@ -4554,6 +4641,7 @@ function VideoGenerator({
       bakedLoraSpecs,
       beginPick,
       busy,
+      clipHere,
       guidance,
       loadOrStage,
       pickGuard,
@@ -4631,7 +4719,7 @@ function VideoGenerator({
   }, [loadToast, handleCancelLoad]);
 
   const queuedVideoId = queuedVideo?.videoId ?? null;
-  const handleCancelGenerate = useCallback(async () => {
+  const stopFollowed = useCallback(async (videoId: string | undefined) => {
     setStopping(true);
     runsStopped.current = true;
     if (admitting.current) {
@@ -4640,19 +4728,33 @@ function VideoGenerator({
       return;
     }
     try {
-      // A queued job is dropped by id; a rendering one stops at the next step.
-      // While rendering, the followed clip's id: the queue may already have started a successor of
-      // this account, and a bare cancel would stop that one instead.
-      const { cancelled } = await cancelVideoGeneration(
-        queuedVideoId ?? genVideoId.current ?? undefined,
-      );
+      // By id: the queue may already have started a successor of this account, and a bare cancel would stop that one.
+      const { cancelled } = await cancelVideoGeneration(videoId);
       // The poll reads the outcome: a cloud clip may have started, and may still be charged for.
       if (!cancelled) setStopping(false);
     } catch {
       // 409 when it already started or ended; the queue poll moves on to its progress.
       setStopping(false);
     }
-  }, [queuedVideoId]);
+  }, []);
+  const askBeforeStop = (clips: StoppableClip[], stop: () => void) => {
+    const provider = chargesAfterStop(clips);
+    if (provider === null) stop();
+    else setStopAsk({ provider, clips: clips.length, stop });
+  };
+  const handleCancelGenerate = () => {
+    if (!followed || isSecondClick(submittedAt.current, performance.now())) return;
+    const videoId = queuedVideoId ?? genVideoId.current ?? undefined;
+    askBeforeStop([{ ...followed, waiting: queuedVideoId !== null }], () => void stopFollowed(videoId));
+  };
+  const handleCancelMore = (clips: MoreClip[]) => {
+    askBeforeStop(
+      clips.map((clip) => ({ ...clip, waiting: clip.status === "waiting" })),
+      () => {
+        for (const clip of clips) void cancelMoreClip(clip.videoId);
+      },
+    );
+  };
 
   // As on Images: a locked ratio keeps the paired side in step; every pair is fitted to the family.
   const dimOptions = useMemo(() => videoDimOptions(sizeLimits), [sizeLimits]);
@@ -4704,7 +4806,8 @@ function VideoGenerator({
     setPortrait((p) => !p);
   };
 
-  const handleGenerate = useCallback(async () => {
+  const handleGenerate = useCallback(async (confirmed = false) => {
+    if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     if (!prompt.trim()) {
       toast.error("Prompt is empty");
       return;
@@ -4737,7 +4840,12 @@ function VideoGenerator({
       toast.error(lengthError);
       return;
     }
-    const adding = busy === "generating";
+    if (hosted && runs > CONFIRM_ABOVE_CLIPS && !confirmed) {
+      const summary = orderSummary(hosted, connectedSettings, runs);
+      setOrderAsk({ provider: hosted.provider_name, order: () => void handleGenerateRef.current(true), ...summary });
+      return;
+    }
+    const adding = generating;
     // Pinned now, even if random, so the recipe records it.
     let resolvedSeed: number;
     if (seed.trim()) {
@@ -4802,11 +4910,32 @@ function VideoGenerator({
           live_preview: livePreview,
         };
     const seeds = runSeeds(resolvedSeed, runs);
-    const seedFor = (value: number) => (hosted && !hosted.supports_seed ? undefined : value);
+    const send = async (runSeed: number) => {
+      const named = {
+        ...request,
+        seed: hosted && !hosted.supports_seed ? undefined : runSeed,
+        request_id: newRequestId(),
+      };
+      const sent = requestToSend(named, unanswered.current);
+      unanswered.current = null;
+      try {
+        return await sendClip(sent, generateVideo);
+      } catch (err) {
+        if (isUnanswered(err)) unanswered.current = sent;
+        throw err;
+      }
+    };
+    submittedAt.current = performance.now();
     // Only after validation, so a rejected attempt is not kept.
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown) => {
+      if (isUnanswered(err)) {
+        toast.error("Studio did not answer, so this clip may or may not have started", {
+          description: "Check your connection, then press Generate again: a clip it already took is not made twice.",
+        });
+        return;
+      }
       const refusal = err instanceof Error ? err.message : null;
       // A refusal is never the user's own Cancel, so one that mentions "cancelled" still shows.
       if (!showVideoFailureToast(refusal) && refusal) toast.error(refusal);
@@ -4818,9 +4947,15 @@ function VideoGenerator({
       try {
         for (const runSeed of rest) {
           if (runsStopped.current && !adding) return;
-          const queued = await generateVideo({ ...request, seed: seedFor(runSeed) });
+          const queued = await send(runSeed);
           if (!isMounted.current) return;
-          if (queued.video_id) addMoreClip(queued.video_id, request.prompt, queued.queue_position ?? null);
+          if (queued.video_id) {
+            addMoreClip(queued.video_id, request.prompt, {
+              status: queued.status === "started" ? "rendering" : "waiting",
+              position: queued.queue_position ?? null,
+              provider: hosted?.provider_name ?? null,
+            });
+          }
         }
       } catch (err) {
         if (isMounted.current) showRefusal(err);
@@ -4834,7 +4969,8 @@ function VideoGenerator({
     }
     setPickedDuringRun(false);
     showStage();
-    setBusy("generating");
+    const provider = hosted?.provider_name ?? null;
+    setFollowed({ provider, canCancel: hosted?.can_cancel ?? true });
     setGenStep(null);
     // The POST only starts the job (minutes, and the secure tunnel caps responses near 100s).
     // The finished clip is no longer followed: a Cancel from here on is for the new one.
@@ -4843,12 +4979,12 @@ function VideoGenerator({
     cancelOnAdmit.current = false;
     let accepted: VideoGenerateResponse;
     try {
-      accepted = await generateVideo({ ...request, seed: seedFor(resolvedSeed) });
+      accepted = await send(resolvedSeed);
     } catch (err) {
       admitting.current = false;
       cancelOnAdmit.current = false;
       if (!isMounted.current) return;
-      setBusy(null);
+      setFollowed(null);
       setGenStep(null);
       showRefusal(err);
       return;
@@ -4873,15 +5009,16 @@ function VideoGenerator({
         videoId: accepted.video_id,
         position: accepted.queue_position ?? null,
         etaSeconds: accepted.eta_seconds ?? null,
+        provider: provider ?? undefined,
       });
     } else {
-      startGenPoll(accepted.video_id ?? null);
+      startGenPoll(accepted.video_id ?? null, provider);
     }
     if (seeds.length > 1) await queueRuns(seeds.slice(1));
   }, [
     addMoreClip,
-    busy,
     connectedSettings,
+    generating,
     hosted,
     runs,
     showStage,
@@ -4918,9 +5055,13 @@ function VideoGenerator({
     storeVideoJob,
     resyncAfterGenerateRefusal,
   ]);
+  const handleGenerateRef = useRef(handleGenerate);
+  useEffect(() => {
+    handleGenerateRef.current = handleGenerate;
+  }, [handleGenerate]);
 
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
-    if (busy !== null) return;
+    if (busy !== null || generating) return;
     handleModelSelect(option.id, option.meta);
     setPrompt((current) => promptAfterStarter(current, entry, currentMediaCatalog().starters));
     if (entry.width && entry.height) setResolutionIntent([entry.width, entry.height]);
@@ -4938,7 +5079,7 @@ function VideoGenerator({
     </div>
   );
   const emptyStage =
-    status !== null && !status.loaded && !hosted && localRefusal === null && busy === null ? (
+    status !== null && !status.loaded && !hosted && localRefusal === null && busy === null && !generating ? (
       <StarterGallery scope="video" host={hostClass} onStart={handleStarter} fallback={emptyNote} />
     ) : (
       emptyNote
@@ -5112,6 +5253,8 @@ function VideoGenerator({
       <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
+      <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
+      <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
       <AlertDialog
         open={active && clearConfirmOpen}
         onOpenChange={(open) => {
@@ -5212,14 +5355,21 @@ function VideoGenerator({
               <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
                 Cosmos3-Nano-Sim-Transfer
               </span>
-            ) : localRefusal !== null ? null : (
+            ) : localRefusal !== null ? (
+              hosted && (
+                <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
+                  {hosted.label}
+                </span>
+              )
+            ) : (
             <ModelSelector
               triggerDataTour="video-model"
               models={videoModels}
-              value={selectorModelId}
+              externalModels={externalModels}
+              value={hosted ? generator : selectorModelId}
               loadedModelIdOverride={selectorModelId}
               // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
-              loadedPrecisionOverride={busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
+              loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
               activeGgufVariant={quant}
               onValueChange={handleModelSelect}
               resolveDownloadFootprint={resolveDownloadFootprint}
@@ -5391,7 +5541,7 @@ function VideoGenerator({
               )
             }
             onPick={setGenerator}
-            onLocal={() => setGenerator(null)}
+            onLocal={() => setGenerator("")}
           />
 
           <Field label="Prompt" hint={(!hosted && status?.prompt_hint) || undefined}>
@@ -6105,7 +6255,7 @@ function VideoGenerator({
               baked={status?.baked_loras ?? []}
               reloadNeeded={loraReloadNeeded}
               strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
-              reloadDisabled={busy !== null || !canReapply}
+              reloadDisabled={busy !== null || clipHere || !canReapply}
               onReload={handleReapply}
             />
           )}
@@ -6120,14 +6270,20 @@ function VideoGenerator({
           {/* The scroll mask provides the fade; leave the footer unpainted to avoid dark-mode banding. */}
           <VideoQueuePanel
             clips={moreClips}
-            onCancel={(clip) => void cancelMoreClip(clip.videoId)}
-            onClear={() => {
-              for (const clip of moreClips) if (clip.status === "waiting") void cancelMoreClip(clip.videoId);
-            }}
+            onCancel={(clip) => handleCancelMore([clip])}
+            onCancelAll={() => handleCancelMore(moreClips)}
           />
           <div className={MEDIA_GENERATE_BAR_CLASS}>
-            {!hosted && reloadPending && canReapply && busy === null && <ReloadPendingNote />}
-            {busy === "generating" ? (
+            {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}
+            {hosted && (
+              <p
+                data-testid="video-order-notice"
+                className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
+              >
+                {orderNotice(hosted, connectedSettings, runs)}
+              </p>
+            )}
+            {generating ? (
               <>
               <Button
                 // Kept in step with the Images Stop control, which uses the same fill.
@@ -6141,7 +6297,7 @@ function VideoGenerator({
               <Button
                 className="relative z-10 text-ui-13"
                 variant="secondary"
-                disabled={recoveringVideo || addingRuns || !prompt.trim() || !readyToGenerate}
+                disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
                 onClick={() => void handleGenerate()}
               >
                 {runs > 1 ? `Queue ${runs} more` : "Add to queue"}
@@ -6153,7 +6309,7 @@ function VideoGenerator({
                   variant="primary"
                   className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                   onClick={() => void handleGenerate()}
-                  disabled={recoveringVideo || busy !== null || !readyToGenerate}
+                  disabled={recoveringVideo || (!hosted && busy !== null) || !readyToGenerate}
                 >
                   Generate
                 </Button>
@@ -6163,7 +6319,7 @@ function VideoGenerator({
                       <Button
                         className="relative z-10 text-ui-13"
                         variant="secondary"
-                        disabled={busy !== null}
+                        disabled={busy !== null || clipHere}
                         onClick={handleReapply}
                       >
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
@@ -6375,14 +6531,14 @@ function VideoGenerator({
                 <Spinner className="size-8" />
                 <p className="text-sm">Loading…</p>
               </div>
-            ) : busy === "generating" ? null : (
+            ) : generating ? null : (
               emptyStage
             )}
 
             {/* Live generation progress (or the queued place): a per-step bar with the phase label and ETA,
                 centered when there is nothing else to show, stacked above the shown clip's action bar
                 (bottom-4, ~40px tall) so it never covers Recipe / Download. */}
-            {busy === "generating" && (
+            {generating && (
               <div
                 className={cn(
                   "pointer-events-none absolute flex justify-center px-4",
@@ -6416,7 +6572,7 @@ function VideoGenerator({
             )}
           </div>
 
-          {(videos.length > 0 || busy === "generating") && (
+          {(videos.length > 0 || generating) && (
             <div
               ref={stripRef}
               {...stripReorder.stripProps}
@@ -6428,7 +6584,7 @@ function VideoGenerator({
             >
               {/* In-progress generation: a placeholder tile at the front so past clips stay browsable while
                   the new one renders. */}
-              {busy === "generating" && (
+              {generating && (
                 <button
                   type="button"
                   data-testid="video-live-tile"

@@ -1337,7 +1337,6 @@ export const zhTW = {
       audioDescription: "生成音訊",
       exportDescription: "匯出模型",
       trainChecking: "正在檢查這台電腦是否支援訓練...",
-      videoChecking: "正在檢查這台電腦是否支援影片...",
       more: "更多",
       customizeSidebar: "自訂側邊欄",
       customizeProfileMenu: "自訂個人檔案選單",

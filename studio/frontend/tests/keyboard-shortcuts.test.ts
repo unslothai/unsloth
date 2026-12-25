@@ -323,10 +323,6 @@ test("the private-window chord is reserved and carries no default", () => {
 });
 
 test("the workspace chords land where the guard lets them", async () => {
-  assert.match(
-    SRC__ROOT,
-    /const chatOnlyMeasured = usePlatformStore\(\n\s*\(s\) => s\.isChatOnly\(\) && !s\.capabilitiesUnknown\(\),/,
-  );
   // Train follows its own verdict: a CPU training host is chat-only yet trains.
   assert.match(
     SRC__ROOT,
@@ -340,20 +336,11 @@ test("the workspace chords land where the guard lets them", async () => {
     SRC__ROOT,
     /useShortcut\("switchToTrain", goTo\("\/studio"\), \{\n\s*enabled: routeShortcutEnabled && !trainBlocked,/,
   );
-  // /video checks only auth, so the chord would land on the unsupported-hardware gate.
+  // Any machine can make video through a connected provider, so the chord always works.
   assert.match(
     SRC__ROOT,
-    /const videoDisabled =\n\s*videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\) !== undefined;/,
+    /useShortcut\("switchToVideo", goTo\("\/video"\), \{\n\s*enabled: routeShortcutEnabled,/,
   );
-  assert.match(
-    SRC__ROOT,
-    /useShortcut\("switchToVideo", goTo\("\/video"\), \{\n\s*enabled: routeShortcutEnabled && !videoDisabled,/,
-  );
-  assert.match(
-    APP_SIDEBAR,
-    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\);/,
-  );
-  assert.match(APP_SIDEBAR, /disabled: videoDisabled,/);
 
   for (const [id, path] of [
     ["switchToProjects", "/projects"],

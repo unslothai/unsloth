@@ -1296,7 +1296,6 @@ export const ru = {
       audioDescription: "Создать аудио",
       exportDescription: "Экспорт моделей",
       trainChecking: "Проверка поддержки обучения на этой машине...",
-      videoChecking: "Проверка поддержки видео на этой машине...",
       more: "Ещё",
       customizeSidebar: "Настроить боковую панель",
       customizeProfileMenu: "Настроить меню профиля",

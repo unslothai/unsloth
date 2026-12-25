@@ -2938,7 +2938,8 @@ def release_h3_native_servers(reason: str) -> int:
 
 
 class H3NativeServerSlot:
-    """At most one resident ``sd-server`` for a loaded MiniMax-H3 native runtime, so renders skip the ~32 GB reload.
+    """At most one resident ``sd-server`` for a loaded native video runtime (MiniMax-H3, Wan, LTX), so renders skip
+    the reload (~32 GB for H3).
 
     Spawned with exactly the flags and env the one-shot sd-cli would get; another signature respawns it. Stopped by
     the idle timer, ``pressure_probe`` after a render, ``release`` (busy: at render end) and ``stop`` on unload.
@@ -2952,6 +2953,7 @@ class H3NativeServerSlot:
         offload_flags: "tuple[str, ...] | list[str]" = (),
         *,
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
+        extra_args: "tuple[str, ...]" = (),
     ) -> None:
         import threading
 
@@ -2959,6 +2961,7 @@ class H3NativeServerSlot:
         self.files = files
         self.offload_flags = tuple(offload_flags)
         self.pressure_probe = pressure_probe
+        self.extra_args = tuple(extra_args)
         self.disabled_reason: Optional[str] = None
         self.last_release_reason: Optional[str] = None
         self._server: Any = None
@@ -2967,6 +2970,8 @@ class H3NativeServerSlot:
         self.launched_flags: Optional[tuple[str, ...]] = None
         # Set before a start runs; ``launched_flags`` only after it succeeds.
         self.attempted_flags: Optional[tuple[str, ...]] = None
+        # Wan / LTX: the memory flags the live server was fitted with.
+        self.render_flags: Optional[tuple[str, ...]] = None
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -3065,7 +3070,7 @@ class H3NativeServerSlot:
                     threads = _explicit_threads(),
                     env = dict(env_pairs) or None,
                     # A context flag on sd-server (per-run on sd-cli); same RNG keeps seeds identical across paths.
-                    extra_args = ["--rng", "cpu"],
+                    extra_args = ["--rng", "cpu", *self.extra_args],
                 )
             except BaseException:
                 started.set()
@@ -3171,7 +3176,7 @@ class H3NativeServerSlot:
         self.last_release_reason = reason
         try:
             import logging
-            logging.getLogger(__name__).info("h3 native sd-server stopped: %s", reason)
+            logging.getLogger(__name__).info("native video sd-server stopped: %s", reason)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -3217,8 +3222,10 @@ def transcode_video_to_mp4(
     *,
     fps: int,
     h3: bool = False,
+    bt709: bool = False,
 ) -> bytes:
-    """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip."""
+    """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip.
+    ``bt709``: whatever the transport, write the frames as every other family's export does (``video_encode``)."""
     import av
 
     tmp = tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False)
@@ -3233,7 +3240,7 @@ def transcode_video_to_mp4(
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
             # The lossless H3 transport carries full-range BGR. Leave Restyle and older YUV transports alone.
-            reference = (
+            reference = bt709 or (
                 h3
                 and source_video.codec_context.name == "rawvideo"
                 and source_video.codec_context.pix_fmt == "bgr24"

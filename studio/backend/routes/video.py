@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib as _hashlib
 import inspect
 import itertools
@@ -952,9 +953,17 @@ async def connected_video_models(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Video models the saved connections can run, each with the settings it takes."""
+    from core.inference import hosted_videos
+
     if via_api_key:
         return ConnectedVideoModelsResponse()
-    return ConnectedVideoModelsResponse(models = await asyncio.to_thread(_connected_video_models))
+    models = await asyncio.to_thread(_connected_video_models)
+    if any(model.provider_type == "openrouter" for model in models):
+        await hosted_videos.refresh_prices()
+        for model in models:
+            spec = hosted_videos.known_model(model.provider_type, model.id)
+            model.second_prices = hosted_videos.second_prices(spec) if spec else {}
+    return ConnectedVideoModelsResponse(models = models)
 
 
 async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any]:
@@ -1002,11 +1011,99 @@ async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any
     return spec, config.get("display_name") or config["provider_type"], client
 
 
+def _cloud_connect(account: AccountContext, generator: str):
+    """What a cloud clip calls for its client when its turn comes, or after a restart."""
+    from core.inference import hosted_videos
+    from core.inference.hosted_images import parse_generator
+
+    picked = parse_generator(generator)
+
+    async def connect():
+        if picked is None:
+            raise hosted_videos.HostedVideoError("This clip's provider is not known any more.")
+        if not await asyncio.to_thread(_queued_account_active, account):
+            raise hosted_videos.HostedVideoError("This account is no longer active.")
+        try:
+            return (await _video_connection(*picked))[2]
+        except HTTPException as exc:
+            raise hosted_videos.HostedVideoError(_refusal_error(exc)["message"]) from None
+
+    return connect
+
+
+async def resume_cloud_videos() -> None:
+    """At startup: go on following every active account's clips that a provider had already been asked for."""
+    from auth import storage
+    from core.inference import hosted_video_jobs
+    from utils.account_context import OWNER, bind_account, reset_account
+    from utils.paths import storage_roots
+
+    def accounts() -> list:
+        listed = [storage.get_account_by_id(row["account_id"]) for row in storage.list_accounts()]
+        return [OWNER, *(a for a in listed if a is not None and not a.is_owner)]
+
+    for account in await asyncio.to_thread(accounts):
+        token = bind_account(account)
+        try:
+            hosted_video_jobs.resume(
+                account.account_id,
+                storage_roots.workspace_root(),
+                functools.partial(_cloud_connect, account),
+            )
+        except Exception as exc:  # noqa: BLE001 -- one account's clips must not hold up another's
+            logger.warning("video.cloud_resume_failed: %s", type(exc).__name__)
+        finally:
+            reset_account(token)
+
+
+def _cloud_answer(job) -> VideoGenerateResponse:
+    from core.inference import hosted_video_jobs
+
+    waiting = hosted_video_jobs.waiting(job.account_id)
+    if job in waiting:
+        return VideoGenerateResponse(
+            status = "queued", video_id = job.id, queue_position = waiting.index(job) + 1
+        )
+    return VideoGenerateResponse(video_id = job.id)
+
+
+# The answers to requests that named themselves, so one sent again after a lost reply makes no second clip.
+_named_answers: dict[tuple[str, str], asyncio.Future] = {}
+_NAMED_ANSWERS_KEPT = 256
+
+
+async def _answered_once(request_id: str, start) -> VideoGenerateResponse:
+    from core.inference import hosted_video_jobs
+
+    key = (current_account_id(), request_id)
+    if (earlier := _named_answers.get(key)) is not None:
+        return await asyncio.shield(earlier)
+    # A restart forgets the answers but not the clips it had ordered.
+    if (job := hosted_video_jobs.by_request(*key)) is not None:
+        return _cloud_answer(job)
+    answer = _named_answers[key] = asyncio.get_running_loop().create_future()
+    done = [k for k, future in _named_answers.items() if future.done()]
+    for old in done[: max(0, len(_named_answers) - _NAMED_ANSWERS_KEPT)]:
+        _named_answers.pop(old, None)
+    try:
+        result = await start()
+    except BaseException as exc:
+        # A refusal ordered nothing, so the same request may be tried again.
+        _named_answers.pop(key, None)
+        refusal = exc if isinstance(exc, HTTPException) else HTTPException(status_code = 500)
+        answer.set_exception(refusal)
+        answer.exception()
+        raise
+    answer.set_result(result)
+    return result
+
+
 async def _generate_with_connection(
     request: VideoGenerateRequest, video_id: str
 ) -> VideoGenerateResponse:
     from core.inference import hosted_video_jobs, hosted_videos
     from core.inference.hosted_images import parse_generator
+    from utils.paths import storage_roots
 
     picked = parse_generator(request.generator)
     if picked is None:
@@ -1050,32 +1147,22 @@ async def _generate_with_connection(
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     account = current_account()
-
-    async def connect():
-        if not await asyncio.to_thread(_queued_account_active, account):
-            raise hosted_videos.HostedVideoError("This account is no longer active.")
-        try:
-            return (await _video_connection(*picked))[2]
-        except HTTPException as exc:
-            raise hosted_videos.HostedVideoError(_refusal_error(exc)["message"]) from None
-
+    job = hosted_video_jobs.HostedVideoJob(
+        id = video_id,
+        account_id = account.account_id,
+        spec = spec,
+        order = order,
+        provider = provider,
+        generator = request.generator,
+        connect = _cloud_connect(account, request.generator),
+        folder = storage_roots.workspace_root(),
+        request_id = request.request_id,
+    )
     try:
-        place = hosted_video_jobs.add(
-            hosted_video_jobs.HostedVideoJob(
-                id = video_id,
-                account_id = account.account_id,
-                spec = spec,
-                order = order,
-                provider = provider,
-                generator = request.generator,
-                connect = connect,
-            )
-        )
+        hosted_video_jobs.add(job)
     except hosted_video_jobs.TrackFull as exc:
         raise HTTPException(status_code = 429, detail = str(exc)) from None
-    if place:
-        return VideoGenerateResponse(status = "queued", video_id = video_id, queue_position = place)
-    return VideoGenerateResponse(video_id = video_id)
+    return _cloud_answer(job)
 
 
 @router.post("/video/generate", response_model = VideoGenerateResponse)
@@ -1116,7 +1203,20 @@ async def generate_video(
                 status_code = 403,
                 detail = "A connected provider's video models can only be used from the Unsloth UI.",
             )
-        return await _generate_with_connection(request, video_id)
+
+    async def start() -> VideoGenerateResponse:
+        if request.generator:
+            return await _generate_with_connection(request, video_id)
+        return await _generate_here(request, current_subject, hf_token, video_id)
+
+    if request.request_id:
+        return await _answered_once(request.request_id, start)
+    return await start()
+
+
+async def _generate_here(
+    request: VideoGenerateRequest, current_subject: str, hf_token: Optional[str], video_id: str
+) -> VideoGenerateResponse:
     arrival = next(_arrivals)
     started, _ = await _start_now(
         lambda: _start_page_video(request, current_subject, hf_token, video_id), arrival
@@ -1386,7 +1486,7 @@ async def video_generate_progress(
     if video_id or getattr(answer, "active", False):
         return answer
     cloud = hosted_video_jobs.running(account_id)
-    return answer if cloud is None else VideoGenerateProgressResponse(**cloud.progress())
+    return VideoGenerateProgressResponse(**cloud[0].progress()) if cloud else answer
 
 
 async def _local_generate_progress(video_id: Optional[str], preview: bool):
@@ -1428,7 +1528,7 @@ async def _local_generate_progress(video_id: Optional[str], preview: bool):
 @router.get("/video/queue", response_model = VideoQueueResponse)
 async def video_queue_jobs(current_subject: str = Depends(get_current_subject)):
     """The caller's own waiting videos (every entry point), each with its place and ETA, and its
-    queued Video page clips that ended before they started. ``running`` names the clip a connection is
+    queued Video page clips that ended before they started. ``running`` names the clips connections are
     making for the caller."""
     return await asyncio.to_thread(_own_video_queue)
 
@@ -1495,8 +1595,6 @@ async def video_fused_guidance_race(
 ):
     """Owner only: race LTX-2.5 dev unfused vs fused guidance on an idle engine and persist the verdict Auto reads.
     409 when the load cannot be raced or the engine is busy."""
-    import functools
-
     from core.inference.diffusion_batch_race import RaceRefused
 
     if account_access.managed_account():
@@ -3701,8 +3799,6 @@ def _own_video_queue() -> VideoQueueResponse:
         )
         for place, job in enumerate(hosted_video_jobs.waiting(account_id), start = 1)
     ]
-    cloud = hosted_video_jobs.running(account_id)
-    running = [] if cloud is None else [cloud]
     return VideoQueueResponse(
         jobs = jobs,
         running = [
@@ -3713,7 +3809,7 @@ def _own_video_queue() -> VideoQueueResponse:
                 provider = job.provider,
                 generator = job.generator,
             )
-            for job in running
+            for job in hosted_video_jobs.running(account_id)
         ],
     )
 

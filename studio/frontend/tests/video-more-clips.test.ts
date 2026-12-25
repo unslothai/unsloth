@@ -14,7 +14,7 @@ const progress = (extra: Partial<VideoGenerateProgress>) =>
 
 test("a waiting clip takes its place and wait from the queue", () => {
   const clip = newClip("a", null);
-  const waiting = { videoId: "a", prompt: "a fox", status: "waiting", position: 2, etaSeconds: 90, missed: 0 };
+  const waiting = { videoId: "a", prompt: "a fox", status: "waiting", position: 2, etaSeconds: 90, missed: 0, provider: null, canCancel: true };
   for (const [queued, reading] of [
     [job("a", "queued"), { kind: "keep", clip: waiting }],
     [job("a", "failed", "no memory"), { kind: "failed", error: "no memory" }],
@@ -33,6 +33,15 @@ test("a clip out of the queue is read by its own progress, never another clip's"
   assert.equal(running.kind === "keep" && running.clip.status, "rendering");
   assert.equal(progressReading(clip, progress({ phase: "completed", video_id: "a" })).kind, "completed");
   assert.deepEqual(progressReading(clip, progress({ phase: "failed", video_id: "a", error: "x" })), { kind: "failed", error: "x" });
+});
+
+test("a provider's clip is known as one, and whether it can be stopped comes from its own progress", () => {
+  const cloud = newClip("a", "a fox", { provider: "OpenRouter" });
+  assert.deepEqual([cloud.provider, cloud.canCancel], ["OpenRouter", false]);
+  const running = progressReading(cloud, progress({ active: true, video_id: "a", provider: "Gemini", can_cancel: true }));
+  assert.deepEqual(running.kind === "keep" && [running.clip.provider, running.clip.canCancel], ["Gemini", true]);
+  const queued = queueReading(newClip("a", null), [{ ...job("a", "queued"), provider: "Gemini" }]);
+  assert.equal(queued?.kind === "keep" && queued.clip.provider, "Gemini");
 });
 
 test("a clip found nowhere is dropped only after several polls", () => {

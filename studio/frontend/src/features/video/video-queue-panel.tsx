@@ -12,23 +12,23 @@ import { queuedVideoLabel } from "./video-queue";
 export function VideoQueuePanel({
   clips,
   onCancel,
-  onClear,
+  onCancelAll,
 }: {
   clips: MoreClip[];
   onCancel: (clip: MoreClip) => void;
-  onClear: () => void;
+  onCancelAll: () => void;
 }) {
   if (clips.length === 0) return null;
   const waiting = clips.filter((clip) => clip.status === "waiting").length;
   return (
     <div className="mx-4 mb-2 rounded-lg border bg-muted/30 text-xs" data-testid="video-queue-panel">
       <div className="flex items-center justify-between px-3 pt-2 pb-1">
-        <span className="font-medium">Queue · {waiting} waiting</span>
-        {waiting > 0 && (
-          <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onClear}>
-            Clear
-          </Button>
-        )}
+        <span className="font-medium">
+          {waiting > 0 ? `Queue · ${waiting} waiting` : `${clips.length} more in progress`}
+        </span>
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onCancelAll}>
+          {clips.length > 1 ? `Cancel all ${clips.length}` : "Cancel"}
+        </Button>
       </div>
       <ol className="max-h-48 overflow-y-auto pb-1">
         {clips.map((clip) => {

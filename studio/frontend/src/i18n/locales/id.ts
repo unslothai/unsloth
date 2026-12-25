@@ -1394,7 +1394,6 @@ export const id = {
       audioDescription: "Hasilkan audio",
       exportDescription: "Ekspor model",
       trainChecking: "Memeriksa dukungan pelatihan di mesin ini...",
-      videoChecking: "Memeriksa dukungan video di mesin ini...",
       more: "Lainnya",
       customizeSidebar: "Sesuaikan bilah sisi",
       customizeProfileMenu: "Sesuaikan menu profil",

@@ -12,6 +12,22 @@ export interface ConnectedVideoSettings {
 
 export const NO_CONNECTED_SETTINGS: ConnectedVideoSettings = { duration: null, ratio: null, choices: {} };
 
+const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+/** What the last visit kept; anything unreadable falls back to the model's own defaults. */
+export function parseConnectedSettings(raw: string | null): ConnectedVideoSettings {
+  try {
+    const kept = JSON.parse(raw ?? "") as Partial<ConnectedVideoSettings> | null;
+    return {
+      duration: typeof kept?.duration === "number" ? kept.duration : null,
+      ratio: text(kept?.ratio),
+      choices: Object.fromEntries(Object.entries(kept?.choices ?? {}).filter(([, value]) => text(value) !== null)),
+    };
+  } catch {
+    return NO_CONNECTED_SETTINGS;
+  }
+}
+
 export function connectedVideoId(model: Pick<ConnectedVideoModel, "provider_id" | "id">): string {
   return buildExternalModelId(model.provider_id, model.id);
 }

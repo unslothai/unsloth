@@ -1298,7 +1298,6 @@ export const en = {
       audioDescription: "Generate audio",
       exportDescription: "Export models",
       trainChecking: "Checking this machine for training support...",
-      videoChecking: "Checking this machine for video support...",
       more: "More",
       customizeSidebar: "Customize sidebar",
       customizeProfileMenu: "Customize profile menu",

@@ -1346,7 +1346,6 @@ export const sv = {
       audioDescription: "Generera ljud",
       exportDescription: "Exportera modeller",
       trainChecking: "Kontrollerar om denna dator stöder träning …",
-      videoChecking: "Kontrollerar om denna dator stöder video …",
       more: "Mer",
       customizeSidebar: "Anpassa sidofältet",
       customizeProfileMenu: "Anpassa profilmenyn",

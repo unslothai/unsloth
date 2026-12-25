@@ -352,6 +352,8 @@ class NativeVideoRuntime:
     distilled: bool = False
     hires_upscaler: Optional[str] = None
     device_name: Optional[str] = None
+    # H3NativeServerSlot: keeps the weights loaded between clips; None leaves one sd-cli per clip.
+    server_slot: Any = None
 
 
 def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
@@ -396,6 +398,24 @@ def _find_binary(fam: Any, *, allow_install: bool, card: Optional[str]) -> str:
             "newer one."
         )
     return binary
+
+
+def _server_slot(
+    binary: str, files: Any, upscaler: Optional[str], device: str, gpu_ordinal: Optional[int]
+) -> Any:
+    from . import video as host
+    from .sd_cpp_args import hires_upscaler_ref
+    from .video_minimax_h3 import H3NativeServerSlot, h3_sibling_server_binary
+
+    server_binary = h3_sibling_server_binary(binary)
+    if server_binary is None:
+        return None
+    return H3NativeServerSlot(
+        server_binary,
+        files,
+        pressure_probe = lambda: host._h3_native_server_pressure(device, gpu_ordinal),
+        extra_args = ("--hires-upscalers-dir", hires_upscaler_ref(upscaler)[0]) if upscaler else (),
+    )
 
 
 def _declined(requested: dict[str, Any]) -> dict[str, tuple]:
@@ -495,15 +515,17 @@ def run_load(
     mode = normalize_memory_mode(memory_mode) or "auto"
     flags = _memory_flags(mode, device)
     upscaler = paths.pop("hires_upscaler", None)
+    model_files = SdCppModelFiles(**paths)
     runtime = NativeVideoRuntime(
         engine = SdCppEngine(binary),
-        files = SdCppModelFiles(**paths),
+        files = model_files,
         offload_flags = flags,
         binary_identity = identity,
         device_name = None if device == "cpu" else _pinned_device(binary, gpu_ordinal),
         selected_card = card,
         distilled = fam.name in ("ltx-2", "ltx-2.5") and _is_distilled(fam, gguf_filename, repo_id),
         hires_upscaler = upscaler,
+        server_slot = _server_slot(binary, model_files, upscaler, device, gpu_ordinal),
     )
     policy = "model" if mode == "low_vram" and flags else "group" if flags else "none"
 
@@ -742,6 +764,117 @@ def _tight_memory_flags(runtime: NativeVideoRuntime, device: str, error: str) ->
     )
 
 
+# sd-server clamps a request to this many steps; sd-cli does not.
+_SERVER_MAX_STEPS = 100
+
+
+def _server_lacks(server: Any, request: dict[str, Any]) -> Optional[str]:
+    """The first part of ``request`` this sd-server would drop without a word, or None."""
+    if request["output_format"] not in server.vid_gen_output_formats():
+        return "uncompressed video"
+    for name in ("init_image", "end_image", "high_noise_sample_params"):
+        if name in request and not server.vid_gen_accepts((name,)):
+            return name
+    known = server.vid_gen_defaults()
+    for name in ("hires", "moe_boundary", "strength"):
+        if name in request and name not in known:
+            return name
+    sampling = known.get("sample_params")
+    if "custom_sigmas" in request["sample_params"] and "custom_sigmas" not in (sampling or ()):
+        return "custom_sigmas"
+    return None
+
+
+def _run_server(
+    runtime: NativeVideoRuntime,
+    params: Any,
+    output: Path,
+    *,
+    device: str,
+    on_log: Callable[[str], None],
+    on_preview: Optional[Callable[[dict[str, Any]], None]],
+    restart: Callable[[], None],
+    cancel: threading.Event,
+) -> Optional[tuple[Path, tuple[str, ...]]]:
+    """``_run_cli`` on the resident sd-server. None: use sd-cli, with the server stopped so the two never hold the
+    model at once."""
+    from .sd_cpp_args import build_clip_request, device_backend_flags, metal_te_cpu_rung
+    from .sd_cpp_engine import SdCppCancelled
+    from .sd_cpp_server import SdCppServerUnsupported
+    from .video_minimax_h3 import h3_native_server_enabled
+
+    slot = runtime.server_slot
+    if slot is None or slot.disabled_reason is not None:
+        return None
+    if not h3_native_server_enabled() or (params.steps or 0) > _SERVER_MAX_STEPS:
+        slot.stop("this clip runs on sd-cli")
+        return None
+
+    def b64(path: Optional[str]) -> Optional[str]:
+        return base64.b64encode(Path(path).read_bytes()).decode("ascii") if path else None
+
+    request = build_clip_request(
+        runtime.files,
+        params,
+        init_image_b64 = b64(params.init_img),
+        end_image_b64 = b64(params.end_img),
+        preview = on_preview is not None,
+    )
+    slot.begin_render()
+    try:
+        # A server that only fitted with tighter flags keeps them while it lives.
+        flags = slot.render_flags if slot.is_alive() else None
+        flags = tuple(runtime.offload_flags) if flags is None else flags
+        for _attempt in range(3):
+            server = None
+            try:
+                server = slot.get(
+                    [*flags, *device_backend_flags(runtime.device_name, list(flags))],
+                    cancel_event = cancel,
+                )
+                slot.render_flags = flags
+                if (missing := _server_lacks(server, request)) is not None:
+                    raise SdCppServerUnsupported(f"no {missing}")
+                output = output.with_suffix(".avi")
+                output.write_bytes(
+                    server.vid_gen(
+                        request, on_step = on_log, on_preview = on_preview, cancel_event = cancel
+                    )
+                )
+                return output, flags
+            except SdCppCancelled:
+                raise
+            except SdCppServerUnsupported as exc:
+                logger.warning("video.native_server_unsupported (using sd-cli): %s", exc)
+                slot.disable(str(exc))
+                return None
+            except Exception as exc:  # noqa: BLE001 -- narrowed below
+                if cancel.is_set():
+                    raise SdCppCancelled("sd-server generation was cancelled.") from exc
+                error = str(exc)
+                alive = server is not None and server.is_alive()
+                retry = None
+                if metal_te_cpu_rung(flags, error):
+                    retry = flags
+                elif flags == ():
+                    retry = _tight_memory_flags(runtime, device, error)
+                if retry is not None and slot.restart_for_retry("retrying with other memory flags"):
+                    logger.warning("video.native_server_retry with %s: %s", retry, error[:300])
+                    flags = tuple(retry)
+                    restart()
+                    continue
+                if alive:
+                    slot.stop("render failed")
+                    raise
+                logger.warning("video.native_server_failed (using sd-cli): %s", error[:600])
+                slot.disable(f"failed: {error[:300]}")
+                restart()
+                return None
+        raise RuntimeError("stable-diffusion.cpp could not render this clip.")
+    finally:
+        slot.end_render()
+
+
 def _run_cli(
     runtime: NativeVideoRuntime,
     params: Any,
@@ -819,6 +952,7 @@ def generate(
     from .sd_cpp_args import sd_cpp_supports_lossless_video
     from .sd_cpp_backend import _tree_reader
     from .sd_cpp_engine import SdCppCancelled
+    from .video_encode import bt709_export_enabled
     from .video_minimax_h3 import (
         H3_ANCHOR_LAST,
         fit_h3_keyframe,
@@ -882,6 +1016,12 @@ def generate(
             if progress.feed(line) and previews is not None:
                 previews.poll()
 
+        def on_preview(frame: dict[str, Any]) -> None:
+            record.update(
+                preview = "data:image/png;base64," + str(frame["b64_json"]),
+                preview_seq = record.get("preview_seq", 0) + 1,
+            )
+
         restart()
         try:
             with _tree_reader(binary, cancel, VIDEO_CANCELLED_MSG):
@@ -890,15 +1030,16 @@ def generate(
                         "The stable-diffusion.cpp engine this model was loaded with was replaced by an update. Load "
                         "the model again."
                     )
-                clip, flags = _run_cli(
-                    runtime,
-                    params,
-                    Path(scratch) / ("clip.avi" if lossless else "clip.webm"),
-                    device = state.device,
-                    on_log = on_log,
-                    restart = restart,
-                    cancel = cancel,
-                )
+                run = {
+                    "device": state.device,
+                    "on_log": on_log,
+                    "restart": restart,
+                    "cancel": cancel,
+                }
+                out = Path(scratch) / ("clip.avi" if lossless else "clip.webm")
+                clip, flags = _run_server(
+                    runtime, params, out, on_preview = on_preview if preview else None, **run
+                ) or _run_cli(runtime, params, out, **run)
         except SdCppCancelled:
             raise RuntimeError(VIDEO_CANCELLED_MSG) from None
         except RuntimeError as exc:
@@ -909,7 +1050,7 @@ def generate(
             raise RuntimeError(VIDEO_CANCELLED_MSG)
         record.update(phase = "export", eta_seconds = None)
         out_width, out_height, out_frames, has_audio = inspect_video(clip)
-        mp4_bytes = transcode_video_to_mp4(clip, fps = fps)
+        mp4_bytes = transcode_video_to_mp4(clip, fps = fps, bt709 = bt709_export_enabled())
     if cancel.is_set():
         raise RuntimeError(VIDEO_CANCELLED_MSG)
     backend._gen = {"active": False}

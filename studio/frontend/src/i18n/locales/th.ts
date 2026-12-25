@@ -1341,7 +1341,6 @@ export const th = {
       audioDescription: "สร้างเสียง",
       exportDescription: "ส่งออกโมเดล",
       trainChecking: "กำลังตรวจสอบว่าเครื่องนี้รองรับการเทรนหรือไม่...",
-      videoChecking: "กำลังตรวจสอบว่าเครื่องนี้รองรับวิดีโอหรือไม่...",
       more: "เพิ่มเติม",
       customizeSidebar: "ปรับแต่งแถบด้านข้าง",
       customizeProfileMenu: "ปรับแต่งเมนูโปรไฟล์",

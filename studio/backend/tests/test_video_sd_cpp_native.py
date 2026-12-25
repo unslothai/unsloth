@@ -11,6 +11,7 @@ import stat
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -71,6 +72,70 @@ with av.open(opt("--output"), "w") as out:
         sound = av.AudioFrame.from_ndarray(np.zeros((1, 9600), np.int16), format = "s16", layout = "stereo")
         sound.sample_rate = 48000
         out.mux(a.encode(sound)); out.mux(a.encode(None))
+"""
+
+# sd-server's /sdcpp/v1 as examples/server/api.md documents it, one job at a time.
+_FAKE_SERVER = """#!{python}
+import base64, io, json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+args = sys.argv[1:]
+if "--help" in args or "--version" in args:
+    raise SystemExit(0)
+opt = lambda name: args[args.index(name) + 1] if name in args else None
+mode = os.environ.get("FAKE_SD_SERVER", "")
+def note(kind, value):
+    with open({log!r}, "a") as f:
+        f.write(json.dumps([kind, value, os.getpid()]) + "\\n")
+note("start", args)
+if mode == "oom" and "--offload-to-cpu" not in args:
+    print("ggml_metal: error: out of memory"); raise SystemExit(1)
+job = {{}}
+def clip(req):
+    import av, numpy as np
+    scale = 2 if req.get("hires", {{}}).get("enabled") else 1
+    w, h = req["width"] * scale, req["height"] * scale
+    out = io.BytesIO()
+    with av.open(out, "w", format = "avi") as box:
+        s = box.add_stream("rawvideo", rate = req["fps"]); s.width, s.height, s.pix_fmt = w, h, "bgr24"
+        for _ in range(req["video_frames"]):
+            box.mux(s.encode(av.VideoFrame.from_ndarray(np.full((h, w, 3), (60, 200, 30), np.uint8), format = "bgr24")))
+        box.mux(s.encode(None))
+    return base64.b64encode(out.getvalue()).decode()
+def run(req):
+    steps = req["sample_params"]["sample_steps"]
+    print("[INFO] generate_video %dx%dx%d" % (req["width"], req["height"], req["video_frames"]), flush = True)
+    print("  |==>  | 1/%d - 1.50s/it" % steps, flush = True)
+    job["preview"] = {{"pass": 0, "step": 1, "total_steps": steps, "b64_json": "UE5H"}}
+    if mode == "die":
+        time.sleep(0.2); os._exit(9)
+    until = time.time() + (30 if mode == "slow" else 0.3)
+    while time.time() < until and not job.get("cancel"):
+        time.sleep(0.02)
+    if job.get("cancel"):
+        job.update(status = "cancelled", error = {{"code": "cancelled", "message": ""}}); return
+    if mode == "fail":
+        job.update(status = "failed", error = {{"code": "generation_failed", "message": "bad latent"}}); return
+    print("sampling completed", flush = True)
+    job.update(status = "completed", result = {{"output_format": "avi_raw", "b64_json": clip(req)}})
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, body, code = 200):
+        data = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        if self.path == "/sdcpp/v1/capabilities":
+            sampling = {{}} if mode == "old" else {{"custom_sigmas": []}}
+            on = dict.fromkeys(("init_image", "end_image", "high_noise_sample_params"), True)
+            return self.out({{"features_by_mode": {{"vid_gen": on}}, "output_formats_by_mode": {{"vid_gen": ["avi", "avi_raw"]}},
+                "defaults_by_mode": {{"vid_gen": {{"hires": {{}}, "moe_boundary": 0.875, "strength": 0.75, "sample_params": sampling}}}}}})
+        self.out(job if "/jobs/" in self.path else {{"data": []}})
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.endswith("/cancel"):
+            job["cancel"] = True; return self.out(job)
+        req = json.loads(body); note("job", req); job.clear(); job.update(id = "j1", status = "generating")
+        threading.Thread(target = run, args = (req,), daemon = True).start(); self.out(job, 202)
+ThreadingHTTPServer(("127.0.0.1", int(opt("--listen-port"))), H).serve_forever()
 """
 
 
@@ -490,3 +555,222 @@ def test_an_offline_load_names_the_missing_companion(engine, monkeypatch):
     engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], local_files_only = True)
     _wait(lambda: getattr(engine.backend._loading, "error", None))
     assert "not downloaded yet" in engine.backend._loading.error
+
+
+@pytest.fixture
+def served(engine, tmp_path):
+    """``engine`` with an sd-server beside its sd-cli."""
+    log = tmp_path / "server.jsonl"
+    log.write_text("")
+    binary = tmp_path / "sd-server"
+    binary.write_text(_FAKE_SERVER.format(python = sys.executable, log = str(log)))
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+
+    def seen(kind):
+        return [e for e in map(json.loads, log.read_text().splitlines()) if e[0] == kind]
+
+    def cli_runs():
+        path = tmp_path / "argv.jsonl"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    yield SimpleNamespace(**vars(engine), seen = seen, cli_runs = cli_runs)
+
+
+def _running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _clip(engine, **kw):
+    call = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2, seed = 3)
+    return engine.backend.generate(**{**call, **kw})
+
+
+def test_a_second_clip_reuses_the_loaded_model_and_unload_ends_it(served):
+    served.load(WAN5B)
+    first = _clip(served, first_frame = _png())
+    second = _clip(served, seed = 4)
+    assert (first["num_frames"], first["fps"], first["seed"], second["seed"]) == (5, 24, 3, 4)
+    (start,), jobs = served.seen("start"), served.seen("job")
+    assert len(jobs) == 2 and served.cli_runs() == 0
+    assert (
+        base64.b64decode(jobs[0][1]["init_image"]).startswith(b"\x89PNG")
+        and "init_image" not in jobs[1][1]
+    )
+    assert "--t5xxl" in start[1] and start[1][start[1].index("--rng") + 1] == "cpu"
+    served.backend.unload()
+    _wait(lambda: not _running(start[2]))
+
+
+def test_the_server_gets_what_the_command_line_says():
+    from core.inference.sd_cpp_args import SdCppClipParams, build_clip_request
+
+    moe = SdCppModelFiles(
+        diffusion_model = "/low", high_noise_diffusion_model = "/high", vae = "/v", t5xxl = "/t"
+    )
+    req = build_clip_request(
+        moe,
+        SdCppClipParams(
+            prompt = "a <lora:x:1>cat",
+            width = 832,
+            height = 480,
+            num_frames = 33,
+            steps = 20,
+            cfg_scale = 3.0,
+            high_noise_cfg_scale = 4.0,
+            moe_boundary = 0.875,
+            negative_prompt = "blur",
+            flow_shift = 12.0,
+            seed = 7,
+        ),
+    )
+    assert req["prompt"] == "a cat" and req["negative_prompt"] == "blur"
+    assert (
+        req["sample_params"]["guidance"]["txt_cfg"] == 3.0
+        and req["sample_params"]["flow_shift"] == 12.0
+    )
+    # Left out, sd-server renders its own default number of extra high-noise steps.
+    assert req["high_noise_sample_params"]["sample_steps"] == -1
+    assert (
+        req["high_noise_sample_params"]["guidance"]["txt_cfg"] == 4.0
+        and req["moe_boundary"] == 0.875
+    )
+    ltx = SdCppModelFiles(diffusion_model = "/d", vae = "/v", llm = "/l")
+    req = build_clip_request(
+        ltx,
+        SdCppClipParams(
+            prompt = "x",
+            width = 384,
+            height = 256,
+            num_frames = 9,
+            sigmas = (1.0, 0.5),
+            strength = 1.0,
+            hires_upscaler = "/m/up/x2-1.0.safetensors",
+            hires_sigmas = (0.9,),
+        ),
+        init_image_b64 = "AA",
+    )
+    assert req["sample_params"]["custom_sigmas"] == [1.0, 0.5, 0.0] and req["strength"] == 1.0
+    assert req["hires"] == {"enabled": True, "upscaler": "x2-1.0", "custom_sigmas": [0.9, 0.0]}
+    assert "high_noise_sample_params" not in req
+
+
+def test_the_two_stage_clip_finds_its_upscaler_on_the_server(served):
+    served.load(LTX25)
+    clip = served.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
+    (start,), (job,) = served.seen("start"), served.seen("job")
+    assert (clip["width"], clip["height"]) == (768, 512) and (
+        job[1]["width"],
+        job[1]["height"],
+    ) == (384, 256)
+    folder = start[1][len(start[1]) - 1 - start[1][::-1].index("--hires-upscalers-dir") + 1]
+    assert os.path.isfile(os.path.join(folder, job[1]["hires"]["upscaler"] + ".safetensors"))
+
+
+def test_stop_keeps_the_model_loaded(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "slow")
+    served.load(WAN5B)
+    cancel, errors = threading.Event(), []
+
+    def run():
+        try:
+            _clip(served, cancel_event = cancel)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target = run)
+    worker.start()
+    _wait(lambda: served.backend._gen.get("preview"))
+    assert served.backend.generate_progress()["step"] == 1
+    assert served.backend._gen["preview"] == "data:image/png;base64,UE5H"
+    cancel.set()
+    worker.join(timeout = 10)
+    assert errors == [v.VIDEO_CANCELLED_MSG]
+    (start,) = served.seen("start")
+    assert _running(start[2]) and served.backend.status()["loaded"]
+
+
+def test_an_engine_that_dies_mid_clip_is_replaced_by_the_command_line(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "die")
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5 and served.cli_runs() == 1
+    _clip(served)
+    (start,) = served.seen("start")
+    assert served.cli_runs() == 2 and not _running(start[2])
+
+
+def test_a_failed_clip_says_why_and_leaves_the_page_usable(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "fail")
+    served.load(WAN5B)
+    with pytest.raises(RuntimeError, match = "bad latent"):
+        _clip(served)
+    assert served.cli_runs() == 0
+    monkeypatch.setenv("FAKE_SD_SERVER", "")
+    assert _clip(served)["num_frames"] == 5
+    assert [_running(e[2]) for e in served.seen("start")] == [False, True]
+
+
+def test_an_engine_crash_on_the_command_line_names_the_cause(engine):
+    engine.load(WAN5B)
+    engine.cli.write_text(
+        f"#!{sys.executable}\nimport os, sys\nif '--help' not in sys.argv:\n  print('GGML_ASSERT: tensor too large', flush = True)\n  os.abort()\n"
+    )
+    state = engine.backend._state
+    rebuilt = replace(state.pipe, binary_identity = v._sd_cli_identity(str(engine.cli)))
+    engine.backend._state = replace(state, pipe = rebuilt)
+    with pytest.raises(RuntimeError, match = "tensor too large"):
+        _clip(engine)
+    assert (
+        engine.backend.generate_progress()["active"] is False and engine.backend.status()["loaded"]
+    )
+
+
+def test_a_server_short_of_memory_restarts_with_the_weights_in_ram_and_stays_so(
+    served, monkeypatch
+):
+    monkeypatch.setenv("FAKE_SD_SERVER", "oom")
+    served.load(WAN5B)
+    assert _clip(served)["offload_policy"] == "model" and _clip(served)["offload_policy"] == "model"
+    starts = [e[1] for e in served.seen("start")]
+    assert ["--offload-to-cpu" in a for a in starts] == [False, True] and served.cli_runs() == 0
+
+
+def test_a_server_that_would_ignore_a_setting_is_not_used(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "old")
+    served.load(LTX23)
+    served.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 9)
+    assert served.seen("job") == [] and served.cli_runs() == 1
+    _wait(lambda: not _running(served.seen("start")[0][2]))
+
+
+def test_another_model_that_needs_the_memory_ends_the_idle_server(served):
+    from core.inference.video_minimax_h3 import release_h3_native_servers
+
+    served.load(WAN5B)
+    _clip(served)
+    (start,) = served.seen("start")
+    assert release_h3_native_servers("images") >= 1
+    _wait(lambda: not _running(start[2]))
+    assert served.backend.status()["loaded"] and _clip(served)["num_frames"] == 5
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_native_clips_carry_the_colours_players_expect(served, monkeypatch, off):
+    import av
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_VIDEO_BT709", "0" if off else "1")
+    served.load(WAN5B)
+    with av.open(io.BytesIO(_clip(served)["mp4_bytes"])) as clip:
+        frame = next(clip.decode(video = 0))
+        space = int(clip.streams.video[0].codec_context.colorspace)
+    # The stand-in draws RGB (30, 200, 60).
+    seen = (
+        frame.reformat(format = "rgb24", src_colorspace = "ITU709", dst_colorspace = "DEFAULT")
+        .to_ndarray()[32, 32]
+        .tolist()
+    )
+    right = all(abs(a - b) <= 4 for a, b in zip(seen, (30, 200, 60)))
+    assert (space == 1, right) == (not off, not off)

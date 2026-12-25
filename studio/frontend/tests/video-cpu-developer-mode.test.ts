@@ -3,7 +3,7 @@
 
 // Developer mode's CPU video opt-in (unslothai/unsloth#9458): off by default, enabling asks first
 // with the issue's warning and the host RAM against the minimum, and while it is in effect the
-// Video page keeps a "CPU (experimental)" warning up and the sidebar row stays navigable.
+// Video page keeps a "CPU (experimental)" warning up.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,7 +15,6 @@ registerBundlerResolver();
 const { videoCpuRamCheck, videoCpuToggleNeedsConfirm } = await import(
   "../src/features/settings/lib/video-cpu-warning.ts"
 );
-const { videoNavHint } = await import("../src/config/hardware-verdict.ts");
 
 const GIB = 1024 ** 3;
 const MIN = 32 * GIB;
@@ -44,16 +43,6 @@ test("an unreadable RAM figure says nothing either way", () => {
 test("only turning the opt-in on asks for confirmation", () => {
   assert.equal(videoCpuToggleNeedsConfirm(true), true);
   assert.equal(videoCpuToggleNeedsConfirm(false), false);
-});
-
-test("the sidebar waives only the plain no-GPU hint, and only when opted in", () => {
-  assert.equal(typeof videoNavHint(true, "no_gpu"), "string");
-  assert.equal(typeof videoNavHint(true, "no_gpu", false), "string");
-  assert.equal(videoNavHint(true, "no_gpu", true), undefined);
-  // A GPU torch cannot reach, or an Intel Mac, stays disabled whatever the opt-in says.
-  for (const reason of ["torch_cpu_build", "torch_cuda_unavailable", "intel_mac"]) {
-    assert.equal(typeof videoNavHint(true, reason, true), "string", reason);
-  }
 });
 
 test("the confirm dialog carries the issue's warning text verbatim", () => {
@@ -98,11 +87,4 @@ test("the health verdict carries the opt-in into the platform store", () => {
   assert.match(env, /video_cpu_opt_in\?: boolean;/);
   assert.match(env, /videoCpuOptIn: false,/);
   assert.match(env, /previous\.videoCpuOptIn/);
-  for (const file of ["components/app-sidebar.tsx", "app/routes/__root.tsx"]) {
-    assert.match(
-      readSrc(file),
-      /videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\)/,
-      file,
-    );
-  }
 });

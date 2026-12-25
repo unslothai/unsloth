@@ -1386,7 +1386,6 @@ export const fa = {
       audioDescription: "تولید صدا",
       exportDescription: "خروجی گرفتن از مدل‌ها",
       trainChecking: "در حال بررسی پشتیبانی این دستگاه از آموزش...",
-      videoChecking: "در حال بررسی پشتیبانی این دستگاه از ویدیو...",
       more: "بیشتر",
       customizeSidebar: "سفارشی‌سازی نوار کناری",
       customizeProfileMenu: "سفارشی‌سازی منوی نمایه",

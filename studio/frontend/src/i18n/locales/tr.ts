@@ -1388,7 +1388,6 @@ export const tr = {
       audioDescription: "Ses üret",
       exportDescription: "Modelleri dışa aktar",
       trainChecking: "Bu makinenin eğitim desteği denetleniyor...",
-      videoChecking: "Bu makinenin video desteği denetleniyor...",
       more: "Diğer",
       customizeSidebar: "Kenar çubuğunu özelleştir",
       customizeProfileMenu: "Profil menüsünü özelleştir",

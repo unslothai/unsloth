@@ -1292,7 +1292,6 @@ export const ar = {
       audioDescription: "توليد الصوت",
       exportDescription: "تصدير النماذج",
       trainChecking: "جارٍ التحقق من دعم هذا الجهاز للتدريب...",
-      videoChecking: "جارٍ التحقق من دعم هذا الجهاز للفيديو...",
       more: "المزيد",
       customizeSidebar: "تخصيص الشريط الجانبي",
       customizeProfileMenu: "تخصيص قائمة الملف الشخصي",

@@ -1298,7 +1298,6 @@ export const de = {
       audioDescription: "Audio erzeugen",
       exportDescription: "Modelle exportieren",
       trainChecking: "Dieser Rechner wird auf Trainingsunterstützung geprüft...",
-      videoChecking: "Dieser Rechner wird auf Video-Unterstützung geprüft...",
       more: "Mehr",
       customizeSidebar: "Seitenleiste anpassen",
       customizeProfileMenu: "Profilmenü anpassen",

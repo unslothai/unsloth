@@ -12,6 +12,17 @@ export interface QueuedVideo {
   videoId: string;
   position: number | null;
   etaSeconds: number | null;
+  /** The connection it waits for; absent for a clip on this computer. */
+  provider?: string;
+}
+
+function queuedVideo(job: VideoQueueJob): QueuedVideo {
+  return {
+    videoId: job.video_id,
+    position: job.queue_position,
+    etaSeconds: job.eta_seconds,
+    ...(job.provider ? { provider: job.provider } : {}),
+  };
 }
 
 /** "Queued #2, about 3 min"; the ETA part is dropped when unknown. */
@@ -35,10 +46,7 @@ export function queuedVideoNext(jobs: VideoQueueJob[], videoId: string): QueuedV
   if (!job) return { kind: "started" };
   if (job.status === "failed") return { kind: "failed", error: job.error };
   if (job.status === "cancelled") return { kind: "cancelled" };
-  return {
-    kind: "queued",
-    job: { videoId, position: job.queue_position, etaSeconds: job.eta_seconds },
-  };
+  return { kind: "queued", job: queuedVideo(job) };
 }
 
 export async function recoverVideoJob(
@@ -70,9 +78,7 @@ export function oldestQueuedVideo(jobs: VideoQueueJob[]): QueuedVideo | null {
     if (job.status !== "queued" && job.status !== "starting") continue;
     if (oldest === null || job.created_at < oldest.created_at) oldest = job;
   }
-  return oldest
-    ? { videoId: oldest.video_id, position: oldest.queue_position, etaSeconds: oldest.eta_seconds }
-    : null;
+  return oldest ? queuedVideo(oldest) : null;
 }
 
 /** A terminal phase tagged with another job's id is a stale record, not our outcome. */

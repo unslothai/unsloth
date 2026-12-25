@@ -1298,7 +1298,6 @@ export const fr = {
       audioDescription: "Générer de l’audio",
       exportDescription: "Exporter des modèles",
       trainChecking: "Vérification de la prise en charge de l'entraînement sur cette machine...",
-      videoChecking: "Vérification de la prise en charge de la vidéo sur cette machine...",
       more: "Plus",
       customizeSidebar: "Personnaliser la barre latérale",
       customizeProfileMenu: "Personnaliser le menu du profil",

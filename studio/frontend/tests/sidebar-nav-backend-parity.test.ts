@@ -43,7 +43,7 @@ test("the backend stores every customization field the frontend sends", () => {
 });
 
 // navRows is keyed by id, so a rename silently un-gates a capability row.
-test("Train and Video are still the capability-gated rows", async () => {
+test("Train is still the capability-gated row", async () => {
   const source = await readSrcAsync("components/app-sidebar.tsx");
   const rows = /const navRows: Record<SidebarNavItemId, NavRowDef> = \{([\s\S]*?)\n  \};/.exec(
     source,
@@ -63,17 +63,15 @@ test("Train and Video are still the capability-gated rows", async () => {
     assert.ok(bodies.has(id), `the backend ships a "${id}" row the sidebar does not define`);
   }
 
-  // Video needs its own disabled state; reusing the chat-only verdict un-gates it on MLX-only Macs.
   for (const [id, disabled] of [
     // Train stays enabled only to open the full install dialog on an upgradable Chat only install.
     ["train", /disabled: trainBlocked && !fullInstall,/],
-    ["video", /disabled: (?!chatOnlyMeasured)\w+,/],
   ] as const) {
     const body = bodies.get(id);
     assert.ok(body, `no ${id} row`);
     assert.match(
       body,
-      /pending: capabilitiesUnknown && !detectionDeferred(?:,| && !isMacHost,)/,
+      /pending: capabilitiesUnknown && !detectionDeferred,/,
       `the ${id} row renders its disabled state before the verdict is measured`,
     );
     assert.match(

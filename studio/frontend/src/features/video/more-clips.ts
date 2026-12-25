@@ -10,6 +10,9 @@ export interface MoreClip {
   position: number | null;
   etaSeconds: number | null;
   missed: number;
+  /** The connection making it; null for a clip on this computer. */
+  provider: string | null;
+  canCancel: boolean;
   stopping?: boolean;
 }
 
@@ -22,8 +25,20 @@ export type ClipReading =
 // Between leaving the queue and its first progress record, a clip is in neither for a moment.
 const MISSED_POLLS = 5;
 
-export function newClip(videoId: string, prompt: string | null, position: number | null = null): MoreClip {
-  return { videoId, prompt, status: "waiting", position, etaSeconds: null, missed: 0 };
+export function newClip(videoId: string, prompt: string | null, known: Partial<MoreClip> = {}): MoreClip {
+  const provider = known.provider ?? null;
+  return {
+    videoId,
+    prompt,
+    status: "waiting",
+    position: null,
+    etaSeconds: null,
+    missed: 0,
+    // Until its own progress says otherwise, a provider's clip is taken to run on after a stop.
+    canCancel: provider === null,
+    ...known,
+    provider,
+  };
 }
 
 export function queueReading(clip: MoreClip, jobs: readonly VideoQueueJob[]): ClipReading | null {
@@ -39,6 +54,7 @@ export function queueReading(clip: MoreClip, jobs: readonly VideoQueueJob[]): Cl
       status: "waiting",
       position: job.queue_position,
       etaSeconds: job.eta_seconds,
+      provider: job.provider ?? clip.provider,
       missed: 0,
     },
   };
@@ -51,7 +67,15 @@ export function progressReading(clip: MoreClip, progress: VideoGenerateProgress)
   if (own) {
     return {
       kind: "keep",
-      clip: { ...clip, status: "rendering", position: null, etaSeconds: progress.eta_seconds ?? null, missed: 0 },
+      clip: {
+        ...clip,
+        status: "rendering",
+        position: null,
+        etaSeconds: progress.eta_seconds ?? null,
+        provider: progress.provider ?? clip.provider,
+        canCancel: progress.can_cancel ?? clip.canCancel,
+        missed: 0,
+      },
     };
   }
   const missed = clip.missed + 1;

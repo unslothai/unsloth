@@ -150,6 +150,8 @@ export interface VideoGenerateProgress {
   // The job this progress belongs to; absent on older backends.
   video_id?: string | null;
   provider?: string | null;
+  // False: the provider goes on making, and charging for, a clip it has taken.
+  can_cancel?: boolean | null;
 }
 
 export interface VideoLoadProgress {
@@ -225,6 +227,8 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
+  /** Sent again with the same id, a request returns the clip it already started. */
+  request_id?: string;
   generator?: string;
   connection_options?: Record<string, string>;
   duration_s?: number;
@@ -358,6 +362,9 @@ export interface ConnectedVideoModel {
   supports_negative_prompt: boolean;
   supports_seed: boolean;
   has_audio: boolean;
+  can_cancel?: boolean;
+  /** USD per second by "<resolution>|<on or off>", where the provider publishes it. */
+  second_prices?: Record<string, number>;
 }
 
 export type VideoFileSettings = Partial<
@@ -437,27 +444,30 @@ export async function getVideoDownloadPlan(
 export async function generateVideo(
   body: VideoGenerateRequest,
 ): Promise<VideoGenerateResponse> {
-  return parseJson(
-    await authFetch("/api/inference/video/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
+  const response = await authFetch("/api/inference/video/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  // Answers of a proxy or tunnel in front of Studio, which may have taken the clip all the same.
+  if ([502, 504, 520, 522, 524].includes(response.status)) {
+    throw Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
+  }
+  return parseJson(response);
+}
+
+/** `running`: the clips connections are making, beside whatever renders here. */
+export async function getVideoQueueState(
+  signal?: AbortSignal,
+): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[] }> {
+  const body = await parseJson<{ jobs?: VideoQueueJob[]; running?: VideoCloudRunning[] }>(
+    await authFetch("/api/inference/video/queue", { signal }),
   );
+  return { jobs: body.jobs ?? [], running: body.running ?? [] };
 }
 
 export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob[]> {
-  const body = await parseJson<{ jobs: VideoQueueJob[] }>(
-    await authFetch("/api/inference/video/queue", { signal }),
-  );
-  return body.jobs ?? [];
-}
-
-export async function getVideoCloudRunning(signal?: AbortSignal): Promise<VideoCloudRunning[]> {
-  const body = await parseJson<{ running?: VideoCloudRunning[] }>(
-    await authFetch("/api/inference/video/queue", { signal }),
-  );
-  return body.running ?? [];
+  return (await getVideoQueueState(signal)).jobs;
 }
 
 export async function listConnectedVideoModels(

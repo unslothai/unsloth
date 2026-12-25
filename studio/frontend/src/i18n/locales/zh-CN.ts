@@ -1289,7 +1289,6 @@ export const zhCN = {
       audioDescription: "生成音频",
       exportDescription: "导出模型",
       trainChecking: "正在检查此设备是否支持训练...",
-      videoChecking: "正在检查此设备是否支持视频生成...",
       more: "更多",
       customizeSidebar: "自定义侧边栏",
       customizeProfileMenu: "自定义个人资料菜单",

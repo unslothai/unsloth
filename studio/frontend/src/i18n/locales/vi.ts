@@ -1393,7 +1393,6 @@ export const vi = {
       audioDescription: "Tạo âm thanh",
       exportDescription: "Xuất mô hình",
       trainChecking: "Đang kiểm tra khả năng hỗ trợ huấn luyện của máy này...",
-      videoChecking: "Đang kiểm tra khả năng hỗ trợ video của máy này...",
       more: "Thêm",
       customizeSidebar: "Tùy chỉnh thanh bên",
       customizeProfileMenu: "Tùy chỉnh menu hồ sơ",

@@ -54,7 +54,7 @@ class HostedVideoModel:
         out = asdict(self)
         for internal in ("api", "last_frame_max_s", "prompt_max"):
             out.pop(internal)
-        return out
+        return {**out, "can_cancel": can_cancel(self)}
 
 
 def _seconds(first: int, last: int) -> tuple[int, ...]:
@@ -986,6 +986,16 @@ async def poll(client: Any, spec: HostedVideoModel, handle: Any) -> Report:
         raise HostedVideoError(_without_key(client, str(exc))) from None
 
 
+def can_cancel(spec: HostedVideoModel) -> bool:
+    return _APIS[spec.api].cancel is not None
+
+
+def known_model(api: Any, model: Any) -> Optional[HostedVideoModel]:
+    return next(
+        (m for models in _MODELS.values() for m in models if (m.api, m.id) == (api, model)), None
+    )
+
+
 async def cancel(client: Any, spec: HostedVideoModel, handle: Any) -> bool:
     api = _APIS[spec.api]
     if api.cancel is None:
@@ -1036,12 +1046,20 @@ def _file_transport() -> httpx.AsyncBaseTransport:
     return httpx.AsyncHTTPTransport(trust_env = False)
 
 
-async def _save_link(client: Any, url: str, dest: Path) -> None:
+async def _save_link(
+    client: Any,
+    url: str,
+    dest: Path,
+    *,
+    signed: bool = False,
+) -> None:
+    """``signed``: the link carries its own token, and the key must not go with it."""
     from core.inference import external_provider
+
     for _ in range(5):
         session: Optional[httpx.AsyncClient] = None
         try:
-            own = _origin(url) == _origin(client.base_url)
+            own = not signed and _origin(url) == _origin(client.base_url)
             if own:
                 http = external_provider._client()
                 headers = client._auth_headers()
@@ -1099,7 +1117,74 @@ async def fetch(client: Any, spec: HostedVideoModel, report: Report, dest: Path)
         return
     if not report.url:
         raise HostedVideoError("The provider finished without a clip.")
-    await _save_link(client, str(report.url), dest)
+    # https://vercel.com/docs/ai-gateway/modalities/video-generation#downloading-ai-gateway-urls
+    await _save_link(client, str(report.url), dest, signed = spec.api == "vercel")
+
+
+_PRICES_URL = "https://openrouter.ai/api/v1/videos/models"
+_PRICES_KEPT_S, _PRICES_RETRY_S, _PRICES_WAIT_S = 6 * 3600.0, 300.0, 2.0
+_prices: tuple[float, dict[str, dict]] = (0.0, {})
+
+
+def _second_price(skus: Mapping[str, Any], resolution: str, sound: bool) -> Optional[float]:
+    """USD per second of clip from OpenRouter's published SKUs; None for a price it counts another way (tokens)."""
+    audio = "with_audio" if sound else "without_audio"
+    for name, unit in (
+        (f"duration_seconds_{audio}", 1.0),
+        ("duration_seconds", 1.0),
+        ("cents_per_video_output_second", 0.01),
+        ("cents_per_second_output", 0.01),
+    ):
+        for sku in (f"{name}_{resolution.lower()}", name):
+            try:
+                price = float(skus[sku]) * unit
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 0 < price < 100:
+                return round(price, 6)
+    return None
+
+
+async def _read_prices() -> None:
+    from core.inference import external_provider
+
+    global _prices
+    _prices = (time.monotonic() + _PRICES_RETRY_S, _prices[1])
+    try:
+        reply = await external_provider._client().get(_PRICES_URL, timeout = 10.0)
+        rows = reply.json()["data"] if reply.status_code == 200 else []
+        found = {
+            r["id"]: r["pricing_skus"] for r in rows if isinstance(r.get("pricing_skus"), dict)
+        }
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    if found:
+        _prices = (time.monotonic() + _PRICES_KEPT_S, found)
+
+
+_reading_prices: Optional[asyncio.Task] = None
+
+
+async def refresh_prices() -> None:
+    """What OpenRouter publishes, read without a key. Never holds the model list up for long."""
+    global _reading_prices
+    if time.monotonic() >= _prices[0]:
+        if _reading_prices is None or _reading_prices.done():
+            _reading_prices = asyncio.create_task(_read_prices())
+        await asyncio.wait({_reading_prices}, timeout = _PRICES_WAIT_S)
+
+
+def second_prices(spec: HostedVideoModel) -> dict[str, float]:
+    """USD per second by ``resolution|audio``; empty when the provider publishes none."""
+    skus = _prices[1].get(spec.id) if spec.api == "openrouter" else None
+    options = {c.field: c.options for c in spec.choices}
+    out = {}
+    for resolution in options.get("resolution", ()) if skus else ():
+        for audio in options.get("audio", ("on",)):
+            price = _second_price(skus, resolution, audio != "off")
+            if price is not None:
+                out[f"{resolution}|{audio}"] = price
+    return out
 
 
 def probe(path: Path) -> dict[str, Any]:

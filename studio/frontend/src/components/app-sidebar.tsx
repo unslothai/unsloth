@@ -336,7 +336,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -1530,8 +1529,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1580,10 +1577,6 @@ export function AppSidebar() {
             ? // With PyTorch this host trains on CPU; without it there is nothing to train with.
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  // Everything without a hint reaches VideoPage, which answers from the backend's video verdict.
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
-  const isMacHost = usePlatformStore((s) => s.deviceType === "mac");
 
   // MLX self-heal or late detection can change the verdict after first health; re-poll.
   useEffect(() => {
@@ -3684,11 +3677,7 @@ export function AppSidebar() {
       label: t("shell.navigation.video"),
       description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      // A Mac makes video with or without PyTorch, so its row does not wait for the check.
-      pending: capabilitiesUnknown && !detectionDeferred && !isMacHost,
-      pendingTooltip: t("shell.navigation.videoChecking"),
+      // Never greyed: a connected provider makes video on any machine, and the page says what this one lacks.
       onClick: () => {
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();

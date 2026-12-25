@@ -1327,7 +1327,6 @@ export const he = {
       audioDescription: "יצירת אודיו",
       exportDescription: "ייצוא מודלים",
       trainChecking: "בודק תמיכה באימון במכשיר זה...",
-      videoChecking: "בודק תמיכה בווידאו במכשיר זה...",
       more: "עוד",
       customizeSidebar: "התאמת סרגל הצד",
       customizeProfileMenu: "התאמה אישית של תפריט הפרופיל",

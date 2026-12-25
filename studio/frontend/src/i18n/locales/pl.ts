@@ -1401,7 +1401,6 @@ export const pl = {
       audioDescription: "Generuj dźwięk",
       exportDescription: "Eksportuj modele",
       trainChecking: "Sprawdzanie obsługi trenowania na tym komputerze...",
-      videoChecking: "Sprawdzanie obsługi wideo na tym komputerze...",
       more: "Więcej",
       customizeSidebar: "Dostosuj pasek boczny",
       customizeProfileMenu: "Dostosuj menu profilu",

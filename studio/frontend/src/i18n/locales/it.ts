@@ -1042,7 +1042,6 @@ export const it = {
       audioDescription: "Genera audio",
       exportDescription: "Esporta modelli",
       trainChecking: "Verifica del supporto all'addestramento su questa macchina...",
-      videoChecking: "Verifica del supporto video su questa macchina...",
       more: "Altro",
       customizeSidebar: "Personalizza la barra laterale",
       customizeProfileMenu: "Personalizza menu profilo",

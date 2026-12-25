@@ -1395,7 +1395,6 @@ export const cs = {
       audioDescription: "Generovat zvuk",
       exportDescription: "Exportovat modely",
       trainChecking: "Zjišťuje se, zda tento počítač podporuje trénování...",
-      videoChecking: "Zjišťuje se, zda tento počítač podporuje video...",
       more: "Další",
       customizeSidebar: "Přizpůsobit postranní panel",
       customizeProfileMenu: "Přizpůsobit nabídku profilu",

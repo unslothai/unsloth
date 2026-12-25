@@ -1400,7 +1400,6 @@ export const uk = {
       audioDescription: "Генерувати аудіо",
       exportDescription: "Експорт моделей",
       trainChecking: "Перевірка підтримки навчання на цьому комп’ютері...",
-      videoChecking: "Перевірка підтримки відео на цьому комп’ютері...",
       more: "Більше",
       customizeSidebar: "Налаштувати бічну панель",
       customizeProfileMenu: "Налаштувати меню профілю",

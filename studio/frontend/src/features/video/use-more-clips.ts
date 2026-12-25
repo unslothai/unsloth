@@ -27,8 +27,8 @@ export function useMoreClips({
   }, []);
 
   const add = useCallback(
-    (videoId: string, prompt: string | null, position: number | null = null) => {
-      if (!held.current.some((c) => c.videoId === videoId)) put([...held.current, newClip(videoId, prompt, position)]);
+    (videoId: string, prompt: string | null, known?: Partial<MoreClip>) => {
+      if (!held.current.some((c) => c.videoId === videoId)) put([...held.current, newClip(videoId, prompt, known)]);
     },
     [put],
   );

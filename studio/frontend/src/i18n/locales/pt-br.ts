@@ -1296,7 +1296,6 @@ export const ptBR = {
       audioDescription: "Gerar áudio",
       exportDescription: "Exportar modelos",
       trainChecking: "Verificando se esta máquina oferece suporte a treino...",
-      videoChecking: "Verificando se esta máquina oferece suporte a vídeo...",
       more: "Mais",
       customizeSidebar: "Personalizar barra lateral",
       customizeProfileMenu: "Personalizar menu do perfil",

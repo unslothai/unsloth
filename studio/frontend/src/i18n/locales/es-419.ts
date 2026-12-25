@@ -1400,7 +1400,6 @@ export const es419 = {
       audioDescription: "Generar audio",
       exportDescription: "Exportar modelos",
       trainChecking: "Comprobando si esta computadora admite entrenamiento...",
-      videoChecking: "Comprobando si esta computadora admite video...",
       more: "Más",
       customizeSidebar: "Personalizar la barra lateral",
       customizeProfileMenu: "Personalizar menú de perfil",

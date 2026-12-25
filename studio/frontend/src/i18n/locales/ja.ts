@@ -1293,7 +1293,6 @@ export const ja = {
       audioDescription: "音声を生成",
       exportDescription: "モデルをエクスポート",
       trainChecking: "このマシンのトレーニング対応を確認しています...",
-      videoChecking: "このマシンの動画生成対応を確認しています...",
       more: "その他",
       customizeSidebar: "サイドバーをカスタマイズ",
       customizeProfileMenu: "プロフィールメニューをカスタマイズ",

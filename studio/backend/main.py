@@ -1263,7 +1263,12 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+    from routes.video import resume_cloud_videos
+
+    # Held here: the loop itself keeps only a weak reference to a task.
+    _cloud_resume = asyncio.create_task(resume_cloud_videos())
     yield
+    _cloud_resume.cancel()
 
     # Remove only this callback; a live sibling keeps the writer, and the last owner drains off-loop.
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)

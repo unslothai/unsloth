@@ -1297,7 +1297,6 @@ export const es = {
       audioDescription: "Generar audio",
       exportDescription: "Exportar modelos",
       trainChecking: "Comprobando si este equipo admite entrenamiento...",
-      videoChecking: "Comprobando si este equipo admite vídeo...",
       more: "Más",
       customizeSidebar: "Personalizar la barra lateral",
       customizeProfileMenu: "Personalizar menú de perfil",
