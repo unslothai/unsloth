@@ -17167,7 +17167,7 @@ class VideoBackend:
         return bool(from_file)
 
     def _keeps_loras(self, loras: Any) -> bool:
-        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        """A load without a LoRA above 0 is a plain one, unless it switches off those the resident build holds."""
         return video_lora.has_active(loras) or video_lora.names_side_branch(
             getattr(self._state, "pipe", None), loras
         )
@@ -17179,7 +17179,8 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
+        """Apply a load that only changes LoRA strengths, or leaves LoRAs out, to the resident MiniMax-H3 build.
+        False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
@@ -17212,11 +17213,16 @@ class VideoBackend:
                         return False
                 start = time.monotonic()
                 try:
+                    denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
                     layers = video_lora.rescale_side_branch_(
-                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
-                        files,
-                        family = state.family.name,
+                        denoiser, files, family = state.family.name
                     )
+                    # All at 0: the layers are skipped, so the clip runs the code of a load without a LoRA.
+                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                        denoiser, off = not any(w for _path, w in files)
+                    ):
+                        from .diffusion_cuda_graph import reset_all
+                        reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
                     logger.warning("video.lora_strength: loading the model instead: %s", exc)
                     return False
@@ -23182,6 +23188,7 @@ class VideoBackend:
                 "transformer_quant": None,
                 "baked_loras": [],
                 "baked_lora_specs": [],
+                "switchable_loras": [],
                 "lora_refusal": None,
                 "transformer_quant_backend": None,
                 "transformer_quant_backend_reason": None,
@@ -23278,6 +23285,7 @@ class VideoBackend:
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
+            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

@@ -128,6 +128,36 @@ def test_per_call_gates_run_stock(env):
     assert calls["producer"] == 0
 
 
+@pytest.mark.parametrize("mode", ["eager", "compiled"])
+def test_a_lora_that_is_off_keeps_the_fused_path(env, mode):
+    torch, ffn, build, calls = env
+    peft = pytest.importorskip("peft")
+    h = build()
+    x = _x(torch)
+    with torch.no_grad():
+        ref = h(x)
+        ffn.install(h)
+        down = h.ff.net[2]
+        config = peft.LoraConfig(r = 4, target_modules = ["net.2"], init_lora_weights = False)
+        peft.inject_adapter_in_model(config, h)
+        assert h.ff.net[2].base_layer is down
+        run = h
+        if mode == "compiled":
+            torch._dynamo.reset()
+            run = torch.compile(h, backend = "eager")
+        with_lora = run(x)
+        # The LoRA needs the layer's own input, which the fused kernel never makes.
+        assert calls["producer"] == 0 and not torch.equal(with_lora, ref)
+        h.ff.net[2].__dict__["_disable_adapters"] = True
+        assert torch.equal(run(x), ref)
+        fused = calls["producer"]
+        assert fused >= 1
+        h.ff.net[2].__dict__["_disable_adapters"] = False
+        assert torch.equal(run(x), with_lora)
+    assert calls["producer"] == fused
+    torch._dynamo.reset()
+
+
 def test_h3_blocks_are_eligible(env):
     torch, ffn, _build, _calls = env
     h3 = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
