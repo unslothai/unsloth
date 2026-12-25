@@ -186,9 +186,9 @@ def test_trained_adapters_are_offered_on_both_engines():
             )
             is None
         )
-    # The token is exact to 2.1: the v1 20B family keeps its sd.cpp refusal.
+    # The token is exact to 2.1: Qwen-Image-Layered shares the name and keeps its sd.cpp refusal.
     assert lora_unavailable_reason(
-        engine = "sd_cpp", family = "qwen-image", model_kind = "gguf", transformer_quant = None
+        engine = "sd_cpp", family = "qwen-image-layered", model_kind = "gguf", transformer_quant = None
     )
 
 
