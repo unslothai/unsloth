@@ -26,7 +26,7 @@ class SandboxCapabilityResponse(BaseModel):
     can_run_setup: bool = False
     setup_blocked: Optional[str] = None
     needs_consent: bool = False
-    # Set when a Windows update alone brings the sandbox: this PC's build and the first that has it.
+    # Set when a Windows update brings the sandbox and the fallback is off: this PC's build, the first with it.
     windows_build: Optional[str] = None
     builtin_container_build: Optional[str] = None
 
@@ -45,7 +45,13 @@ def _setup_fields_for(request: Request, isolated: bool) -> dict:
 def _windows_update() -> Optional[tuple[str, str]]:
     from core.inference.sandbox_setup_plan import windows_builtin_container_update
     try:
-        return windows_builtin_container_update()
+        update = windows_builtin_container_update()
+        if update is None:
+            return None
+        from core.inference import mxc_policy
+
+        # With the fallback on, its administrator step is what is missing, and the hint says to turn it on.
+        return None if mxc_policy.dacl_fallback_enabled() else update
     except Exception:  # noqa: BLE001 - the capability stays useful without the update hint
         return None
 

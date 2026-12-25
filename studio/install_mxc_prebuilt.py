@@ -691,12 +691,10 @@ def _windows_update_note() -> str | None:
     """What brings the sandbox when only a Windows update is missing and the fallback sandbox is off."""
     try:
         from core.inference import mxc_policy, sandbox_setup_plan
-        if mxc_policy.dacl_fallback_enabled():
-            return None
         update = sandbox_setup_plan.windows_builtin_container_update()
+        if update is None or mxc_policy.dacl_fallback_enabled():
+            return None
     except Exception:  # noqa: BLE001 - a hint only; the runtime is installed either way
-        return None
-    if update is None:
         return None
     return f"Windows build {update[1]} or newer turns the sandbox on; this PC runs {update[0]}"
 

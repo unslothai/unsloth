@@ -80,10 +80,11 @@ def test_setup_says_that_windows_must_be_updated(monkeypatch, tmp_path, capsys, 
     assert "windows update:" not in _install(monkeypatch, tmp_path, capsys, legacy)
 
 
-@pytest.mark.parametrize("isolated", [False, True])
-def test_the_popup_gets_the_builds(monkeypatch, update, isolated):
+@pytest.mark.parametrize("isolated, fallback", [(False, False), (True, False), (False, True)])
+def test_the_popup_gets_the_builds(monkeypatch, update, isolated, fallback):
     from routes import sandbox_capability as route
 
+    monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: fallback)
     monkeypatch.setattr(route, "_refresh", lambda _force: None)
     monkeypatch.setattr(route, "_setup_fields_for", lambda _request, _isolated: {})
     monkeypatch.setattr(
@@ -98,5 +99,5 @@ def test_the_popup_gets_the_builds(monkeypatch, update, isolated):
         },
     )
     body = asyncio.run(route.sandbox_capability(None, False, "someone"))
-    expected = (None, None) if isolated else UPDATE
+    expected = (None, None) if isolated or fallback else UPDATE
     assert (body.windows_build, body.builtin_container_build) == expected
