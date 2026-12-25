@@ -326,6 +326,7 @@ export {
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
+export { getPromptVariablesError } from "./utils/prompt-variables";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -734,8 +735,10 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  whisperCppFallbackReason,
   type SttDownloadStatus,
   type SttEngine,
+  type WhisperCppProblem,
 } from "./adapters/studio-model-dictation-adapter";
 export {
   StudioSpeechSynthesisAdapter,

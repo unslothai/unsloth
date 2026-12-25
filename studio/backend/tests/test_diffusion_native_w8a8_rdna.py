@@ -359,6 +359,13 @@ def test_gemm_tiles_gfx1201_are_the_measured_ones(shipped_gemm_tiles):
     assert rdna._mm_cfg(512, 4096, "gfx1201") == _SHARED_GEMM_TILES["mm_small"]
 
 
+def test_long_calls_on_gfx1201_take_the_128_row_tile(shipped_gemm_tiles):
+    for k in (5376, 7168, 14336):
+        assert rdna._mm_cfg(15431, k, "gfx1201") == (128, 128, 128, 8, 4, 1)
+        assert rdna._mm_cfg(4301, k, "gfx1201") == (64, 128, 128, 8, 4, 1)
+        assert rdna._mm_cfg(15431, k, "gfx1151") == _SHARED_GEMM_TILES["mm_large"]
+
+
 def test_gemm_tile_env_override_beats_the_arch_table(shipped_gemm_tiles, monkeypatch):
     tile = (64, 64, 128, 8, 4, 2)
     monkeypatch.setattr(rdna, "_OVERRIDES", {"mm_large_short_k": tile})
@@ -372,7 +379,7 @@ def test_gemm_tile_arch_tiles_are_bit_exact_shapes(shipped_gemm_tiles):
     # tiles must be ones the kernel can launch (power-of-two blocks, BLOCK_K a multiple of the int8 WMMA K of 16).
     for table in rdna._ARCH_CFG.values():
         for name, (bm, bn, bk, gm, warps, stages) in table.items():
-            assert name in ("mm_large", "mm_large_short_k", "mm_small")
+            assert name in ("mm_large", "mm_large_short_k", "mm_small", "mm_long")
             for v in (bm, bn, bk):
                 assert v >= 16 and v & (v - 1) == 0
             assert gm >= 1 and warps in (4, 8) and stages >= 1

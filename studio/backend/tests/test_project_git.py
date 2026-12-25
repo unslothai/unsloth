@@ -175,6 +175,27 @@ def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch
     refused("nothing", repo.record)
 
 
+def test_files_that_usually_hold_a_login_start_left_out(repo):
+    secret = [".npmrc", "credentials.json", "deep/token.json", "service-account.json"]
+    secret += ["serviceAccountKey.json", "client_secret_1.apps.json", "client_secrets.json"]
+    secret += [".streamlit/secrets.toml"]
+    kept = [
+        "credentials.py",
+        "package.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokens.json",
+    ]
+    repo.write(dict.fromkeys([*secret, *kept], "x"))
+    assert repo.sees("secret") == [sorted(secret)]
+    repo.record()
+    committed = set(repo.git("ls-tree -r --name-only HEAD").split())
+    assert committed.issuperset(kept) and committed.isdisjoint(secret)
+    repo.record(".npmrc")
+    repo.write({".npmrc": "y"})
+    assert ".npmrc" not in repo.sees("secret")[0]
+
+
 def test_a_refused_commit_changes_nothing(repo):
     repo.write(new_txt = "new")
     refused("changed", repo.commit, "x", None, NOBODY)
@@ -612,6 +633,66 @@ def test_history_labels_searches_and_pages(repo, clone, monkeypatch):
     assert log()["commits"] == [] and len(log(every = True)["commits"]) == 4
 
 
+def spawned(monkeypatch, call):
+    seen, start = [], subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        seen.append(argv)
+        return start(argv, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", spy)
+        return call(), seen
+
+
+def test_a_pushed_commit_is_found_in_one_walk_even_with_clocks_set_back(repo, remote, monkeypatch):
+    def dated(date, *parents):
+        ident = f"Ada <a@b.c> {date} +0000"
+        tree = repo.git("rev-parse HEAD^{tree}")
+        text = "".join([f"tree {tree}\n", *(f"parent {sha}\n" for sha in parents)])
+        text += f"author {ident}\ncommitter {ident}\n\nx\n"
+        args = ["git", "hash-object", "-t", "commit", "-w", "--stdin"]
+        return subprocess.check_output(args, cwd = repo.root, input = text.encode()).decode().strip()
+
+    def undoable():
+        done, seen = spawned(monkeypatch, lambda: repo.sees("last")[0]["undoable"])
+        return done, any("--contains" in part for argv in seen for part in argv)
+
+    assert undoable() == (False, False)
+    tip = None
+    for step in range(20):
+        tip = dated(1_000_000_000 + step, *filter(None, [tip]))
+    tip = head = dated(1_900_000_000, dated(1_900_000_000, tip))
+    repo.git(f"reset -q --hard {head}")
+    assert undoable() == (True, False)
+    for step in range(20):
+        tip = dated(100_000_000 + step, tip)
+    repo.git(f"update-ref refs/remotes/origin/theirs {tip}")
+    assert repo.git(f"rev-list --max-count=1 {head} --not --remotes") == head
+    assert undoable() == (False, False)
+    (repo.root / ".git/refs/remotes/origin/broken").write_text("")
+    assert undoable() == (False, True)
+    repo.git("update-ref -d refs/remotes/origin/theirs")
+    assert undoable() == (True, True)
+
+
+def test_history_reads_the_filters_once_for_each_request(repo, remote, monkeypatch):
+    def asked(call):
+        return sum("--get-regexp" in argv for argv in spawned(monkeypatch, call)[1])
+
+    assert asked(lambda: project_git.log(repo.path)) == 1
+    assert asked(lambda: project_git.commit_changes(repo.path, repo.head)) == 1
+    assert asked(lambda: project_git.commit_file_diff(repo.path, repo.head, "a.txt")) == 1
+    assert asked(lambda: project_git.log(repo.path)) == 1
+
+
+def test_a_draft_keeps_the_order_of_its_files(repo):
+    names = [f"f{n}.txt" for n in range(11)]
+    repo.write({name: name for name in names})
+    text = project_git.draft(repo.path, ["gone.txt", *names])
+    assert [line.split()[1] for line in text.splitlines() if line.startswith("### ")] == names
+
+
 def test_a_repository_without_commits(repo):
     repo.git("init -q ../fresh")
     fresh = Checkout(repo.root.with_name("fresh"))
@@ -695,6 +776,8 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
     with monkeypatch.context() as patch:
         patch.setitem(env.tools._workdir_calls, str(env.repo), [{}])
         denied(409, "tools_busy")
+        assert routes.get_state("p1")["inUse"]
+    assert not routes.get_state("p1")["inUse"]
     thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
     studio_db.upsert_chat_thread(thread)
     with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):

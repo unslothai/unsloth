@@ -895,7 +895,6 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(cp = 2, cp_backend = "ulysses", mode = "fp8"), "cp x precision"),
         (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],
@@ -1023,7 +1022,7 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     for what in ("fsdp2", "tp"):
         with pytest.raises(
             NotImplementedError,
-            match = r"^Unsloth: fsdp2 / tp x optimizer: Muon .*Instead: torch.optim.Muon",
+            match = r"^Unsloth: fsdp2 / tp x optimizer: another library's Muon .*torch.optim.Muon",
         ):
             caps.refuse_shard_unaware_optimizer(muon, what)
         caps.refuse_shard_unaware_optimizer(adamw, what)
@@ -1042,14 +1041,8 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
     caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
     fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
-    for optimizer, what in (
-        (ours, "tp"),
-        ("muon", "tp"),
-        (ours_8bit, "tp"),
-        ("muon_8bit", "tp"),
-    ):
-        with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
-            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    for optimizer in (ours, "muon", ours_8bit, "muon_8bit"):
+        caps.refuse_shard_unaware_optimizer(optimizer, "tp")
     marked = types.SimpleNamespace(
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
@@ -1096,9 +1089,8 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     )
 
 
-@pytest.mark.parametrize("what", ["fsdp2", "tp"])
-def test_adafactor_is_refused_on_sharded_weights(what):
-    # Both Adafactors fail at step one on DTensor shards (factored row / column statistics).
+def test_adafactor_on_shards():
+    # transformers' sums its statistics over the ranks (tests/test_sharded_optimizers_gloo.py); torch's cannot.
     import types
 
     from transformers.optimization import Adafactor
@@ -1107,21 +1099,14 @@ def test_adafactor_is_refused_on_sharded_weights(what):
     from unsloth.models import fsdp2_native
 
     p = [torch.nn.Parameter(torch.randn(4, 4))]
-    for optimizer in (
-        Adafactor(p, lr = 1e-3, relative_step = False, scale_parameter = False),
-        torch.optim.Adafactor(p, lr = 1e-3),
-        "adafactor",
-    ):
-        with pytest.raises(
-            NotImplementedError,
-            match = r"^Unsloth: fsdp2 / tp x optimizer: Adafactor .*Instead: adamw_torch",
-        ):
-            caps.refuse_shard_unaware_optimizer(optimizer, what)
-    caps.refuse_shard_unaware_optimizer("adamw_torch", what)
-    caps.check(_q(dp = 2, optim = "adafactor"))  # DDP holds whole matrices
-    with pytest.raises(ValueError, match = r"optim = 'adafactor'.*Use optim = 'adamw_torch'"):
-        fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
-    fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adamw_torch"))
+    theirs = Adafactor(p, lr = 1e-3, relative_step = False, scale_parameter = False)
+    for what in ("fsdp2", "tp"):
+        caps.refuse_shard_unaware_optimizer(theirs, what)
+        caps.refuse_shard_unaware_optimizer("adafactor", what)
+        with pytest.raises(NotImplementedError, match = r"torch.optim.Adafactor .*'adafactor'"):
+            caps.refuse_shard_unaware_optimizer(torch.optim.Adafactor(p, lr = 1e-3), what)
+    caps.check(_q(dp = 2, optim = "torch.optim.adafactor"))  # DDP holds whole matrices
+    fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
 
 
 # MoE cells.

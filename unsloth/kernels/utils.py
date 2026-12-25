@@ -514,10 +514,26 @@ def _has_qat_linear(proj):
     return False
 
 
+_IS_LLM_INT8_LINEAR = {}
+
+
+def is_llm_int8_linear(layer):
+    """bitsandbytes' 8-bit linear: `.weight` holds int8 codes whose row scales are kept beside it (SCB), so only its own
+    forward can use it."""
+    cls = type(layer)
+    is_int8 = _IS_LLM_INT8_LINEAR.get(cls)
+    if is_int8 is None:
+        is_int8 = _IS_LLM_INT8_LINEAR[cls] = any(c.__name__ == "Linear8bitLt" for c in cls.__mro__)
+    return is_int8
+
+
 def _has_packed_qweight(proj):
-    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them. LLM.int8's
+    # .weight is a tensor, of codes.
     # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
+    if is_llm_int8_linear(base_layer):
+        return True
     return _packed_base(base_layer) is None and not isinstance(
         getattr(base_layer, "weight", None), torch_Tensor
     )
@@ -825,6 +841,13 @@ if (
             _rocm_skinny_decode_linear = _rocm_skinny.skinny_decode_linear
             _rocm_skinny_supported = _rocm_skinny.skinny_linear_supported
             _ROCM_SKINNY_LINEAR = True
+    except Exception:
+        pass
+_nf4_lora_linear = _gguf_lora_linear = None
+if _is_rocm_torch(torch):
+    try:
+        from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
     except Exception:
         pass
 _INT8_DECODE = False
@@ -2535,6 +2558,46 @@ def fast_linear_forward(
         if fused is not None:
             if bias is not None:
                 fused += bias
+            return fused
+    if (
+        _nf4_lora_linear is not None
+        and lora_A is not None
+        and lora_B is not None
+        and temp_lora is None
+        and bsz <= 16
+        and not _is_compiling()
+        and _dequant_cache._is_bnb_nf4(W_quant)
+        and not (
+            torch.is_grad_enabled()
+            and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        # Radeon: 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+        A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
+            return fused
+    if (
+        _gguf_lora_linear is not None
+        and temp_lora is None
+        and bsz <= 16
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and (lora_A is None) == (lora_B is None)
+        and not _is_compiling()
+        and not (
+            torch.is_grad_enabled()
+            and (
+                X.requires_grad
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
+        )
+    ):
+        # Radeon: the same for a weight that stays packed as GGUF blocks, with or without LoRA.
+        A = B = None
+        if lora_A is not None:
+            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _gguf_lora_linear(X, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow

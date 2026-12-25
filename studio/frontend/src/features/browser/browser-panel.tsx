@@ -155,10 +155,9 @@ import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
-import { SurfaceContextItem } from "./surface-tab";
+import { RunningDot, SurfaceContextItem } from "./surface-tab";
 import { FLOATING_SCALE_VAR } from "./floating-events";
 import { announceGrab, lastPressDragged, nudgeFloating, startFloatingGesture } from "./floating-preview";
-import { closeOrFloatBrowser } from "./close-browser";
 import { CONTEXT_TAB_MENU, TabMenuItems, focusRenameField, renameTabTo, setTabMuted } from "./tab-menu";
 import {
   CertificateIcon,
@@ -190,6 +189,7 @@ import {
   cachedPage,
   chatTabs,
   currentEntry,
+  isWebStart,
   entryKey,
   pageDownload,
   useBrowserStore,
@@ -414,7 +414,12 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
 
 function SurfaceTabIcon({ surface }: { surface: SurfaceId }) {
   const icon = useSurfaceViews((state) => state.views[surface]?.icon);
-  return <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="mx-px size-3.5 shrink-0" />;
+  return (
+    <span className="relative mx-px flex shrink-0">
+      <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="size-3.5" />
+      <RunningDot surface={surface} className="absolute -end-1 -top-0.5" />
+    </span>
+  );
 }
 
 function useTabTitle() {
@@ -668,8 +673,8 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
   };
 }
 
-// The chat header's button size, so the two rows match.
-const STRIP_BUTTON = "size-[calc(30px*var(--ui-space-scale,1))]";
+const STRIP_BUTTON =
+  "size-[calc(30px*var(--ui-space-scale,1))] text-nav-fg hover:bg-nav-surface-hover hover:text-black dark:hover:text-white";
 
 export function useTabOverflow(listRef: { current: HTMLElement | null }, deps: readonly unknown[]): void {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the tab count and active tab are triggers, read from the DOM
@@ -698,14 +703,16 @@ function TabStrip({
   tabs,
   activeTabId,
   active,
-  floatable,
+  besideChat,
   allowFullView,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean }) {
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; besideChat: boolean; allowFullView: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
   const fullView = useBrowserStore((state) => state.fullView);
   const renamingTabId = useBrowserStore((state) => state.renamingTabId);
   const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
+  const settingsOpen = useChatRuntimeStore((state) => state.settingsPanelOpen);
+  const toggleOverStrip = fullView ? !settingsOpen : !chatOnRight;
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
@@ -732,7 +739,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 pl-1.5 pt-[max(0px,calc(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px))] pb-[max(0px,calc(-1*(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px)))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -838,7 +845,7 @@ function TabStrip({
           label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
           shortcut={fullViewShortcut}
           onClick={() => setFullView(!fullView)}
-          className={cn(STRIP_BUTTON, "-me-1")}
+          className={STRIP_BUTTON}
         >
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
@@ -847,13 +854,13 @@ function TabStrip({
           />
         </IconButton>
       ) : null}
-      <IconButton
-        label={t("browser.surfaces.closePanel")}
-        onClick={floatable ? closeOrFloatBrowser : closePanel}
-        className={STRIP_BUTTON}
-      >
-        <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
-      </IconButton>
+      {besideChat ? (
+        toggleOverStrip ? <span aria-hidden={true} className={cn(STRIP_BUTTON, "shrink-0")} /> : null
+      ) : (
+        <IconButton label={t("browser.surfaces.closePanel")} onClick={closePanel} className={STRIP_BUTTON}>
+          <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -905,7 +912,10 @@ function AddressBar({
     // Each request once: the bar remounts per tab, and refocusing would leave it editing.
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
-    if (!input || (!hero && tab && currentEntry(tab).kind === "newtab")) return;
+    if (!input) return;
+    // The toolbar is hidden here, and the page's own box takes the focus.
+    const entry = tab ? currentEntry(tab) : null;
+    if (!hero && entry?.kind === "newtab" && (useBrowserStore.getState().floating || !isWebStart(entry))) return;
     if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
@@ -2925,7 +2935,8 @@ export const BrowserPanel = memo(function BrowserPanel({
     }
   };
   const fileTab = activeEntry?.kind === "file";
-  const surfaceShown = activeEntry?.kind === "surface" || activeEntry?.kind === "newtab";
+  const surfaceShown =
+    activeEntry?.kind === "surface" || (activeEntry?.kind === "newtab" && !isWebStart(activeEntry));
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);
   const deviceWidth =
@@ -2990,7 +3001,7 @@ export const BrowserPanel = memo(function BrowserPanel({
       {floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
-        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} />
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">

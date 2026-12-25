@@ -253,7 +253,9 @@ function callEdit(
       }));
   }
   if (!pairs.length) return null;
-  const created = pairs.length === 1 && !pairs[0]?.old;
+  const created = !pairs[0]?.old;
+  // The backend makes no other edit of a call that creates the file.
+  if (created) pairs = pairs.slice(0, 1);
   let added = 0;
   let removed = 0;
   const hunks: DiffLine[][] = [];

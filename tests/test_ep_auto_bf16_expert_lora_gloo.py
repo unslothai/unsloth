@@ -99,13 +99,12 @@ dtypes = sorted({(".experts." in n, str(p.dtype)) for n, p in model.named_parame
 
 
 def _run(tmp_path, optim, tag):
+    from spawned_exit import rank_command
+
     probe = tmp_path / "probe.py"
     probe.write_text(_PROBE)
-    import socket
+    from tests._rendezvous_port import free_port
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     env = dict(
         {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")},
         CUDA_VISIBLE_DEVICES = "",
@@ -116,7 +115,7 @@ def _run(tmp_path, optim, tag):
         WORLD_SIZE = "2",
         LOCAL_WORLD_SIZE = "2",
         MASTER_ADDR = "127.0.0.1",
-        MASTER_PORT = str(port),
+        MASTER_PORT = str(free_port()),
         OMP_NUM_THREADS = "1",
         UNSLOTH_CPU_THREADS = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cc"),
@@ -124,7 +123,7 @@ def _run(tmp_path, optim, tag):
     logs = [open(tmp_path / f"{optim}_{tag}_{rank}.log", "w+") for rank in range(2)]
     procs = [
         subprocess.Popen(
-            [sys.executable, str(probe), str(tmp_path), str(_ROOT), optim, tag],
+            rank_command(str(probe), str(tmp_path), str(_ROOT), optim, tag),
             env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
             stdout = logs[rank],
             stderr = subprocess.STDOUT,

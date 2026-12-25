@@ -228,6 +228,10 @@ try:
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
 try:
+    from unsloth_zoo.block_swap import lora_param_count
+except ImportError:
+    lora_param_count = None
+try:
     from unsloth_zoo.block_swap import training_step_bytes
 except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
     training_step_bytes = None
@@ -5790,7 +5794,12 @@ try:
 except:
     pass
 try:
+    import xformers as _xformers_package
     from xformers import __version__ as xformers_version
+
+    # Studio's Windows ROCm stand-in (_torchao_stub.py). Not its version: a real source tree is 0.0.0 too.
+    if hasattr(_xformers_package, "_unsloth_stub"):
+        raise ModuleNotFoundError("xformers is a stand-in", name = "xformers")
 
     # Xformers <= 0.0.32.post2 dispatches FA3 wrongly on Blackwell/RTX 50x: `capability >= (9, 0)` matches SM 10.0/11.0/12.0 and runs sm_90a kernels on non-Hopper GPUs (CUDA error in flash_fwd_launch_template.h:188). Fixed in 0.0.33 with `<= (9, 0)`; see facebookresearch/xformers#1329. is_available() as well as DEVICE_TYPE: a CUDA-built torch on a driverless host keeps DEVICE_TYPE at "cuda" and get_device_capability() would raise out of _lazy_init().
     if DEVICE_TYPE == "cuda" and torch.cuda.is_available():
@@ -7986,6 +7995,46 @@ def _trains_shifted_causal_labels(trainer):
         return False
 
 
+def eval_rows_kept(trainer):
+    """(rows evaluate() keeps, rows held) of this rank's last evaluation batch: the sampler fills it with rows from the
+    start of the dataset, whose results are dropped. None for every other batch, and on one rank."""
+    accelerator = getattr(trainer, "accelerator", None)
+    state = getattr(accelerator, "gradient_state", None)
+    if (
+        not getattr(trainer.args, "average_tokens_across_devices", False)
+        or getattr(accelerator, "num_processes", 1) <= 1
+        or not getattr(state, "end_of_dataloader", False)
+        or getattr(state, "remainder", -1) <= 0
+    ):
+        return None
+    rank = torch.distributed.get_rank()
+    loader = state.active_dataloader
+    # Not args.eval_batch_size: split_batches shares one such batch between the ranks. The sampler counts data ranks only.
+    ranks = getattr(loader.batch_sampler, "num_processes", accelerator.num_processes)
+    rows = loader.total_batch_size // ranks
+    mine = torch.full((rows,), rank, device = accelerator.device)
+    return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
+
+
+def score_kept_eval_rows(inputs, kept, rows):
+    """`inputs` without the targets of the rows evaluate() drops. Rows flattened into one (padding-free) cannot be told
+    apart, so those are dropped together or not at all."""
+    inputs = dict(inputs)
+    for key in ("labels", "shift_labels"):
+        targets = inputs.get(key)
+        # Floats are multi-label targets, whose loss has no ignore index.
+        if (
+            not isinstance(targets, torch.Tensor)
+            or targets.dim() < 2
+            or targets.is_floating_point()
+        ):
+            continue
+        if kept == 0 or targets.shape[0] == rows:
+            inputs[key] = targets.clone()
+            inputs[key][kept:] = -100
+    return inputs
+
+
 def eval_count_batch(trainer, inputs):
     """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
     transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
@@ -8322,6 +8371,10 @@ def patch_gradient_accumulation_fix(Trainer):
                     model_init = bound["model_init"],
                     optimizer_cls_and_kwargs = bound["optimizer_cls_and_kwargs"],
                 )
+            if model is not None and _fsdp2_launch._env_world_size() > 1:
+                # offload_layers under a layout that cuts the model: swapped only now, after the last cut.
+                from .layout_offload import install as _install_layout_offload
+                _install_layout_offload(model)
             # The generated TRL trainers already do this (rl.py); plain Trainer / Seq2SeqTrainer / other
             # subclasses need it too. Before init: transformers 5 builds the DDP kwargs in __init__.
             if model is not None:
@@ -8499,6 +8552,8 @@ def patch_gradient_accumulation_fix(Trainer):
     # Idempotent: already installed at import unless Trainer was reloaded since.
     _patch_trainer_train_gc_scope(Trainer)
 
+    _patch_dataloaders_table_read_ahead(Trainer)
+
     # offload_layers: run a step's micro-batches layer by layer (outermost, over the GA fix above).
     try:
         from ._layer_major_ga import patch_layer_major_gradient_accumulation
@@ -8528,6 +8583,64 @@ def patch_gradient_accumulation_fix(Trainer):
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+def _patch_dataloaders_table_read_ahead(Trainer):
+    """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
+
+    def reading_ahead(original):
+        @functools.wraps(original)
+        def get_dataloader(self, *args, **kwargs):
+            loader = original(self, *args, **kwargs)
+            try:
+                _read_tables_ahead(loader, getattr(self, "model", None))
+            except Exception as e:
+                logger.warning_once(f"Unsloth: frozen table rows are not read ahead ({e})")
+            return loader
+
+        get_dataloader._unsloth_table_read_ahead = True
+        return get_dataloader
+
+    for name in ("get_train_dataloader", "get_eval_dataloader"):
+        original = getattr(Trainer, name, None)
+        if original is not None and not getattr(original, "_unsloth_table_read_ahead", False):
+            setattr(Trainer, name, reading_ahead(original))
+
+
+def _read_tables_ahead(loader, model):
+    import sys
+
+    try:
+        from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
+    except ImportError:  # an older unsloth_zoo
+        return False
+    # Accelerate's loader iterates the one it wraps. No truth test: a streaming loader has no len().
+    base = getattr(loader, "base_dataloader", None)
+    loader = loader if base is None else base
+    collate = getattr(loader, "collate_fn", None)
+    # Workers collate in child processes and may have to pickle the collator.
+    if model is None or not callable(collate) or getattr(loader, "num_workers", 0):
+        return False
+    hint = frozen_table_read_ahead(model)
+    if hint is None:
+        return False
+
+    def read_ahead(batch):
+        hint(batch)
+        return batch
+
+    @functools.wraps(collate, updated = ())
+    def collate_and_read_ahead(features):
+        batch = collate(features)
+        # The prefetch thread leaves the hint to the trainer: a step early, its rows would evict the current step's.
+        prefetch = sys.modules.get("unsloth.models._batch_prefetch")
+        if prefetch is not None and prefetch.finished_by_trainer(collate_and_read_ahead):
+            return batch
+        return read_ahead(batch)
+
+    collate_and_read_ahead._unsloth_finish_batch = read_ahead
+    loader.collate_fn = collate_and_read_ahead
+    return True
 
 
 _KEPT_OUTPUTS_SWAP = [lambda: None]
@@ -8834,9 +8947,6 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
-        if tp_env_set:
-            from .tp_native import tp_refuse_swapped_layers
-            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -13861,6 +13971,14 @@ def _training_reserve_bytes(
     if trainable:
         params = [p for p in model.parameters() if p.requires_grad]
         extra = sum(p.numel() * p.element_size() for p in params)
+        from ..optimizers.bf16_stochastic_rounding import optim_rounds_bf16
+
+        if getattr(model, "_unsloth_expert_lora_room", 0) and optim_rounds_bf16(optim, args):
+            extra -= sum(
+                p.numel() * 4
+                for p in params
+                if getattr(p, "_unsloth_auto_bf16_lora", False) and p.element_size() == 4
+            )
         extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     estimate, known = estimate_training_reserve_bytes, {}
@@ -16261,6 +16379,141 @@ def raise_if_expert_lora_shortfall(model, error):
     ) from error
 
 
+def _expert_lora_params(model, lora_config):
+    targets = _expert_stack_targets(model, getattr(lora_config, "target_parameters", None) or ())
+    if not targets:
+        return 0
+    patterns, total = getattr(lora_config, "rank_pattern", None) or {}, 0
+    with block_swap_shaped(model):
+        for name, p in model.named_parameters():
+            if "lora_" in name or not any(name == t or name.endswith("." + t) for t in targets):
+                continue
+            dims = getattr(p, "packed_dims", None)
+            if callable(dims):
+                dims = dims()
+            else:
+                dims = getattr(getattr(p, "quant_state", None), "shape", None) or p.shape
+            dims = tuple(dims)
+            if len(dims) != 3:
+                continue
+            rank = next(
+                (r for key, r in patterns.items() if _pattern_names({key: r}, name)), lora_config.r
+            )
+            total += int(rank) * dims[0] * (dims[1] + dims[2])
+    return total
+
+
+LORA_CALL = contextvars.ContextVar("unsloth_lora_call", default = None)
+
+
+def expert_lora_room_enabled():
+    """bf16 GPUs only: the load already found no layer count that fits float32 adapters."""
+    value = os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "1").strip().lower()
+    return value not in ("0", "false", "no", "off") and torch.cuda.is_bf16_supported()
+
+
+def _expert_lora_may_be_bf16(model):
+    asked = (LORA_CALL.get() or {}).get("dtype")
+    if asked is not None:
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
+        if resolve_lora_dtype(asked) is None:
+            return False
+    from .loader import _auto_bf16_lora_state
+
+    return bool(_auto_bf16_lora_state(model)[0])
+
+
+def make_room_for_expert_lora(model, lora_config):
+    if (
+        not _load_plan_left_out_expert_lora(model)
+        or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
+        or not torch.cuda.is_available()
+        or not expert_lora_room_enabled()
+        or estimate_training_reserve_bytes is None
+        or training_step_bytes is None
+    ):
+        return
+    from .loader_utils import is_distributed
+
+    if is_distributed():
+        return
+    layers = find_decoder_layers(model)
+    devices = _layer_devices(layers)
+    if len(devices) != 1:
+        return
+    experts = _expert_lora_params(model, lora_config)
+    if not experts or not _expert_lora_may_be_bf16(model):
+        return
+    # adamw_8bit per weight: bf16 weight, gradient and two 8-bit moments; PEFT's float32 weight fits too.
+    per = 2 + 2 + 2
+    dense = 0
+    if lora_param_count is not None:
+        with block_swap_shaped(model):
+            dense = lora_param_count(layers, lora_config.r, expert_stacks = False)
+    seq_len = getattr(model, "max_seq_length", None) or 2048
+
+    def bytes_for(estimate, expert_params):
+        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per)
+
+    reserve, step = (
+        bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
+    )
+
+    def planned():
+        call = LORA_CALL.get()
+        if call is not None:
+            call["planned_bf16"] = True
+        model._unsloth_expert_lora_room = seq_len
+
+    free = _offload_free_bytes(model, devices)
+    if min(free.values()) >= reserve:
+        planned()
+        return
+    if _offload_embedding_for_room(model):
+        free = _offload_free_bytes(model, devices)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    grows = hasattr(swapper, "can_extend") and swapper.can_extend()
+    picks, room, before = [], dict(free), len(getattr(swapper, "indices", None) or ())
+    if grows:
+        with _gguf_planner_view(model):
+            picks, room = swapper.more_layers(layers, reserve, free)
+            host = _auto_offload_host_bytes(layers, picks)
+        budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
+        if budget is not None and host > budget:
+            picks, room = [], dict(free)
+    left = min(room.values())
+    # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
+    lean = dense + experts
+    if left < 0.75 * (step - lean):
+        spare = left / _STEP_SURELY_TAKES - bytes_for(training_step_bytes, 0)
+        rank = int(lora_config.r * spare / max(1, step - bytes_for(training_step_bytes, 0)))
+        raise torch.OutOfMemoryError(
+            f"Unsloth: LoRA rank {lora_config.r} on the expert stacks does not fit this GPU: a {seq_len}-token training "
+            f"step with them needs about {step / 2**30:.2f} GiB, and {max(0, left) / 2**30:.2f} GiB is free with "
+            f"{before + len(picks)} of {len(layers)} decoder layers in host RAM. "
+            + (f"r = {rank} should fit. Otherwise lower" if 0 < rank < lora_config.r else "Lower")
+            + ' max_seq_length, or train the other layers only: target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"].'
+        )
+    if picks:
+        _drop_layer_int8(layers, picks)
+        picks = swapper.extend(layers, picks)
+        from ._qat_lora_merged_experts import place_masters_for_offload
+
+        place_masters_for_offload(model)
+    planned()
+    print(
+        f"Unsloth: offload_layers = 'auto' keeps {before + len(picks)} of {len(layers)} decoder layers in host RAM "
+        f"({before} before) to train LoRA rank {lora_config.r} on the expert stacks. Unsloth's trainer keeps the adapters "
+        "in bfloat16 to save memory. Without them (target_modules of the attention only) fewer layers leave the GPU, so steps are faster."
+        + (
+            f' If training runs out of memory, optim = "adamw_4bit_unsloth" needs about {lean / 2**30:.1f} GiB less '
+            "than adamw_8bit."
+            if left < step
+            else ""
+        )
+    )
+
+
 def _promote_disk_layers_to_spare_vram(
     swapper,
     reserve,
@@ -16718,6 +16971,10 @@ def _block_swap_for_trainer_backend(trainer):
     )
     if backend is None:
         return _ignore_block_swap_params_for_ddp(model)
+    if native and isinstance(model, torch.nn.Module):
+        from .layout_offload import installed
+        if installed(model):
+            return []  # swapped after FSDP2 sharded the trainable weights only
     swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
     swapped = len(getattr(swapper, "indices", None) or ())
     # Every auto rank refuses, even zero-swap ones: a one-sided refusal would hang the peers.
@@ -17684,6 +17941,10 @@ def replan_auto_offload_for_trainer(trainer):
             and not ddp
             and not getattr(args, "auto_find_batch_size", False)
             and (not optim_only or _outgrows_load_plan(model, train_rows, usual))
+            and (
+                train_rows * usual > getattr(model, "_unsloth_expert_lora_room", 0)
+                or _optimizer_outgrows_load_plan(model, optim, args, options)
+            )
         ):
             step, _ = _training_reserve_bytes(
                 model, usual, batch_size = train_rows, step_only = True, **priced

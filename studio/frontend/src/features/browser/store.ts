@@ -19,7 +19,8 @@ import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
-  | { kind: "newtab" }
+  /** `web`: the browser's start page, without the panel's tiles. */
+  | { kind: "newtab"; web?: true }
   | { kind: "internal"; page: InternalPage }
   | {
       kind: "web";
@@ -227,8 +228,12 @@ export const sentPosts = new WeakSet<BrowserEntry>();
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
-function isBlankTab(tab: BrowserTab): boolean {
+export function isBlankTab(tab: BrowserTab): boolean {
   return tab.history.length === 1 && tab.history[0].kind === "newtab" && !tab.customTitle && !tab.pinnedId;
+}
+
+export function isWebStart(entry: BrowserEntry | null | undefined): boolean {
+  return entry?.kind === "newtab" && entry.web === true;
 }
 
 function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserTab {
@@ -400,6 +405,7 @@ type BrowserState = {
   closePanel: () => void;
   togglePanel: () => void;
   newTab: () => void;
+  openBrowser: () => void;
   newTabAfter: (tabId: string) => void;
   /** copies the tab and its history immediately after it. */
   duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
@@ -617,7 +623,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const chats = { ...state.chats };
       const left = state.tabs.filter((tab) => tab.chat === state.chat);
       // Remade on return (`fresh` below), which a closed panel doesn't do: it would lose its closed state.
-      const blank = state.open && left.length === 1 && isBlankTab(left[0]) ? left[0] : null;
+      const blank = state.open && left.length === 1 && isBlankTab(left[0]) && !isWebStart(left[0].history[0]) ? left[0] : null;
       const tabs = blank ? state.tabs.filter((tab) => tab !== blank) : state.tabs;
       if (left.length > 0) {
         chats[state.chat] = {
@@ -746,6 +752,23 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     togglePanel: () => (get().open ? get().closePanel() : get().openPanel()),
     newTab: () => {
       openTab(createTab({ kind: "newtab" }));
+      get().focusAddress();
+    },
+    openBrowser: () => {
+      const tabs = chatTabs(get());
+      const page = [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
+      if (page) {
+        get().activateTab(page.id);
+        get().openPanel();
+        if (isWebStart(currentEntry(page))) get().focusAddress();
+        return;
+      }
+      const start: BrowserEntry = { kind: "newtab", web: true };
+      const blank = tabs.find((tab) => tab.id === get().activeTabId && isBlankTab(tab));
+      if (blank) {
+        set((state) => ({ tabs: patchTab(state.tabs, blank.id, (tab) => ({ ...tab, history: [start] })) }));
+        get().openPanel();
+      } else openTab(createTab(start));
       get().focusAddress();
     },
     newTabAfter: (tabId) => {

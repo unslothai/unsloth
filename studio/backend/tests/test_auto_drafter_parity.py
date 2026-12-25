@@ -23,6 +23,7 @@ ALLOWED: dict[tuple[str, str, int, int], str] = {
     ("vulkan-linux", "inkling2_mini_q4kxl_dspark", 24, 32): "DSpark costs too much context",
     # Only 0.197 of the experts would stay on this card, under the 0.30 floor for MTP; the context is 137,216, not 32,768.
     ("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 32): "too many experts in RAM for MTP",
+    ("rocm-win", "qwen4_35b_a3b_q4kxl", 12, 32): "too many experts in RAM for MTP",
     # These draft with MTP. Whether DFlash2 beats it when a few experts sit in RAM is measured on NVIDIA only.
     **{
         (group, model, vram, ram): "MTP, DFlash2 not measured with experts in RAM"
@@ -71,7 +72,12 @@ def test_amd_auto_drafts_like_nvidia():
 
 @pytest.mark.parametrize(
     "amd, ok",
-    [("dflash:3+md", True), ("ngram-mod,dflash:7+md", True), ("mtp:2", False), ("none", False)],
+    [
+        ("dflash:3+md", True),
+        ("ngram-mod:24/48/64,dflash:7+md", True),
+        ("mtp:2", False),
+        ("none", False),
+    ],
 )
 def test_the_check_sees_a_lost_drafter(amd, ok):
     text = (

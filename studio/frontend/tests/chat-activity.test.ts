@@ -24,6 +24,7 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
     ["web_search", { url: "https://go.dev/blog" }, "Error handling in Go", "Read go.dev"],
     ["update_todos", { todos: [] }, "Task list updated", null],
     ["edit_file", { path: "src/app.py", edits }, "Edited ./src/app.py (1 replacement)", "Edited app.py (+2 −1)"],
+    ["edit_file", { path: "new.py", edits: [{ old_string: "", new_string: "a" }, ...edits] }, "Created new.py (1 lines)", "Created new.py"],
     ["python", {}, { text: "", files: [{ name: "chart.png" }] }, "Ran Python · made chart.png"],
     ["python", {}, "Exit code 1:\nTraceback", "Python stopped with an error"],
     ["python", {}, "Error: 0.02\nBlocked: 0", "Ran Python"],
@@ -83,4 +84,14 @@ test("a streamed token hands back the same list, and a call that moves, ends or 
   assert.deepEqual(read([{ type: "text", text: "H" }, done, open]).map((item) => item.part), [1, 2]);
   assert.deepEqual(read([done, { ...open, result: "ok" }]).map((item) => item.state), ["done", "done"]);
   assert.deepEqual(read([done, open], false).map((item) => item.state), ["done", "stopped"]);
+});
+
+test("a call that moved to the background follows its task, even once the call is edited away", () => {
+  const notice = "tick\n[Started in the background as task bg-k3f9q2mx, and it keeps running. Do not start it again.\n- See its progress: background_task with {}]";
+  const calls = activity.chatToolActivity([turn("m", tool("terminal", { command: "npm test" }, notice))]);
+  assert.equal(calls[0].task, "bg-k3f9q2mx");
+  const task = { label: "bg-k3f9q2mx", kind: "terminal", command: "npm test", state: "running", exitCode: null, note: "" } as const;
+  const orphan = { ...task, label: "bg-aaaaaaaa" };
+  assert.deepEqual(activity.tasksWithoutCall([task, orphan], calls), [orphan]);
+  assert.equal(activity.taskActivityState({ ...task, state: "finished", exitCode: 3 }), "failed");
 });

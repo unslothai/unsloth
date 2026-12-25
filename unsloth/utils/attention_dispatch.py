@@ -2592,7 +2592,48 @@ def run_attention(
             K,
             V,
         )
+    if _ROCM_SDPA_GUARD and manager is None:
+        out = _rocm_tiled(config, context, Q, K, V)
+        if out is not None:
+            return out
     return _run_attention(config = config, context = context, Q = Q, K = K, V = V)
+
+
+def _rocm_tiled(config, context, Q, K, V):
+    """Eager causal calls on Radeon cards: Unsloth's own kernel, or None for the usual route."""
+    sdpa_kwargs = config.sdpa_kwargs or {}
+    if (
+        config.backend != SDPA
+        or _compiling()
+        or not context.is_causal
+        or context.prefix_seg_info is not None
+        or isinstance(context.seq_info, PackedVarlen)
+        or context.kv_seq_len != context.q_len
+        or set(sdpa_kwargs) - {"scale", "dropout_p"}
+        or sdpa_kwargs.get("dropout_p")
+        or _configured_softcap(config)
+    ):
+        return None
+    from ..kernels.rocm_attention import rocm_tiled_attention
+
+    cu_seqlens, mask = None, context.attention_mask
+    if mask is not None and (
+        not isinstance(mask, Tensor) or mask.requires_grad or context.seq_info is not None
+    ):
+        return None
+    if context.seq_info is not None:
+        if Q.shape[0] != 1:
+            return None
+        cu_seqlens = cover_padded_cu_seqlens(context.seq_info, Q.shape[-2])[0].to(Q.device)
+    return rocm_tiled_attention(
+        Q,
+        K,
+        V,
+        cu_seqlens = cu_seqlens,
+        attention_mask = mask,
+        sliding_window = context.sliding_window,
+        scale = sdpa_kwargs.get("scale"),
+    )
 
 
 def _run_attention_as(traced, config, context, Q, K, V):

@@ -178,35 +178,6 @@ def test_windows_installer_starts_with_the_matrix_and_gates_on_both_windows_legs
     assert installer["name"] == "Package Windows installer"
 
 
-def test_post_publish_scan_job_holds_no_release_credentials():
-    """virustotal-scan uploads release assets to a third party, so it must hold no release token."""
-    scan = _workflow()["jobs"]["virustotal-scan"]
-
-    assert scan["permissions"] == {"contents": "read", "actions": "read"}
-    assert "GITHUB_TOKEN" not in scan.get("env", {})
-    assert "GH_TOKEN" not in scan.get("env", {})
-
-    for step in scan["steps"]:
-        env = step.get("env", {})
-        assert "GITHUB_TOKEN" not in env, step.get("name")
-        if step.get("name") == "Wait for the published release":
-            assert env == {"GH_TOKEN": "${{ github.token }}"}
-            assert "gh api" in step["run"] and "upload" not in step["run"]
-        else:
-            assert "GH_TOKEN" not in env, step.get("name")
-        if step.get("uses", "").startswith("actions/checkout@"):
-            assert step["with"]["persist-credentials"] is False
-        assert "gh release" not in (step.get("run") or "")
-
-    secrets = {
-        value
-        for step in scan["steps"]
-        for value in step.get("env", {}).values()
-        if isinstance(value, str) and "secrets." in value
-    }
-    assert secrets == {"${{ secrets.VIRUS_TOTAL_API_TOKEN }}"}
-
-
 def test_versioned_release_hides_updater_signature_assets():
     steps = _workflow()["jobs"]["publish-release"]["steps"]
     publish = next(step for step in steps if step.get("name") == "Publish release assets")
@@ -348,8 +319,8 @@ def test_the_updater_workflow_is_manual_dispatch_only():
     assert triggers["workflow_dispatch"]["inputs"]["repair_pointer"]["default"] is False
 
 
-def test_discord_announce_runs_after_publish_in_parallel_with_the_scan():
-    """Release Desktop announces on Discord once publish-release succeeds, beside the VirusTotal scan."""
+def test_discord_announce_waits_for_publish_only():
+    """Release Desktop announces on Discord once publish-release succeeds."""
     workflow = _workflow()
     announce = workflow["jobs"]["discord-announce"]
 
@@ -381,8 +352,7 @@ def test_discord_announce_runs_after_publish_in_parallel_with_the_scan():
             assert s["with"]["persist-credentials"] is False
         assert "gh release" not in (s.get("run") or "")
 
-    # The scan does not gate the announcement, and only one path posts automatically.
-    assert "discord-announce" not in str(workflow["jobs"]["virustotal-scan"].get("needs"))
+    # Only one path posts automatically.
     standalone = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "discord-release-announce.yml").read_text(
             encoding = "utf-8"

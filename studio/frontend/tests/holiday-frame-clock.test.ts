@@ -54,7 +54,7 @@ function run(ms: number): void {
   now = end;
 }
 
-const { onHolidayFrame } = await import(
+const { clockDecorations, onHolidayFrame } = await import(
   "../src/features/holiday/frame-clock.ts"
 );
 const compositing = await import("../src/features/chat-background/software-compositing.ts");
@@ -375,4 +375,61 @@ test("a clock that holds frames for the vsync keeps its wake-up lead after a sta
   const expected = 2000 / (Math.ceil((1000 / 30 - 1) / vsync - 1e-9) * vsync);
   assert.ok(draws.length >= expected - 2 && draws.length <= expected + 1, `${draws.length} draws`);
   assert.ok(rafRequests <= draws.length + 2, `${rafRequests} rAF for ${draws.length} draws`);
+});
+
+test("with snow and embers off the lights still step 30 times a second, and with nothing to step the clock sleeps", () => {
+  vsync = 1000 / 120;
+  const lights = {
+    animationName: "holiday-twinkle",
+    playState: "running",
+    currentTime: 0 as number | null,
+    effect: { getComputedTiming: () => ({ iterations: Number.POSITIVE_INFINITY }) },
+    pause() {
+      lights.playState = "paused";
+    },
+    play() {
+      lights.playState = "running";
+    },
+  };
+  let time = 0;
+  let sets = 0;
+  Object.defineProperty(lights, "currentTime", {
+    get: () => time,
+    set: (v: number) => {
+      time = v;
+      sets++;
+    },
+  });
+  let all = [lights];
+  let onStart: ((e: { animationName: string }) => void) | undefined;
+  g.document = {
+    getAnimations: () => all,
+    addEventListener: (_: string, fn: typeof onStart) => (onStart = fn),
+    removeEventListener: () => (onStart = undefined),
+  };
+  try {
+    const stop = clockDecorations();
+    run(1000);
+    assert.ok(sets >= 28 && sets <= 31, `${sets} steps a second on a 120 Hz display`);
+    // Reduced motion cancels it.
+    lights.playState = "idle";
+    all = [];
+    run(2000);
+    assert.equal(frames.size + timers.size, 0, "asleep");
+    onStart?.({ animationName: "spin" });
+    assert.equal(frames.size + timers.size, 0, "another animation does not wake it");
+    all = [lights];
+    lights.playState = "running";
+    onStart?.({ animationName: "holiday-twinkle" });
+    sets = 0;
+    run(1000);
+    assert.ok(sets >= 28 && sets <= 31, `${sets} steps after waking`);
+    stop();
+    assert.equal(lights.playState, "running", "handed back");
+    assert.equal(frames.size + timers.size, 0);
+    assert.equal(onStart, undefined);
+  } finally {
+    g.document = undefined;
+    vsync = 1000 / 60;
+  }
 });
