@@ -2517,3 +2517,114 @@ def test_move_rejects_windows_directory_junction_alias(move_env, monkeypatch, de
     assert "junction" in exc.value.detail.lower()
     assert (junction / "weights.bin").read_bytes() == b"weights"
     assert not (folder_b / junction.name).exists()
+
+
+def _write_hf_repo_with_internal_gguf_lora(
+    hub_dir: Path,
+    repo_folder_name: str,
+    *,
+    base_repo: str | None = None,
+    base_filename: str | None = None,
+) -> tuple[Path, Path, Path]:
+    import json
+    from utils.models.gguf_lora import GGUF_LORA_MANIFEST
+
+    repo = hub_dir / repo_folder_name
+    blobs = repo / "blobs"
+    refs = repo / "refs"
+    snap = repo / "snapshots" / "rev1"
+    base_dir = snap / "base"
+    lora_dir = snap / "lora"
+    blobs.mkdir(parents = True, exist_ok = True)
+    refs.mkdir(parents = True, exist_ok = True)
+    base_dir.mkdir(parents = True, exist_ok = True)
+    lora_dir.mkdir(parents = True, exist_ok = True)
+    (refs / "main").write_text("rev1")
+
+    base_blob = blobs / "baseblob"
+    base_blob.write_bytes(b"base-weights")
+    base_snap = base_dir / "demo.gguf"
+    base_snap.symlink_to("../../../blobs/baseblob")
+
+    lora_blob = blobs / "lorablob"
+    _write_adapter_gguf(lora_blob, base_snap.name)
+    lora_snap = lora_dir / "tuned.gguf"
+    lora_snap.symlink_to("../../../blobs/lorablob")
+
+    manifest: dict[str, str] = {
+        "lora_gguf": lora_snap.name,
+        "base_gguf": str(base_snap.absolute()),
+    }
+    if base_repo is not None:
+        manifest["base_repo"] = base_repo
+    if base_filename is not None:
+        manifest["base_filename"] = base_filename
+    (lora_dir / GGUF_LORA_MANIFEST).write_text(json.dumps(manifest))
+    return repo, base_snap, lora_dir
+
+
+def test_move_hf_cache_rejects_internal_gguf_lora_manifest_without_symlink(move_env):
+    from utils.models.gguf_lora import resolve_gguf_lora
+
+    hf_cache, folder_b = move_env["hf_cache"], move_env["folder_b"]
+    repo, base_snap, lora_dir = _write_hf_repo_with_internal_gguf_lora(
+        hf_cache, "models--org--lora-cache"
+    )
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/lora-cache", load_id = str(repo)))
+
+    assert resolve_gguf_lora(lora_dir).base_gguf == str(base_snap.absolute())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert repo.is_dir() and not repo.is_symlink()
+    assert not (folder_b / repo.name).exists()
+
+    result = asyncio.run(
+        model_mover.move_local_model_response(str(repo), str(folder_b), leave_symlink = True)
+    )
+    assert result.status == "moved"
+    assert result.symlink_created is True
+    assert repo.is_symlink()
+    dst_lora_dir = folder_b / repo.name / "snapshots" / "rev1" / "lora"
+    resolved = resolve_gguf_lora(dst_lora_dir)
+    assert resolved is not None and Path(resolved.base_gguf).read_bytes() == b"base-weights"
+
+
+def test_move_hf_cache_allows_internal_gguf_lora_with_base_repo_fallback_into_active_cache(
+    move_env, monkeypatch
+):
+    from utils import hf_cache_settings
+    from utils.models.gguf_lora import resolve_gguf_lora
+
+    legacy_hub = move_env["sources"].legacy_hf
+    legacy_hub.mkdir(parents = True, exist_ok = True)
+    hf_cache, folder_b = move_env["hf_cache"], move_env["folder_b"]
+    cache_paths = hf_cache_settings.HuggingFaceCachePaths(
+        hf_cache.parent, hf_cache, hf_cache.parent / "xet", "environment"
+    )
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: cache_paths)
+
+    repo, _base_snap, _lora_dir = _write_hf_repo_with_internal_gguf_lora(
+        legacy_hub,
+        "models--org--fallback",
+        base_repo = "org/fallback",
+        base_filename = "base/demo.gguf",
+    )
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/fallback", load_id = str(repo)))
+
+    # Moving to a custom folder still breaks record_base_in_hf_cache() and must be refused.
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert not (folder_b / repo.name).exists()
+
+    # Moving into the active HF cache succeeds because base_repo + base_filename remain resolvable.
+    result = asyncio.run(model_mover.move_local_model_response(str(repo), str(hf_cache)))
+    assert result.status == "moved"
+    assert not repo.exists()
+    dst_repo = hf_cache / repo.name
+    dst_lora_dir = dst_repo / "snapshots" / "rev1" / "lora"
+    resolved = resolve_gguf_lora(dst_lora_dir)
+    assert resolved is not None
+    assert Path(resolved.base_gguf) == (dst_repo / "snapshots" / "rev1" / "base" / "demo.gguf")
+    assert Path(resolved.base_gguf).read_bytes() == b"base-weights"

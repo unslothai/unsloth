@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import filecmp
+import json
 import os
 import stat
 from dataclasses import dataclass, replace
@@ -248,10 +249,12 @@ def _base_points_into_source(base: object, src: Path, src_real: Path) -> bool:
     if not cleaned or not os.path.isabs(cleaned):
         return False
     candidate = Path(cleaned)
-    if candidate.is_relative_to(src):
+    if candidate.is_relative_to(src) or candidate.is_relative_to(src_real):
         return True
     try:
-        return Path(os.path.realpath(cleaned)).is_relative_to(src_real)
+        if Path(os.path.realpath(cleaned)).is_relative_to(src_real):
+            return True
+        return Path(os.path.realpath(candidate.parent)).is_relative_to(src_real)
     except OSError:
         return False
 
@@ -373,11 +376,84 @@ def _iter_external_search_dirs(
             ]
 
 
+def _is_active_hf_cache_destination(destination: Path) -> bool:
+    try:
+        from utils.hf_cache_settings import get_hf_cache_paths
+        return _identity(destination) == _identity(get_hf_cache_paths().hub_cache)
+    except Exception:  # noqa: BLE001 -- fail closed if active HF cache path is unreadable
+        return False
+
+
+def _gguf_manifest_survives_hf_cache_move(
+    manifest_dir: Path,
+    adapter,
+    *,
+    src_repo: Path,
+    destination_is_active_hf_cache: bool,
+) -> bool:
+    if not destination_is_active_hf_cache or not src_repo.name.startswith("models--"):
+        return False
+    from utils.models.gguf_lora import (
+        _STAMP_KEY,
+        GGUF_LORA_MANIFEST,
+        _size_matches,
+        read_gguf_lora_keys,
+    )
+    try:
+        data = json.loads((manifest_dir / GGUF_LORA_MANIFEST).read_text(encoding = "utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    keys = read_gguf_lora_keys(adapter.lora_gguf)
+    raw_size = keys.get(f"{_STAMP_KEY}.size")
+    size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else None
+    snapshots_dir = src_repo / "snapshots"
+    if not _is_dir_if_present(snapshots_dir):
+        return False
+    try:
+        snapshots = [snap for snap in snapshots_dir.iterdir() if _is_dir_if_present(snap)]
+    except OSError:
+        return False
+
+    def _repo_matches(repo: object) -> bool:
+        return (
+            isinstance(repo, str)
+            and repo.count("/") == 1
+            and src_repo.name.lower() == f"models--{repo.replace('/', '--')}".lower()
+        )
+
+    base_repo = data.get("base_repo")
+    base_filename = data.get("base_filename")
+    if _repo_matches(base_repo) and isinstance(base_filename, str) and base_filename:
+        rel = Path(base_filename)
+        if not rel.is_absolute() and ".." not in rel.parts:
+            if any(_size_matches(snap / rel, size) for snap in snapshots):
+                return True
+
+    stamp_repo = keys.get(f"{_STAMP_KEY}.repo") or base_repo
+    stamp_name = keys.get(_STAMP_KEY)
+    if (
+        _repo_matches(stamp_repo)
+        and isinstance(stamp_name, str)
+        and stamp_name
+        and Path(stamp_name).name == stamp_name
+    ):
+        for snap in snapshots:
+            if any(
+                cand.name == stamp_name and _size_matches(cand, size)
+                for cand in snap.rglob("*.gguf")
+            ):
+                return True
+    return False
+
+
 def _check_local_adapter_paths(
     src: Path,
     *,
     scan_folders: tuple[Path, ...] = (),
     candidate_paths: tuple[Path, ...] = (),
+    destination_is_active_hf_cache: bool = False,
 ) -> None:
     from utils.models.gguf_lora import (
         _STAMP_KEY,
@@ -405,8 +481,14 @@ def _check_local_adapter_paths(
             if adapter and _base_points_into_source(adapter.base_gguf, src, src_real):
                 base_parent = Path(os.path.realpath(Path(adapter.base_gguf).parent))
                 lora_parent = Path(os.path.realpath(Path(adapter.lora_gguf).parent))
-                if base_parent != lora_parent or not read_gguf_lora_keys(adapter.lora_gguf).get(
-                    _STAMP_KEY
+                if (
+                    base_parent != lora_parent
+                    or not read_gguf_lora_keys(adapter.lora_gguf).get(_STAMP_KEY)
+                ) and not _gguf_manifest_survives_hf_cache_move(
+                    root_path,
+                    adapter,
+                    src_repo = src,
+                    destination_is_active_hf_cache = destination_is_active_hf_cache,
                 ):
                     raise HTTPException(status_code = 409, detail = internal_detail)
         if "export_metadata.json" in files:
@@ -449,6 +531,7 @@ def _check_dependent_adapters(
     *,
     scan_folders: tuple[Path, ...] = (),
     candidate_paths: tuple[Path, ...] = (),
+    destination_is_active_hf_cache: bool = False,
 ) -> None:
     from utils.models.gguf_lora import GGUF_LORA_MANIFEST, is_adapter_gguf, resolve_gguf_lora
 
@@ -509,7 +592,16 @@ def _check_dependent_adapters(
                 if adapter and _base_matches_sources(
                     adapter.base_gguf, sources, source_reals, source_ids
                 ):
-                    raise HTTPException(status_code = 409, detail = detail)
+                    if not (
+                        len(sources) == 1
+                        and _gguf_manifest_survives_hf_cache_move(
+                            directory,
+                            adapter,
+                            src_repo = sources[0],
+                            destination_is_active_hf_cache = destination_is_active_hf_cache,
+                        )
+                    ):
+                        raise HTTPException(status_code = 409, detail = detail)
         except HTTPException:
             raise
         except OSError:
@@ -704,8 +796,18 @@ def resolve_move(
         elif plan.kind == "hf_cache":
             if row.model_id:
                 move_cache._check_cache_destination(row, source, destination)
+            dst_is_active_cache = _is_active_hf_cache_destination(destination)
+            _check_local_adapter_paths(
+                source,
+                scan_folders = scan_folders,
+                candidate_paths = candidate_paths,
+                destination_is_active_hf_cache = dst_is_active_cache,
+            )
             _check_dependent_adapters(
-                plan.sources, scan_folders = scan_folders, candidate_paths = candidate_paths
+                plan.sources,
+                scan_folders = scan_folders,
+                candidate_paths = candidate_paths,
+                destination_is_active_hf_cache = dst_is_active_cache,
             )
         elif plan.kind == "files":
             _check_comfy_encoder_association(source, plan.primary_destination, scan_folders)
