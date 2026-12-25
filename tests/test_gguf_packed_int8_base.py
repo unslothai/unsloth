@@ -396,11 +396,15 @@ def test_lora_first_fallback_keeps_the_packed_order(fake):
     m = _packed_linear()
     st = m.mxfp4_quant_state()
     X, XA, Bt = torch.randn(2, 256), torch.randn(2, 4), torch.randn(4, 256)
-    # under the row floor: base product, then the LoRA term by addmm
+    # Under the row floor, training: the LoRA term first, the base GEMM adds onto it.
+    delta = torch.empty(2, 256).addmm_(XA, Bt, alpha = 0.5, beta = 0)
+    expected = torch.nn.functional.linear(X, m.dequantize_weight(X.dtype), delta)
+    assert torch.equal(st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected)
+    # Outside training: base product, then the LoRA term by addmm.
+    m.eval()
     expected = gp.GgufPackedState(m).matmul(X, m.weight_packed).addmm_(XA, Bt, alpha = 0.5)
-    torch.testing.assert_close(
-        st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected, rtol = 0, atol = 0
-    )
+    assert torch.equal(st.lora_first(X, m.weight_packed, XA, Bt, 0.5), expected)
+    assert fake.calls == []
 
 
 def test_fake_tensors_keep_the_packed_path(monkeypatch):
