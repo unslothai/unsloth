@@ -6410,6 +6410,7 @@ export const id = {
     dropFile: "Letakkan file untuk menerjemahkan teksnya",
     fileNotText: "File ini tidak berisi teks untuk diterjemahkan.",
     truncated: "Hanya {max} karakter pertama yang disimpan.",
+    textReplaced: "Teks Anda telah diganti.",
     copy: "Salin terjemahan",
     copied: "Disalin",
     useAsSource: "Terjemahkan teks ini",
@@ -8621,6 +8622,7 @@ export const id = {
       clear: "Hapus",
       changed: "Chat atau prompt berubah. Buka kembali editor sebelum menyimpan.",
       characterChat: "Balasan karakter tidak memakai prompt ini; \"Lihat prompt\" menunjukkan apa yang dipakai. Riset mendalam tetap membacanya.",
+      assistantChat: "Balasan dan riset mendalam di sini mengikuti asisten, bukan prompt ini; \"Lihat prompt\" menunjukkan apa yang dipakai.",
     },
     sampling: {
       temperature: "Suhu",
@@ -9855,6 +9857,7 @@ export const id = {
         branchName: "Git tidak mengizinkan nama branch tersebut",
         tooLarge: "File ini terlalu besar untuk diurungkan nanti. Buang lebih sedikit file sekaligus.",
         worktreeDirty: "Worktree ini memiliki file yang belum di-commit. Commit atau buang terlebih dahulu.",
+        edits: "Lampiran yang diedit di sini tidak dapat disimpan di tempat lain, jadi worktree dipertahankan",
       },
     },
     projectFiles: {
@@ -9942,6 +9945,7 @@ export const id = {
         group: "Memeriksa tugas latar belakang {count} kali",
       },
       tool: { done: "Menggunakan {subject}", running: "Sedang menggunakan {subject}…", group: "Menggunakan {subject} {count} kali" },
+      denied: "Tidak diizinkan: {subject}",
       stopped: "dihentikan",
       side: "Menjawab di obrolan samping…",
       failed: {

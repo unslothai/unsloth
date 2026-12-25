@@ -6152,6 +6152,7 @@ export const de = {
     dropFile: "Datei hier ablegen, um ihren Text zu übersetzen",
     fileNotText: "Diese Datei enthält keinen Text zum Übersetzen.",
     truncated: "Nur die ersten {max} Zeichen wurden übernommen.",
+    textReplaced: "Dein Text wurde ersetzt.",
     copy: "Übersetzung kopieren",
     copied: "Kopiert",
     useAsSource: "Diesen Text übersetzen",
@@ -8312,6 +8313,7 @@ export const de = {
       changed:
         "Der Chat oder der Prompt hat sich geändert. Öffne den Editor vor dem Speichern erneut.",
       characterChat: "Antworten von Charakteren verwenden diesen Prompt nicht; „Prompt anzeigen“ zeigt, was sie verwenden. Die Tiefenrecherche liest ihn weiterhin.",
+      assistantChat: "Antworten und die Tiefenrecherche folgen hier dem Assistenten, nicht diesem Prompt; „Prompt anzeigen“ zeigt, was sie verwenden.",
     },
     sampling: {
       temperature: "Temperatur",
@@ -9549,6 +9551,7 @@ export const de = {
         branchName: "Git erlaubt diesen Branch-Namen nicht",
         tooLarge: "Diese Dateien sind zu groß, um das Verwerfen später rückgängig zu machen. Verwirf weniger auf einmal.",
         worktreeDirty: "Dieser Worktree enthält nicht committete Dateien. Committe oder verwirf sie zuerst.",
+        edits: "Ein hier bearbeiteter Anhang konnte nicht anderswo gespeichert werden, daher bleibt der Worktree erhalten",
       },
     },
     projectFiles: {
@@ -9636,6 +9639,7 @@ export const de = {
         group: "Hintergrundaufgaben {count}-mal geprüft",
       },
       tool: { done: "{subject} verwendet", running: "Verwende {subject}…", group: "{subject} {count}-mal verwendet" },
+      denied: "Nicht erlaubt: {subject}",
       stopped: "gestoppt",
       side: "Antworte im Seitenchat…",
       failed: {

@@ -6,6 +6,7 @@ for templates that reject them; shared native fallback for transformers and MLX.
 
 import contextlib
 import copy
+import ctypes
 import functools
 import hashlib
 import inspect
@@ -14,6 +15,7 @@ import operator
 import logging
 import re
 import string
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -305,7 +307,51 @@ def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
     environment.globals.update(
         raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
     )
+    # 9 ** (9 ** 9) is one C call that holds the GIL, so no deadline can stop it.
+    environment.intercepted_binops = frozenset({"**"})
+    environment.binop_table["**"] = _bounded_power
     return environment.from_string(template)
+
+
+def _bounded_power(base, exponent):
+    if abs(base) > 2**64 or abs(exponent) > 64:
+        raise ValueError("power too large for a chat template")
+    return base**exponent
+
+
+class _ProbeExpired(BaseException):
+    pass
+
+
+def render_template_probe(
+    template: str,
+    timeout: float = 3.0,
+    **context,
+) -> str:
+    """Render an untrusted template, raising TimeoutError once ``timeout`` passes: a loop in it must
+    not hold up a load."""
+    result: dict = {}
+
+    def run():
+        try:
+            compiled = compile_runtime_chat_template(template, trim_blocks = True)
+            result["text"] = compiled.render(**context)
+        except _ProbeExpired:
+            pass
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target = run, name = "chat-template-probe", daemon = True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(worker.ident), ctypes.py_object(_ProbeExpired)
+        )
+        raise TimeoutError("the chat template did not finish rendering")
+    if "error" in result:
+        raise result["error"]
+    return result["text"]
 
 
 @functools.lru_cache(maxsize = 1)

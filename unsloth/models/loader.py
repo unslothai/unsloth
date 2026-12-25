@@ -74,6 +74,7 @@ from .lora_init import (
 )
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .bnb_auto_offload import offload_4bit_that_does_not_fit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
@@ -1996,6 +1997,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -3204,6 +3206,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope

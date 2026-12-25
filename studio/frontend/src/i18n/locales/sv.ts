@@ -6283,6 +6283,7 @@ export const sv = {
     dropFile: "Släpp en fil för att översätta dess text",
     fileNotText: "Den här filen har ingen text att översätta.",
     truncated: "Endast de första {max} tecknen behölls.",
+    textReplaced: "Din text har ersatts.",
     copy: "Kopiera översättning",
     copied: "Kopierat",
     useAsSource: "Översätt den här texten",
@@ -8463,6 +8464,7 @@ export const sv = {
       clear: "Rensa",
       changed: "Chatten eller prompten har ändrats. Öppna redigeraren igen innan du sparar.",
       characterChat: "Karaktärers svar använder inte den här prompten; ”Visa prompt” visar vad de använder. Djupsökning läser den fortfarande.",
+      assistantChat: "Svar och djupsökning följer assistenten här, inte den här prompten; ”Visa prompt” visar vad de använder.",
     },
     sampling: {
       temperature: "Temperatur",
@@ -9695,6 +9697,7 @@ export const sv = {
         branchName: "Git tillåter inte det grennamnet",
         tooLarge: "De här filerna är för stora för att kunna ångras senare. Kassera färre åt gången.",
         worktreeDirty: "Den här worktreen har filer som inte har committats. Committa eller kassera dem först.",
+        edits: "En redigerad bilaga här kunde inte sparas någon annanstans, så worktree:t behölls",
       },
     },
     projectFiles: {
@@ -9782,6 +9785,7 @@ export const sv = {
         group: "Kontrollerade bakgrundsuppgifter {count} gånger",
       },
       tool: { done: "Använde {subject}", running: "Använder {subject}…", group: "Använde {subject} {count} gånger" },
+      denied: "Inte tillåtet: {subject}",
       stopped: "stoppad",
       side: "Svarar i sidochatten…",
       failed: {
