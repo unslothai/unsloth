@@ -5781,6 +5781,19 @@ def _anthropic_preserve_thinking(payload) -> bool:
     return payload.preserve_thinking is not False
 
 
+def _anthropic_client_catalog(llama_backend, tool_choice, tools):
+    """Only the forced tool while one is pinned, from the sanitized catalog as the passthrough body (#7066)."""
+    from core.inference.chat_template_helpers import (
+        forced_tool_catalog,
+        neutralize_tool_descriptions,
+    )
+
+    safe_tools = neutralize_tool_descriptions(
+        tools, None, getattr(llama_backend, "markup_profile", None)
+    )
+    return forced_tool_catalog(tool_choice, safe_tools) or tools
+
+
 async def _anthropic_studio_prompt(llama_backend, payload, request, messages, server_tools):
     """The messages and server tools with what Studio adds to a request it does not pass through."""
     messages = _prepend_current_date_to_messages(
@@ -5820,8 +5833,6 @@ async def _anthropic_messages_that_fit(
 
     All of them at once: every later request of the task is over the line too and starts the same.
     Like on the chat route, an explicit preserve_thinking stays as asked."""
-    from core.inference.context_window import estimate_messages_tokens_conservative
-
     window = getattr(llama_backend, "context_length", None)
     if (
         not window
@@ -5837,9 +5848,8 @@ async def _anthropic_messages_that_fit(
             llama_backend, payload, request, messages, server_tools
         )
     images = _anthropic_image_allowance(llama_backend, messages)
-    # Two characters per token overprices, so a short request is not counted.
-    estimate = estimate_messages_tokens_conservative([*prompt, {"tools": tools}], dense_ascii = True)
-    if estimate + images <= room:
+    # No token is shorter than a character of this, so a short request is not counted.
+    if len(json.dumps([prompt, tools])) + images <= room:
         return messages
     try:
         args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
@@ -53785,7 +53795,13 @@ async def anthropic_count_tokens(
         and bool(_count_openai_client_tools)
         and getattr(llama_backend, "supports_tool_passthrough", llama_backend.supports_tools)
     )
-    openai_tools = _count_openai_client_tools if _count_client_tools else None
+    openai_tools = (
+        _anthropic_client_catalog(
+            llama_backend, _count_openai_tool_choice, _count_openai_client_tools
+        )
+        if _count_client_tools
+        else None
+    )
     openai_messages = await _anthropic_messages_that_fit(
         llama_backend,
         payload,
@@ -53795,20 +53811,7 @@ async def anthropic_count_tokens(
         _count_selected_server_tools if _count_server_tools else None,
         _translated,
     )
-    if _count_client_tools:
-        from core.inference.chat_template_helpers import (
-            forced_tool_catalog,
-            neutralize_tool_descriptions,
-        )
-
-        # Pick the forced tool from the sanitized catalog, as the passthrough body does (#7066).
-        _count_safe_tools = neutralize_tool_descriptions(
-            openai_tools, None, getattr(llama_backend, "markup_profile", None)
-        )
-        openai_tools = (
-            forced_tool_catalog(_count_openai_tool_choice, _count_safe_tools) or openai_tools
-        )
-    else:
+    if not _count_client_tools:
         openai_messages, openai_tools = await _anthropic_studio_prompt(
             llama_backend,
             payload,
@@ -54700,7 +54703,9 @@ async def anthropic_messages(
         payload,
         request,
         openai_messages,
-        openai_client_tools if client_tools else None,
+        _anthropic_client_catalog(llama_backend, openai_tool_choice, openai_client_tools)
+        if client_tools
+        else None,
         selected_server_tools if server_tools else None,
         _translated,
     )

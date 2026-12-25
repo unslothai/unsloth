@@ -313,3 +313,34 @@ def test_what_studio_adds_to_the_prompt_counts_too(monkeypatch, server_tools):
         size = send(1_000_000)[1]
         assert send(size + 1) == (True, size)
         assert send(size)[0] is False
+
+
+def test_a_forced_tool_is_counted_without_the_others(agent, monkeypatch):
+    priced, fit = [], inf._anthropic_messages_that_fit
+
+    async def spy(*args):
+        priced.append([tool["function"]["name"] for tool in args[4]])
+        return await fit(*args)
+
+    monkeypatch.setattr(inf, "_anthropic_messages_that_fit", spy)
+    tools = [{"name": n, "input_schema": {"type": "object"}} for n in ("run", "other")]
+    agent(_run(2), 100_000, tools = tools, tool_choice = {"type": "tool", "name": "run"})
+    agent(_run(2), 100_000, tools = tools)
+    assert priced == [["run"]] * 2 + [["run", "other"]] * 2
+
+
+def test_numbers_are_counted_not_guessed(monkeypatch):
+    """Many tokenizers give each digit its own token."""
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = lambda messages, *a, **k: len(str(messages)),
+        context_length = 10_000,
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+    messages = [{"role": "user", "content": "31415926535" * 1_000}]
+
+    async def without(preserve_thinking):
+        return "without"
+
+    fit = inf._anthropic_messages_that_fit(backend, payload, None, messages, [], None, without)
+    assert asyncio.run(fit) == "without"
