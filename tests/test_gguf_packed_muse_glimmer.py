@@ -256,6 +256,33 @@ def test_packed_load_matches_transformers(muse):
     assert cached.tolist() == plain.tolist()
 
 
+@pytest.mark.parametrize("offloaded", [True, False])
+def test_offloaded_embedding_never_sits_dense_on_the_card(muse, monkeypatch, offloaded):
+    # The table has its own class, which transformers unpacks itself: whole, where the blocks were read to.
+    _, path, _, state = muse
+    want = _load(path)
+    decoded, rows_of = [], gp._dequantize_gguf_rows
+
+    def spy(packed, ggml_type, rows, cols, *args, **kwargs):
+        decoded.append((rows, cols, kwargs.get("device")))
+        return rows_of(packed, ggml_type, rows, cols, *args, chunk_elems = 7 * cols, **kwargs)
+
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", spy)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    with gp.gguf_input_embedding_on_host(offloaded):
+        model = _load(path)
+    table = model.get_input_embeddings()
+    assert decoded == ([(_VOCAB, model.config.hidden_size, "cpu")] if offloaded else [])
+    home = getattr(model, gp.GGUF_EMBEDDING_HOME, None)
+    assert home == (torch.device("cpu") if offloaded else None)
+    on_host = model._unsloth_gguf_packed_census.get("embedding_on_host")
+    assert on_host == ("model.embed_tokens" if offloaded else None)
+    assert type(table).__name__ == "MuseGlimmerTextNormedEmbedding"
+    torch.testing.assert_close(table.weight.data, state["model.embed_tokens.weight"])
+    with torch.no_grad():
+        assert torch.equal(model(input_ids = _ids()).logits, want(input_ids = _ids()).logits)
+
+
 def test_lora_gradients_match_transformers(muse):
     _, path, config, state = muse
     import peft
