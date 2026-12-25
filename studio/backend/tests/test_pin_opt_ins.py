@@ -1873,7 +1873,6 @@ def test_waiting_prompts_get_a_share_with_several_slots(tmp_path, x86, monkeypat
     assert run(binary, slots, arch = "gemma4", backend = backend) == on
     assert run(binary, slots, arch = "qwen35", backend = backend) == on
     assert run(binary, slots, arch = "gemma4", backend = backend, n_gpus = 2) == on
-    # one slot, also when the user's own flag comes last, and no slot flag at all
     for argv in (["--parallel", "1", *MTP], MTP, [*slots, "-np", "1"]):
         assert run(binary, argv, arch = "gemma4", backend = backend) == ([], {})
     assert run(binary, slots, env = {env: "0"}, arch = "gemma4", backend = backend) == (

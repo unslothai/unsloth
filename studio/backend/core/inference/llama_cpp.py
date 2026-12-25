@@ -17527,8 +17527,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cpu_only = True,
     ),
-    # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one, a longer one gets every fourth step.
-    # Measured on NVIDIA and on the CPU, both under Linux.
+    # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one; a longer one gets every fourth step.
     _PinOptIn(
         "LLAMA_SERVER_PROMPT_SHARE",
         "UNSLOTH_SERVER_PROMPT_SHARE",
