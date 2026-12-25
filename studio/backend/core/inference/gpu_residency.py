@@ -29,6 +29,8 @@ _MEDIA_KIND = {arb.DIFFUSION: "image", arb.VIDEO: "video"}
 image_swap_owns_chat_load_gate: ContextVar[bool] = ContextVar(
     "image_swap_owns_chat_load_gate", default = False
 )
+# Set by a chat load: kept chat models it evicts are claimed into it, to save off the arbiter lock.
+kept_to_save: ContextVar[Optional[list]] = ContextVar("kept_to_save", default = None)
 
 
 class MediaNeed(dict):
@@ -229,8 +231,9 @@ def media_load_frees_vram_mib() -> dict[int, int]:
             return {}
         routes = sys.modules.get("routes.inference")
         if arb.CHAT in held and routes is not None:
-            slots = list(getattr(sys.modules.get("core.inference.model_slots"), "slots", ()))
-            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in slots)]
+            slots = sys.modules.get("core.inference.model_slots")
+            kept = slots.resident() if slots else ()
+            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in kept)]
             for llama in {id(llama): llama for llama in llamas}.values():
                 if llama.is_loaded:
                     add(llama.gpu_footprint_gb(), 1024)
@@ -301,7 +304,7 @@ def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
     if arb.CHAT in owners and routes is not None:
         servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
         slots = sys.modules.get("core.inference.model_slots")
-        for slot in list(getattr(slots, "slots", ())):
+        for slot in slots.resident() if slots else ():
             servers += [slot.llama, slot.orchestrator]
     return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
 
@@ -1618,7 +1621,12 @@ def _free_steps(
         if victims:
             reports = {id(victim): _kept_slot_report(victim) for victim in victims}
             # A slot a request reached since it was picked stays loaded, so it isn't reported.
-            dropped = model_slots.evict_these(victims) or []
+            to_save = kept_to_save.get()
+            if to_save is None:
+                dropped = model_slots.evict_these(victims) or []
+            else:
+                dropped = model_slots.claim_to_save(victims)
+                to_save += dropped
             _record_evicted([reports[id(victim)] for victim in dropped], evicted, freed)
             if dropped and done():
                 return freed
