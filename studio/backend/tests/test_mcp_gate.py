@@ -664,9 +664,11 @@ def test_a_turned_off_tool_leaves_the_listing_live_and_its_call_is_refused(live_
             )
             assert response.status_code == 200, response.text
 
-        assert listed() == list(tool_names())
+        # No app is shared here, so the two app tools stay hidden.
+        offered = [name for name in tool_names() if name not in ("find_app_tools", "use_app_tool")]
+        assert listed() == offered
         put(["cancel"])
-        assert listed() == [name for name in tool_names() if name != "cancel"]
+        assert listed() == [name for name in offered if name != "cancel"]
         refused = _rpc(http, cancel, key)
         assert refused["isError"] is True
         assert refused["content"][0]["text"] == (
@@ -674,5 +676,5 @@ def test_a_turned_off_tool_leaves_the_listing_live_and_its_call_is_refused(live_
             "The owner can turn it on in Settings > Agents."
         )
         put([])
-        assert listed() == list(tool_names())
+        assert listed() == offered
         assert "tool_disabled" not in json.dumps(_rpc(http, cancel, key))

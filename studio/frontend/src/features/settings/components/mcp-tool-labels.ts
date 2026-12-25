@@ -26,6 +26,8 @@ export const MCP_TOOL_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
   export_model: "settings.mcp.toolLabels.exportModel",
   list_media: "settings.mcp.toolLabels.listMedia",
   voices: "settings.mcp.toolLabels.voices",
+  find_app_tools: "settings.mcp.toolLabels.findAppTools",
+  use_app_tool: "settings.mcp.toolLabels.useAppTool",
   cancel: "settings.mcp.toolLabels.cancel",
 };
 
@@ -52,6 +54,8 @@ export const MCP_TOOL_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKey>>
   export_model: "settings.mcp.toolDescriptions.exportModel",
   list_media: "settings.mcp.toolDescriptions.listMedia",
   voices: "settings.mcp.toolDescriptions.voices",
+  find_app_tools: "settings.mcp.toolDescriptions.findAppTools",
+  use_app_tool: "settings.mcp.toolDescriptions.useAppTool",
   cancel: "settings.mcp.toolDescriptions.cancel",
 };
 
@@ -73,6 +77,7 @@ type McpToolGroupId =
   | "generate"
   | "training"
   | "library"
+  | "apps"
   | "jobs"
   | "other";
 
@@ -101,6 +106,11 @@ const MCP_TOOL_GROUPS: readonly {
     id: "library",
     labelKey: "settings.mcp.tools.groups.library",
     areas: ["data", "library"],
+  },
+  {
+    id: "apps",
+    labelKey: "settings.connectors.apps",
+    areas: ["apps"],
   },
   {
     id: "jobs",
