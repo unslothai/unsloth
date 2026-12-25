@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""conftest's stub handling: the bitsandbytes reset skips unsloth_zoo's stub, and importorskip counts its stubs as not installed."""
-
 import sys
 import types
 
@@ -12,8 +10,6 @@ _NAME = "bitsandbytes.optim.optimizer"
 
 
 class _Noop:
-    """Like unsloth_zoo's stub attributes: never None, falsy, and raises when called."""
-
     def __getattr__(self, name):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
@@ -49,7 +45,7 @@ def optimizer_module(request):
 
 def test_reset_skips_the_stub_and_resets_a_real_manager(optimizer_module):
     if getattr(optimizer_module, "IS_UNSLOTH_STUB", False):
-        return  # reaching the test body means the reset did not call the stub
+        return
     assert optimizer_module.GlobalOptimManager._instance.resets == 1
 
 

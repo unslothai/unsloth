@@ -282,7 +282,6 @@ _pytest_importorskip = pytest.importorskip
 
 
 def _importorskip(modname, *args, **kwargs):
-    """unsloth_zoo's bitsandbytes and triton stubs (Apple Silicon) count as not installed: a test that needs the real one skips."""
     module = _pytest_importorskip(modname, *args, **kwargs)
     package = sys.modules.get(modname.partition(".")[0])
     if getattr(module, "IS_UNSLOTH_STUB", False) is True or getattr(
@@ -299,7 +298,6 @@ pytest.importorskip = _importorskip
 def _fresh_bitsandbytes_overrides():
     """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
-    # unsloth_zoo's stub (Apple Silicon) answers every attribute with an object that raises when called.
     if getattr(optimizer, "IS_UNSLOTH_STUB", False):
         return
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
