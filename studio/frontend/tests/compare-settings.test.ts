@@ -1202,6 +1202,21 @@ for (const when of ["while it is read again", "before it was first read"]) {
   });
 }
 
+test("a fork keeps the Max Tokens of a preset its Compare was on", async () => {
+  const page = await start("compare-fork-preset-limit");
+  makeCreative(page);
+  page.pick("Creative");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  page.runs("pair");
+  await page.compare.settleThreadScopedSettingsForCopy(PANES[0]);
+  page.closeCompare();
+  page.slide("maxTokens", 2048);
+  const sent = openFork(page, PANES[0]);
+  assert.deepEqual([sent().systemPrompt, sent().temperature, sent().maxTokens], [FRENCH, CREATIVE.temperature, CREATIVE.maxTokens]);
+});
+
 test("a fork leaves alone what the Compare did not change, and copies a change made just before it", async () => {
   const page = await start("compare-fork-rest");
   page.openCompare("pair");

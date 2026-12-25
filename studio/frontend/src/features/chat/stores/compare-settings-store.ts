@@ -701,7 +701,10 @@ function releaseSaved(threadId: string, release: symbol): void {
 
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
   const row = settings as CompareRow | null | undefined;
-  const own = row?.compare?.changed?.includes("maxTokens") ? (row.maxTokens ?? undefined) : undefined;
+  const { changed, recommended } = row?.compare ?? {};
+  // A model's own window stays every chat's; a limit set there or by a preset goes along.
+  const held = row?.compare && (changed?.includes("maxTokens") || !recommended?.includes("maxTokens"));
+  const own = held ? (row.maxTokens ?? undefined) : undefined;
   if (own !== undefined && releasedMaxTokens.has(threadId)) {
     void saveReleasedMaxTokens(threadId).catch(() => undefined);
     return;
