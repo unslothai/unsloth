@@ -30,6 +30,10 @@ _MM_OP = "native_rdna_w8a8_mm_lora"
 # down: (BLOCK_M, BLOCK_K, warps, stages); its BLOCK_R is the summed rank's next power of two in [16, 128].
 _DOWN = (64, 128, 4, 2)
 _BLOCK_R = 32  # rank step of the epilogue's product
+# mm_lora from 1024 rows: the fastest or within 0.3 ms of it in a sweep of 12 tiles at 12 layer sizes of FLUX.3 / FLUX.2
+# klein, Z-Image, Qwen-Image-2.1 and Krea-2 (4176 rows, rank 32; Triton 3.6 Linux, 3.8 Windows), ranks 8 to 128 too.
+_TILE = (64, 128, 128, 8, 4, 2)
+_TILE_ARCHS = frozenset({"gfx1151"})
 _LOCK = threading.Lock()
 # "on": card index -> whether its check passed; compiled graphs read it, eager code writes it. "calls": GEMMs that added
 # an adapter (every launch, compiled or not).
@@ -241,17 +245,13 @@ def _launch_mm(tile, xq, xs, wq, ws, bias, h, up, out) -> None:
         )
 
 
-def _tile(xq, xs, wq, ws, bias, out) -> tuple:
-    """The plain GEMM's tile for these shapes: the shipped one, or its race's winner (``race.pick``)."""
-    from . import diffusion_rdna_int8_tile_race as race
-
-    m, k = xq.shape
-    n = wq.shape[0]
-    cfg = rdna._mm_cfg(m, k, rdna._card_arch(xq.device))
-    return (
-        race.pick(xq.device.index, rdna._launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
-        or cfg
-    )
+def _tile(rows: int, k: int, device: Any) -> tuple:
+    """Not the plain GEMM's tile everywhere: with the adapter in its epilogue its 128-row, 8-warp tile (K > 4096)
+    loses 1.0 to 4.2 ms per layer on Linux, more than main's own sum, and 0.2 to 1.0 ms on Windows."""
+    arch = rdna._card_arch(device)
+    if arch in _TILE_ARCHS and rows >= 1024:
+        return _TILE
+    return rdna._mm_cfg(rows, k, arch)
 
 
 def reference_down(x2: Any, a: Any, s: Any) -> Any:
@@ -314,7 +314,7 @@ def _mm(xq, xs, wq, ws, bias, h, at, ups, out_dtype) -> Any:
         return out
 
     def run():
-        _launch_mm(_tile(xq, xs, wq, ws, bias, out), xq, xs, wq, ws, bias, h, up, out)
+        _launch_mm(_tile(*xq.shape, xq.device), xq, xs, wq, ws, bias, h, up, out)
 
     if _guarded("GEMM", run):
         _STATE["calls"][0] += 1
@@ -406,7 +406,7 @@ def _build(device: Any) -> None:
                 s = empty(r, dt = torch.float32)
                 _launch_down(empty(1, k), empty(r, k), s, h, rows, r, k)
                 return
-            tile = rdna._mm_cfg(rows, k, rdna._card_arch(device))
+            tile = _tile(rows, k, device)
             xs, ws = empty(1, 1, dt = torch.float32), empty(_CASE_N, dt = torch.float32)
             xq, wq = empty(1, k, dt = torch.int8), empty(_CASE_N, k, dt = torch.int8)
             _launch_mm(tile, xq, xs, wq, ws, None, h, empty(_CASE_N, r), empty(1, _CASE_N))

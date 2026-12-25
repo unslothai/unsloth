@@ -255,6 +255,17 @@ def test_rank_blocks_hold_the_summed_rank_or_step_through_it(rank, block):
     assert rl._rank_block(rank) == block
 
 
+def test_the_measured_card_uses_one_tile_for_large_calls(monkeypatch):
+    """The plain GEMM's K > 4096 tile was slower with an adapter than main's separate sum on Linux."""
+    arch = ["gfx1151"]
+    monkeypatch.setattr(rdna, "_card_arch", lambda device: arch[0])
+    for k in (3072, 9216, 12288):
+        assert rl._tile(4176, k, None) == (64, 128, 128, 8, 4, 2)
+        assert rl._tile(80, k, None) == rdna._mm_cfg(80, k, "gfx1151")
+    arch[0] = "gfx1201"  # not measured with an adapter: its plain tiles
+    assert rl._tile(4176, 9216, None) == rdna._mm_cfg(4176, 9216, "gfx1201")
+
+
 @pytest.mark.parametrize("fault", [None, "scale", "adapter column", "one row", "nan"])
 def test_the_check_takes_bf16_roundings_and_refuses_a_wrong_kernel(card, monkeypatch, fault):
     """The launches as bf16 math with one rounding each, as the kernels do it: a check that refuses those turns the
