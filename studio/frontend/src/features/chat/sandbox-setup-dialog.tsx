@@ -231,6 +231,11 @@ function SandboxSetupContent({
             {t("sandboxSetup.checking")}
           </p>
         ) : null}
+        {capability?.windowsUpdate && !sandboxReady(capability) ? (
+          <p className={NOTE_CLASS}>
+            {t("settings.sandbox.builtinNeedsUpdate", capability.windowsUpdate)}
+          </p>
+        ) : null}
         {view.showConsent ? (
           <p className={`${NOTE_CLASS} text-muted-foreground`}>
             {t("sandboxSetup.limitsNote")}

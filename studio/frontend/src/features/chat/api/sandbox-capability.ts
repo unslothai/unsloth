@@ -23,6 +23,8 @@ export type SandboxCapability = {
   // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
+  /** A Windows update alone brings the sandbox: this PC's build and the first that has it. */
+  windowsUpdate: { current: string; required: string } | null;
 };
 
 export type SandboxSetupState =
@@ -63,6 +65,10 @@ type ApiCapability = {
   setup_blocked?: string | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   needs_consent?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  windows_build?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  builtin_container_build?: string | null;
 };
 
 type ApiSetupJob = {
@@ -111,6 +117,10 @@ export function capabilityFromApi(body: ApiCapability): SandboxCapability {
       canRunSetup &&
       setupAction === "windows-setup" &&
       (body.needs_consent ?? false),
+    windowsUpdate:
+      body.windows_build && body.builtin_container_build
+        ? { current: body.windows_build, required: body.builtin_container_build }
+        : null,
   };
 }
 

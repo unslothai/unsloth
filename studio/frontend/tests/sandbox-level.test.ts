@@ -102,6 +102,7 @@ function capability(overrides: Partial<SandboxCapability>): SandboxCapability {
     canRunSetup: false,
     setupBlocked: null,
     needsConsent: false,
+    windowsUpdate: null,
     ...overrides,
   };
 }
