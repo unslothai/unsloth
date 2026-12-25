@@ -633,3 +633,21 @@ def test_ep_with_fsdp2_has_a_supported_cell():
     status, cell = caps.cell_status(query)
     assert status == "supported" and "ep_fsdp2" in cell.name, (status, cell)
     caps.check(query)
+
+
+def test_offload_layers_needs_ep_or_fsdp2_alone():
+    message = _refusal(_ep_query(fsdp2 = True, block_swap = True))
+    assert message.startswith("Unsloth: ep x fsdp2 x memory: "), message
+    caps.check(_ep_query(fsdp2 = True, expert_lora = True, mode = "lora"))
+
+
+def test_shard_model_refuses_offload_layers_under_ep(monkeypatch):
+    import torch.nn as nn
+
+    from unsloth.models import fsdp2_native, layout_offload
+
+    model = nn.Linear(2, 2)
+    model.__dict__["_unsloth_ep"] = object()
+    monkeypatch.setattr(layout_offload, "asked", lambda model: (1, None))
+    with pytest.raises(RuntimeError, match = "offload_layers"):
+        fsdp2_native.shard_model(model, fsdp2_native.FSDP2Config())

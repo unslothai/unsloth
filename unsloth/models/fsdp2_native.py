@@ -3070,10 +3070,13 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "Unsloth: expert parallel x native FSDP2 shards the rest of the model over every rank; a mesh of "
                 "your own is not supported there."
             )
-        if config.cpu_offload:
+        from .layout_offload import asked
+
+        if config.cpu_offload or asked(model) is not None:
             raise RuntimeError(
-                "Unsloth: native FSDP2 cpu_offload is not supported under expert parallel yet: the experts stay on "
-                "the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, or drop ep."
+                "Unsloth: native FSDP2 cpu_offload and offload_layers are not supported under expert parallel with "
+                "FSDP2 yet: the experts stay on the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, load with "
+                "offload_layers = 0, or drop ep."
             )
         config = dataclasses.replace(
             config,

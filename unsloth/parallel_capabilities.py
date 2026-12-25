@@ -407,6 +407,13 @@ RULES = (
         "ep alone, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (tp / pp)",
     ),
     Rule(
+        "ep x fsdp2 x memory",
+        "offload_layers under expert parallel with native FSDP2",
+        lambda q: q.ep > 1 and q.fsdp2 and q.block_swap,
+        "no run compares the three together with one card yet",
+        "offload_layers = 0, or offload_layers with ep alone or fsdp=1 alone",
+    ),
+    Rule(
         "ep x cp x fsdp2",
         "expert parallel with context parallel and native FSDP2 together",
         lambda q: q.ep > 1 and q.cp > 1 and q.fsdp2,
