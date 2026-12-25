@@ -137,8 +137,48 @@ def test_a_folder_too_large_to_check_is_not_granted(folder, monkeypatch):
     assert os_sandbox.trusted_tool_folder_roots() == ()
 
 
+def test_a_folder_past_the_approved_call_cap_is_granted(folder):
+    for index in range(os_sandbox._APPROVED_FOLDER_SCAN_LIMIT + 1):
+        (folder / f"f{index}.txt").touch()
+    assert os_sandbox.trusted_tool_folder_roots() == (os.path.realpath(folder),)
+    # A folder one approved call names keeps the smaller cap.
+    assert os_sandbox._holds_a_nested_credential(str(folder)) is True
+    # Still checked to the last entry.
+    (folder / "deep" / "er").mkdir(parents = True)
+    (folder / "deep" / "er" / ".env").write_text("KEY=x")
+    assert os_sandbox.trusted_tool_folder_roots() == ()
+
+
+def test_a_folder_too_slow_to_check_is_not_granted(folder, monkeypatch):
+    monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_SECONDS", -1.0)
+    assert os_sandbox.trusted_tool_folder_roots() == ()
+
+
+def test_a_rescan_checks_only_what_changed(folder, monkeypatch):
+    for index in range(20):
+        (folder / f"f{index}.txt").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    seen = []
+    real = gate._references_sensitive_path
+    monkeypatch.setattr(gate, "_references_sensitive_path", lambda p: seen.append(p) or real(p))
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    assert seen == []
+    (folder / "new.txt").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    assert [os.path.basename(path) for path in seen] == ["new.txt"]
+
+
+def test_a_clean_file_that_gains_a_second_name_is_caught(folder):
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    try:
+        os.link(folder / "run.sh", folder.parent / "alias.sh")
+    except OSError:
+        pytest.skip("this volume does not allow hard links here")
+    assert os_sandbox.trusted_folder_problem(str(folder)) == "holds run.sh (a hard-linked file)"
+
+
 def test_the_scan_stops_at_the_cap_inside_one_directory(folder, monkeypatch):
-    monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_LIMIT", 5)
+    monkeypatch.setattr(os_sandbox, "_APPROVED_FOLDER_SCAN_LIMIT", 5)
     for index in range(50):
         (folder / f"f{index}.txt").write_text("x")
     seen = []
@@ -600,7 +640,7 @@ def test_the_scan_reads_windows_separators_as_the_gate_does(folder, monkeypatch)
     # Entry paths as Windows spells them; the gate's `.config/gh` pattern needs `/` inside.
     rows = ((str(folder) + "\\.config\\gh\\hosts.yml", "hosts.yml", None, 1),)
     monkeypatch.setattr(os_sandbox, "_tree_fingerprint", lambda _folder: rows)
-    os_sandbox._nested_credential_verdicts.clear()
+    os_sandbox._clean_tree_rows.clear()
     assert os_sandbox._holds_a_nested_credential(str(folder)) is True
 
 

@@ -764,7 +764,11 @@ def trusted_tool_folder_roots() -> tuple[str, ...]:
     return grantable_trusted_roots(folders)
 
 
-_TRUSTED_FOLDER_SCAN_LIMIT = 5000
+# A folder the owner saved: a whole project or tool checkout, rescanned at every launch.
+_TRUSTED_FOLDER_SCAN_LIMIT = 100_000
+_TRUSTED_FOLDER_SCAN_SECONDS = 10.0
+# A folder one approved call names.
+_APPROVED_FOLDER_SCAN_LIMIT = 5000
 
 
 def grantable_trusted_roots(candidates) -> tuple[str, ...]:
@@ -781,7 +785,7 @@ def grantable_trusted_roots(candidates) -> tuple[str, ...]:
     return tuple(
         root
         for root in _grantable_read_roots(stable)
-        if not overlaps_studio_state(root, state) and not _holds_a_nested_credential(root)
+        if not overlaps_studio_state(root, state) and trusted_folder_problem(root) is None
     )
 
 
@@ -793,23 +797,39 @@ def overlaps_studio_state(path: str, state = None) -> bool:
     )
 
 
-# folder -> (fingerprint, verdict): the path-text checks dominate every launch's rescan.
-_nested_credential_verdicts: dict[str, tuple[tuple, bool]] = {}
+class _TreeRefused(Exception):
+    """The tree could not be checked whole; the message completes "it ..."."""
 
 
-def _tree_fingerprint(folder: str) -> "tuple | None":
-    """Path, link target, nlink; None past the cap or if unreadable; scandir, not walk."""
+def _shown(path: str, folder: str) -> str:
+    # A POSIX name need not be UTF-8, and this text ends up in a JSON response.
+    relative = os.path.relpath(path, folder)
+    return relative.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _tree_rows(
+    folder: str,
+    limit: int,
+    seconds: "float | None" = None,
+) -> tuple:
+    """(path, name, link target, nlink) of every entry; scandir, not walk."""
     rows = []
     pending = [folder]
+    deadline = None if seconds is None else time.monotonic() + seconds
     while pending:
+        if deadline is not None and time.monotonic() > deadline:
+            raise _TreeRefused(f"takes more than {seconds:g} seconds to check")
+        directory = pending.pop()
         try:
-            entries = os.scandir(pending.pop())
+            entries = os.scandir(directory)
         except OSError:  # an execute-only directory still opens its files by name
-            return None
+            raise _TreeRefused(
+                f"has a part that cannot be listed: {_shown(directory, folder)}"
+            ) from None
         with entries:
             for entry in entries:
-                if len(rows) >= _TRUSTED_FOLDER_SCAN_LIMIT:
-                    return None
+                if len(rows) >= limit:
+                    raise _TreeRefused(f"holds more than {limit:,} files and folders")
                 target = nlink = None
                 try:
                     # is_symlink() misses a junction, and 3.11 has no DirEntry.is_junction.
@@ -824,16 +844,36 @@ def _tree_fingerprint(folder: str) -> "tuple | None":
                         info = os.lstat(_entry_path(entry.path))
                         # A socket, FIFO or device stays a host channel under a read-only bind.
                         if not stat.S_ISREG(info.st_mode):
-                            return None
+                            raise _TreeRefused(
+                                f"holds a socket, pipe or device: {_shown(entry.path, folder)}"
+                            )
                         nlink = info.st_nlink
                 except OSError:
-                    return None
+                    raise _TreeRefused(
+                        f"has a part that cannot be read: {_shown(entry.path, folder)}"
+                    ) from None
                 rows.append((entry.path, entry.name, target, nlink))
     return tuple(rows)
 
 
-def _holds_a_nested_credential(folder: str) -> bool:
-    """A tree too large to check, a hard-linked file or a link out of it counts as holding one."""
+def _tree_fingerprint(folder: str) -> "tuple | None":
+    """None past the cap for an approved call's folder, or if a part is unreadable."""
+    try:
+        return _tree_rows(folder, _APPROVED_FOLDER_SCAN_LIMIT)
+    except _TreeRefused:
+        return None
+
+
+# folder -> (what the text checks read, rows they passed): those checks dominate every launch's rescan.
+_clean_tree_rows: "dict[str, tuple[tuple, frozenset]]" = {}
+
+
+def _credential_rows(
+    folder: str,
+    rows: tuple,
+    limit: int = 1,
+) -> "list[tuple[str, str]]":
+    """Up to *limit* (path, what it is) that keep the tree from being granted whole."""
     from . import tools
     from .tool_path_approval import _CREDENTIAL_BASENAMES as approval_names
     from .tool_path_approval import (
@@ -842,31 +882,56 @@ def _holds_a_nested_credential(folder: str) -> bool:
         _references_sensitive_path,
     )
 
-    rows = _tree_fingerprint(folder)
-    if rows is None:
-        return True
     # Casefolded: a case-insensitive volume opens TOKEN as token.
     names = frozenset(name.casefold() for name in (*_CREDENTIAL_BASENAMES, *approval_names))
-    fingerprint = (rows, names, repr(tools._studio_auth_dir_markers()))
-    cached = _nested_credential_verdicts.get(folder)
-    if cached is not None and cached[0] == fingerprint:
-        return cached[1]
-    verdict = any(
-        name.casefold() in names
-        # Separator-unified: the gate's patterns spell `.config/gh` with `/` inside.
-        or _references_sensitive_path(path.replace("\\", "/"))
-        # What the gate still asks for under a silent root, folded as the gate folds it.
-        or _credential_under_silent_root(_normalized_fs_text(path))
+    context = (names, repr(tools._studio_auth_dir_markers()))
+    cached = _clean_tree_rows.get(folder)
+    clean = cached[1] if cached is not None and cached[0] == context else frozenset()
+    found: "list[tuple[str, str]]" = []
+    for row in rows:
+        if row in clean:
+            continue
+        path, name, target, nlink = row
+        if (
+            name.casefold() in names
+            # Separator-unified: the gate's patterns spell `.config/gh` with `/` inside.
+            or _references_sensitive_path(path.replace("\\", "/"))
+            # What the gate still asks for under a silent root, folded as the gate folds it.
+            or _credential_under_silent_root(_normalized_fs_text(path))
+        ):
+            found.append((path, "named like a credential"))
         # A link or junction out of the folder reads its target unchecked.
-        or (target is not None and not _is_within(target, folder))
+        elif target is not None and not _is_within(target, folder):
+            found.append((path, "a link out of the folder"))
         # A second name can alias a credential anywhere on the volume.
-        or (nlink is not None and nlink > 1)
-        for path, name, target, nlink in rows
-    )
-    if len(_nested_credential_verdicts) > 64:  # folders dropped from the setting
-        _nested_credential_verdicts.clear()
-    _nested_credential_verdicts[folder] = (fingerprint, verdict)
-    return verdict
+        elif nlink is not None and nlink > 1:
+            found.append((path, "a hard-linked file"))
+        if len(found) >= limit:
+            return found
+    if not found:
+        if len(_clean_tree_rows) > 64:  # folders dropped from the setting
+            _clean_tree_rows.clear()
+        _clean_tree_rows[folder] = (context, frozenset(rows))
+    return found
+
+
+def _holds_a_nested_credential(folder: str) -> bool:
+    """A tree too large to check, a hard-linked file or a link out of it counts as holding one."""
+    rows = _tree_fingerprint(folder)
+    return rows is None or bool(_credential_rows(folder, rows))
+
+
+def trusted_folder_problem(folder: str, shown: int = 1) -> "str | None":
+    """Why a saved folder may not be granted whole, completing "it ...", naming up to *shown* entries."""
+    try:
+        rows = _tree_rows(folder, _TRUSTED_FOLDER_SCAN_LIMIT, _TRUSTED_FOLDER_SCAN_SECONDS)
+    except _TreeRefused as exc:
+        return str(exc)
+    found = _credential_rows(folder, rows, shown + 1)
+    if not found:
+        return None
+    listed = ", ".join(f"{_shown(path, folder)} ({what})" for path, what in found[:shown])
+    return f"holds {listed}{' and more' if len(found) > shown else ''}"
 
 
 def _grantable_read_roots(candidates) -> tuple[str, ...]:
