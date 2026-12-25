@@ -504,8 +504,16 @@ def PatchRL(FastLanguageModel):
             with torch.no_grad():
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
+                        from unsloth.models._utils import (
+                            eval_count_batch,
+                            eval_rows_kept,
+                            score_kept_eval_rows,
+                        )
+
+                        kept = eval_rows_kept(self)
+                        if kept is not None:
+                            inputs = score_kept_eval_rows(inputs, *kept)
                         try:
-                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device
                             )
@@ -518,6 +526,11 @@ def PatchRL(FastLanguageModel):
                             num_items_in_batch = num_items_in_batch,
                         )
                     loss = loss.mean().detach()
+                    if kept is not None and num_items_in_batch is not None:
+                        # Each rank holds its part of the batch's token mean, and evaluate() drops the ranks past the
+                        # end of the dataset: give all of them the whole mean.
+                        loss = loss if kept[0] else torch.zeros_like(loss)
+                        loss = self.accelerator.gather(loss.reshape(1)).mean()
 
                     if isinstance(outputs, dict):
                         logits = tuple(
@@ -1404,6 +1417,87 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
         setattr(trainer_cls, name, wrapped)
 
 
+def _parkable_optimizer_bytes(trainer):
+    optimizer = getattr(trainer.optimizer, "optimizer", trainer.optimizer)
+    if not _optimizer_state_is_flat(optimizer):
+        return 0
+    tensors = {}
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            values = [*(optimizer.state.get(param) or {}).values(), getattr(param, "grad", None)]
+            tensors.update((id(value), value) for value in values if _is_parkable_tensor(value))
+    return sum(value.nbytes for value in tensors.values())
+
+
+def _host_ram_left():
+    """Host RAM that may still be taken after the reserve for the system; 0 when it cannot be read."""
+    try:
+        from unsloth_zoo.block_swap import host_offload_budget_bytes
+    except ImportError:
+        return 0
+    return host_offload_budget_bytes() or 0
+
+
+def _decode_promote():
+    from . import _decode_promote as module
+    return module
+
+
+def _start_rollout_parking(trainer):
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT = 1 parks the optimizer in host RAM for every rollout, 0 never; unset,
+    only when all offload_layers layers then fit on the GPU. Returns what _end_rollout_parking needs."""
+    rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
+    setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
+    if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
+        return rollout
+
+    def park():
+        # An outer torch.inference_mode() (eval between train calls) would make the pinned buffers and
+        # restored state inference tensors, which the next optimizer step cannot update in place.
+        with torch.inference_mode(False), torch.no_grad():
+            rollout["record"] = _park_optimizer_to_host(trainer)
+        if rollout["record"] is not None:
+            trainer._unsloth_park_count = getattr(trainer, "_unsloth_park_count", 0) + 1
+        return rollout["record"] is not None
+
+    def make_room(missing):
+        if rollout["record"] is not None:
+            return False
+        size = _parkable_optimizer_bytes(trainer)
+        # A second rollout reuses the host buffers of the first.
+        if size < missing or (
+            not getattr(trainer, "_unsloth_park_buffers", None) and _host_ram_left() < size
+        ):
+            return False
+        try:
+            return park()
+        except (RuntimeError, MemoryError):
+            # No host RAM after all. Nothing has moved yet: the state is swapped only once every copy is made.
+            trainer.__dict__.pop("_unsloth_park_buffers", None)
+            return False
+
+    if setting == "1":
+        park()
+        return rollout
+    rollout["swapper"] = _decode_promote()._live_swap(rollout["model"])
+    if rollout["swapper"] is not None:
+        rollout["swapper"].__dict__["_unsloth_make_room"] = make_room
+    return rollout
+
+
+def _end_rollout_parking(rollout):
+    if rollout["swapper"] is not None:
+        rollout["swapper"].__dict__.pop("_unsloth_make_room", None)
+    if rollout["record"] is None:
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        try:
+            # Layers that the rollout moved to the GPU may sit where the optimizer was.
+            _decode_promote().demote_for_training(rollout["model"])
+        finally:
+            _restore_optimizer_from_host(rollout["record"])
+
+
 def _wrap_grpo_generate_and_score(trainer_cls):
     if not hasattr(trainer_cls, "_generate_and_score_completions"):
         return
@@ -1413,30 +1507,11 @@ def _wrap_grpo_generate_and_score(trainer_cls):
 
     def wrapped(self, *args, **kwargs):
         was_training = getattr(getattr(self, "model", None), "training", None)
-        parked = None
-        park = os.environ.get(
-            "UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "0"
-        ) == "1" and _park_optimizer_enabled(self)
-        # An outer torch.inference_mode() (eval between train calls) would make the pinned buffers and
-        # restored state inference tensors, which the next optimizer step cannot update in place.
-        inference_mode = getattr(torch, "inference_mode", None) if park else None
-        if park:
-            if inference_mode is not None:
-                with inference_mode(False), torch.no_grad():
-                    parked = _park_optimizer_to_host(self)
-            else:
-                parked = _park_optimizer_to_host(self)
-            if parked is not None:
-                self._unsloth_park_count = getattr(self, "_unsloth_park_count", 0) + 1
+        parking = _start_rollout_parking(self)
         try:
             return original(self, *args, **kwargs)
         finally:
-            if parked is not None:
-                if inference_mode is not None:
-                    with inference_mode(False), torch.no_grad():
-                        _restore_optimizer_from_host(parked)
-                else:
-                    _restore_optimizer_from_host(parked)
+            _end_rollout_parking(parking)
             if (
                 was_training is False
                 and hasattr(self, "model")
@@ -3891,7 +3966,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             if trainer_file == "dpo_trainer":
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
-                    "    from unsloth.trainer import _dpo_padding_free_allowed\n"
+                    "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
                     "    args.padding_free = _dpo_padding_free_allowed(model)\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
@@ -4968,6 +5043,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
+
+    if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
+        try:
+            from ._repeated_images import install_repeated_images
+            install_repeated_images(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reuse {RLTrainer_name}'s processed images: {e}")
 
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.

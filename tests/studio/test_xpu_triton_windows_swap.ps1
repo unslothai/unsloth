@@ -340,6 +340,25 @@ class XPUDriver:
     $script:RealProbeDir = $site
     $s = Try-Scenario "runtime probe, payload present" { Get-TritonRuntimeState }
     Check "runtime probe: the fixture triton imports" ($s -and $s.Healthy)
+    $languageFile = Join-Path $tl "__init__.py"
+    $languageBefore = Get-Content -Raw -LiteralPath $languageFile
+    Set-Content -LiteralPath $languageFile -Value ($languageBefore + @'
+
+import subprocess
+_start = subprocess.Popen
+def _refuse(command, *args, **kwargs):
+    if command[0] == 'rocm-sdk':
+        raise OSError(22, 'refused', 'rocm-sdk')
+    return _start(command, *args, **kwargs)
+subprocess.Popen = _refuse
+try:
+    subprocess.check_output(['rocm-sdk', 'path', '--root'], stderr=subprocess.DEVNULL)
+except (subprocess.CalledProcessError, FileNotFoundError):
+    pass
+'@) -Encoding ascii
+    $s = Try-Scenario "runtime probe, rocm-sdk refused" { Get-TritonRuntimeState }
+    Check "runtime probe: a refused rocm-sdk.exe does not make a good triton look broken" ($s -and $s.Healthy)
+    Set-Content -LiteralPath $languageFile -Value $languageBefore -Encoding ascii
 
     # torch-2.8.0+xpu-cp312-cp312-win_amd64.whl.metadata uses this spaced requirement.
     Remove-Item -Recurse -LiteralPath (Join-Path $site "torch-2.9.0+xpu.dist-info")

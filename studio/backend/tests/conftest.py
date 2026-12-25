@@ -16,6 +16,13 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+_amx = _iso.parents[3] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
+
 import collections
 import contextlib
 import errno
@@ -251,6 +258,14 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
+
+
+@pytest.fixture(autouse = True)
+def _no_preview_owner_left_by_another_test(monkeypatch):
+    """A model switch marks the slot preview-owned for the whole process; later chat requests are then checked early."""
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_preview_resident_ident"):
+        monkeypatch.setattr(module, "_preview_resident_ident", None)
 
 
 @pytest.fixture(autouse = True)
@@ -983,6 +998,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)

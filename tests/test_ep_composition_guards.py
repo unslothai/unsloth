@@ -229,48 +229,46 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
     assert calls == []
 
 
-@pytest.mark.parametrize(
-    "key, value", [("offload_layers", 2), ("offload_layers", "auto"), ("block_swap_layers", 1)]
-)
-def test_ep_env_refuses_offload_layers_before_loading_or_attaching(monkeypatch, key, value):
+@pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])
+def test_ep_env_swaps_after_the_experts_are_cut(monkeypatch, key, value):
     from unsloth_models_loader import load_models_module
 
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     tp_env = load_models_module("tp_env")
+    ep_native = load_models_module("ep_native")
+    offload = load_models_module("layout_offload")
     calls = []
+    monkeypatch.setattr(
+        ep_native, "ep_env_load", lambda fn, args, kwargs, sharded: fn(*args, **kwargs)
+    )
+    monkeypatch.setattr(
+        ep_native, "ep_env_apply", lambda model, preflight = None: calls.append("cut")
+    )
+    monkeypatch.setattr(offload, "install", lambda model: calls.append(offload.asked(model)))
 
     def from_pretrained(
         model_name,
-        load_in_4bit = True,
-        offload_layers = None,
+        load_in_4bit = False,
         **kwargs,
     ):
-        calls.append(model_name)
+        calls.append(dict(kwargs))
         return torch.nn.Linear(2, 2)
 
     def get_peft_model(
         model,
         r = 16,
-        offload_layers = None,
         **kwargs,
     ):
-        calls.append(model)
+        calls.append(dict(kwargs))
         return model
 
-    with pytest.raises(NotImplementedError, match = "offload_layers \\(block swap\\)"):
-        tp_env.tensor_parallel_env_load(from_pretrained)("x", **{key: value})
-    with pytest.raises(NotImplementedError, match = f"got {key} = "):
-        tp_env.tensor_parallel_env_peft(get_peft_model)(torch.nn.Linear(2, 2), **{key: value})
-    assert calls == []
-    epn = load_models_module("ep_native")  # the registry rule says the same
-    from unsloth import parallel_capabilities as registry
-
-    with pytest.raises(NotImplementedError, match = "ep x memory"):
-        registry.check(registry.Query(dp = 2, ep = 2, moe = True, block_swap = True))
-    assert "block swap (offload_layers) under expert parallel" in registry.markdown_table("rules")
-    assert epn.ep_refuse_offload_layers({key: 0, "offload_layers": None}) is None
+    model = tp_env.tensor_parallel_env_load(from_pretrained)("x", **{key: value})
+    assert calls == [{}] and offload.asked(model) == (value, 2)
+    tp_env.tensor_parallel_env_peft(get_peft_model)(model)
+    assert calls[1:] == [{}, "cut", (value, 2)]
 
 
 def test_registry_counts_ep_as_an_axis():

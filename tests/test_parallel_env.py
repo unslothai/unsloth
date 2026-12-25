@@ -895,7 +895,6 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(cp = 2, cp_backend = "ulysses", mode = "fp8"), "cp x precision"),
         (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],

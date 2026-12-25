@@ -40,6 +40,7 @@ on:
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   push:
@@ -72,6 +73,7 @@ on:
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   schedule:
@@ -137,6 +139,9 @@ jobs:
             selection: >-
               tests/test_ggu*[!o].py
               tests/test_ggu*[!o]o.py
+              tests/test_ge*.py
+              tests/test_grp*[!o].py
+              tests/test_re*[!o].py
               tests/saving
               tests/utils
               --ignore=tests/saving/gpt-oss-merge
@@ -250,6 +255,8 @@ jobs:
               --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
               --ignore-glob=tests/test_ge*.py
               --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_grp*.py
+              --ignore-glob=tests/test_re*.py
               --ignore-glob=tests/test_to*.py
               --ignore-glob=tests/test_w*.py
               --ignore-glob=tests/test_y*.py
@@ -287,8 +294,6 @@ jobs:
               tests/kaggle
               tests/test_cpu*.py
               tests/test_dp*.py
-              tests/test_gc_skip_auto_dist_c*.py
-              tests/test_ge*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
               tests/test_sh*.py
@@ -344,6 +349,7 @@ jobs:
               tests/test_off*.py
               tests/test_pef*.py
               tests/test_lor*[!o].py
+              tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

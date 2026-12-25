@@ -2982,9 +2982,9 @@ def _refuse_block_swap(model):
         what = "'auto'" if auto else str(swapped)
         raise ValueError(
             f"Unsloth: offload_layers = {what} (this rank swapped {swapped} decoder layers to host "
-            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1), which shards the weights "
-            "itself and cannot wrap swapped layers. Load with offload_layers = 0 (and "
-            "get_peft_model(offload_layers = 0)), or launch without UNSLOTH_FSDP2."
+            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1) once the layers are swapped: there "
+            "is nothing left on the GPU to shard. Set UNSLOTH_FSDP2=1 (or UNSLOTH_PARALLEL) before loading, "
+            "which shards first and offloads after, or launch without UNSLOTH_FSDP2."
         )
 
 
@@ -3099,8 +3099,13 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         torch.cuda.set_device(device)
     _warn_nccl2_memory(dist, device)
     mesh = config.mesh if config.mesh is not None else _default_mesh(device, dist)
+    from . import layout_offload
     from .fsdp2_load import begin_shard, finish_shard, gather_replicated
 
+    # offload_layers: who moves the layers, the same on every rank.
+    config = layout_offload.fsdp2_config(
+        model, config, lambda ok: _agree_over_ranks(dist, device, [ok], config.mesh)[0]
+    )
     # fsdp2_sharded_loading chunks -> full-shape meta placeholders until fully_shard (empty otherwise).
     pending, config = begin_shard(model, mesh, config)
     _sync_trainable_from_first_rank(model, dist, device, config.mesh)
@@ -3630,6 +3635,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
 

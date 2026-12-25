@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -75,6 +76,7 @@ def _installer_script() -> Optional[Path]:
 
 # Markerless (source-build) installs have no UNSLOTH_WHISPER_PREBUILT_INFO.json, so we ask the installer whether an official prebuilt now exists for this host.
 _resolve_memo: dict = {}
+_pinned_resolve_memo: dict = {}
 
 
 def _resolve_prebuilt_for_host(
@@ -92,7 +94,7 @@ def _resolve_prebuilt_for_host(
         extra_args += ("--published-release-tag", published_release_tag)
     return _flow.resolve_prebuilt_for_host(
         force_refresh = force_refresh,
-        memo = _resolve_memo,
+        memo = _pinned_resolve_memo if published_release_tag else _resolve_memo,
         installer_script = lambda: _installer_script(),
         log_message = "whisper update: resolve-prebuilt failed",
         extra_args = extra_args,
@@ -477,8 +479,7 @@ def _record_installed() -> None:
         logger.debug("whisper update: could not record the install", error = str(exc))
 
 
-def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
-    """No whisper.cpp yet: install it beside the new llama.cpp, as setup does once a release pairs."""
+def first_install_dir() -> Optional[Path]:
     from core.inference.stt_ggml_sidecar import _managed_whisper_cpp_dir
 
     if (
@@ -487,12 +488,19 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
         or update_checks_disabled()
         or _choice_record().exists()
     ):
-        return plan
+        return None
     install_dir = _managed_whisper_cpp_dir()
     # Only an absent or empty folder is ours to fill; a broken or foreign one is setup's to judge.
     if os.path.lexists(install_dir) and not (
         install_dir.is_dir() and not any(install_dir.iterdir())
     ):
+        return None
+    return install_dir
+
+
+def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
+    install_dir = first_install_dir()
+    if install_dir is None:
         return plan
     script = _installer_script()
     latest = latest_published_release(DEFAULT_PUBLISHED_REPO, force_refresh = force_refresh)
@@ -520,6 +528,102 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
         },
     )
     return plan
+
+
+_HEAL_RETRY_SECONDS = 3600.0
+_heal_lock = threading.Lock()
+_heal_not_before = 0.0
+
+
+def heal_missing_install(model: Optional[str] = None) -> bool:
+    global _heal_not_before
+    try:
+        if _find_binary() is not None or time.monotonic() < _heal_not_before:
+            return False
+        from utils import llama_cpp_update
+
+        # Polled every 500 ms during an update: each poll would run a GitHub lookup.
+        if llama_cpp_update._operation_lock.locked():
+            return False
+        if not _heal_lock.acquire(blocking = False):
+            return False
+        try:
+            _heal_not_before = time.monotonic() + _HEAL_RETRY_SECONDS
+            threading.Thread(
+                target = _heal, args = (model,), name = "whisper-cpp-heal", daemon = True
+            ).start()
+        except BaseException:
+            _heal_lock.release()
+            raise
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("whisper heal: could not start", error = str(exc))
+        return False
+
+
+def _heal(model: Optional[str]) -> None:
+    global _heal_not_before
+    try:
+        phase = _first_install_plan({"phase": None}, force_refresh = False)["phase"]
+        if phase is None:
+            return
+        if _transformers_download_active() or (model is None and _transformers_only_models()):
+            _heal_not_before = 0.0
+            return
+        if not (_resolve_prebuilt_for_host(force_refresh = True) or {}).get("prebuilt_available"):
+            logger.info("whisper heal: no whisper.cpp release fits the installed llama.cpp yet")
+            return
+        if model is not None and not all(
+            map(_fetch_whisper_cpp_model, _transformers_only_models(model))
+        ):
+            return
+        from utils import llama_cpp_update
+
+        if not llama_cpp_update._operation_lock.acquire(blocking = False):
+            _heal_not_before = 0.0
+            return
+        try:
+            # Again: a model fetched for Transformers meanwhile would read as not downloaded.
+            if _transformers_download_active() or _transformers_only_models():
+                _heal_not_before = 0.0
+                return
+            result = run_first_install_phase(phase, lambda *args, **kwargs: None)
+        finally:
+            llama_cpp_update._operation_lock.release()
+        logger.info("whisper heal: finished", result = result.get("message") or result)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("whisper heal: failed", error = str(exc)[-500:])
+    finally:
+        _heal_lock.release()
+
+
+def _lacks_whisper_cpp_file(model_id: str) -> bool:
+    """Downloaded for Transformers only: whisper.cpp reads another file and would call it not downloaded."""
+    from core.inference import stt_ggml_sidecar, stt_sidecar
+    return (
+        stt_sidecar.is_model_downloaded(model_id)
+        and stt_ggml_sidecar._cached_model_path(model_id) is None
+    )
+
+
+def _transformers_download_active() -> bool:
+    from core.inference import stt_sidecar
+    return bool(stt_sidecar.download_status().get("downloading"))
+
+
+def _transformers_only_models(first: Optional[str] = None) -> list[str]:
+    from core.inference.stt_ggml_sidecar import GGML_STT_MODELS
+    return sorted(filter(_lacks_whisper_cpp_file, GGML_STT_MODELS), key = lambda m: m != first)
+
+
+def _fetch_whisper_cpp_model(model_id: str) -> bool:
+    from core.inference import stt_ggml_sidecar
+
+    logger.info("whisper heal: downloading the dictation model for whisper.cpp", model = model_id)
+    stt_ggml_sidecar.start_model_download(model_id)
+    while stt_ggml_sidecar.download_status().get("downloading"):
+        time.sleep(1.0)
+    return stt_ggml_sidecar._cached_model_path(model_id) is not None
 
 
 def _host_slim_asset(name: str) -> bool:
@@ -563,15 +667,29 @@ def chained_phase_plan(
         # Skew note: a slim install's hardlinks to the old llama ggml inodes are still the build whisper was installed against, so skipping needs no re-wiring.
         plan["skip_reason"] = "up_to_date"
         return plan
+    pin_release_tag = status.get("latest_tag")
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
         # A slim install can only be refreshed from a COMPLETED managed llama prebuilt, so ask the installer's read-only resolver: local links, markerless source builds and incomplete managed trees must not produce an Update button that can only fail.
-        resolved = _resolve_prebuilt_for_host(
-            force_refresh = force_refresh,
-            backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
-        )
-        if not (resolved or {}).get("prebuilt_available"):
+        repo = marker.get("published_repo")
+        # The offered release first: /releases/latest can lag it (#6219).
+        for pin in (None,) if sys.platform == "darwin" else (pin_release_tag, None):
+            resolved = _resolve_prebuilt_for_host(
+                force_refresh = force_refresh,
+                backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
+                published_repo = repo if repo != DEFAULT_PUBLISHED_REPO else None,
+                published_release_tag = pin,
+            )
+            if (resolved or {}).get("prebuilt_available"):
+                break
+        fitting = (resolved or {}).get("release_tag")
+        if not (resolved or {}).get("prebuilt_available") or (
+            isinstance(fitting, str) and not is_behind(marker.get("release_tag"), fitting)
+        ):
             plan["skip_reason"] = "paired_llama_unavailable"
             return plan
+        if isinstance(fitting, str) and fitting != pin_release_tag:
+            pin_release_tag = fitting
+            plan["status"] = {**status, "latest_tag": fitting, "update_size_bytes": None}
     script = _installer_script()
     if script is None:
         plan["skip_reason"] = "installer_missing"
@@ -588,7 +706,7 @@ def chained_phase_plan(
         "backend": marker.get("backend"),
         "script": script,
         # Install exactly the release the check offered: the unpinned "latest" sorts by commit date and can lag the published_at pick, reinstalling an older build in a loop (#6219). Not on macOS: the llama phase is unpinned there (walk-back to an os-compatible release), so pinning whisper to the newest tag could be an impossible pairing (min_os / requires_llama_tag) on every retry.
-        "pin_release_tag": None if sys.platform == "darwin" else status.get("latest_tag"),
+        "pin_release_tag": None if sys.platform == "darwin" else pin_release_tag,
     }
     return plan
 
