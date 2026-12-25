@@ -35,6 +35,17 @@ STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
 sys.path.insert(0, str(STUDIO_DIR))
 
+# Run in the child: the folder as a package, so every relative import of the file under test finds the module
+# that ships, unless the test put a stub of that name into sys.modules.
+_AS_PACKAGE = f"""
+__package__ = "shipped"
+sys.modules["shipped"] = types.ModuleType("shipped")
+sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
+for _name in ("format_detection", "model_mappings", "iterable"):
+    if _name in sys.modules:
+        sys.modules["shipped." + _name] = sys.modules[_name]
+"""
+
 
 def _venv_python(venv_dir: Path) -> Path:
     """Return a venv's Python executable path, cross-platform."""
@@ -275,13 +286,7 @@ class TestBeforeAfterImportChain:
             it.is_streaming_dataset = lambda *a, **k: False
             sys.modules['iterable'] = it
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            # cells.py is stdlib-only, so the exec sites import the real module
-            # rather than another stub: the suite checks what actually ships.
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
             exec(source)
             print("OK")
         """)
@@ -431,11 +436,8 @@ class TestDataclassInstantiation:
             sys.modules['iterable'] = it
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
             assert 'Instruction' in ns['DEFAULT_ALPACA_TEMPLATE']
             print("OK")
@@ -548,11 +550,8 @@ class TestEdgeCasesBrokenTorch:
 
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
 
             # Import succeeds -- this is the fix
