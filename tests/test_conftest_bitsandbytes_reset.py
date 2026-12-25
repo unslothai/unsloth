@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 """conftest's bitsandbytes reset runs before every test: it skips unsloth_zoo's stub and resets a real manager."""
 
 import sys
