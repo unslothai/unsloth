@@ -16,14 +16,12 @@ bitsandbytes' CPU kernels):
 import multiprocessing
 import os
 
-_SPAWNED = multiprocessing.parent_process() is not None or getattr(
+if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
-)
-if _SPAWNED:
+):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import datetime  # noqa: E402
-import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
@@ -31,19 +29,9 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_fsdp2_native_units import REPO, _load_native  # noqa: E402
+from test_fsdp2_native_units import _load_native  # noqa: E402
 from test_fsdp2_native_trainer_ckpt_gloo import _free_port, _model, _stub_unsloth_save  # noqa: E402
 from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init  # noqa: E402
-
-if _SPAWNED and importlib.util.find_spec("bitsandbytes") is None:
-    # The tests' own process has Unsloth's stand-in from `import unsloth`, which registers it for that process only.
-    _spec = importlib.util.spec_from_file_location(
-        "_unsloth_bnb_shim", os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
-    )
-    _shim = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(_shim)
-    os.environ["UNSLOTH_BNB_SHIM"] = "1"  # its automatic mode wants a GPU, hidden from the ranks
-    _shim.install()
 
 _SHAPES = {"w": (96, 64), "b": (96,), "row": (1, 5000), "odd": (3, 1000), "mis": (5, 1000)}
 _REPLICATED = {"rep": (4096,)}
