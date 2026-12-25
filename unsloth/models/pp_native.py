@@ -1024,6 +1024,27 @@ def _moe_marker(text, layers):
     return None
 
 
+# Router probabilities handled at once: 32 MiB in bfloat16. Fewer, larger operations: one by one, 40 layers cost
+# 10 ms more per step on a slow CPU.
+_ROUTER_CHUNK = 1 << 24
+
+
+def _same_shape_runs(logits):
+    """`logits` in order, cut where the shape or dtype changes or a run reaches _ROUTER_CHUNK elements."""
+    run = []
+    for gate in logits:
+        if run and (
+            gate.shape != run[0].shape
+            or gate.dtype != run[0].dtype
+            or (len(run) + 1) * gate.numel() > _ROUTER_CHUNK
+        ):
+            yield run
+            run = []
+        run.append(gate)
+    if run:
+        yield run
+
+
 def _router_statistics(
     logits,
     num_experts,
@@ -1049,28 +1070,26 @@ def _router_statistics(
                 f"(the router auxiliary loss weights tokens by it), got {tuple(attention_mask.shape)}."
             )
         flat = attention_mask.reshape(-1).to(device = device, dtype = torch.float32)
-    for gate in logits:
-        weights = torch.nn.functional.softmax(gate.to(device), dim = -1)
-        _, selected = torch.topk(weights, top_k, dim = -1)
+    for gates in _same_shape_runs(logits):
+        layers, tokens = len(gates), gates[0].shape[0]
+        if flat is not None and tokens != flat.numel():
+            raise ValueError(
+                f"Unsloth: router logits have {tokens} rows but the attention_mask {flat.numel()} tokens."
+            )
+        weights = torch.nn.functional.softmax(torch.stack([g.to(device) for g in gates]), dim = -1)
+        selected = torch.topk(weights.detach(), top_k, dim = -1).indices.reshape(layers, -1)
+        # float32 sums per expert over the layers first: no float32 copy of the probabilities is ever made.
+        per_token = weights.sum(dim = 0, dtype = torch.float32)
+        # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
         if flat is None:
-            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
-            index = selected.reshape(-1)
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, index, torch.ones_like(index, dtype = torch.float32))
-            probs = probs + weights.float().sum(dim = 0)
-            rows = rows + weights.shape[0]
+            taken = torch.ones((), dtype = torch.float32, device = device).expand(selected.numel())
+            probs = probs + per_token.sum(dim = 0)
+            rows = rows + layers * tokens
         else:
-            if weights.shape[0] != flat.numel():
-                raise ValueError(
-                    f"Unsloth: router logits have {weights.shape[0]} rows but the attention_mask "
-                    f"{flat.numel()} tokens."
-                )
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, selected.reshape(-1), flat.repeat_interleave(top_k))
-            probs = probs + (weights.float() * flat.unsqueeze(-1)).sum(dim = 0)
-            rows = rows + flat.sum()
+            taken = flat.repeat_interleave(top_k).expand(layers, -1).reshape(-1)
+            probs = probs + flat @ per_token
+            rows = rows + layers * flat.sum()
+        counts = counts + torch.zeros_like(counts).scatter_add_(0, selected.reshape(-1), taken)
     return torch.cat([counts, probs, rows.reshape(1)])
 
 

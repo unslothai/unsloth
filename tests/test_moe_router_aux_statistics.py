@@ -12,7 +12,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 import unsloth  # noqa: F401
 from unsloth.context_parallel import _forward_globals
-from unsloth.models import moe_router_aux
+from unsloth.models import moe_router_aux, pp_native
 from unsloth.models.moe_router_aux import (
     _statistics_load_balancing_loss,
     install_statistics_load_balancing_loss,
@@ -67,9 +67,11 @@ def _logits(
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("masked", [False, True])
-def test_statistics_form_matches_each_family(dtype, masked):
+@pytest.mark.parametrize("layers_at_once", [1, 2, 99])
+def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_at_once):
     families = _families()
     E, k, B, S, L = 16, 4, 3, 7, 5
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", layers_at_once * B * S * E)
     mask = None
     if masked:
         mask = torch.ones(B, S, dtype = torch.long)
@@ -127,27 +129,21 @@ class _Largest(TorchDispatchMode):
         out = func(*args, **(kwargs or {}))
         for t in out if isinstance(out, (tuple, list)) else (out,):
             if isinstance(t, torch.Tensor):
-                self.largest = max(self.largest, t.numel() * t.element_size())
+                self.largest = max(self.largest, t.untyped_storage().nbytes())
         return out
 
 
 @pytest.mark.parametrize("masked", [False, True])
-def test_statistics_form_allocates_per_layer_only(masked):
-    original = _reference("qwen3_moe")
-    if original is None or "one_hot" not in original.__code__.co_names:
-        pytest.skip(reason = "transformers >= 5.16 already forms the loss from per-layer statistics")
+@pytest.mark.parametrize("layers_at_once", [1, 5, 99])
+def test_statistics_form_allocates_no_one_hot(monkeypatch, masked, layers_at_once):
+    """The bfloat16 probabilities of the layers handled at once, or one layer's float32 ones, are the largest tensor."""
     E, k, rows, L = 64, 8, 256, 12
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", layers_at_once * rows * E)
     mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
-    sizes = []
-    for fn in (original, _statistics_load_balancing_loss(original)):
-        logits = tuple(_logits(L, rows, E, torch.bfloat16))
-        with _Largest() as probe:
-            fn(logits, E, k, mask).backward()
-        sizes.append(probe.largest)
-    one_hot = L * rows * k * E * 8
-    assert sizes[0] >= one_hot, sizes
-    # One layer's float32 [rows, E] probabilities is the largest tensor the statistics form makes.
-    assert sizes[1] <= rows * E * 4, sizes
+    logits = tuple(_logits(L, rows, E, torch.bfloat16))
+    with _Largest() as probe:
+        _statistics_load_balancing_loss(lambda *a: None)(logits, E, k, mask).backward()
+    assert probe.largest <= rows * E * max(4, 2 * min(layers_at_once, L)), probe.largest
 
 
 def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
