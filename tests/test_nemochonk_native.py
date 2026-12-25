@@ -678,3 +678,29 @@ def test_the_download_options_reach_the_hub(monkeypatch):
     monkeypatch.setattr(convert, "_released_folder", lambda name, files, **hub: seen.update(hub))
     assert resolve_nemochonk("a/NemoChonk", "t", "r", "/big", None) == "a/NemoChonk"
     assert seen == dict(token = "t", revision = "r", cache_dir = "/big", local_files_only = False)
+
+
+def test_lora_gguf_export_needs_no_llama_cpp(checkpoint, tmp_path, monkeypatch):
+    """The adapter is written with the installed gguf package, so an offline machine can export it."""
+    gguf = pytest.importorskip("gguf")
+    import tokenizers
+    import unsloth.save as save
+    from transformers import PreTrainedTokenizerFast
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    def clone(*args, **kwargs):
+        raise AssertionError("llama.cpp was cloned")
+
+    vocab = tokenizers.Tokenizer(tokenizers.models.WordLevel({"<unk>": 0}, unk_token = "<unk>"))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = vocab, unk_token = "<unk>")
+    monkeypatch.setattr(save, "install_llama_cpp", clone)
+    _, converted, _, _ = checkpoint
+    model = _lora_model(converted)
+    path = save._unsloth_save_lora_gguf(model, tokenizer, str(tmp_path / "out"), outtype = "f32")
+    model.save_pretrained(str(tmp_path / "adapter"))
+    want = str(tmp_path / "want.gguf")
+    adapter_to_gguf(str(tmp_path / "adapter"), want, model.base_model.model.config, model = model)
+    got, want = ({t.name: t.data.copy() for t in gguf.GGUFReader(p).tensors} for p in (path, want))
+    assert got.keys() == want.keys() and len(got) > 20
+    for name in want:
+        assert (got[name] == want[name]).all(), name

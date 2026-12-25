@@ -59,6 +59,11 @@ from ._windows_clean_exit import install as _close_python_cleanly
 _close_python_cleanly()
 del _close_python_cleanly
 
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
+
 from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 
 _let_hub_refs_be_replaced()

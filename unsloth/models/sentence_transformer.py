@@ -1068,11 +1068,14 @@ def _push_to_hub_gguf(
         _hub_model_card_with,
         _keep_hub_model_card,
         _refuse_private_push_to_public_repo,
+        _temporary_merge_parent,
     )
 
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
-    with tempfile.TemporaryDirectory(prefix = "unsloth_st_gguf_") as temp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix = "unsloth_st_gguf_", dir = _temporary_merge_parent()
+    ) as temp_dir:
         print(f"Unsloth: Converting SentenceTransformer to GGUF format...")
 
         result = _save_pretrained_gguf(
@@ -3286,10 +3289,16 @@ class FastSentenceTransformer(FastModel):
                     )
                 except:
                     pass
-                from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+                from ..save import (
+                    _keep_hub_model_card,
+                    _refuse_private_push_to_public_repo,
+                    _temporary_merge_parent,
+                )
 
                 _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
-                with tempfile.TemporaryDirectory() as temp_dir:
+                with tempfile.TemporaryDirectory(
+                    prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+                ) as temp_dir:
                     self.save_pretrained_merged(temp_dir, **push_kwargs)
                     api.upload_folder(
                         folder_path = temp_dir,
@@ -3564,11 +3573,17 @@ class FastSentenceTransformer(FastModel):
                 )
             except:
                 pass
-            from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+            from ..save import (
+                _keep_hub_model_card,
+                _refuse_private_push_to_public_repo,
+                _temporary_merge_parent,
+            )
 
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
 
-            with tempfile.TemporaryDirectory() as temp_dir:
+            with tempfile.TemporaryDirectory(
+                prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+            ) as temp_dir:
                 self.save_pretrained_merged(temp_dir, **kwargs)
                 api.upload_folder(
                     folder_path = temp_dir,
