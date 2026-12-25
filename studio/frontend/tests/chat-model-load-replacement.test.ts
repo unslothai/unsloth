@@ -160,7 +160,7 @@ const contracts: Contract[] = [
     absent: [["rollbackReadsCode", /selection\.previousConfig/]] },
   { name: "an external pick cancels the local load it replaces",
     match: [["external", /if \(isActiveModelLoad\) \{/], ["external", /if \(!isModelSelectionIntentCurrent\(externalIntentId\)\) return;/],
-      ["external", /live\.setCheckpoint\(value, null\);/],
+      ["external", /live\.setCheckpoint\(value, null, \{ pickedInChat: store\.chatOwnsModel \}\);/],
       ["external", /if \(!stopped\) \{[\s\S]*?discardExternalReplacement\(externalIntentId\);[\s\S]*?return;[\s\S]*?\}\s*restoreConfigForExternalReplacement\(externalIntentId\);/], ["external", /discardExternalReplacement\(externalIntentId\);/],
       ["page", /isModelSelectionIntentCurrent,/]],
     order: [["external", "invalidatePendingModelSelection()", "cancelLoadingForReplacement(externalIntentId)"]] },

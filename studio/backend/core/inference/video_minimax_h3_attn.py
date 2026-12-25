@@ -9,15 +9,16 @@ reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 err
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import logging
+import math
 import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import CardStore, race_clear
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -229,7 +230,7 @@ def _strided_processor_for(base: Any) -> Any:
 
     import torch
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     MiniMaxH3AttnProcessor = base
     _apply_rotary_emb = getattr(sys.modules.get(base.__module__), "_apply_rotary_emb", None)
@@ -253,10 +254,10 @@ def _strided_processor_for(base: Any) -> Any:
         return int(norm.weight.shape[-1])
 
     kernels = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_math": SDPBackend.MATH,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_math": MATH,
+        "_native_efficient": EFFICIENT,
     }
 
     class UnslothH3StridedAttnProcessor(MiniMaxH3AttnProcessor):
@@ -286,6 +287,8 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_int8_exact = False
         _unsloth_int8_exact_kernel = 0
         _unsloth_int8_exact_flag = None
+        # set for one H3-Image step split over two cards (diffusion_minimax_h3_image_split)
+        _unsloth_split = None
 
         def __call__(
             self,
@@ -373,7 +376,10 @@ def _strided_processor_for(base: Any) -> Any:
                     query = _apply_rotary_emb(query, *rotary_emb)
                     key = _apply_rotary_emb(key, *rotary_emb)
 
-            if (
+            if self._unsloth_split is not None:
+                hidden_states = self._unsloth_split(self, query, key, value, kernel)
+                hidden_states = hidden_states.flatten(2, 3).type_as(query)
+            elif (
                 # installed and at least the floor on this call's card (a secondary card that lost its own race keeps
                 # this processor's 16-bit path below, the incumbent it raced against)
                 _i8.takes_int8(self, query)
@@ -426,14 +432,12 @@ def _strided_processor_for(base: Any) -> Any:
             else:
                 # an INT8 route over a default SDPA pick has no kernel to pin
                 pin = kernel is not None and not self._unsloth_native_kernel
-                with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
-                    out = F.scaled_dot_product_attention(
-                        query.permute(0, 2, 1, 3),
-                        key.permute(0, 2, 1, 3),
-                        value.permute(0, 2, 1, 3),
-                        dropout_p = 0.0,
-                        is_causal = False,
-                    )
+                q, k, v = (x.permute(0, 2, 1, 3) for x in (query, key, value))
+                out = (
+                    pinned_sdpa(kernel, q, k, v)
+                    if pin
+                    else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+                )
                 hidden_states = out.permute(0, 2, 1, 3).flatten(2, 3).type_as(query)
             hidden_states = attn.to_out[0](hidden_states)
             hidden_states = attn.to_out[1](hidden_states)
@@ -559,6 +563,10 @@ _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
+# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700) race the same way, streamed denoisers
+# included; Linux only.
+RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
+RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
 
 
@@ -567,25 +575,101 @@ def _video_race_layout(index: int) -> tuple:
     return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
 
 
+def _video_check_passed(check: dict, index: int) -> bool:
+    """The kernel a video call runs passed: the long variant where this card has one (gfx1151), else its only one."""
+    if not check.get("ok"):
+        return False
+    if not (_i8.rocm_kernel_config(_i8._gfx_arch(index), 128) or {}).get("long_keys"):
+        return True
+    return bool((check.get("long") or {}).get("ok"))
+
+
 def _video_race_won(ms: dict, flash: bool) -> bool:
     # The ROCm flash guard can reroute a length to native. Beat both when it can.
-    incumbent = min(ms["native"], ms["flash"]) if flash else ms["native"]
-    return 0 < ms["int8"] < 0.85 * incumbent
+    return 0 < ms["int8"] < _video_race_limit(ms, flash)
+
+
+def _video_race_limit(ms: dict, flash: bool) -> float:
+    return 0.85 * (min(ms["native"], ms["flash"]) if flash else ms["native"])
+
+
+# Two halves of one race agree within this factor: the card was at its working clocks and not shared.
+_VIDEO_RACE_STEADY = 1.15
+
+
+def _video_race_ms(arms: dict) -> tuple[dict, bool]:
+    """Best ms per arm, and whether both halves of the race agree. Each half keeps the card busy for about half a
+    second, its two warm-up calls first; a half timed at idle clocks or beside another program does not agree."""
+    halves = [_i8._median_ms(arms, rounds = 3) for _ in range(2)]
+    ms = {name: round(min(half[name] for half in halves), 4) for name in arms}
+    steady = all(
+        max(half[name] for half in halves)
+        <= _VIDEO_RACE_STEADY * min(half[name] for half in halves)
+        for name in arms
+    )
+    return ms, steady
+
+
+def _video_race_extra() -> dict:
+    """What the timings depend on beyond the card, driver, torch and the source files. The card is keyed by its own id,
+    so the variables that only renumber cards or move a cache are left out."""
+    from .diffusion_attention import _ROCM_FLASH_ENV_PREFIXES
+    from .diffusion_probe_cache import _version
+
+    return {
+        "diffusers": _version("diffusers"),
+        "flash_attn": _version("flash_attn"),
+        "env": {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith((*_ROCM_FLASH_ENV_PREFIXES, "AMD_"))
+            and not k.endswith(("_VISIBLE_DEVICES", "_CACHE_DIR"))
+        },
+    }
+
+
+_VIDEO_RACE_STORE = CardStore(
+    "h3_rocm_video_attn",
+    ("video_minimax_h3_attn.py", "diffusion_attention.py", *_i8.PERSIST_SOURCES),
+    extra = _video_race_extra,
+)
+
+
+def _video_race_slot(key: tuple, dtype: Any) -> str:
+    return "|".join(str(part) for part in (dtype, _GFX1151_VIDEO_ROWS, *key[1:]))
+
+
+def _stored_video_race(key: tuple, dtype: Any, flash: bool) -> Optional[dict]:
+    """The stored timings of this race, or None: missing, unreadable, or too close to call."""
+    ms = _VIDEO_RACE_STORE.get(key[0], _video_race_slot(key, dtype))
+    arms = {"native", "int8", "flash"} if flash else {"native", "int8"}
+    if not isinstance(ms, dict) or set(ms) != arms:
+        return None
+    if not all(type(v) is float and 0 < v < math.inf for v in ms.values()):
+        return None
+    return ms if race_clear(ms["int8"], _video_race_limit(ms, flash)) else None
 
 
 _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
 
 
 def install_gfx1151_video_auto(
-    transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
+    transformer: Any,
+    device: Any,
+    dtype: Any,
+    policy: Any,
+    logger: Any,
+    resident: bool = True,
 ) -> int:
+    """INT8 attention for H3 video on the ROCm cards with a measured gain, raced on the video's own row count.
+    gfx1151 takes it over a ``resident`` RDNA W8A8 denoiser; RDNA4 also over one that streams block by block (the
+    processors sit below the offload hooks and hold no weights)."""
     import sys
     import torch
 
     windows = sys.platform == "win32" and os.environ.get(GFX1151_WIN_RACE_ENV) == "1"
     if (
         (sys.platform != "linux" and not windows)
-        or not _enabled(GFX1151_VIDEO_RACE_ENV)
         or dtype != torch.bfloat16
         or not is_rocm_torch(torch)
         or _i8.mode(policy) != "auto"
@@ -596,13 +680,17 @@ def install_gfx1151_video_auto(
     from .diffusion_int8_gemm import rdna_native_rotated
 
     saved = {}
-    installed = False
+    installed = rdna4 = False
+    q = k = v = arms = None
     try:
         dev = torch.device(device)
         if dev.type != "cuda":
             return 0
         index = _i8._device_index(dev)
-        if _i8._gfx_arch(index) != "gfx1151" or _i8._secondary_cards(index, transformer):
+        arch = _i8._gfx_arch(index)
+        rdna4 = arch in RDNA4_VIDEO_ARCHS and not windows and _enabled(RDNA4_VIDEO_RACE_ENV)
+        apu = arch == "gfx1151" and resident and _enabled(GFX1151_VIDEO_RACE_ENV)
+        if not (rdna4 or apu) or _i8._secondary_cards(index, transformer):
             return 0
         modules = [block.attn for block in transformer.transformer_blocks]
         if len(modules) != 50 or not all(
@@ -610,9 +698,12 @@ def install_gfx1151_video_auto(
             and m.head_dim == 128
             and type(m.processor) is _diffusers_h3_processor()
             and m.processor._parallel_config is None
-            and all(
-                rdna_native_rotated(p) and p.weight_q.device.index == index
-                for p in (m.to_q, m.to_k, m.to_v)
+            and (
+                rdna4
+                or all(
+                    rdna_native_rotated(p) and p.weight_q.device.index == index
+                    for p in (m.to_q, m.to_k, m.to_v)
+                )
             )
             for m in modules
         ):
@@ -629,8 +720,19 @@ def install_gfx1151_video_auto(
         else:
             with torch.no_grad(), torch.cuda.device(dev):
                 check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
-                if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                if not _video_check_passed(check, index):
+                    logger.info("video.h3_attn: INT8 attention failed its check on this %s", arch)
                     return 0
+                if key not in _GFX1151_VIDEO_RACES:
+                    ms = _stored_video_race(key, dtype, flash)
+                    if ms is not None:
+                        _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                        logger.info(
+                            "video.h3_attn: %s video %d rows, stored ms=%s",
+                            arch,
+                            _GFX1151_VIDEO_ROWS,
+                            ms,
+                        )
                 if key not in _GFX1151_VIDEO_RACES:
                     q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
                     arms = {
@@ -639,20 +741,34 @@ def install_gfx1151_video_auto(
                     }
                     if flash:
                         arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
-                    ms = _i8._median_ms(arms)
-                    del q, k, v, arms
+                    ms, steady = _video_race_ms(arms)
+                    q = k = v = arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                    stored = (
+                        steady
+                        and race_clear(ms["int8"], _video_race_limit(ms, flash))
+                        and _VIDEO_RACE_STORE.put(index, _video_race_slot(key, dtype), ms)
+                    )
                     logger.info(
-                        "video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms
+                        "video.h3_attn: %s video %d rows, ms=%s (%s)",
+                        arch,
+                        _GFX1151_VIDEO_ROWS,
+                        ms,
+                        "stored" if stored else "timed again at the next start",
                     )
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
-        # The speed and accuracy checks cover only the attention kernel. Keep
-        # stock QKV, normalization, RoPE and the original dispatch on exact steps.
+        # The checks cover only the attention kernel: stock normalization, RoPE and, on exact steps, original dispatch.
+        # RDNA4's shared Q / K / V rotation + rounding gives the same bytes.
         saved = {m: m.processor for m in modules}
+        shared = (
+            rdna4
+            and _enabled(SHARED_QKV_ENV)
+            and all(rdna_native_rotated(p) for m in modules for p in (m.to_q, m.to_k, m.to_v))
+        )
         if install_strided_attention(
-            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = False, stock_dispatch = True
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = shared, stock_dispatch = True
         ) != len(modules):
             return 0
         count = _i8.install_int8_attention(
@@ -674,12 +790,16 @@ def install_gfx1151_video_auto(
         installed = True
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
-        logger.info("video.h3_attn: gfx1151 video race skipped: %s", exc)
+        logger.info("video.h3_attn: ROCm video race skipped: %s", exc)
         return 0
     finally:
         if not installed:
             for m, proc in saved.items():
                 m.set_processor(proc)
+        if rdna4:
+            # the resident block count is read from free VRAM after this, also when the probe ran out of memory
+            q = k = v = arms = None
+            torch.cuda.empty_cache()
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
@@ -771,7 +891,8 @@ def h3_int8_exact_kernel(backend: Any) -> str:
 def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     """The strided processor's own 16-bit SDPA on ``[B, S, H, D]`` views, pinned to its kernel."""
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     name = _EXACT_KERNELS[kernel] if 0 <= kernel < len(_EXACT_KERNELS) else None
     if name == "rdna_default":
@@ -779,19 +900,17 @@ def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     if name in ("rdna_native", "rdna_flash"):
         return _video_dispatch(q, k, v, name.removeprefix("rdna_"))
     backend = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
-        "_native_math": SDPBackend.MATH,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_efficient": EFFICIENT,
+        "_native_math": MATH,
     }.get(name)
-    with sdpa_kernel(backend) if backend is not None else contextlib.nullcontext():
-        out = F.scaled_dot_product_attention(
-            q.permute(0, 2, 1, 3),
-            k.permute(0, 2, 1, 3),
-            v.permute(0, 2, 1, 3),
-            dropout_p = 0.0,
-            is_causal = False,
-        )
+    q, k, v = (x.permute(0, 2, 1, 3) for x in (q, k, v))
+    out = (
+        pinned_sdpa(backend, q, k, v)
+        if backend is not None
+        else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+    )
     return out.permute(0, 2, 1, 3).contiguous()
 
 

@@ -145,7 +145,7 @@ test("queued prompts, auto-continue and group speakers count as started by Unslo
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /if \(queuedMidReply && !steered\) markAutomaticRunStart\(state\.id\);\s*const appendResult = thread\.append\(/,
+    /if \(automatic\) markAutomaticRunStart\(state\.id\);\s*const appendResult = thread\.append\(/,
   );
   assert.match(
     thread,

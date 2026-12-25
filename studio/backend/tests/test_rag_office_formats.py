@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import re
 import struct
+import time
 import zipfile
 from email.message import EmailMessage
 from xml.etree import ElementTree as ET
@@ -674,6 +675,18 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
             "Quarterly review\nRegion | Q1\nNorth | 1200\nRevenue increased\nNotes:\n2026\nSpeaker notes zebramarker",
         )
     ]
+
+
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
 
 
 def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
@@ -1923,6 +1936,21 @@ def test_rtf_refuses_runaway_nesting(tmp_path):
     path.write_bytes(b"{\\rtf1 " + b"{" * 5000)
     with pytest.raises(ValueError, match = "nested too deeply"):
         parsers.parse(str(path))
+
+
+@pytest.mark.parametrize(
+    ("run", "kept"),
+    [(b" " * 200_000, " " * 200_000), (rb"\cell" * 40_000 + b" ", " | " * 40_000)],
+    ids = ["spaces", "cells"],
+)
+def test_rtf_cleans_up_a_long_run_in_linear_time(tmp_path, run, kept):
+    """Every position of the run used to scan to its end: minutes with the whole server waiting."""
+    path = tmp_path / "run.rtf"
+    path.write_bytes(rb"{\rtf1\ansi a" + run + rb"b\par c" + run + rb"\par d}")
+    started = time.perf_counter()
+    text = _text(path)
+    assert time.perf_counter() - started < 10
+    assert text == f"a{kept}b\nc\nd"
 
 
 def test_rtf_negative_binary_length_is_ignored(tmp_path):

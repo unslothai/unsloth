@@ -13,6 +13,7 @@ Image = pytest.importorskip("PIL.Image")
 
 from core.inference import video_gallery, video_restyle  # noqa: E402
 from core.inference.video_cosmos3 import decode_continuation_clip  # noqa: E402
+from core.inference.video_minimax_h3 import h3_video_frame_rgb  # noqa: E402
 from core.rag.media import _video_items  # noqa: E402
 
 SWITCH = "UNSLOTH_VIDEO_DECODE_BT709"
@@ -20,23 +21,34 @@ _BANDS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (200, 60, 60), (230, 180, 140),
 _BAND = 32
 _HEIGHT, _WIDTH = _BAND * len(_BANDS), 128
 _KR_KB = {1: (0.2126, 0.0722), 6: (0.299, 0.114), 9: (0.2627, 0.0593)}
-# name -> (pixel matrix, matrix tag, range tag, pix_fmt)
+# name -> (pixel matrix, matrix tag, range tag, pix_fmt[, codec, transfer tag])
 _CLIPS = {
     "bt709": (1, 1, 1, "yuv420p"),
     "bt709_full": (1, 1, 2, "yuvj420p"),
     "bt709_10bit": (1, 1, 1, "yuv420p10le"),
+    "bt2020_10bit": (9, 9, 1, "yuv420p10le"),
+    "bt2020_hevc_hlg": (9, 9, 1, "yuv420p10le", "libx265", 18),
+    "bt2020_vp9": (9, 9, 1, "yuv420p", "libvpx-vp9", 14),
+    "bt2020_full_10bit": (9, 9, 2, "yuv420p10le"),
+    "bt601_full_10bit": (6, 6, 2, "yuv420p10le"),
     "untagged": (6, None, None, "yuv420p"),
     "bt601": (6, 6, 1, "yuv420p"),
+    "bt601_10bit": (6, 6, 1, "yuv420p10le"),
     "bt601_full": (6, 6, 2, "yuvj420p"),
-    "bt2020_10bit": (9, 9, 1, "yuv420p10le"),
 }
-_BT709_CLIPS = [name for name, spec in _CLIPS.items() if spec[1] == 1]
-_OTHER_CLIPS = [name for name in _CLIPS if name not in _BT709_CLIPS]
+_CODEC_OPTIONS = {
+    "libx264": {"crf": "4"},
+    "libx265": {"crf": "4", "x265-params": "log-level=error"},
+    "libvpx-vp9": {"lossless": "1", "cpu-used": "6"},
+}
+_SAME_CLIPS = ["untagged", "bt601", "bt601_10bit", "bt601_full"]
+_TAGGED_CLIPS = [name for name in _CLIPS if name not in _SAME_CLIPS]
 
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
     monkeypatch.delenv(SWITCH, raising = False)
+    monkeypatch.setenv("UNSLOTH_VIDEO_HDR_TO_SDR", "0")
     monkeypatch.setattr(video_restyle, "fit_frame", lambda image, *a, **k: image)
 
 
@@ -46,7 +58,10 @@ def _write(
     frames = 8,
     audio = False,
 ):
-    matrix, tag, color_range, pix_fmt = _CLIPS[name]
+    matrix, tag, color_range, pix_fmt, *other = _CLIPS[name]
+    codec, transfer = other or ("libx264", 13 if tag == 1 else tag)
+    if codec not in av.codec.codecs_available:
+        pytest.skip(f"no {codec} encoder")
     kr, kb = _KR_KB[matrix]
     full, ten = color_range == 2, pix_fmt.endswith("10le")
     planes = [np.zeros((_HEIGHT, _WIDTH)), *(np.zeros((_HEIGHT // 2, _WIDTH // 2)) for _ in "uv")]
@@ -65,12 +80,12 @@ def _write(
     scale, dtype = (4, np.uint16) if ten else (1, np.uint8)
     planes = [np.clip(np.rint(p * scale), 0, 256 * scale - 1).astype(dtype) for p in planes]
     with av.open(str(path), "w", format = "mp4") as container:
-        stream = container.add_stream("libx264", rate = 24, options = {"crf": "4"})
+        stream = container.add_stream(codec, rate = 24, options = _CODEC_OPTIONS[codec])
         stream.width, stream.height, stream.pix_fmt = _WIDTH, _HEIGHT, pix_fmt
         if tag is not None:
             context = stream.codec_context
             context.colorspace, context.color_range = tag, color_range
-            context.color_primaries, context.color_trc = tag, 13 if tag == 1 else tag
+            context.color_primaries, context.color_trc = tag, transfer
         if audio:
             sound = container.add_stream("aac", rate = 32000, layout = "stereo")
         for _ in range(frames):
@@ -100,6 +115,11 @@ def _training_frame(path):
     return np.asarray(frames[0])
 
 
+def _h3_reference_frame(path):
+    with av.open(str(path)) as container:
+        return h3_video_frame_rgb(next(container.decode(video = 0)))
+
+
 _READERS = {
     "thumbnail": lambda p: Image.open(io.BytesIO(video_gallery.first_frame_webp(p))),
     "frame_png": lambda p: Image.open(io.BytesIO(video_gallery.frame_png(p, "last"))),
@@ -111,6 +131,7 @@ _READERS = {
         p.read_bytes(), keep = "first", fps = 24, count = 1
     )[0],
     "h3_training": _training_frame,
+    "h3_reference": _h3_reference_frame,
     "rag": lambda p: Image.open(io.BytesIO(_video_items(str(p), "clip")[0].jpeg)),
 }
 
@@ -126,17 +147,17 @@ def _worst(image) -> int:
     return int(np.abs(np.stack(rows) - np.array(_BANDS)).max())
 
 
-@pytest.mark.parametrize("name", _BT709_CLIPS)
+@pytest.mark.parametrize("name", _TAGGED_CLIPS)
 @pytest.mark.parametrize("reader", _READERS)
-def test_bt709_clips_are_read_in_their_own_colours(tmp_path, reader, name):
+def test_tagged_clips_are_read_in_their_own_colours(tmp_path, reader, name):
     path = _write(tmp_path / "clip.mp4", name, audio = reader == "h3_training")
     # thumbnail (WebP) and rag (JPEG) are lossy
     assert _worst(_READERS[reader](path)) <= (8 if reader in ("thumbnail", "rag") else 4)
 
 
-@pytest.mark.parametrize("name", _OTHER_CLIPS)
+@pytest.mark.parametrize("name", _SAME_CLIPS)
 @pytest.mark.parametrize("reader", _READERS)
-def test_every_other_clip_keeps_its_pixels(tmp_path, monkeypatch, reader, name):
+def test_clips_pyav_reads_right_keep_their_pixels(tmp_path, monkeypatch, reader, name):
     path = _write(tmp_path / "clip.mp4", name, audio = reader == "h3_training")
     now = _pixels(_READERS[reader](path))
     monkeypatch.setenv(SWITCH, "0")

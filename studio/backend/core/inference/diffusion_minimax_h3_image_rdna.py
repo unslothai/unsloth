@@ -11,10 +11,12 @@ only Studio's stub). The file is read here with plain ``safetensors`` instead: e
 text-conditioning Linears are dequantised to bf16 as the torchao load does (``densify_conditioning_path``), and the
 AdaLN curve form is installed by the same ``h3_image_prepare_prequant_model``.
 
-gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_IMAGE_RDNA_EXTRA_ARCHS``), bf16 only, resident placements
-only. Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only),
-``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Torch-free at import."""
+gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_IMAGE_RDNA_EXTRA_ARCHS``), bf16 only, resident and streamed
+placements. gfx1200 (RX 9060 XT, 31 GB of RAM) gained under 15% and gfx1100 is not measured: both keep torchao / bf16.
+Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only),
+``UNSLOTH_H3_IMAGE_RDNA_STREAM=0`` (resident placements only), ``UNSLOTH_NATIVE_INT8_ACT=0``,
+``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``, ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``.
+Torch-free at import."""
 
 from __future__ import annotations
 
@@ -26,8 +28,9 @@ from typing import Any, Optional
 H3_IMAGE_RDNA_ENV = "UNSLOTH_H3_IMAGE_RDNA_W8A8"
 H3_IMAGE_RDNA_AUTO_ENV = "UNSLOTH_H3_IMAGE_RDNA_AUTO"
 H3_IMAGE_RDNA_GFX1201_ENV = "UNSLOTH_H3_IMAGE_RDNA_GFX1201"
+H3_IMAGE_RDNA_STREAM_ENV = "UNSLOTH_H3_IMAGE_RDNA_STREAM"
 # gfx1201 (R9700 32 GB) has its own measured W8A8 tiles (diffusion_native_w8a8_rdna._ARCH_CFG). Off this route its int8
-# DiT runs torchao's per-Linear torch._int_mm: 2.93 s/step at 2048x2048 vs 2.03 for bf16 with 21 of 50 blocks streamed.
+# DiT runs torchao's per-Linear torch._int_mm (2.93 s/step at 2048x2048 vs 1.40).
 H3_IMAGE_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 
 RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151 and gfx1201)"
@@ -58,8 +61,13 @@ def rdna_h3_image_auto_enabled() -> bool:
     return RDNA_H3_IMAGE_AUTO_MEASURED
 
 
+def rdna_h3_image_stream_enabled() -> bool:
+    """Whether a streamed or sequential placement may take the route (its Linears' buffers move with each block)."""
+    return (os.environ.get(H3_IMAGE_RDNA_STREAM_ENV) or "").strip().lower() not in _OFF
+
+
 def h3_image_rdna_archs() -> frozenset:
-    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels (H3 video keeps gfx1151 only)."""
+    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels."""
     from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
     if (os.environ.get(H3_IMAGE_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
@@ -253,11 +261,16 @@ def load_h3_image_rdna_transformer(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    keep_on_device: bool = True,
     cancel_event: Optional[Any] = None,
+    lora_deltas: Optional[dict] = None,
     logger: Any = None,
 ) -> Optional[Any]:
-    """The MiniMax-H3-Image DiT from the hosted INT8-ConvRot file, its block Linears native W8A8 on ``device``, or None
-    (the caller keeps its torchao / dense load). Raises only an allocation failure."""
+    """The MiniMax-H3-Image DiT from the hosted INT8-ConvRot file, its block Linears native W8A8 probed for ``device``
+    (placed on ``device`` when ``keep_on_device`` is True, else left on CPU for ``PLACE_STREAM`` / ``PLACE_SEQUENTIAL``),
+    or None (the caller keeps its torchao / dense load). ``lora_deltas`` (``read_lora_deltas``) are merged into the
+    codes. Raises only an allocation failure or a LoRA that does not fit the model."""
+    from .diffusion_lora_quant_merge import LoraMergeError
     try:
         from accelerate import init_empty_weights
 
@@ -267,6 +280,7 @@ def load_h3_image_rdna_transformer(
             QUANT_CONDITIONING_ENV,
             h3_image_prepare_prequant_model,
             native_config_transformer_class,
+            native_lora_deltas,
         )
         from .diffusion_native_hosted import hosted_metadata
         from .diffusion_prequant import _load_transformer_config
@@ -296,6 +310,15 @@ def load_h3_image_rdna_transformer(
         with init_empty_weights(include_buffers = False):
             model = cls.from_config(config)
         h3_image_prepare_prequant_model(logger)(model, meta)
+        if lora_deltas:
+            try:
+                lora_deltas = native_lora_deltas(
+                    lora_deltas,
+                    int(model.config.num_attention_heads),
+                    int(model.config.attention_head_dim),
+                )
+            except ValueError as exc:
+                raise LoraMergeError(str(exc)) from exc
         keep_conditioning_quant = os.environ.get(QUANT_CONDITIONING_ENV, "").strip() == "1"
         built = read_hosted_rdna_linears(
             model,
@@ -307,6 +330,8 @@ def load_h3_image_rdna_transformer(
             log = lambda level, message: _log(logger, level, message),
             logger = logger,
             share_upload = True,
+            keep_on_device = keep_on_device,
+            lora_deltas = lora_deltas,
         )
         if built is None:
             return None
@@ -318,13 +343,17 @@ def load_h3_image_rdna_transformer(
             f"{quantised_count - native_count} dense conditioning Linears in {time.perf_counter() - t0:.1f} s",
         )
         return model
+    except LoraMergeError:
+        raise  # the released shards would refuse it too, after a 66 GB download
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
+        raise_if_host_memory_error(exc, "MiniMax-H3-Image", "denoiser")
         raise_if_allocation_failure(exc)
         _log(
             logger,
@@ -345,12 +374,16 @@ def read_hosted_rdna_linears(
     log: Any,
     logger: Any = None,
     share_upload: bool = False,
+    keep_on_device: bool = True,
+    lora_deltas: Optional[dict] = None,
 ) -> Optional[tuple]:
     """Fill the empty (meta) ``model`` from the hosted INT8-ConvRot safetensors at ``path`` with plain ``safetensors``:
     each quantised Linear becomes a native W8A8 Linear over the stored codes and float32 row scales (no copy, nothing
     quantised at load), except those under ``dense_prefixes``, dequantised to bf16 (a rotated one keeps rotating its
-    input, so the product is unchanged). The model is moved to ``device``. Returns ``(model, native, quantised)``, or
-    None with the reason passed to ``log(level, message)``. Shared by MiniMax-H3-Image and MiniMax-H3 video."""
+    input, so the product is unchanged). Moved to ``device`` when ``keep_on_device`` is True, else kept on CPU with its
+    native Linears probed for ``device`` so the DiT streamers move its buffers per block. Returns ``(model, native,
+    quantised)``, or None with the reason passed to ``log(level, message)``. ``lora_deltas`` ({module: [(A, B, scale)]})
+    are merged into the codes first. Shared by MiniMax-H3-Image and MiniMax-H3 video."""
     import torch
     from safetensors.torch import load_file
 
@@ -392,9 +425,18 @@ def read_hosted_rdna_linears(
     # The torchao load checks the same recorded digests: corruption after build must not render.
     if not _verify_packed_fingerprint(parts, meta, logger = logger, path = path):
         return None
+    dev = torch.device(device)
+    merged = 0
+    if lora_deltas:
+        from .diffusion_lora_quant_merge import merge_parts_
+        merged = merge_parts_(
+            parts, lora_deltas, dict.fromkeys(rotated, group), dev, dev if keep_on_device else "cpu"
+        )
+        for fqn in lora_deltas:
+            part = parts[fqn + ".weight"]
+            state[fqn + _QDATA], state[fqn + _SCALE] = part.qdata, part.scale
     del parts
     native = native_linear_class()
-    dev = torch.device(device)
     dense_rotated: list = []
     native_count = 0
     for fqn in quantised:
@@ -444,13 +486,15 @@ def read_hosted_rdna_linears(
     if share_upload and dev.type != "cpu":
         from .diffusion_minimax_h3_image import _share_h3_image_mapped_weights
         _share_h3_image_mapped_weights([model], logger, label = "diffusion.h3_image_dit")
-    with fast_upload([model], dev, logger = logger):
-        model = model.to(dev)
+    if keep_on_device:
+        with fast_upload([model], dev, logger = logger):
+            model = model.to(dev)
     model.eval()
     try:
         model._unsloth_runtime_quant = "int8"
         model._unsloth_runtime_quant_info = {"scheme": "int8", "native": True, "rdna": True}
         model._unsloth_prequant_path = path
+        model._unsloth_lora_merged_layers = merged
     except Exception:  # noqa: BLE001 - labels only
         pass
     return model, native_count, len(quantised)

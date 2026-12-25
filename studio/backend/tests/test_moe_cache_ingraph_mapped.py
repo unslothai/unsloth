@@ -64,15 +64,14 @@ def _run(
     return done, env
 
 
-@pytest.mark.parametrize("arch", ["nemochonk", "qwen4exp"])
-def test_mmap_cache_cuda_launch_gets_it(tmp_path, arch):
-    done, env = _run(_build(tmp_path), CACHE, arch = arch)
+def test_mmap_cache_cuda_launch_gets_it(tmp_path):
+    done, env = _run(_build(tmp_path), CACHE)
     assert ENV in done and env[ENV] == "1"
 
 
-@pytest.mark.parametrize("arch", ["gemma4", "qwen35moe", None])
+@pytest.mark.parametrize("arch", ["qwen4exp", "gemma4", "qwen35moe", None])
 def test_unmeasured_or_inert_archs_do_not_get_it(tmp_path, arch):
-    # Gemma 4 never engages (per-expert scales keep its lookup on the host); other families are unmeasured.
+    # Qwen4 runs out of VRAM with it on 12 GB. Gemma 4 never engages (per-expert scales keep its lookup on the host).
     done, env = _run(_build(tmp_path), CACHE, arch = arch)
     assert ENV not in done and ENV not in env
 

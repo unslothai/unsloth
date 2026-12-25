@@ -61,6 +61,21 @@ export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
   exceeds: WONT_FIT,
 };
 
+export const UNIFIED_TOO_LARGE: FitVerdict = {
+  labelKey: "picker.unifiedTooLarge",
+  tone: ORANGE,
+  hintKey: "picker.unifiedTooLargeHint",
+};
+
+export function fitVerdict(
+  status: PickerFitStatus,
+  unifiedPool: boolean,
+): FitVerdict | null {
+  return status === "oom" && unifiedPool
+    ? UNIFIED_TOO_LARGE
+    : VRAM_VERDICT[status];
+}
+
 /** `marginal` is not over budget: it is a full GPU load with little room to spare. */
 export function isOverBudget(status?: PickerFitStatus | null): boolean {
   return (

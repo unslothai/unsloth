@@ -77,11 +77,17 @@ export interface ChatPreferencesState {
   setShowTurnNavigation: (value: boolean) => void;
   richTextPaste: boolean;
   setRichTextPaste: (value: boolean) => void;
+  temporaryChatByDefault: boolean;
+  setTemporaryChatByDefault: (value: boolean) => void;
 }
 
 export const COMPOSER_POSITION_MIDDLE = 50;
 // Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
+/** Either platform's default: settings sync between them, and web records from before 40 hold 45. */
+export function isDefaultComposerPosition(value: number): boolean {
+  return value === 45 || value === 40;
+}
 export const COMPOSER_POSITION_BOTTOM = 100;
 // Records from the old on/off setting carry only newChatComposerAtBottom.
 export function normaliseComposerPosition(value: unknown, legacyBottom = false): number {
@@ -160,6 +166,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
       richTextPaste: true,
       setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      temporaryChatByDefault: false,
+      setTemporaryChatByDefault: (temporaryChatByDefault) =>
+        set({ temporaryChatByDefault }),
     }),
     {
       name: "unsloth_chat_preferences",
@@ -213,6 +222,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
+          temporaryChatByDefault: saved?.temporaryChatByDefault === true,
           newChatComposerPosition: normaliseComposerPosition(
             saved?.newChatComposerPosition,
             (persisted as { newChatComposerAtBottom?: unknown } | undefined)

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-conditioning defaults that follow ComfyUI. FLUX.1 T5 runs unmasked, so padding changes the embeddings."""
+"""Text-conditioning defaults that follow ComfyUI. FLUX.1 T5 runs unmasked, so padding changes the embeddings.
+Z-Image keeps prompts over 512 tokens."""
 
 from __future__ import annotations
 
 import math
+import os
 from typing import Any, Iterable, Optional
 
 # ComfyUI's Ideogram 4 "Default" preset; plain flow (shift 1), so "last 30%" of the CFG override is sigma <= 0.3.
@@ -119,6 +121,57 @@ def flux_t5_kwarg(
     if negative and true_cfg > 1.0:
         prompts.append(negative)
     return flux_t5_sequence_length(getattr(pipe, "tokenizer_2", None), prompts)
+
+
+ZIMAGE_LONG_PROMPTS_ENV = "UNSLOTH_ZIMAGE_LONG_PROMPTS"
+ZIMAGE_DEFAULT_TOKENS = 512  # diffusers and mflux
+ZIMAGE_MAX_TOKENS = 1024  # what the authors of Z-Image advise for long prompts
+_ZIMAGE_TOKEN_STEP = 32  # the model pads its text to this multiple
+
+
+def zimage_long_prompts() -> bool:
+    switch = (os.environ.get(ZIMAGE_LONG_PROMPTS_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
+def zimage_sequence_length(tokenizer: Any, texts: list, positions: int) -> Optional[int]:
+    """Text window for Z-Image prompts of which one is over 512 tokens, else None: the pipeline default drops the rest
+    without a word. ``positions``: the model's first rotary axis, where the picture sits right behind the text."""
+    if not zimage_long_prompts():
+        return None
+    try:
+        longest = max(
+            len(
+                tokenizer.apply_chat_template(
+                    [{"role": "user", "content": text}],
+                    add_generation_prompt = True,
+                    enable_thinking = True,
+                    return_dict = True,
+                )["input_ids"]
+            )
+            for text in texts
+        )
+        cap = min(ZIMAGE_MAX_TOKENS, int(positions) - _ZIMAGE_TOKEN_STEP)
+    except Exception:  # noqa: BLE001 - an odd tokenizer or model keeps the pipeline default
+        return None
+    if min(longest, cap) <= ZIMAGE_DEFAULT_TOKENS:
+        return None
+    return min(cap, math.ceil(longest / _ZIMAGE_TOKEN_STEP) * _ZIMAGE_TOKEN_STEP)
+
+
+def zimage_kwarg(
+    family_name: str, pipe: Any, call_params: Any, chunk_kwargs: dict
+) -> Optional[int]:
+    """``max_sequence_length`` for one Z-Image call, or None to keep the default; the negative prompt counts only when
+    CFG encodes it."""
+    if family_name != "z-image" or "max_sequence_length" not in call_params:
+        return None
+    texts = _texts(chunk_kwargs.get("prompt"))
+    if float(chunk_kwargs.get("guidance_scale") or 0) > 0:
+        texts += _texts(chunk_kwargs.get("negative_prompt"))
+    config = getattr(getattr(pipe, "transformer", None), "config", None)
+    axes = getattr(config, "axes_lens", None) or (0,)
+    return zimage_sequence_length(getattr(pipe, "tokenizer", None), texts, axes[0])
 
 
 def true_cfg_needs_empty_negative(cfg_kwarg: str, guidance: Any) -> bool:

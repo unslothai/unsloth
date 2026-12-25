@@ -23,6 +23,9 @@ export interface ProjectRecord {
   name: string;
   instructions?: string;
   mcpServerIds?: string[] | null;
+  /** name -> on. A skill that is not listed follows its global switch. */
+  skillChoices?: Record<string, boolean>;
+  folderSkills?: boolean;
   rootPath?: string | null;
   sandboxPath?: string | null;
   workingFolder?: string | null;
@@ -35,6 +38,19 @@ export interface ProjectRecord {
   createdAt: number;
   updatedAt: number;
   lastActivityAt?: number | null;
+}
+
+/** A skill's null puts it back to its switch in Settings; the names left out stay as they are. */
+export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
+  skillChoices?: Record<string, boolean | null>;
+  /** The folder a `folderSkills` yes was given for. */
+  folderSkillsFor?: string | null;
+};
+
+export interface MovedFiles {
+  kept: string[];
+  renamed: Record<string, string>;
+  ownFolder: boolean;
 }
 
 export interface ThreadRecord {
@@ -86,5 +102,8 @@ export interface ParsedConversation {
   branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
+  importId?: string;
+  sourceIds?: Map<string, string>;
+  project?: { id: string; name: string };
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
 }
