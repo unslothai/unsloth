@@ -200,6 +200,42 @@ def test_out_of_memory_leaves_the_clip_alone(encoder, waiting, whose, monkeypatc
     assert _all_groups_offloaded(encoder.groups)
 
 
+def test_a_clip_removed_during_the_pass_is_not_kept_and_no_prompt_is_logged(
+    encoder, monkeypatch, caplog
+):
+    from core.inference import video_minimax_h3_shared_encode as shared
+
+    left = [PROMPTS[1:], PROMPTS[2:]]
+    monkeypatch.setattr(shared, "_queued", lambda: left.pop(0))
+    lines = []
+    monkeypatch.setattr(
+        shared,
+        "logger",
+        types.SimpleNamespace(
+            info = lambda text, *a: lines.append(text % a),
+            warning = lambda text, *a: lines.append(text % a),
+        ),
+    )
+    encoder.encode(PROMPTS[0])
+    assert len(prompt_cache.cache_for(encoder.pipe)) == 2 and not left
+    encoder.forget()
+
+    def refuse(_ids):
+        raise ValueError(PROMPTS[1])  # a message that quotes the prompt
+
+    monkeypatch.setattr(shared, "_queued", lambda: PROMPTS[1:])
+    real = shared._QueuedPrompts.__init__
+    monkeypatch.setattr(
+        shared._QueuedPrompts,
+        "__init__",
+        lambda self, tokenizer, _known: real(self, tokenizer, refuse),
+    )
+    encoder.encode(PROMPTS[0])
+    assert len(prompt_cache.cache_for(encoder.pipe)) == 1
+    assert len(lines) == 2 and "ValueError" in lines[1]
+    assert not any(prompt in line for prompt in PROMPTS for line in (*lines, caplog.text))
+
+
 @pytest.fixture
 def studio(client, encoder, monkeypatch):  # noqa: F811
     """``run(bodies, drop)``: queue the clips while the first one renders, before its encode; how many finished."""
