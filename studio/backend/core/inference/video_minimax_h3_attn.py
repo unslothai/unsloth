@@ -568,6 +568,10 @@ GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
+# Cards where the reference model ("From references") was measured too: 864x480, 124 frames, one picture. The row limit of
+# the processor holds for it as well, so a reference video or a large picture keeps the clip on the 16-bit kernel.
+REFERENCE_VIDEO_ARCHS = frozenset({"gfx1151"})
+REFERENCE_VIDEO_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_REFERENCE"
 
 
 def _video_race_layout(index: int) -> tuple:
@@ -660,10 +664,12 @@ def install_gfx1151_video_auto(
     policy: Any,
     logger: Any,
     resident: bool = True,
+    component: str = "transformer",
 ) -> int:
     """INT8 attention for H3 video on the ROCm cards with a measured gain, raced on the video's own row count.
     gfx1151 takes it over a ``resident`` RDNA W8A8 denoiser; RDNA4 also over one that streams block by block (the
-    processors sit below the offload hooks and hold no weights)."""
+    processors sit below the offload hooks and hold no weights). ``component``: the denoiser of this load,
+    ``transformer_ref`` only on ``REFERENCE_VIDEO_ARCHS``."""
     import sys
     import torch
 
@@ -690,7 +696,12 @@ def install_gfx1151_video_auto(
         arch = _i8._gfx_arch(index)
         rdna4 = arch in RDNA4_VIDEO_ARCHS and not windows and _enabled(RDNA4_VIDEO_RACE_ENV)
         apu = arch == "gfx1151" and resident and _enabled(GFX1151_VIDEO_RACE_ENV)
-        if not (rdna4 or apu) or _i8._secondary_cards(index, transformer):
+        references = arch in REFERENCE_VIDEO_ARCHS and not windows and _enabled(REFERENCE_VIDEO_ENV)
+        if (
+            not (rdna4 or apu)
+            or (component != "transformer" and not references)
+            or _i8._secondary_cards(index, transformer)
+        ):
             return 0
         modules = [block.attn for block in transformer.transformer_blocks]
         if len(modules) != 50 or not all(
