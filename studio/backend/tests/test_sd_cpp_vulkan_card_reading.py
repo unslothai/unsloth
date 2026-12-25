@@ -56,14 +56,22 @@ def pc(monkeypatch):
     monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_reading", lambda *a, **k: (None, None))
     monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda base: 0)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda _binary: True)
-    monkeypatch.setattr(
-        bk, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cpu")
-    )
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda _binary: "vulkan")
     monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda _binary: ("vulkan", CARD))
     asked = []
 
-    def load(rows, spare_mib = 20_000):
+    def load(
+        rows,
+        spare_mib = 20_000,
+        torch_device = "cpu",
+        **load_kwargs,
+    ):
+        monkeypatch.setattr(
+            bk,
+            "resolve_diffusion_device_target",
+            lambda: types.SimpleNamespace(device = torch_device),
+        )
+
         def probe(binary = None):
             asked.append(binary)
             return list(rows)
@@ -89,8 +97,10 @@ def pc(monkeypatch):
             fam = fam,
             hf_token = None,
             _load_token = 1,
+            **load_kwargs,
         )
-        assert backend._state is not None and backend._state.device == "vulkan"
+        want = "vulkan" if torch_device == "cpu" else torch_device
+        assert backend._state is not None and backend._state.device == want
         return tuple(backend._state.offload_flags), asked
 
     return load
@@ -127,7 +137,7 @@ def test_the_discrete_card_counts_beside_an_integrated_one(pc):
 
 
 def test_the_reading_is_of_the_card_the_engine_picks(pc):
-    # A load never pins a Vulkan card, so no card number of another library may choose the reading.
+    # Nothing pins a card here, so no card number of another library may choose the reading.
     pc([_row(0, 500, igpu = True), _row(1, 7800), _row(2, 16_000)])
     files = types.SimpleNamespace()
     assert bk._vulkan_card_free_mib("/sd/sd-cli", files) == (7800, 8000)
@@ -138,6 +148,14 @@ def test_an_integrated_gpu_gets_what_the_weights_leave_in_ram(pc):
     assert "--vae-on-cpu" not in flags and "--clip-on-cpu" in flags
     flags, _ = pc([_row(0, 30_000, igpu = True)], spare_mib = 500)
     assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
+
+
+@pytest.mark.parametrize("torch_device", ["cuda", "xpu"])
+def test_a_card_torch_drives_is_not_read(pc, torch_device):
+    # Such a load may pin another Vulkan card than the first one, so the first one's reading says nothing about it.
+    flags, asked = pc([_row(0, 7800)], torch_device = torch_device, memory_mode = "low_vram")
+    assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
+    assert asked == []
 
 
 @pytest.mark.parametrize("rows", [[], [_row(0, 7800, known = False)], [_row(0, 0)]])

@@ -103,6 +103,7 @@ from core.inference.sd_cpp_args import (
     is_ggml_unsupported_op_abort,
     offload_flags,
     sd_cli_output_paths,
+    set_request_vae_tile,
     without_device_backend_flags,
 )
 from core.inference.sd_cpp_engine import (
@@ -3745,9 +3746,9 @@ def _vulkan_card_free_mib(
     binary: Optional[str], files: Any
 ) -> "tuple[Optional[int], Optional[int]]":
     """Free/total MiB of the Vulkan card this build renders on, asked from its own ggml-vulkan library in a short
-    child process: Windows, Intel and several-card hosts have no other reading. A load never pins a Vulkan card, so it
-    is the one sd.cpp takes: the first discrete GPU, else the first integrated one. An integrated GPU shares system
-    RAM, so its room is what the offloaded weights leave there. (None, None) when unread."""
+    child process: Windows, Intel and several-card hosts have no other reading. Only for a load without a device pin:
+    its card is the one sd.cpp takes, the first discrete GPU, else the first integrated one. An integrated GPU shares
+    system RAM, so its room is what the offloaded weights leave there. (None, None) when unread."""
     if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -3802,15 +3803,17 @@ def _offload_vae_flags(
     ordinal: Optional[int],
     description: Optional[str] = None,
     family: Optional[str] = None,
+    off_torch_vulkan: bool = False,
 ) -> list[str]:
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free (not on a Vulkan card only the
-    engine's own library could read). On Apple Metal the VAE moves to the GPU, its tile sized from the host RAM left
-    after the weights, and the text encoder joins it when ``metal_te_fits``. Otherwise (other accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
-    tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
-    untiled decode)."""
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. ``off_torch_vulkan`` (torch
+    sees no card, so the load pins none): the engine's own library may read the card, which then only decodes. On
+    Apple Metal the VAE moves to the GPU, its tile sized from the host RAM left after the weights, and the text encoder
+    joins it when ``metal_te_fits``. Otherwise (other accelerators, latent-unit builds, an unread card, too little
+    VRAM) both stay on the CPU, the VAE with a RAM-sized tile. A ``family`` with a measured whole decode first tries a
+    tile covering its largest output (one tile = the untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
@@ -3825,7 +3828,7 @@ def _offload_vae_flags(
             if metal
             else _offload_card_limit_mib(klass, description, ordinal)
         )
-        if limit is None and klass == "vulkan":
+        if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(
                 klass, description, ordinal, _vulkan_card_free_mib(binary, files)
             )
@@ -4845,6 +4848,7 @@ class SdCppDiffusionBackend:
                         gpu_ordinal,
                         sd_cpp_listed_device(binary)[1] if binary else None,
                         family = fam.name,
+                        off_torch_vulkan = placed == "vulkan",
                     )
                 )
 
@@ -6391,14 +6395,19 @@ class SdCppDiffusionBackend:
                                     ) from exc
                                 moved_to_cpu = True
                             elif not device_respawned:
-                                steps_only = _steps_only_on_card(state)
+                                steps_only = (
+                                    state if self._mid_steps() else _steps_only_on_card(state)
+                                )
                                 server = self._respawn_server_after_device_loss(
                                     steps_only, str(exc), cancel
                                 )
                                 device_respawned = server is not None
                                 if server is not None and steps_only is not state:
                                     state = steps_only
-                                    payload.pop("vae_tiling_params", None)
+                                    set_request_vae_tile(
+                                        payload,
+                                        _vae_tile(state, server, out_w, out_h, bool(ref_pngs)),
+                                    )
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -6976,6 +6985,11 @@ class SdCppDiffusionBackend:
             if gen.first_step_at == 0.0:
                 gen.first_step_at = now
             gen.eta_seconds = _estimate_eta(gen.total_steps, gen.step, gen.first_step_at, now)
+
+    def _mid_steps(self) -> bool:
+        """The render ended between its first and last step, so neither the prompt nor the decode ended it."""
+        gen = self._gen
+        return gen is not None and 0 < gen.step < gen.total_steps
 
     def generate_progress(self) -> dict[str, Any]:
         pool = getattr(self, "_replicas", None)
