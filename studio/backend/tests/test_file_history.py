@@ -1756,6 +1756,15 @@ def test_a_file_is_not_put_back_over_another_spelling_the_user_made(chat):
     assert (workdir / "Notes.md").read_text(encoding = "utf-8") == "by hand\n"
 
 
+def _use_zlib(monkeypatch, compress):
+    monkeypatch.setattr(file_history, "_zstd", None, raising = False)
+    monkeypatch.setattr(
+        file_history,
+        "zlib",
+        SimpleNamespace(compress = compress, decompress = zlib.decompress, error = zlib.error),
+    )
+
+
 def _compress_calls(monkeypatch):
     calls = []
     compress = zlib.compress
@@ -1764,11 +1773,7 @@ def _compress_calls(monkeypatch):
         calls.append((threading.get_ident(), len(data)))
         return compress(data, level)
 
-    monkeypatch.setattr(
-        file_history,
-        "zlib",
-        SimpleNamespace(compress = spy, decompress = zlib.decompress, error = zlib.error),
-    )
+    _use_zlib(monkeypatch, spy)
     return calls
 
 
@@ -1888,7 +1893,7 @@ def test_a_failure_while_packing_reaches_the_caller_and_leaves_no_rows(first_cal
 
     history = first_call({"start.txt": b"start\n"})
     before = _states(history)
-    monkeypatch.setattr(file_history, "zlib", SimpleNamespace(compress = fail))
+    _use_zlib(monkeypatch, fail)
     with pytest.raises(MemoryError, match = "no room"):
         first_call(_many_files(), history)
     monkeypatch.undo()
