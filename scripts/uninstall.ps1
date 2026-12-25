@@ -1241,8 +1241,8 @@ Environment:
         Write-Host "      above are gone."
     } else {
         Write-Host "Note: this also removed the app's WebView data, so the desktop app's session"
-        Write-Host "      is gone. A browser session is not affected: its tokens live in the same"
-        Write-Host "      localStorage as the API keys below."
+        Write-Host "      is gone. A browser session is not affected: its tokens live in the"
+        Write-Host "      browser's localStorage."
         if ($script:StudioDbKept) {
             Write-Host "      $defaultStudioHome carries no Unsloth install marker, so it was"
             Write-Host "      left alone. The studio.db inside it is still there; look at that"
@@ -1252,9 +1252,10 @@ Environment:
             Write-Host "      did not see is still on disk."
         }
     }
-    Write-Host "Note: provider API keys are kept in the browser's localStorage, not in studio.db."
-    Write-Host "      Unless you ran Unsloth as the desktop app, clear site data for the"
-    Write-Host "      http://localhost:<port> origin you used to remove them."
+    Write-Host "Note: provider API keys are saved in studio.db, so they are gone only if it is."
+    Write-Host "      Older versions kept them in the browser's localStorage. Unless you ran Unsloth"
+    Write-Host "      as the desktop app, clear site data for the http://localhost:<port> origin you"
+    Write-Host "      used to remove any left there."
     Write-Host "Note: Hugging Face model cache at %USERPROFILE%\.cache\huggingface was left in place."
     Write-Host "Remove it manually with 'Remove-Item -Recurse -Force `"$env:USERPROFILE\.cache\huggingface\hub`"' if desired."
     if ($uvCaches.Leftovers.Count -gt 0) {
