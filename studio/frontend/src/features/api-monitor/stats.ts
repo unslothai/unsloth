@@ -55,6 +55,7 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
   let durationCount = 0;
   let maxDurationMs: number | null = null;
   // Total tokens over total time: averaging rates lets one tiny request outweigh a long one.
+  // Only the tokens after each reply's first count: decode_ms starts after that one.
   let generatedTokens = 0;
   let generatedDurationMs = 0;
 
@@ -87,8 +88,11 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
       const generated = completionTokens(entry);
       // Rate the decode window: duration_ms includes queue wait and prefill.
       const decodeMs = entry.decode_ms;
-      if (decodeMs != null && decodeMs > 0 && generated != null && generated > 0) {
-        generatedTokens += generated;
+      if (decodeMs != null && decodeMs > 0 && generated != null && generated > 1) {
+        // The reply's own rate knows how many parts (tool rounds) it had, each with a first token.
+        const rate = entry.tok_per_sec;
+        generatedTokens +=
+          rate != null && rate > 0 ? (rate * decodeMs) / 1000 : generated - 1;
         generatedDurationMs += decodeMs;
       }
     }

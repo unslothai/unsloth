@@ -10784,7 +10784,8 @@ def test_a_vision_row_times_its_prefill_wherever_the_batch_runs_it(monkeypatch, 
 
     timings = session.take_stats("r")["timings"]
     assert timings["prompt_per_second"] == pytest.approx(500.0)
-    assert timings["predicted_per_second"] == pytest.approx(10.0)
+    # 10 tokens, 1 s after the first of them.
+    assert timings["predicted_per_second"] == pytest.approx(9.0)
 
 
 def test_a_fixed_vision_batch_marks_each_row_s_clips_and_shares_their_decode_budget(monkeypatch):
