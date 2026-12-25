@@ -270,30 +270,25 @@ _STANDING_PROMISE = re.compile(
 )
 
 
-# "Let me list the six codes in order:" with the list under it is an answer, not work left to do.
-# Only that sentence goes, and only when neither it nor the text under it names work still to come.
-_ANNOUNCED_ANSWER = re.compile(
-    r"(?i)\b(?:let me|i['’]ll|i\s+will|i['’]m\s+going\s+to|i\s+am\s+going\s+to)\s+"
-    r"(?:(?:now|then|just|simply|finally|also)\s+)*"
-    r"(?:process\s+(?:\w+\s+){0,3}?(?:results?|outputs?|findings|information)\s+(?:and|to)\s+)?"
-    r"(?:present|provide|report(?!\s+back\b)|state|say|summari[sz]e|recap|answer"
-    # "Give the server a restart" and "compile the kernel" are work.
-    r"|(?:give|compile)\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes|values?|numbers?|names?|figures?"
-    r"|facts?|findings|details|summary|overview|breakdown|table|report|reply|response)(?!\s+(?:an?|another)\b)"
-    r"|write\s+(?:down|out|them)\b(?![^.!?\n]*\b(?:to|into)\b)"
-    # Listing files is what `ls` does; the same for packages, containers, ...
-    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what|running|installed|available|packages|containers|branches|services|ports)\b))\b"
-    r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|access|bugs?|issues?|tickets?|progress|plan|approach|steps"
-    r"|by\s+\w+ing|(?:let|allow)\s+me|i['’](?:ll|m)|i\s+(?:will|shall|am)|first(?=\W*(?:\n|[.!?]\s))"
-    r"|and\s+(?:\w+ly\s+)?(?:"
+_SPEAKER = re.compile(r"(?i)\W*(?:(?:first\W+)?i\b|let me|allow me|now i|next i)")
+# Under an announcement, a shell command or a list of steps is what is still to do; "Read speed: 125 MB/s" is a value.
+_STILL_TO_DO = re.compile(
+    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)\b|(?:[^\S\n]|[\d.)*+#>-]|\[ \])*"
     + _ACTION_VERB
-    + r"|save|write|create|update|edit|fix|open|execute|test|continue|move|start))\b"
-    r"|\b(?:in|to|into)\s+(?:(?:the|a)\s+)?(?:\w+\s+)?(?:(?:files?|disk|folder|workspace|database|repo(?:sitory)?|(?:spread)?sheet)\b|[\w-]*/|[\w-]+\.\w)))"
-    r"(?!(?:.|\n)*(?:\b(?:remaining|pending|still|yet|to-?do|next\s+(?:steps?|up|commands?)|ha(?:ve|s)\s+to\s+be"
-    r"|(?:i|we)\s+(?:(?:also|now|first|then)\s+)?(?:need|must|should|have\s+to|have\s+not|haven['’]t)"
-    r"|(?:now|next|then),?\s+" + _ACTION_VERB + r")\b|:\s*\Z))"
-    r"(?:[^.!?\n]|[.!?](?=\S))*(?=[^\n]*\n\s*\S(?:.|\n){40})"
+    + r"\b(?!(?: \w+)?[^\w\n]*:[^\w\n]*\d))"
 )
+
+
+def _acted_on(text: str) -> bool:
+    """The last announcement has its answer under it: "Let me list them:" and the list."""
+    *_, last = INTENT_SIGNAL.finditer(text)
+    below = text[last.end() :].partition("\n")[2].strip()
+    return bool(
+        _SPEAKER.match(last[0])
+        and len(below) >= 40
+        and not has_tool_signal(below)
+        and not _STILL_TO_DO.search(below)
+    )
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
@@ -301,9 +296,7 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
         return False
     stripped = _STANDING_PROMISE.sub("", stripped).strip()
-    if shown:
-        stripped = _ANNOUNCED_ANSWER.sub("", stripped).strip()
-    if INTENT_SIGNAL.search(stripped) is None:
+    if INTENT_SIGNAL.search(stripped) is None or (shown and _acted_on(stripped)):
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""
@@ -434,7 +427,7 @@ def thinking_exhausted_message(context_length: Optional[int] = None) -> str:
     window = f"{context_length}-token " if context_length else ""
     return (
         f"The model spent the whole of its {window}window on reasoning and had none "
-        "left for an answer, twice in a row.\n\n"
+        "left for an answer.\n\n"
         "To get past this:\n"
         "- Lower the reasoning effort, or turn thinking off\n"
         "- Or raise the context length, so a thought and an answer both fit\n"
