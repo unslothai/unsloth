@@ -23,6 +23,7 @@ buffer (the weights become row slices of it, so memory is unchanged; bit-identic
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import threading
 from typing import Any, Optional
@@ -1225,7 +1226,8 @@ def _onload_cards(transformer: Any) -> tuple:
                 }
             )
         )
-    except Exception:  # noqa: BLE001 - no card: today's path stays
+    except Exception as exc:  # noqa: BLE001 - no card: today's path stays
+        logging.getLogger(__name__).debug("diffusion.flux_convrot_fused: no onload card (%r)", exc)
         return ()
 
 
