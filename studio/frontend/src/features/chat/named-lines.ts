@@ -351,8 +351,9 @@ export type MessageWithFiles = {
   readonly createdAt?: Date;
 };
 
+const CODE_BLOCK = /^[ \t]*(`{3,}|~{3,}).*\n([\s\S]*?)(?:^[ \t]*\1|(?![\s\S]))/gm;
 const longestCodeBlock = (text: string) =>
-  Math.max(0, ...text.split(/^[ \t]*```.*$/m).flatMap((block, index) => (index % 2 ? [block.split("\n").length - 2] : [])));
+  Math.max(0, ...[...text.matchAll(CODE_BLOCK)].map(([, , body]) => body.replace(/\n$/, "").split("\n").length));
 
 const textsOf = (parts: readonly unknown[] | undefined) =>
   (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
@@ -379,29 +380,28 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
   const readText = (message: MessageWithFiles) => {
     if (files.length === 0) return "";
     const text = textsOf(message.content).join("\n");
-    const typed = text.trim().split("\n").length;
-    elsewhere = Math.max(elsewhere, message.role !== "user" ? longestCodeBlock(text) : typed > 1 ? typed : 0);
+    if (message.role !== "user") {
+      elsewhere = Math.max(elsewhere, longestCodeBlock(text));
+      return text;
+    }
+    const count = text.trim().split("\n").length;
+    if (count > 1) elsewhere = Math.max(elsewhere, count);
+    // "line 91 of the same file" is about the file just named, and about one sent along with that question.
+    const named = placesOf(plainText(text), files).map(({ file }) => file);
+    const sent = message.attachments?.length && !current.some((file) => named.includes(file)) ? current : [];
+    if (named.length > 0) current = [...new Set([...sent, ...named])];
     return text;
   };
   let next = 0;
   for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") {
-      readText(message);
-      continue;
-    }
     // A file sent later must not change what an answered question was about.
-    while (next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
+    while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
       readFiles(earlier[next]);
       readText(earlier[next++]);
     }
-    readFiles(message);
+    if (message.role === "user") readFiles(message);
     const typed = readText(message);
-    if (!typed) continue;
-    // "line 91 of the same file" is about the file just named, and about one sent along with that question.
-    const named = placesOf(plainText(typed), files).map(({ file }) => file);
-    const sent = message.attachments?.length && !current.some((file) => named.includes(file)) ? current : [];
-    if (named.length > 0) current = [...new Set([...sent, ...named])];
-    if (!/\p{Nd}/u.test(typed)) continue;
+    if (message.role !== "user" || !/\p{Nd}/u.test(typed)) continue;
     const text = excerpts(namedLines(typed, files, current, elsewhere));
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };

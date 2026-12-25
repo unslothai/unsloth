@@ -15026,7 +15026,7 @@ def set_mcp_listing_context_tokens(
     _MCP_LISTING_CONTEXT_TOKENS.set(context_tokens if valid else None)
     _MCP_LISTING_THREAD.set(thread_id if isinstance(thread_id, str) and thread_id else None)
     dicts = [m.model_dump() if hasattr(m, "model_dump") else m for m in messages or []]
-    _MCP_LISTING_QUERY.set(last_user_text(dicts) if valid else "")
+    _MCP_LISTING_QUERY.set(_without_named_lines(last_user_text(dicts)) if valid else "")
     _MCP_LISTING_FORCED.set(forced_tool_name(tool_choice))
     _MCP_LISTING_REMEMBER.set(bool(remember))
     _MCP_LISTING_MATCHES.set({})

@@ -173,6 +173,9 @@ test("a follow-up is about the file named last", () => {
     ["util.py", row(12, "util")],
     ...lines(row(12)),
   ]);
+  const aside = [user("And line 91 of the same file?")];
+  addNamedLines(aside, [...sent, user("line 90 of app.py?")]);
+  assert.match(aside[0].attachments[0].content[0].text, /name=app\.py>\nLine 91:\nrow_91\n/);
 });
 
 test("a line that may be of a snippet or a code block since the file is left alone", () => {
@@ -183,6 +186,8 @@ test("a line that may be of a snippet or a code block since the file is left alo
     [first, user(`Now this:\n${snippet}\nWhat does line 4 do?`)],
     [first, user(snippet), user("What does line 4 do?")],
     [first, said(`Here it is:\n${snippet}`), user("What does line 12 do?")],
+    [first, said(snippet.replaceAll("```", "~~~")), user("What does line 12 do?")],
+    [first, said(`~~~\n${rows("mine", 12)}`), user("What does line 12 do?")],
   ]) {
     assert.deepEqual(added(...chat), []);
   }

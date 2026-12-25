@@ -1583,6 +1583,9 @@ def test_a_named_line_is_not_what_the_user_asked(parts):
         {"role": "user", "content": [{"type": "text", "text": text}] if parts else text},
     ]
     assert tools._last_user_text(chat) == asked
+    tools.set_mcp_listing_context_tokens(8192, messages = chat)
+    assert tools._MCP_LISTING_QUERY.get() == asked
+    tools.set_mcp_listing_context_tokens(None)
     chat.append({"role": "user", "content": "continue"})
     assert instruction_pin.last_substantive_instruction(chat) == rule
 
