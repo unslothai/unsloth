@@ -16,7 +16,7 @@ import sys
 import threading
 import weakref
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
 from typing import Any, Callable
@@ -24,6 +24,7 @@ from typing import Any, Callable
 from utils.cpu_threads import (
     fit_threads_to_affinity,
     fit_torch_to_physical_cores,
+    one_blas_thread,
     runtime_capped_openblas_loaded,
 )
 from utils.hardware.hardware import DeviceType, get_device
@@ -758,7 +759,7 @@ def _load(name: str):
                 finally:
                     _emit_load_reports(report)
             fit_torch_to_physical_cores()
-            _route_linears_through_onednn(_model)
+            _model._linears_in_onednn = _route_linears_through_onednn(_model) > 0
             _let_forks_wait(_model)
             _name = name
             if download_pending:
@@ -793,7 +794,9 @@ def _encode_with(model, texts: list[str], normalize: bool):
     fit_threads_to_affinity()
     os.environ["TOKENIZERS_PARALLELISM"] = "true"
     try:
-        with _inference_ctx():
+        # Only then: Linear layers left in OpenBLAS need its threads.
+        blas = one_blas_thread if getattr(model, "_linears_in_onednn", False) else nullcontext
+        with _inference_ctx(), blas():
             return model.encode(
                 texts,
                 normalize_embeddings = normalize,

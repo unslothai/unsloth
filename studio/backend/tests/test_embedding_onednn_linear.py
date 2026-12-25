@@ -150,3 +150,35 @@ def test_the_embedder_takes_physical_cores(monkeypatch, threads, cores, env, wan
     monkeypatch.setattr(torch, "set_num_threads", taken.append)
     cpu_threads.fit_torch_to_physical_cores()
     assert taken == want
+
+
+@pytest.mark.parametrize(
+    "marker, routed, during",
+    [("8", True, 1), (None, True, 8), ("8", False, 8)],
+    ids = ["Studio's default", "user's value", "layers still in OpenBLAS"],
+)
+def test_one_blas_thread_while_embedding_and_the_old_count_after(monkeypatch, marker, routed, during):
+    from types import SimpleNamespace
+
+    from utils import cpu_threads
+
+    count = [8]
+    lib = SimpleNamespace(
+        openblas_get_num_threads = lambda: count[0],
+        openblas_set_num_threads = lambda n: count.__setitem__(0, n),
+    )
+    monkeypatch.setattr(cpu_threads, "_amd_torch_openblas", lambda: lib)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    if marker is None:
+        monkeypatch.delenv(cpu_threads._OPENBLAS_DEFAULT_MARKER, raising = False)
+    else:
+        monkeypatch.setenv(cpu_threads._OPENBLAS_DEFAULT_MARKER, marker)
+    seen = []
+
+    def encode(*_args, **_kwargs):
+        seen.append(count[0])
+        raise ValueError("a failed batch")
+
+    with pytest.raises(ValueError):
+        embeddings._encode_with(SimpleNamespace(encode = encode, _linears_in_onednn = routed), ["text"], True)
+    assert seen == [during] and count == [8]

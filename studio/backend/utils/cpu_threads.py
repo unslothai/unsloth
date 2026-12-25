@@ -3,6 +3,8 @@
 
 """Early CPU thread-pool configuration for Unsloth processes."""
 
+import contextlib
+import functools
 import importlib.abc
 import importlib.util
 import os
@@ -563,6 +565,43 @@ def fit_torch_to_physical_cores() -> None:
             torch.set_num_threads(cores)
     except Exception:  # noqa: BLE001 -- a thread cap must never break a load
         return
+
+
+@functools.lru_cache(maxsize = 1)
+def _amd_torch_openblas():
+    """The OpenBLAS AMD's torch wheels bring, once torch has loaded it, else None."""
+    import ctypes
+
+    try:
+        if sys.platform == "win32":
+            if not runtime_capped_openblas_loaded():
+                return None
+            lib = ctypes.CDLL(_RUNTIME_CAPPED_OPENBLAS[0])
+        elif sys.platform.startswith("linux"):
+            lib = ctypes.CDLL("librocm-openblas.so.0", mode = os.RTLD_NOLOAD | os.RTLD_LAZY)
+        else:
+            return None
+        lib.openblas_get_num_threads, lib.openblas_set_num_threads  # noqa: B018 -- both, or not at all
+        return lib
+    except Exception:  # noqa: BLE001 -- another BLAS
+        return None
+
+
+@contextlib.contextmanager
+def one_blas_thread():
+    """AMD's torch wheels: torch already splits a CPU batch over its own threads, and those of its OpenBLAS
+    compete with them (64 chunks: 2.4 s, 1.2 s with one). A user's thread count stays."""
+    ours = os.environ.get("OPENBLAS_NUM_THREADS") == os.environ.get(_OPENBLAS_DEFAULT_MARKER, "")
+    lib = _amd_torch_openblas() if ours else None
+    before = lib.openblas_get_num_threads() if lib else 1
+    if before <= 1:
+        yield
+        return
+    lib.openblas_set_num_threads(1)
+    try:
+        yield
+    finally:
+        lib.openblas_set_num_threads(before)
 
 
 class _TorchLoader(importlib.abc.Loader):
