@@ -1534,7 +1534,6 @@ def _moe_cells():
                         and family in _MOE_PP2_FAMILIES
                         and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
                     ):
-                        # Two ranks by default settings: before the rows that ran without block compile or 4-bit.
                         two = {
                             **match,
                             "cp": (2,),

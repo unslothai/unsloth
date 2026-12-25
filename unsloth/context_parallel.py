@@ -750,8 +750,7 @@ def _router_aux_scale(trainer, size: int) -> float:
 
 
 def _install_in_local_import(model) -> None:
-    """TRL's chunked loss forward imports Mixtral's load_balancing_loss_func inside its body: on that forward each
-    shard would form a router loss of its own tokens (a mean of shard losses, not the loss of the whole rows)."""
+    """Unpatched, TRL's chunked loss forms a router loss per shard (it imports the function in its forward)."""
     name = "load_balancing_loss_func"
     for fn in _forward_functions(_causal_lm(model)):
         if name not in fn.__code__.co_names or name in fn.__globals__:

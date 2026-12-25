@@ -74,6 +74,5 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         if "block compile' differs in" in part
     ]
     assert named and all("(supported: 2.13+)" in part for part in named), message
-    # Two ranks ran compiled: only the torch version is missing there.
     message = caps.cell_status(dataclasses.replace(query, cp = 2))[1]
     assert "two ranks, block' is proven on torch >= 2.13 only" in message, message
