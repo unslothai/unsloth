@@ -625,6 +625,34 @@ def _dataset(rows):
     return datasets.Dataset.from_list(rows)
 
 
+def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    reply = [{"role": "assistant", "content": "#### 14"}]
+    for question, answer in (("Double 7", "#### 14"), (prompt, reply)):
+        rows = _dataset([{"prompt": question, "completion": answer}])
+        host = _prepare_harness()
+        result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+        assert result is not None, host.progress
+        info, held = result
+        for data in (info["dataset"], held):
+            assert data[0] == {"prompt": prompt, "answer": "#### 14"}
+            assert _score({"type": "numeric_match"}, ["14", "7"], data["answer"][:] * 2) == [1, 0]
+        assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+        labeled = rows.add_column("answer", ["42"])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == "answer"
+        explicit, _, _ = g.build_prompt_dataset(labeled, answer_column = "completion")
+        assert explicit[0]["answer"] == "#### 14"
+
+    turns = (reply, prompt, reply + prompt)
+    rows = _dataset([{"prompt": prompt, "completion": turn} for turn in turns])
+    mapped, _, _ = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["#### 14", "", ""]
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        graded = rows.add_column("reward_model", [{"style": "model"}] * 3)
+        g.build_prompt_dataset(graded, rewards = GSM8K_REWARDS)
+
+
 def test_openmath_expected_answer_is_the_reference():
     row = {"problem": "Double 7", "generated_solution": "7 + 7", "expected_answer": "14"}
     ds = _dataset([row])
