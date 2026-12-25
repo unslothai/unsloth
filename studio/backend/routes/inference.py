@@ -38868,10 +38868,21 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
+        # Only the caller's own tools, which never ask; research and a thread's archive add ours.
+        _client_only_loop = (
+            _studio_local_tool_loop
+            and bool(payload.tools)
+            and payload.enabled_tools == []
+            and not payload.mcp_enabled
+            and not payload.deep_research_armed
+            and not _thread_has_conversation_archive(payload.thread_id)
+            and not _thread_may_archive(payload)
+        )
         # Non-streaming only: pre-switch we know only intent; per-backend guards handle streams.
         if (
             not payload.bypass_permissions
             and not payload.stream
+            and not _client_only_loop
             and (
                 (_confirm_gate_needs_stream(payload) and _studio_local_tool_loop)
                 or (payload.confirm_tool_calls is True and _client_tool_passthrough)
@@ -58614,6 +58625,30 @@ def _has_active_loras(loras: Any) -> bool:
     return has_active_loras(loras)
 
 
+async def _outgrows_mac_kwarg(
+    request: DiffusionLoadRequest,
+    fam: Any,
+    kind: Optional[str],
+    *,
+    allow_network: bool = True,
+) -> dict[str, bool]:
+    from core.inference.mac_native_route import gguf_outgrows_mac
+    outgrows = await asyncio.to_thread(
+        gguf_outgrows_mac,
+        fam,
+        request.model_path,
+        request.gguf_filename,
+        model_kind = kind,
+        base_repo = request.base_repo,
+        hf_token = request.hf_token,
+        with_loras = _has_active_loras(request.loras),
+        load_blocker = _mlx_load_blocker(request),
+        allow_oversized = bool(request.allow_oversized_load),
+        allow_network = allow_network,
+    )
+    return {"outgrows_mac": True} if outgrows else {}
+
+
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     # Zero-weight entries are dropped before loading, so only an applied adapter is refused.
     from core.inference.mlx_diffusion_routing import mlx_capabilities
@@ -58727,6 +58762,7 @@ async def diffusion_download_plan(
                 engine = request.engine,
                 with_loras = _has_active_loras(request.loras),
                 mlx_blocker = _mlx_load_blocker(request),
+                **await _outgrows_mac_kwarg(request, fam, kind),
             )
             if fam is not None
             else None
@@ -59115,6 +59151,8 @@ async def load_diffusion_model_gated(
                 allow_network = allow_network,
             )
 
+        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind, allow_network = allow_network)
+
         # Last refusal before teardown: a gated companion repo. Must precede selection, which unloads the
         # current engine. Fails open on offline/transient errors.
         try:
@@ -59128,6 +59166,7 @@ async def load_diffusion_model_gated(
                     engine = request.engine,
                     with_loras = _has_active_loras(request.loras),
                     mlx_blocker = _mlx_load_blocker(request),
+                    **outgrows_mac,
                 )
                 if fam is not None
                 else None
@@ -59307,6 +59346,7 @@ async def load_diffusion_model_gated(
                 with_loras = _has_active_loras(request.loras),
                 # A load option the MLX engine cannot honour keeps an auto-routed Apple Silicon load on diffusers.
                 mlx_blocker = _mlx_load_blocker(request),
+                **outgrows_mac,
             ),
         )
         # predict_engine never installs, so a failed sd-cli install lands on the OTHER engine: re-preflight.
