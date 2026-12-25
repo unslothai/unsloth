@@ -205,6 +205,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
@@ -13411,7 +13412,7 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The unified-memory refusal the load would end with, before its files are fetched: the load's own price,
-        against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
+        against all the memory the device can give it. Never stricter than the load: a size it cannot know is no refusal."""
         if fam is None or getattr(fam, "modular_workflow", None):
             return None
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
@@ -13452,7 +13453,11 @@ class VideoBackend:
                         encoder_from_file = getattr(target, "device", None) == "mps",
                     )
 
-                capacity = unified_capacity_memory(now)
+                # A Mac: with the least macOS and Studio hold, as image models are judged. An empty one does not exist.
+                at_best = (
+                    mac_memory_at_best(target) if getattr(target, "device", None) == "mps" else None
+                )
+                capacity = at_best or unified_capacity_memory(now)
                 plan = _plan(capacity)
                 if plan is None or unified_memory_shortfall_message(plan) is None:
                     return None
