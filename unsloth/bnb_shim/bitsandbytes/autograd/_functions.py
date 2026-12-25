@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F_nn
 
 from .. import functional as F
+from ..cextension import _is_rocm_torch
 
 _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
 # torch 2.6 has no hook getter: track checkpoint-hook nesting depth per thread.
@@ -225,7 +226,7 @@ def _fits(index):
 
 @torch._dynamo.assume_constant_result
 def _compiled_route(index):
-    kernels = _radeon_kernels() if torch.version.hip is not None else None
+    kernels = _radeon_kernels() if _is_rocm_torch(torch) else None
     if kernels is not None and kernels.most_rows(index) > 0:
         return "one step"
     return "keep" if _fits(index) else "twice"

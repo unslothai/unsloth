@@ -14,12 +14,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def _load():
     """Fresh copies in a package of their own: importing unsloth patches transformers."""
-    package = types.ModuleType("_nf4_rows_hip_under_test")
-    package.__path__ = [os.path.join(ROOT, "unsloth", "kernels")]
-    for name in [n for n in sys.modules if n.startswith(package.__name__)]:
+    root = "_nf4_rows_hip_under_test"
+    for name in [n for n in sys.modules if n.startswith(root)]:
         del sys.modules[name]
-    sys.modules[package.__name__] = package
-    return importlib.import_module(f"{package.__name__}.nf4_rows_hip")
+    for name, folder in ((root, ("unsloth",)), (f"{root}.kernels", ("unsloth", "kernels"))):
+        sys.modules[name] = types.ModuleType(name)
+        sys.modules[name].__path__ = [os.path.join(ROOT, *folder)]
+    return importlib.import_module(f"{root}.kernels.nf4_rows_hip")
 
 
 def _state(
