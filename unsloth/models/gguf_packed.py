@@ -1047,8 +1047,7 @@ class GgufPackedState:
         return self.module.shape
 
     def _decode(self, dtype):
-        # A training step's dX runs eagerly, also under block compile. gguf_ops() may be the torch reference there (torch
-        # < 2.14), a dozen operations per layer: made for compiled code, which fuses them.
+        # dX is eager even under block compile: gguf_ops() (torch < 2.14: the unfused torch reference) is slow there.
         eager = not (_compiling() or torch.is_inference_mode_enabled())
         return self.module.dequantize_weight(dtype, gguf_eager_ops() if eager else None)
 
