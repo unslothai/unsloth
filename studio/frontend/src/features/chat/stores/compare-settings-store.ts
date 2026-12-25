@@ -47,7 +47,7 @@ interface Settings {
   recommended: readonly RecommendedSamplingKey[];
 }
 
-/** New chat when the Compare was first changed: what is changed there later stays there. */
+/** New chat as of the Compare's first change; later New chat edits don't reach it. */
 interface NewChat extends Settings {
   preset: string;
   byModel: Record<string, Values>;
@@ -57,7 +57,7 @@ interface CompareSettings extends Settings {
   preset: string;
   models: Record<string, Settings>;
   newChat?: NewChat;
-  /** An import leaves its instructions out, so a preset of the same name here does not bring its own. */
+  /** An import leaves its instructions out, so a same-named preset here doesn't supply them. */
   imported?: boolean;
 }
 
@@ -170,7 +170,6 @@ function modelSettings(state: ChatRuntime, own: CompareSettings): Settings {
   const follows = recommended.filter(
     (key) =>
       !(key in ran.values) &&
-      // A connected model has no load to recommend anything: it keeps what New chat shows.
       !isExternalModelId(checkpoint) &&
       (remembered[key] === undefined || key in (thinkingSampling(state) ?? {})),
   );
@@ -202,7 +201,6 @@ function presetIn(
   if (!own) return { activePreset: state.activePreset, activePresetSource: state.activePresetSource };
   const custom = getPresetSource(own.preset) === "custom";
   const preset = custom ? state.customPresets.find(({ name }) => name === own.preset) : BUILTIN_PRESETS[0];
-  // Deleted since: its values stay, under no saved name.
   if (!preset) return { activePreset: BUILTIN_PRESETS[0].name, activePresetSource: "modified" };
   const same = custom
     ? isSamePresetConfig(capParamsToLoadedContext(state, preset.params), paramsIn(state, own))
@@ -211,7 +209,6 @@ function presetIn(
   return { activePreset: preset.name, activePresetSource: same ? getPresetSource(preset.name) : "modified" };
 }
 
-/** What the open chat holds itself, which a model's load leaves alone. */
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
   const held = heldSamplingKeys();
   const { activeThreadId } = useChatRuntimeStore.getState();
@@ -249,7 +246,7 @@ function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
   const { checkpoint } = run.params;
   const model = recommendation(run);
   const { values, recommended } = modelSettings(run, own);
-  // A custom preset's or edited value stays pinned, also where it equals the recommendation.
+  // Custom or edited values stay pinned, even where they equal the recommendation.
   const unpinned =
     !isExternalModelId(checkpoint) && (own.newChat || !(checkpoint in own.models))
       ? settingsForNewModel(run, own).recommended
@@ -265,9 +262,7 @@ function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
 }
 
 const SAVE_DELAY_MS = 400;
-// One slot: an unsent Compare's id is minted per visit, and the next one replaces it.
 const UNSAVED_KEY = "chat-draft-compare-settings";
-/** Per Compare, its rows and the model each ran last. Absent until they were read. */
 const rows = new Map<string, Map<string, string | undefined>>();
 const recommendedByRow = new Map<string, Values>();
 const savedRows = new Map<string, string>();
@@ -276,9 +271,7 @@ const beacons = new Map<string, { row: CompareRow; done: Promise<void> }>();
 const appliedReads = new Map<string, number>();
 let reads = 0;
 const unsaved = new Set<string>();
-/** Of those, the ones changed here; the others only ran. */
 const edited = new Set<string>();
-/** Rows whose last run is not saved yet. */
 const ranRows = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let edits = 0;
@@ -420,7 +413,7 @@ function saveAgain(id: string): void {
   }
 }
 
-/** The page was hidden, not closed: what it sent then can have failed. */
+/** Hidden, not closed: what it sent then may have failed. */
 async function saveAfterBeacons(ids: readonly string[]): Promise<void> {
   const sent = ids.flatMap((id) => beacons.get(id)?.done ?? []);
   if (sent.length > 0) await Promise.all(sent);
@@ -448,7 +441,6 @@ function keep(pairId: string): void {
   saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
 }
 
-/** Its rows were read. What is already on this page is newer. */
 export function adoptCompareSettings(
   pairId: string,
   read: readonly { id: string; modelId?: string; settings?: ThreadScopedSettings | null }[],
@@ -493,7 +485,7 @@ export function compareRowSaved(pairId: string): void {
 }
 
 export async function refreshCompareSettings(pairId: string): Promise<void> {
-  // A run alone changed nothing here, so it is saved over what the other tab wrote, not before it.
+  // A run alone changed nothing here: save it after the read, over the other tab's write.
   const onlyRan = !edited.has(pairId) && unsaved.delete(pairId);
   try {
     await readCompareSettings(pairId);
@@ -513,7 +505,6 @@ async function readCompareSettings(pairId: string): Promise<void> {
   const noted = ids.map((id) => recommendedByRow.get(id));
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((row) => row?.settings));
-  // A row still unsaved, or whose save failed, is newer here.
   if (!own || edits !== before || ids.some((id) => sending.has(id)) || turn < (appliedReads.get(pairId) ?? 0)) return;
   appliedReads.set(pairId, turn);
   ids.forEach((id, index) => {
@@ -600,14 +591,13 @@ function withRowModels(state: ChatRuntime, pairId: string, own: CompareSettings)
   return { ...own, models };
 }
 
-/** Max Tokens at the top means each model's own window. */
 function ownedParams(state: ChatRuntime, params: InferenceParams): PresetOwnedParams {
   const owned = getPresetOwnedParams(params);
   const top = capParamsToLoadedContext(state, { ...state.params, maxTokens: Number.POSITIVE_INFINITY }).maxTokens;
   return owned.maxTokens >= top ? { ...owned, maxTokens: REMEMBERED_MAX_TOKENS_MAX } : owned;
 }
 
-/** The setting the next setParams was called for: typing the number already shown is a choice too. */
+/** The setting the next setParams was for; retyping the number already shown still counts. */
 let editedKey: RecommendedSamplingKey | undefined;
 
 const setParams: ChatRuntime["setParams"] = (params, options) => {
@@ -631,7 +621,6 @@ const setParams: ChatRuntime["setParams"] = (params, options) => {
   const shown = ownedParams(state, shownState(state).params);
   const moved = new Set(OWNED_KEYS.filter((key) => next[key] !== shown[key]));
   if (edited) moved.add(edited);
-  // The number and who picks it are one choice.
   if (moved.has("minP") || moved.has("minPMode")) moved.add("minP").add("minPMode");
   if (moved.size > 0) change({ set: pick(next, [...moved]) });
 };
@@ -639,7 +628,7 @@ const setParams: ChatRuntime["setParams"] = (params, options) => {
 const setActivePreset: ChatRuntime["setActivePreset"] = (name) => {
   const { customPresets } = useChatRuntimeStore.getState();
   const preset = [...BUILTIN_PRESETS, ...customPresets].find((entry) => entry.name === name);
-  // The panel lowers a pick to the shown model's limit; the other side can have a higher one.
+  // The panel caps a pick at the shown model's limit; the other side may allow more.
   change({ preset: name, ...(preset && { set: { maxTokens: preset.params.maxTokens } }) });
 };
 
@@ -676,10 +665,9 @@ function pickInNewChat(preset: Preset): void {
   state.setActivePresetSource(source);
 }
 
-/** Chats whose Max Tokens was changed in them: a read from before that does not bring the old one back. */
+/** Chats whose Max Tokens was changed here: a read from before does not restore the old one. */
 const releasedMaxTokens = new Set<string>();
 
-/** Per chat, its latest clear, which is saved only when that one is. */
 const unsavedReleases = new Map<string, symbol>();
 const RELEASED: CompareRow = { maxTokens: null };
 
@@ -702,7 +690,6 @@ function releaseSaved(threadId: string, release: symbol): void {
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
   const row = settings as CompareRow | null | undefined;
   const { changed, recommended } = row?.compare ?? {};
-  // A model's own window stays every chat's; a limit set there or by a preset goes along.
   const held = row?.compare && (changed?.includes("maxTokens") || !recommended?.includes("maxTokens"));
   const own = held ? (row.maxTokens ?? undefined) : undefined;
   if (own !== undefined && releasedMaxTokens.has(threadId)) {
@@ -724,7 +711,6 @@ const setChatParams: ChatRuntime["setParams"] = (params, options) => {
   const threadId = state.activeThreadId;
   if (threadId !== null && (options?.fromPreset || params.maxTokens !== shownState(state).params.maxTokens)) {
     releasedMaxTokens.add(threadId);
-    // Not read yet: adoptChatMaxTokens saves it if the chat turns out to have its own.
     if (useCompareSettingsStore.getState().maxTokensByChat[threadId] !== undefined) {
       putChatMaxTokens(threadId, undefined);
       void saveReleasedMaxTokens(threadId).catch(() => undefined);
