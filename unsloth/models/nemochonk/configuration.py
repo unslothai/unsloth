@@ -124,7 +124,6 @@ class NemoChonkConfig(PretrainedConfig):
 
     @property
     def layer_types(self):
-        """What a StaticCache holds per block."""
         return ["linear_attention" if b[0] == "M" else "full_attention" for b in self.blocks]
 
 

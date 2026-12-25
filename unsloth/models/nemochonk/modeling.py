@@ -375,9 +375,9 @@ class NemoChonkSparseAttention(nn.Module):
         return self.o_proj(out.reshape(b, t, self.heads * self.head_dim))
 
     def _slots(self, x, q, cache, k, v, index_keys):
-        """New tokens over a cache of fixed size. No value is read on the host, so a CUDA graph can hold the step."""
+        """New tokens over a fixed-size cache; no host read, so a CUDA graph can hold the step."""
         k, v, index_keys = cache.append(self.layer_idx, k, v, index_keys)
-        cache.visible = cache.visible.to(q.device)  # moves only where a split model changes cards
+        cache.visible = cache.visible.to(q.device)  # no-op unless a split model changes cards
         b, t, h, d = q.shape
         n, count, out = k.shape[1], self.indexer.topk, []
         if n <= count:
@@ -388,10 +388,9 @@ class NemoChonkSparseAttention(nn.Module):
         for start, end in indexer_row_ranges(t, b * max(n, count * d), 1 << 27):
             with torch.no_grad():
                 query, weights = self.indexer.queries(x[:, start:end])
-                # Offset n takes the causal mask off: `visible` hides the later slots.
+                # Offset n drops the causal mask; `visible` hides later slots.
                 score = indexer_score(query, index_keys, weights, 1, n)
                 score = score.masked_fill(~cache.visible[:, start:end], float("-inf"))
-                # One-token steps read nothing on the host here, so a CUDA graph can hold them.
                 picked = lowest_index_topk(score, count)
                 seen = score.gather(-1, picked) > float("-inf")
             rows = q[:, start:end].reshape(b * (end - start), 1, h, d)
@@ -974,7 +973,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             seen = cache.get_seq_length() if cache is not None else 0
         # After an inputs_embeds prompt, input_ids holds only the generated tokens.
         new = input_ids[:, seen if input_ids.shape[1] > seen else -1 :]
-        # A copy: a slice keeps the stride of all tokens so far, which no two decode steps share.
+        # A copy: a slice keeps the stride of all tokens so far, which differs between steps.
         inputs = {"input_ids": new.clone(memory_format = torch.contiguous_format)}
         if inputs_embeds is not None and seen == 0:
             inputs = {"inputs_embeds": inputs_embeds}

@@ -11,9 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""NemoChonk over a transformers StaticCache: every state keeps its address and shape, so generate can record a decode
-step as a CUDA graph. Linear attention blocks hold their conv window and state, full attention blocks their keys, and
-their values beside the indexer's keys."""
+"""NemoChonk over a transformers StaticCache: fixed addresses and shapes, so a decode step can be a CUDA graph."""
 
 import inspect
 
@@ -47,7 +45,6 @@ def _linear(cache):
 
 
 def fresh(cache):
-    """No token was written yet, read without a wait for the card."""
     layer = _linear(cache)
     return (
         not layer.has_previous_state[0] if layer is not None else int(cache.get_seq_length()) == 0
@@ -55,13 +52,12 @@ def fresh(cache):
 
 
 def _slots(cache, new = 0):
-    """Slots of the full attention layers once `new` more tokens are in (a growable layer grows here), else 0."""
+    """Full attention slots once `new` more tokens are in; a growable layer grows here."""
     layers = [layer for layer in cache.layers if not hasattr(layer, "has_previous_state")]
     return max((layer.get_mask_sizes(new)[0] for layer in layers), default = 0)
 
 
 def full_width(cache, mask):
-    """The prompt's mask over all slots: one shape for every step. None when it hides nothing."""
     if mask is None or mask.dim() != 2:
         return mask
     if not cache.__dict__.get("_unsloth_prompt_padded", True):
@@ -74,8 +70,6 @@ def _pad(mask, width):
 
 
 class StaticStep:
-    """One forward over the cache, in the place of NemoChonkCache: `visible` [b, t, slots] is set after the prompt."""
-
     def __init__(self, cache, rows, tokens, device):
         self.cache, self.rows, self.tokens, self.device = cache, rows, tokens, device
         self.fresh, self.visible = fresh(cache), None
@@ -85,7 +79,6 @@ class StaticStep:
         return self
 
     def look(self, mask):
-        """Sets `visible` from the count on the card; returns the mask of this step's own tokens."""
         slots = _slots(self.cache, self.tokens)
         layer = _linear(self.cache)
         start = layer.cumulative_length_linear if layer is not None else self.cache.get_seq_length()
@@ -124,7 +117,6 @@ class StaticStep:
         layer.update_recurrent_state(recurrent)
 
     def append(self, index, k, v, index_keys):
-        """Writes the new rows and returns every slot of (k, v, index_keys)."""
         both = torch.cat([v, index_keys.to(v.dtype)], dim = -1)
         keys, both = self.cache.layers[index].update(k.unsqueeze(1), both.unsqueeze(1))
         both = both[:, 0]

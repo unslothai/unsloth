@@ -714,7 +714,7 @@ def test_a_cache_of_fixed_size_gives_the_reference_logits(checkpoint, slots, gro
     model = load(converted)
     cache = _static(model, slots, growable)
     with torch.no_grad():
-        for _ in range(2):  # a kept cache is reset and filled again
+        for _ in range(2):
             parts, at = [], 0
             for size in (15, 1, 1, 4, 1, *[1] * (TOKENS - 22)):
                 step = ids[:, at : at + size]
@@ -765,7 +765,6 @@ def test_generate_over_a_fixed_cache_with_padded_rows(checkpoint):
             )
             del model.model.forward
             assert torch.equal(got, want)
-            # One shape for every step after the prompt, or no step could be recorded.
             assert len(seen) == 12 and len({tuple(s.items()) for s in seen[1:]}) == 1
             assert ("attention_mask" in seen[1]) == (not hides.all())
             seen.clear()
@@ -795,7 +794,7 @@ def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, pa
     from unsloth.models import _generic_decode_graphs as GG, vision
 
     monkeypatch.setattr(GG, "_BACKEND", type("Host", (_Host,), {"graphs": []}))
-    # The torch path for packed experts, which only the CPU takes, builds a table that no real recording builds.
+    # The CPU's torch path for packed experts builds a table no real recording builds.
     from unsloth_zoo import mxfp4_dequant
 
     decode, tensor = mxfp4_dequant._mxfp4_dequantize_torch, torch.tensor
@@ -824,7 +823,7 @@ def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, pa
 
 
 def _routed_experts(self, x, top_k_index, weights):
-    """The CPU path splits rows by counts read on the host."""
+    """Stands in for the CPU path, which splits rows by counts read on the host."""
     from unsloth.models.nemochonk.modeling import clamped_relu2
 
     up, down = self.gate_up_proj[top_k_index], self.down_proj[top_k_index]
@@ -852,7 +851,9 @@ def test_a_model_split_over_devices_decodes_over_a_fixed_cache(
     config.unsloth_experts_format = None
     monkeypatch.setattr(modeling.NemoChonkExperts, "forward", _routed_experts)
     monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
-    monkeypatch.setattr(torch, "autocast", lambda **_: contextlib.nullcontext())  # none for meta
+    monkeypatch.setattr(
+        torch, "autocast", lambda **_: contextlib.nullcontext()
+    )  # no autocast for meta
     model = modeling.NemoChonkForCausalLM(config).float().eval()
     layers, core = model.model.layers, model.model
     parts = [(core.embed_tokens, "cpu")]
@@ -872,8 +873,6 @@ def test_a_model_split_over_devices_decodes_over_a_fixed_cache(
 
 @pytest.mark.parametrize("padded", [False, True])
 def test_a_decode_step_reads_no_value_on_the_host(checkpoint, monkeypatch, padded):
-    """The step's tensor operations are traced once and run again without Python, as a CUDA graph would: a length or a
-    branch read on the host would stay what it was in the traced step."""
     from torch.fx.experimental.proxy_tensor import make_fx
 
     from unsloth.models.deepseek_v41 import indexer_score as indexer
