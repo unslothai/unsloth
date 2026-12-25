@@ -54,7 +54,7 @@ def _speed(
 def _decode(pipe, size = 8):
     z = torch.randn(1, 4, 2, size, size, generator = torch.Generator().manual_seed(1))
     with torch.no_grad():
-        return pipe.vae.decode(z, return_dict = False)[0]
+        return pipe.vae.decode(z.to(next(pipe.vae.parameters()).device), return_dict = False)[0]
 
 
 def _attention(vae):
@@ -103,6 +103,30 @@ def test_a_decode_that_overflows_is_repeated_in_fp32(monkeypatch):
         assert got.dtype is F32
         torch.testing.assert_close(got, want, rtol = 0, atol = 4e-3)
     assert freed == [True]  # once, before the repeat; the second clip starts in fp32
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason = "needs Metal")
+def test_on_metal_through_a_move_and_the_repeat():
+    want = _decode(_pipe(), 16)
+    pipe = _pipe()
+    pipe.vae.to("mps")
+    assert _speed(pipe) is True
+    first = _decode(pipe, 16)
+    assert first.device.type == "mps" and first.dtype is F16
+    torch.testing.assert_close(first.float().cpu(), want, rtol = 0, atol = 1e-2)
+    pipe.vae.to("cpu")
+    pipe.vae.to("mps")
+    assert _speed(pipe) is True  # the second expert of a dual-DiT load
+    assert {p.dtype for p in _attention(pipe.vae).parameters()} == {F32}
+    torch.testing.assert_close(_decode(pipe, 16).float().cpu(), want, rtol = 0, atol = 1e-2)
+
+    pipe.vae.decoder.conv_in.register_forward_hook(
+        lambda m, a, out: out * float("inf") if out.dtype is F16 else out
+    )
+    for _ in range(2):
+        got = _decode(pipe, 16)
+        assert got.dtype is F32
+        torch.testing.assert_close(got.cpu(), want, rtol = 0, atol = 1e-2)
 
 
 @pytest.mark.parametrize("fp16", [True, False])
