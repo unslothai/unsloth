@@ -283,7 +283,6 @@ export async function enhanceTyped(
   });
   const endsLine = (text: string, placeholder: string) => /^[^\S\n]*(\n|$)/.test(text.slice(text.indexOf(placeholder) + placeholder.length));
   const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));
-  // Dropped, repeated, reordered or moved into a sentence: the pastes follow under their names instead.
   return kept.join() === placeholders.join() &&
     placeholders.every((placeholder) => endsLine(rewrite, placeholder) || !endsLine(draft, placeholder))
     ? fill(rewrite)

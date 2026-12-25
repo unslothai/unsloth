@@ -215,7 +215,6 @@ let composerCopy = "";
 
 const inlinePasteText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
 
-/** Words moved within the message box stay typed. */
 export function noteComposerCopy({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): void {
   if (selectionStart !== selectionEnd) composerCopy = inlinePasteText(value.slice(selectionStart, selectionEnd));
 }
@@ -240,7 +239,6 @@ function occurrences(text: string, part: string, from = 0): number[] {
   return found;
 }
 
-/** The draft cut where typing meets pasting. A paste edited since is found by its two ends. */
 export function splitInlinePastes(text: string): DraftPart[] {
   const found: { start: number; end: number }[] = [];
   for (const paste of new Set(inlinePastes)) {
@@ -280,7 +278,6 @@ export function splitInlinePastes(text: string): DraftPart[] {
   let at = 0;
   for (const [index, range] of merged.entries()) {
     let { start, end } = range;
-    // A code fence typed around a paste stays with it.
     const open = /(?:^|\n)([^\S\n]*(`{3,}|~{3,})[^\n]*\n\s*)$/.exec(text.slice(at, start));
     const close = /^\s*\n[^\S\n]*(`{3,}|~{3,})[^\S\n]*(?=\n|$)/.exec(text.slice(end, merged[index + 1]?.start));
     if (open && close && open[2][0] === close[1][0]) {
