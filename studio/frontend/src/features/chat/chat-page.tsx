@@ -820,7 +820,8 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const browserOverlaid = useContext(BrowserOverlaidContext);
+  const compareTabsShown = useBrowserStore((state) => state.chat.startsWith("compare:"));
+  const browserOverlaid = useContext(BrowserOverlaidContext) && compareTabsShown;
   const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
@@ -828,6 +829,9 @@ const SingleContent = memo(function SingleContent({
   const browserFloating =
     useBrowserStore((state) => state.floating) && showBrowserPanel && !browserFullView;
   const browserDocked = showBrowserPanel && !browserFloating;
+  const holdsTypedPages = useBrowserStore((state) =>
+    state.tabs.some((tab) => tab.typedAt !== undefined && tab.chat !== state.chat),
+  );
   const chatDock = useBrowserStore((state) => state.chatDock);
   const chatOnRight =
     useBrowserPrefsStore((state) => state.chatSide === "right") &&
@@ -1182,13 +1186,14 @@ const SingleContent = memo(function SingleContent({
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
+              holdsTypedPages && !showBrowserPanel && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
             style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel ? (
+            {showBrowserPanel || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -1726,6 +1731,7 @@ function GeneralCompareHeader({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: (id, meta) => {
         // A plain pick runs with the model's saved settings; Run settings' own config wins.
@@ -4028,7 +4034,10 @@ export function ChatPage({
     }
   }, [view, incognito, setIncognito]);
 
-  const browserOpen = useBrowserStore((state) => state.open);
+  // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
+  const browserOpen = useBrowserStore(
+    (state) => state.open && (view.mode !== "compare" || state.chat === `compare:${view.pairId}`),
+  );
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;
@@ -5371,6 +5380,7 @@ export function ChatPage({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: handleModelPickerChange,
       eject: handleEject,
@@ -6003,7 +6013,7 @@ export function ChatPage({
           >
             <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
             {activityDocked ? (
-              <div className="absolute inset-x-0 top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pe-4 pt-[var(--studio-chat-header-padding-top,11px)]">
+              <div className="absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
                 {showContextMeter ? (
                   <div ref={setContextMeterHost} className="contents" />
                 ) : null}

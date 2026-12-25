@@ -32,7 +32,6 @@ from .parsers import Page
 logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
-# Per call; the rest is archived by later requests, which re-evict the same turns.
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
 # Background embedding waits for idle inference; small batches bound a new generation's wait.
 _PREWARM_BATCH = 16
@@ -466,8 +465,9 @@ def _cached_vectors(identity: Optional[str], texts: list[str]) -> list:
 
 
 def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
-    global _rest_s
+    global _rest_s, _UNREACHABLE
     _rest_s = 0.0
+    _UNREACHABLE = False
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
@@ -1007,7 +1007,7 @@ def _archive_groups(
     seat_memo, live_memo = {}, {}
     written = 0
     # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
-    dense_failed = False
+    dense_failed = capped = False
     embedded = False
     embed_error = None
     conn = None
@@ -1101,6 +1101,7 @@ def _archive_groups(
                 kept.append(entry)
                 used += need
             deferred = len(pending) - len(kept) + skipped
+            capped = deferred > 0
             logger.info(
                 "conversation_archive.embed_capped thread_id=%s groups=%s chunks=%s "
                 "cap=%s deferred_groups=%s",
@@ -1162,6 +1163,7 @@ def _archive_groups(
                 len(pending),
             )
 
+        fts_rowids = None
         for (group, span, digest, chunks, seats, budget, legacy_hash), group_vectors in complete:
             roles = " + ".join(
                 dict.fromkeys(str(message.get("role") or "message") for message in group)
@@ -1203,7 +1205,12 @@ def _archive_groups(
                 ordinal = previous.get("archive_ordinal")
                 archived_at = previous.get("created_at")
                 archived_rowid = previous.get("rowid")
-                store.delete_document(conn, stale, commit = False)
+                if str(previous.get("embedding_model")).startswith(rag_db.VECTORS_DROPPED):
+                    if fts_rowids is None:
+                        fts_rowids = store.fts_rowids_by_document(conn, scope)
+                    store.delete_vectorless_document(conn, stale, fts_rowids.get(stale))
+                else:
+                    store.delete_document(conn, stale, commit = False)
             else:
                 # The nth copy of a repeated turn takes the nth occurrence's position.
                 ordinal = (
@@ -1291,7 +1298,8 @@ def _archive_groups(
             except Exception:
                 pass
 
-    if dense_failed and not (cancel_check is not None and cancel_check()):
+    if (dense_failed or capped) and not (cancel_check is not None and cancel_check()):
+        # Turns past the cap are found by their words now; a later request embeds them in place.
         # Without any copy there is no archive, so search_conversation is never offered (#16706).
         # degraded() stays set: dense recall is still down.
         written += _archive_turns_lexically(
@@ -1429,6 +1437,7 @@ def _log_embedder_pending(model, exc: Exception) -> None:
 
 # Set when an archive write fails, cleared by the next success. Process-wide: the embedder or store fails, not one thread.
 _INGEST_FAILED = False
+_UNREACHABLE = False
 
 
 def degraded() -> bool:
@@ -1436,9 +1445,20 @@ def degraded() -> bool:
     return _INGEST_FAILED
 
 
+def known_degraded() -> bool:
+    """As far as is known: a new probe can take seconds, since it loads the embedder."""
+    return _INGEST_FAILED or _UNREACHABLE or _resting()
+
+
 # Short enough to notice a returning store within a turn or two; long enough to share one probe.
 def reachable() -> bool:
     """Probes with a real encode of x, never empty (empty input upsets llama); never memoised across requests, callers memoise per fit."""
+    global _UNREACHABLE
+    _UNREACHABLE = not _can_encode_and_store()
+    return not _UNREACHABLE
+
+
+def _can_encode_and_store() -> bool:
     if not enabled() or _resting():
         return False
     conn = None
@@ -2878,6 +2898,38 @@ def _transcript_records(messages):
                 yield turn, record, role, call.get("id"), redact_studio_credentials(text)
 
 
+NO_TURNS_MATCHED = "No earlier turns of this conversation matched that query."
+_CURSOR = re.compile(
+    r"(?<![\w.])[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}(?!\w|\.\w)", re.ASCII
+)
+
+
+def cursor_in(value) -> Optional[str]:
+    """The cursor a result gave, also when copied with its label ("cursor=2.1.0", "[2.1.0 user]")."""
+    found = _CURSOR.search(value) if isinstance(value, str) else None
+    return found and found.group()
+
+
+def _without_the_question(messages: list[dict]) -> list[dict]:
+    """The message still being answered without its text: the model reads it anyway, and a copied
+    question would only find itself. The turns keep their numbers."""
+    from core.inference.context_window import _attachment_body_chars
+    from core.inference.mcp_images import is_synthetic_image_turn
+
+    for at in range(len(messages) - 1, -1, -1):
+        role = messages[at].get("role")
+        if is_injected(messages[at]) or is_synthetic_image_turn(messages[at]):
+            continue
+        if role == "user":
+            # The prompt may hold only the start of a long file.
+            if _attachment_body_chars(messages[at]):
+                break
+            return [*messages[:at], {**messages[at], "content": ""}, *messages[at + 1 :]]
+        if role == "assistant" and not messages[at].get("tool_calls"):
+            break
+    return messages
+
+
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
@@ -2894,22 +2946,25 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                 ]
     query = arguments["query"]
     # A model that spells out every optional argument sends "", 0 or null, not nothing.
-    role = arguments.get("role") or None
-    first = arguments.get("turn") or 1
-    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    role = arguments.get("role")
+    if role not in ("user", "assistant", "tool"):
+        role = None
+
+    def number(name, least):
+        n = arguments.get(name)
+        return n if type(n) is int and n >= least else None
+
+    turn = number("turn", 1)
+    first = turn or 1
+    last = number("end_turn", first) or turn or 1 << 60
     context = arguments.get("context")
-    context = 96 if context in (None, "") else context
-    cursor = arguments.get("cursor") or "1.1.0"
-    if (
-        role not in (None, "user", "assistant", "tool")
-        or any(type(n) is not int for n in (first, last, context))
-        or not (1 <= first <= last and 0 <= context <= 1024)
-        or not isinstance(cursor, str)
-        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
-    ):
-        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    context = min(max(context, 0), 1024) if type(context) is int else 96
+    # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
+    cursor = cursor_in(arguments.get("cursor")) or "1.1.0"
     start_turn, start_record, offset = map(int, cursor.split("."))
     limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+    if query.strip():
+        branch = _without_the_question(branch)
 
     width = 512
 
@@ -2933,7 +2988,7 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
 
     hits = list(itertools.islice(matches(), limit + 1))
     if not hits:
-        return "No earlier turns of this conversation matched that query."
+        return NO_TURNS_MATCHED
     partial = None
     while True:
         rows = []

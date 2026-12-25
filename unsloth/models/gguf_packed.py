@@ -1026,6 +1026,7 @@ class GgufPackedState:
     _unsloth_packed_weight_state = True
     # FastLanguageModel's fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
     _unsloth_fp8_dgrad = True
+    _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
     def __init__(self, module):
         self.module = module
@@ -1770,6 +1771,20 @@ def prepare_gguf_int8(model):
                 )
             _drop_gguf_int8(bases)
             return 0
+    from .float8_training import int8_exact_linears, report_int8_exact_linears
+
+    exact = int8_exact_linears(model)
+    kept = [base for base in bases if id(base) in exact]
+    for base in kept:
+        base.__dict__["_unsloth_gguf_int8_ok"] = False
+        for name in ("_unsloth_gguf_int8_codes", "_unsloth_packed_state"):
+            base.__dict__.pop(name, None)
+        out_features, in_features = base.shape
+        codes = 2 if getattr(_int8_kernels(), "_CACHE_T", False) else 1
+        need[base._parameters["weight_packed"].device] -= out_features * (codes * in_features + 4)
+    bases = [base for base in bases if id(base) not in exact]
+    if not bases:
+        return 0
     try:
         for base in bases:
             base.mxfp4_quant_state()._codes()
@@ -1807,6 +1822,7 @@ def prepare_gguf_int8(model):
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB)."
         )
     _report_gguf_int8(model, lines)
+    report_int8_exact_linears(model, [id(base) for base in kept])
     _mark_int8_layer_dims(model)
     return len(bases)
 
@@ -1927,6 +1943,7 @@ class GgufInt8PackedState(GgufPackedState):
     dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
 
     _unsloth_fp8_dgrad = True
+    _unsloth_gguf_blocks = False
 
     def __init__(self, module):
         super().__init__(module)
@@ -2863,6 +2880,9 @@ _GGUF_METADATA_HOOKED = []
 @contextlib.contextmanager
 def _gguf_metadata_memo():
     _install_gguf_metadata_memo()
+    if _GGUF_METADATA_MEMO.get() is not None:
+        yield  # inside another load: what it parsed is still right
+        return
     token = _GGUF_METADATA_MEMO.set({})
     try:
         yield
@@ -3332,11 +3352,12 @@ def _read_gguf_rope_freqs(path):
 @functools.lru_cache(maxsize = 8)
 def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
+    # Its stock array parsing takes seconds on a large vocabulary that nobody reads here.
     import numpy as np
-    from gguf import GGUFReader
+    from .gguf_fast_metadata import _open_reader
 
     for shard, _, _ in key:
-        for tensor in GGUFReader(shard).tensors:
+        for tensor in _open_reader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
     return None
@@ -6777,8 +6798,13 @@ def convert_gguf_packed_model(model, dtype = None):
         except Exception:
             pass
     if census.get("native_nvfp4"):
-        from .onthefly_quant import _routed_linear_parts
+        from transformers.modeling_utils import PreTrainedModel
+        from .onthefly_quant import _install_save_hook, _routed_linear_parts
+
         _routed_linear_parts()[1]()
+        # A plain save_pretrained decodes these layers too: nothing reads their packed tensors back.
+        _install_save_hook(PreTrainedModel)
+        model._unsloth_onthefly_fp4 = census["native_nvfp4"]
     _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):

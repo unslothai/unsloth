@@ -620,6 +620,7 @@ async function targetForSelection(
     toolsEnabled: true,
     ragEnabled: false,
     incognito: false,
+    draftMemoryOff: [],
     hydratePersistedSettings: async () => undefined,
   };
   const deps = {
