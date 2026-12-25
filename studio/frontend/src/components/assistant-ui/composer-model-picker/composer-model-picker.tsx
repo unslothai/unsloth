@@ -1967,7 +1967,7 @@ function SearchField({
   );
 }
 
-export function ComposerModelPicker({
+export const ComposerModelPicker = memo(function ComposerModelPicker({
   side = "top",
   align = "end",
 }: { side?: "top" | "bottom"; align?: "start" | "end" }) {
@@ -7099,4 +7099,4 @@ export function ComposerModelPicker({
       />
     </Popover>
   );
-}
+});
