@@ -152,6 +152,8 @@ test("a standalone consumer renders its own categories and memory without a chat
     ...ui,
     "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/chevron-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   });
   const panel = React.createElement(
     ContextSummary,
@@ -173,9 +175,7 @@ test("a standalone consumer renders its own categories and memory without a chat
     },
     React.createElement(ContextMemorySection, {
       title: "Workspace memory",
-      load: async () => {
-        throw new Error("A collapsed section must not request memory.");
-      },
+      load: async () => ({ status: "enabled" as const, facts: [], saved_here: [], omitted: 0 }),
     }),
   );
   const html = renderToStaticMarkup(panel);
@@ -197,4 +197,57 @@ test("a standalone consumer renders its own categories and memory without a chat
   );
   assert.match(inline, /aria-hidden="true">1,759<\/span>/);
   assert.match(inline, /context\.compactsAt 5,268/);
+});
+
+test("the memory list says how many there are, what this chat saved, and why there are none", () => {
+  const fact = (key: string, scope = "personal") => ({ scope, key, value: `fact ${key}` });
+  const render = (snapshot: object) => {
+    let first = true;
+    const { ContextMemorySection } = loadWithStubs<
+      typeof import("../src/components/context-memory-section.tsx")
+    >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
+      // The first state is the loaded snapshot, which static markup would never fetch.
+      react: {
+        ...React,
+        useState: (initial: unknown) => {
+          const value = first ? snapshot : initial;
+          first = false;
+          return [value, () => {}];
+        },
+      },
+      "react/jsx-runtime": jsxRuntime,
+      "@/components/context-summary": {
+        DisclosureSummary: ({ value }: { value: React.ReactNode }) =>
+          React.createElement("summary", null, value),
+      },
+      "@/i18n": {
+        useT: () => (key: string, values?: { count?: number }) =>
+          [key, values?.count].filter((part) => part !== undefined).join(" "),
+      },
+      "@/lib/chevron-icons": {},
+      "@hugeicons/react": { HugeiconsIcon: () => null },
+    });
+    return renderToStaticMarkup(
+      React.createElement(ContextMemorySection, { load: async () => snapshot as never }),
+    );
+  };
+  const loaded = { status: "enabled", facts: [], saved_here: [], omitted: 0 };
+
+  const mixed = render({
+    ...loaded,
+    facts: [fact("old"), fact("new"), fact("new", "project")],
+    saved_here: [fact("new")],
+  });
+  assert.match(mixed, /<summary>3<\/summary>/);
+  assert.equal(mixed.match(/context\.memorySavedHere/g)?.length, 1);
+  assert.equal(mixed.match(/context\.memoryProject/g)?.length, 1);
+  assert.ok(mixed.indexOf("fact new") < mixed.indexOf("fact old"), "this chat's own come first");
+
+  const many = render({ ...loaded, facts: Array.from({ length: 9 }, (_, i) => fact(`${i}`)), omitted: 2 });
+  assert.equal(many.match(/<li/g)?.length, 4);
+  assert.match(many, /context\.memoryShowAll 9/);
+  assert.match(many, /context\.memoryOmitted 2/);
+
+  assert.match(render(loaded), /context\.memoryNone/);
+  assert.match(render({ ...loaded, status: "thread_disabled" }), /memoryOff<\/summary>.*memoryThreadDisabled/);
 });
