@@ -795,7 +795,6 @@ _GLOB_FOLDS_CASE = os.name == "nt"
 def _listed_mp4s(
     directory: Path, archived: bool
 ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, float, bool]]]:
-    """The flags, and (stem, mtime, canonical regular file) per ``*.mp4`` on that shelf, in order."""
     with os.scandir(directory) as scan:
         try:
             entries = list(scan)

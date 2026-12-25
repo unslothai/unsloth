@@ -1184,7 +1184,6 @@ def _generate_progress_response(progress: dict) -> VideoGenerateProgressResponse
     from core.inference import video_gallery
 
     video = progress.get("video")
-    # The Video page adds the clip it reads here to its list.
     if video and video_gallery.is_held(video["id"]):
         progress = {**progress, "video": None}
     return VideoGenerateProgressResponse(**progress)

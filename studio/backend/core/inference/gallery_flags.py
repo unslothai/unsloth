@@ -21,7 +21,6 @@ _SCHEMA_VERSION = 1
 _STORE_NAME = ".flags.json"
 # Marks a store written over an illegible one: absence of a flag is not proof. See _carry_taint.
 _TAINT_KEY = "unreadable"
-# Made in a temporary chat that is not saved: see temporary_media.
 _HELD_KEY = "temporary_chat"
 _lock = threading.RLock()
 # Directories this process has file-locked, guarded by _lock: flock would wait on its own second descriptor.
@@ -376,7 +375,6 @@ def forget(directory: Path, item_ids) -> None:
 
 
 def forget_locked(directory: Path, item_ids) -> None:
-    """``forget`` for a caller already inside ``exclusive()``."""
     ids = {i for i in item_ids if i}
     if not ids:
         return

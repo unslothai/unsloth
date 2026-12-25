@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a temporary chat makes is listed nowhere until that chat is saved."""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,7 +46,6 @@ def in_chat(
     temporary = True,
     chat = "chat-1",
 ):
-    """Runs ``run`` where a chat's tools run: inside the request the chat route has read."""
     answer = []
 
     def during_the_request(_payload):
@@ -445,7 +442,6 @@ def test_a_speech_models_reply_in_a_temporary_chat_is_listed_once_it_is_saved(
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
 
     def speak():
-        # The hook in_chat runs this from, which the speech route calls too.
         monkeypatch.setattr(inference, "_reject_unsupported_content_parts", lambda payload: None)
         reply = inference._generate_audio(payload, request, "unsloth")
         with ThreadPoolExecutor(1) as pool:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps what a temporary chat makes out of the galleries and the Library until that chat is saved"""
-
 from __future__ import annotations
 
 import time
@@ -15,7 +13,6 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# The id of the temporary chat this request answers; None for every other request.
 temporary_chat: ContextVar[Optional[str]] = ContextVar("temporary_chat", default = None)
 
 # A page can outlive a restart with its temporary chat still open, and save it then.
@@ -40,7 +37,7 @@ def unsaved_chats() -> set[str]:
             chats.update(
                 held["chat"] for held in gallery_flags.held(gallery.gallery_dir()).values()
             )
-        except Exception as exc:  # noqa: BLE001 -- one unavailable gallery must not hide the others' holds
+        except Exception as exc:  # noqa: BLE001
             logger.warning("temporary_media.holds_unreadable: %s", exc)
     return {chat_id for chat_id in chats if not _saved(chat_id)}
 
@@ -60,7 +57,7 @@ def release(chat_id: str) -> None:
     for gallery in _galleries():
         try:
             gallery_flags.release(gallery.gallery_dir(), chat_id)
-        except Exception as exc:  # noqa: BLE001 -- the chat is saved; sweep() releases what is left
+        except Exception as exc:  # noqa: BLE001
             logger.warning("temporary_media.release_failed: %s", exc)
 
 
@@ -78,7 +75,6 @@ def _expire(gallery, directory: Path, item_id: str) -> None:
         except OSError as exc:
             logger.warning("temporary_media.delete_failed: %s", exc)
             return
-        # Still on disk: it stays unlisted and the next sweep retries.
         if not deleted and any(directory.glob(f"{item_id}.*")):
             return
         if get_chat_thread(held["chat"]) is None:
@@ -91,7 +87,6 @@ def _expire(gallery, directory: Path, item_id: str) -> None:
 
 
 def sweep() -> None:
-    """Deletes what temporary chats left behind, a day after it was made."""
     cutoff = time.time() - _KEEP_S
     for gallery in _galleries():
         try:
@@ -101,5 +96,5 @@ def sweep() -> None:
                     gallery_flags.release(directory, held["chat"])
                 elif held["at"] < cutoff:
                     _expire(gallery, directory, item_id)
-        except Exception as exc:  # noqa: BLE001 -- housekeeping
+        except Exception as exc:  # noqa: BLE001
             logger.warning("temporary_media.sweep_failed: %s", exc)

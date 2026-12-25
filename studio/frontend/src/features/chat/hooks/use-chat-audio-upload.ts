@@ -487,7 +487,6 @@ export function useChatAudioUpload({
               source.model,
               source.language,
             ),
-            // The transcript goes into the chat itself, so saving the chat still keeps it.
             persist: !useChatRuntimeStore.getState().incognito,
             signal: controller.signal,
           },
