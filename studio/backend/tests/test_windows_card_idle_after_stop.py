@@ -104,12 +104,14 @@ def test_a_writing_server_is_idle_before_it_is_ended(server, _windows_nvidia, te
     assert not _windows_nvidia
 
 
-def test_a_server_that_does_not_finish_is_ended_and_the_card_opened(server, _windows_nvidia):
+def test_a_server_that_does_not_finish_is_ended_and_the_card_opened(server, monkeypatch):
     s = server(busy_s = 60)
+    ended = []
+    monkeypatch.setattr(gpu_stop, "wake_card", lambda: ended.append(s.child.poll() is not None))
     start = time.monotonic()
     s.llama._kill_process(teardown = True)
     assert gpu_stop.IDLE_BUDGET_S - 0.5 < s.ended_at - start < 20
-    assert len(_windows_nvidia) == 1 and _windows_nvidia[0] > s.ended_at
+    assert ended == [True], "the card is opened once, after the server is gone"
 
 
 def test_an_idle_server_is_ended_at_once(server, _windows_nvidia):
