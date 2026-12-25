@@ -516,8 +516,8 @@ class StudioChat:
             if kv:
                 from core.inference.llama_keepwarm import _set_kv_resume
 
-                # No identity: an identity would hold a Process.
-                _set_kv_resume({**kv, "origin": "swap"})
+                # Only the model's name: the whole identity would hold a Process.
+                _set_kv_resume({**kv, "origin": "swap", "identity": snap.identity[:1]})
             launch = snap.launch
             if snap.credential is not None:
                 account_id, token = snap.credential

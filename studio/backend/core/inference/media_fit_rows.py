@@ -35,8 +35,12 @@ _RADEON = {
 }
 # Radeon chips on the PC's own memory: GiB the driver gives the GPU. Ryzen AI Max, INT8 on Auto: the video load asks for
 # 62.9 GiB free and the image load for 52.0; the rest is for the driver, the desktop and other programs. Windows gives
-# 76.8 on a 128 GB PC and more once the firmware sets memory aside. H3-Image needs less, but only such PCs were run.
-_RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0}}
+# 76.8 on a 128 GB PC and more once the firmware sets memory aside. H3-Image and LTX-2.5 need less, but only such PCs
+# were run.
+_RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
+# Off Linux, the most such memory in GiB: above it Auto loads bf16, which fits there but was not run. Linux always takes
+# INT8 (``VIDEO_UNIFIED_INT8_FIRST``).
+_INT8_POOL_MAX = {_LTX25: 78.5}
 # Integrated GPUs that sit beside a card; the picker never offers the rows above on shared memory.
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
@@ -52,9 +56,11 @@ def _radeon_rows() -> dict:
     return _RADEON.get(chips.pop(), {}) if len(chips) == 1 else {}
 
 
-def shared_memory_fit_tiers(names: Iterable[str] = ()) -> dict[str, list[dict]]:
+def shared_memory_fit_tiers(
+    names: Iterable[str] = (), pool_gib: float = 0.0
+) -> dict[str, list[dict]]:
     """Rows for a PC whose only GPU is one of ``_RADEON_SHARED``, not under WSL2, where it was not run. ``names``: the
-    GPUs' names, for Windows, where no file gives the chip."""
+    GPUs' names, for Windows, where no file gives the chip. ``pool_gib``: the memory the GPU may use, 0 if unknown."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
     from utils.paths.path_utils import _is_wsl
@@ -83,6 +89,7 @@ def shared_memory_fit_tiers(names: Iterable[str] = ()) -> dict[str, list[dict]]:
             }
         ]
         for repo, pool in rows.items()
+        if sys.platform.startswith("linux") or pool_gib <= _INT8_POOL_MAX.get(repo, pool_gib)
     }
 
 

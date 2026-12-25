@@ -2,7 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { pdfDataOptions } from "../../lib/pdf-data";
-import { commentLine, normalizeExtractedText } from "./extracted-text";
+import { normalizeExtractedText } from "./extracted-text";
+
+const MAX_COMMENTED_CHARS = 200;
+
+function commentLine(kind: string, author: string, on: string, text: string): string {
+  const quote = on.length > MAX_COMMENTED_CHARS ? `${on.slice(0, MAX_COMMENTED_CHARS)}…` : on;
+  return `[${kind}${author && ` by ${author}`}${quote && ` on "${quote}"`}: ${text}]`;
+}
 
 const PDF_HIDDEN = 2;
 const PDF_NOTE_SKIP = new Set(["Popup", "Link", "Widget"]);

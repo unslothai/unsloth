@@ -1143,7 +1143,7 @@ def test_actual_media_load_routes_refuse_before_engine_activation_or_load(
         begin_load = lambda *_a, **_k: touched.append("load"),
     )
 
-    async def ordinal(*_args):
+    async def ordinal(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(diffusion, "get_diffusion_backend", lambda: backend)

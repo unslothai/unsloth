@@ -1554,6 +1554,7 @@
 "LLAMA_SPEC_MTP_SHAPE_DEFAULT",
 "LLAMA_SPEC_REJECT_RNG_CARRY",
 "LLAMA_SPEC_STOP_TRIM",
+"n_cmpl = %d needs %d recurrent state rows in parallel; this server keeps %d (--kv-resident-seqs %d), so use n_cmpl <= %d",
 "srv  %12.*s: [mtmd] estimated worst-case memory usage of mmproj is %.2f MiB (took %.2f ms)"
 ]
 },
