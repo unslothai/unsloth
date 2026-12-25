@@ -2414,10 +2414,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 not blocked and boundary_blocker is None and per_document_blocker is None
             )
             if pack_padded_ok and packed_rows is None:
-                try:
-                    packed_rows = _packed_rows_verdict(model, model_config)
-                except Exception:
-                    packed_rows = "mixes"
+                packed_rows, reason = _checked_packed_rows(model, model_config)
+                pack_padded_ok = reason is None
             try:
                 setattr(
                     config_arg,

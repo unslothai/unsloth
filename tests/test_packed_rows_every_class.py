@@ -434,10 +434,38 @@ def test_a_model_given_by_name_is_not_trained_on_unchecked_packed_rows(monkeypat
         _trainer("tiny/model", loaded = _unlisted(_llama()), packing = True)
 
 
-def test_weights_that_are_not_here_are_not_probed():
-    with torch.device("meta"):
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("away", ["offloaded", "zero3"])
+def test_weights_that_are_not_here_leave_it_to_the_measured_list(monkeypatch, caplog, listed, away):
+    monkeypatch.setattr(trainer_module.logger, "propagate", True)
+    if away == "offloaded":
+        with torch.device("meta"):
+            model = _llama()
+    else:
         model = _llama()
-    assert trainer_module._packed_rows_verdict(model, model.config) is None
+        for index, param in enumerate(model.parameters()):
+            param.ds_id = index
+    if not listed:
+        model = _unlisted(model)
+    with caplog.at_level("WARNING", logger = trainer_module.logger.name):
+        args = _trainer(model, packing = True).args
+    assert bool(args.packing) is listed
+    assert "offloaded or partitioned" in caplog.text
+    if not listed:
+        assert "TinyForCausalLM" in caplog.text and "UNSLOTH_PACK_UNCHECKED_ROWS=1" in caplog.text
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_check_that_fails_on_another_rank_decides_here_too(monkeypatch, listed):
+    import unsloth._packed_rows as packed_rows
+
+    monkeypatch.setattr(packed_rows, "_on_any_rank", lambda failed, mixes: (True, mixes))
+    model = _llama() if listed else _unlisted(_llama())
+    verdict, reason = packed_rows._checked_packed_rows(model, model.config)
+    assert (reason is None) is listed
+    assert listed or "another rank" in reason
+    monkeypatch.setattr(packed_rows, "_on_any_rank", lambda failed, mixes: (False, True))
+    assert packed_rows._checked_packed_rows(model, model.config)[0] == "mixes"
 
 
 if __name__ == "__main__":
