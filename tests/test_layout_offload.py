@@ -185,8 +185,11 @@ def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkey
 
 
 def test_a_rank_swaps_only_whole_frozen_weights_it_holds(monkeypatch):
+    from unsloth.models import fsdp2_native
     from unsloth.models.fsdp2_native import FSDP2Config
 
+    if not fsdp2_native._supports_ignored_params(fsdp2_native._fsdp_api()[2]):
+        pytest.skip("this torch cannot leave weights out of FSDP2, so its own CPU offload is used")
     model = Model()
     model.requires_grad_(False)
     ask = lambda count = 2: layout_offload._can_swap_frozen(model, count, FSDP2Config())  # noqa: E731
