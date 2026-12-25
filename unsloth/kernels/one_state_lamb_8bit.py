@@ -75,12 +75,13 @@ def _moment(s, g, beta1, step, KIND: tl.constexpr,  # 0 momentum, 1 rmsprop, 2 a
     return s
 
 
-@triton.jit(do_not_specialize = ["T", "PROGRAMS"])
+@triton.jit(do_not_specialize = ["T", "PROGRAMS", "AGE"])
 def _one_state_kernel(
     TABLE,  # int64 [11, T]: addresses of weight, gradient and _KEYS, then size, param group, step, first program
     WEIGHT_OF,  # int32 [programs]: the weight of each program
     T,
     PROGRAMS,
+    AGE,  # steps since TABLE was built, this one included
     Q1,
     SCALE,  # SCALED: float32 [T], the trust scale of each weight
     NORMS,  # NORM: float32 [2, programs], squared norms of update and weight
@@ -104,6 +105,7 @@ def _one_state_kernel(
         t, TABLE + 8 * T, TABLE + 9 * T, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
         EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     )  # fmt: skip
+    step = step + AGE
     rows = (pid - tl.load(TABLE + 10 * T + t)) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
     valid = offs < n
@@ -157,12 +159,13 @@ def _one_state_kernel(
             tl.store(S1 + offs, s1, valid)
 
 
-@triton.jit(do_not_specialize = ["T", "PROGRAMS"])
+@triton.jit(do_not_specialize = ["T", "PROGRAMS", "AGE"])
 def _lamb_kernel(
     TABLE,  # as _one_state_kernel's
     WEIGHT_OF,
     T,
     PROGRAMS,
+    AGE,
     Q1,
     Q2,
     SCALE,  # SCALED: float32 [T], the trust scale of each weight
@@ -189,6 +192,7 @@ def _lamb_kernel(
         t, TABLE + 8 * T, TABLE + 9 * T, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
         EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     )  # fmt: skip
+    step = step + AGE
     rows = (pid - tl.load(TABLE + 10 * T + t)) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
     valid = offs < n
@@ -313,6 +317,8 @@ class StepPlan:
         self.aligned = all(a % 16 == 0 for column in columns for a in (column[0], *column[2:4]))
         self.qmaps = [state.get("qmap1"), state.get("qmap2")] if self.eight else [None, None]
         self.table = torch.tensor(list(zip(*columns)), dtype = torch.int64).to(self.device)
+        self.grad_row = self.table[1]
+        self.age = 0
         self.weight_of = torch.repeat_interleave(
             torch.arange(len(members), dtype = torch.int32, device = self.device),
             torch.tensor(counts, device = self.device),
@@ -339,9 +345,9 @@ class StepPlan:
         table = self.table
         grads = [g.data_ptr() for g in grads]
         if grads != self.grads:
-            table[1].copy_(torch.tensor(grads, dtype = torch.int64), non_blocking = True)
+            self.grad_row.copy_(torch.tensor(grads, dtype = torch.int64), non_blocking = True)
             self.grads = grads
-        table[9].add_(1)
+        self.age += 1
         lamb = self.name == "lamb"
         filled = [*scalars, *[(0.0,) * 5] * (MAX_GROUPS - len(scalars))]
         values = [float(x) for column in zip(*filled) for x in column]
@@ -369,7 +375,7 @@ class StepPlan:
         scaled = max_unorm > 0.0
 
         def run(scale, norms, norm):
-            args = (table, self.weight_of, T, self.programs, *maps, scale, norms, *values)
+            args = (table, self.weight_of, T, self.programs, self.age, *maps, scale, norms, *values)
             _run(kernel, (self.programs,), args, SCALED = scaled and not norm, NORM = norm, **const)
 
         with torch.cuda.device(self.device):
