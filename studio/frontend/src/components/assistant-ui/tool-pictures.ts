@@ -68,12 +68,16 @@ export function viewsPictureBelowCard(parts: readonly Part[], toolCallId: string
   const index = parts.findIndex((part) => part.toolCallId === toolCallId);
   const view = parts[index];
   if (view?.toolName !== "view_image") return false;
-  return parts.slice(0, index).some((part) => {
-    if (!SANDBOX_RUN_TOOLS.has(part.toolName ?? "") || !isSandboxToolResult(part.result)) return false;
-    const { images, sessionId } = part.result as unknown as { images: string[]; sessionId: string };
+  // Only the last run that drew the picture can still show it.
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const { toolName, toolCallId: runId = "", result } = parts[i];
+    if (!SANDBOX_RUN_TOOLS.has(toolName ?? "") || !isSandboxToolResult(result)) continue;
+    const { images, sessionId } = result as unknown as { images: string[]; sessionId: string };
+    if (sessionId === "" || images.length > MAX_PICTURES_BELOW_CARD) continue;
     const viewed = images.filter((name) => isViewOf(view, name));
-    if (sessionId === "" || viewed.length === 0) return false;
-    const below = picturesBelowCard(parts, part.toolCallId ?? "", images);
+    if (viewed.length === 0) continue;
+    const below = picturesBelowCard(parts, runId, images);
     return viewed.some((name) => below.includes(name));
-  });
+  }
+  return false;
 }
