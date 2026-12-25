@@ -454,6 +454,13 @@ def h3_diffusers_min_host_ram_gb() -> float:
     )
 
 
+def h3_shared_memory_host_floor_gb() -> float:
+    """The RAM floor the load applies when a shared-memory GPU holds every component. Windows keeps the offload floor,
+    see ``_h3_unified_pool_holds_whole_set``."""
+    whole_set = None if platform.system() == "Windows" else h3_whole_set_host_ram_gb()
+    return h3_diffusers_min_host_ram_gb() if whole_set is None else whole_set
+
+
 def h3_host_total_bytes() -> int:
     """Physical RAM, capped at the enforcing cgroup limit: no reading of ``h3_host_capacity_bytes`` can exceed it on
     Linux."""

@@ -1024,6 +1024,7 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
+    _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
     def __init__(self, module):
         self.module = module
@@ -1893,6 +1894,7 @@ class GgufInt8PackedState(GgufPackedState):
     dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
 
     _unsloth_fp8_dgrad = True
+    _unsloth_gguf_blocks = False
 
     def __init__(self, module):
         super().__init__(module)
@@ -6734,8 +6736,13 @@ def convert_gguf_packed_model(model, dtype = None):
         except Exception:
             pass
     if census.get("native_nvfp4"):
-        from .onthefly_quant import _routed_linear_parts
+        from transformers.modeling_utils import PreTrainedModel
+        from .onthefly_quant import _install_save_hook, _routed_linear_parts
+
         _routed_linear_parts()[1]()
+        # A plain save_pretrained decodes these layers too: nothing reads their packed tensors back.
+        _install_save_hook(PreTrainedModel)
+        model._unsloth_onthefly_fp4 = census["native_nvfp4"]
     _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):

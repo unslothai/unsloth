@@ -292,6 +292,15 @@ def _archive_is_degraded() -> bool:
         return False
 
 
+def _archive_known_degraded() -> bool:
+    """For the price of a result: a short chat never needs the embedder, which loads for seconds."""
+    try:
+        from core.rag import conversation_archive
+        return conversation_archive.known_degraded()
+    except Exception:  # noqa: BLE001 -- unreadable flag counts as healthy
+        return False
+
+
 def _archive_write_failed() -> bool:
     try:
         from core.rag import conversation_archive
@@ -15471,6 +15480,23 @@ def _qwen4_long_context(
     return (want, start) if start <= now < want else None
 
 
+def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -> dict[str, str]:
+    """Measured on an RTX 3060 only. Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or "--cache-type-k" in cmd
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        or not _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_KEEP_MARKER)
+        or not _kv_lend_saves_logits_first(lib_dir)
+    ):
+        return {}
+    return dict(_KV_LEND_KEEP_SETS)
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -15964,6 +15990,8 @@ def _cache_fit_target_argv(
 # Reading a prompt that fills the context takes up to 900 MiB that fit does not count. RTX 3090 at 153K, lowest free:
 # 1024 left 123 MiB, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes.
 _CARD24_DFLASH_FIT_TARGET_MIB = 1344
+# llama.cpp's own floor lets prompt groups grow until 128 MiB is free: an RTX 4090 fell to 127 MiB, 448 left 413.
+_CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
 
@@ -16548,11 +16576,23 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_measured_host(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """On Linux only with the experts loaded into RAM: the mapped plan (64 GB of RAM) is unmeasured."""
+    return sys.platform == "win32" or (_x86_64_linux() and _argv_loads_pinned(cmd, env))
+
+
+def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _nemochonk_measured_host(cmd, env) and _uneven_prompt_batch(cmd, env)
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
-    return _moe_cache_on_mtp(cmd, env) and (
-        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
-        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    return (
+        _nemochonk_measured_host(cmd, env)
+        and _moe_cache_on_mtp(cmd, env)
+        and (
+            env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+            or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+        )
     )
 
 
@@ -16828,6 +16868,7 @@ class _MeasuredReserve(NamedTuple):
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
+    kv: Optional[str] = None  # None: any K/V type
 
 
 _MEASURED_RESERVES = (
@@ -16842,6 +16883,20 @@ _MEASURED_RESERVES = (
         True,
         576,
         288,
+    ),
+    # Less free VRAM plans q8_0 KV that lends nothing. A prompt that fills the context left 140 MiB free on an RTX 4060 Ti
+    # with 14,550 MiB free, 314 with this floor; a floor of 320 read 8K prompts 12% slower.
+    _MeasuredReserve(
+        (15872, 16384),
+        _GEMMA4_ARCHS,
+        "26b-a4b-it-ud-q4_k_xl",
+        (65536, 262144),
+        "2048",
+        True,
+        False,
+        512,
+        288,
+        "q8_0",
     ),
 )
 
@@ -16874,6 +16929,7 @@ def _measured_reserve(
             and row.ctx[0] < ctx <= row.ctx[1]
             and ubatch == row.ubatch
             and lends == row.lends
+            and (row.kv is None or _effective_main_cache_types(cmd, env) == (row.kv, row.kv))
             and _extra_args_requests_mtp(cmd, env) == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
@@ -16896,7 +16952,7 @@ def _measured_reserve_argv(
     out = list(cmd)
     flags = ("--fit-target", "-fitt")
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(row.fit_target)
-    return out
+    return out if out != list(cmd) else None
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17119,7 +17175,7 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
+    # unslothai/llama.cpp#780. Measured on the 32 GB plans: Windows with 64 GB (experts mapped) and 128 GB of RAM, Linux with 128.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -17127,7 +17183,6 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
         when = _nemochonk_draft_head_plan,
-        host = lambda: sys.platform == "win32",
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
@@ -17286,15 +17341,14 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
-    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch, this once per 8192 tokens.
+    # RTX 5090, lowest free: Windows 575 MiB, Linux 289 (reserve 978, not 2048).
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
         _LLAMA_COMMON_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
-        when = _uneven_prompt_batch,
-        host = lambda: sys.platform == "win32",
+        when = _nemochonk_prompt_groups,
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
     ),
@@ -42947,16 +43001,25 @@ class LlamaCppBackend:
             hip_arch = _pin_hip_arch,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
+        floor = row.grow_floor if row is not None else None
         if (
-            row is not None
-            and row.grow_floor
+            row is None
+            and _x86_64_linux()
+            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and _card24_fit_target_argv(
+                cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+            )
+        ):
+            floor = _CARD24_DFLASH_GROW_FLOOR_MIB
+        if (
+            floor
             and _LM_GROW_FLOOR_ENV not in _env
             # The floor without the raised target is slower, and a target the user set is not raised.
             and margin is None
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
-            _env[_LM_GROW_FLOOR_ENV] = str(row.grow_floor)
+            _env[_LM_GROW_FLOOR_ENV] = str(floor)
             return _env
         return _env if _set else None
 
@@ -59828,6 +59891,7 @@ class LlamaCppBackend:
                         if _lend_now:
                             _attempt_env = {
                                 **env,
+                                **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
@@ -72917,6 +72981,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             denial = decision.tool_denied_event(_decision_reason)
+                            tool_controller.record_refusal(_decision_reason)
                             yield denial
                             denied_message = {
                                 "role": "tool",
@@ -72966,7 +73031,7 @@ class LlamaCppBackend:
                         return (
                             not _iteration_can_reset
                             or not _request_uses_checkpoint(context_policy)
-                            or _archive_is_degraded()
+                            or _archive_known_degraded()
                         )
 
                     def _drop_preview(pending, headroom):
@@ -75631,7 +75696,7 @@ _binary_scan.register(
     _DSV41_BOS_SINK_GUARD_RE,
 )
 _binary_scan.register(
-    _LLAMA_COMMON_LIB_NAMES,
+    _LLAMA_COMMON_LIB_GLOBS,  # the real file is libllama-common.so.1.2.0, which _LLAMA_COMMON_LIB_NAMES does not name
     *_FITTER_MARKERS,
     *_LINKED_LIB_MARKERS,
     *(
@@ -75660,7 +75725,7 @@ _binary_scan.register(
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
 # KV parking markers: common/ (server or libllama-common) and libllama; a static server carries both.
 _binary_scan.register(
-    (*_LLAMA_COMMON_LIB_NAMES, "llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+    (*_LLAMA_COMMON_LIB_GLOBS, "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
     *_preempt.PREEMPT_RAM_MARKERS,
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,
