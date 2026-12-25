@@ -2329,3 +2329,17 @@ def test_a_quoted_text_cannot_end_its_own_quote(closing):
         assert closing not in block.split("New message")[0]
     # Citations keep the text as it is.
     assert source["text"] == page
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "while size < chunk and i <chunk: pass",
+        "for (i = 0; i < chunk.size; i++) n = i < chunk_size",
+        "<chunk-list></chunk-list> <chunks></chunks> <chunk_id>",
+        "<div>a</div> a < / b",
+    ],
+)
+def test_text_without_the_tags_is_quoted_as_it_is(text):
+    from core.rag import tool
+    assert tool._quoted(text) == text

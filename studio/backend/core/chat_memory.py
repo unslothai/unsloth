@@ -147,6 +147,9 @@ def update(
         conn.close()
 
 
+_CLOSING_TAG = re.compile(r"<(\s*)/(?=\s*remembered_facts(?![\w:-]))", re.IGNORECASE)
+
+
 def context(
     thread_id,
     context_length = 4096,
@@ -177,7 +180,7 @@ def context(
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
             # Escaped, the same JSON: a fact cannot close the block it stands in.
-            value = json.dumps(fact["value"], ensure_ascii = False).replace("</", "<\\/")
+            value = _CLOSING_TAG.sub(r"<\1\/", json.dumps(fact["value"], ensure_ascii = False))
             line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)

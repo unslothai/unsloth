@@ -70,8 +70,10 @@ def _resolve_scope(
     return scopes[0] if len(scopes) == 1 else scopes
 
 
+# Tags only: "size < chunk" and "<chunk-list>" stay as they are.
+_BLOCKS = "(?:chunk|recalled_conversation|carried_forward)"
 _QUOTE_TAG = re.compile(
-    r"<(?=\s*/?\s*(?:chunk|recalled_conversation|carried_forward)\b)", re.IGNORECASE
+    rf"<(?=\s*/\s*{_BLOCKS}(?![\w:-])|{_BLOCKS}(?:\s*/?>|\s+[\w:-]+\s*=))", re.IGNORECASE
 )
 
 
