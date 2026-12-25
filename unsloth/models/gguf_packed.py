@@ -1616,6 +1616,14 @@ _GGUF_INT8_TIGHT_OK = "_unsloth_gguf_int8_tight_ok"
 _GGUF_INT8_LEFT = "_unsloth_gguf_int8_left"
 
 
+def _trainable_bytes(model, device):
+    return sum(
+        p.numel() * p.element_size()
+        for p in model.parameters()
+        if p.requires_grad and p.device == device
+    )
+
+
 def settle_tight_gguf_int8(model, can_retry):
     """The first training step: int8 with less room, for a trainer that can run a failed step again (_retry_step_on_oom).
     Others (GRPO, several processes, a training loop of one's own) keep the packed blocks. Returns the layer count."""
@@ -1752,10 +1760,11 @@ def prepare_gguf_int8(model):
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         needed = nbytes + peak[device] + margin
         # The packed blocks go to host RAM once every layer has its codes: training needs the margin beyond the codes
-        # alone, and both side by side until then. Only for a trainer that can run a failed step again.
+        # alone, and both side by side until then. Only for a trainer that can run a failed step again: that takes a
+        # second set of gradients when a step accumulates (_set_grads_aside).
         tight = max(
             nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
-            nbytes - leaving.get(device, 0) + margin,
+            nbytes - leaving.get(device, 0) + margin + _trainable_bytes(model, device),
         )
         if auto and leaving and free is not None and tight <= free < needed:
             if any(_GGUF_INT8_TIGHT_OK in root.__dict__ for root in roots):

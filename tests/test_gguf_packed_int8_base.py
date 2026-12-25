@@ -1911,6 +1911,23 @@ def test_one_byte_less_keeps_the_packed_blocks(monkeypatch, fake):
     assert gp.prepare_gguf_int8(model) == 0 and _first_step(_trainer(model)) == 0
 
 
+@pytest.mark.parametrize("short, prepared", [(0, 1), (1, 0)])
+def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepared):
+    # Accumulation sets the earlier gradients aside, so the LoRA's gradients can be on the card twice.
+    size = 1 << 14
+    model, base = _tight(monkeypatch, short = short - 4 * size)
+    # The fake layer claims a CUDA device; so does this parameter's.
+    monkeypatch.setattr(
+        gp,
+        "_trainable_bytes",
+        lambda model, device, count = gp._trainable_bytes: count(model, torch.device("cpu")),
+    )
+    model.lora = nn.Parameter(torch.zeros(size))
+    model.frozen = nn.Parameter(torch.zeros(size), requires_grad = False)
+    assert gp.prepare_gguf_int8(model) == 0
+    assert _first_step(_trainer(model)) == prepared
+
+
 def test_blocks_that_stay_on_the_card_are_counted(monkeypatch, fake):
     monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "0")
     model, _ = _tight(monkeypatch)
