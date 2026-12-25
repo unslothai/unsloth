@@ -8243,8 +8243,7 @@ _TRITON_HELPER_TRIED_KEY = "triton_helper_tried"
 
 
 def _add_missing_triton_helper() -> None:
-    """For an update that skips the dependency pass. One try per pass (each new version runs one): the wheel may not
-    fit this PC, or the user removed it."""
+    """For an update that skips the dependency pass: one try per pass and version (the wheel may not fit)."""
     global USE_UV
     if (
         not IS_WINDOWS

@@ -563,7 +563,6 @@ out(verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()], war
 
 @pytest.mark.parametrize("helper", [False, True])
 def test_a_refusal_says_what_to_set_and_how_to_get_the_signed_helper(helper):
-    """INT8 stays chosen in the page and in a restored image's settings, so both messages name the control."""
     got = _run(
         _REFUSED_TRITON
         + f"""

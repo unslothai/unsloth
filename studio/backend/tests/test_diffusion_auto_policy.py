@@ -482,7 +482,6 @@ def test_the_refusal_only_offers_auto_where_auto_exists():
         "or Off to run the checkpoint as-is."
     )
 
-    # text_encoder_quant has no auto mode (fp8/fp8_dynamic/int8/nvfp4), so asking for Auto would 422.
     te = precision_refusal_message(
         "text_encoder_quant",
         "int8",

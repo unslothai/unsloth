@@ -60,8 +60,6 @@ def test_the_installer_asks_for_the_version_the_build_script_packs():
 
 
 class _Venv:
-    """A Windows install whose dependency pass is done and left no signed helper."""
-
     def __init__(self, monkeypatch, tmp_path):
         self.versions = {"triton-windows": "3.9.0.post30"}
         self.reachable, self.installs, self.tries = True, True, 0
@@ -93,7 +91,6 @@ class _Venv:
         )
 
     def update(self):
-        """The update of a current version, each in a process of its own."""
         self._monkeypatch.setattr(ips, "_INSTALL_ACTIONS", 0)
         before = self.tries
         ips._add_missing_triton_helper()

@@ -26,7 +26,6 @@ GUARD_ENV = "UNSLOTH_TRITON_GUARD"
 # Set where Windows refused Triton (here or in unsloth/torch_native_fallback.py); child processes inherit it.
 REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 _BLOCKED = "Windows Smart App Control blocked"  # must match unsloth/_windows_refused_libraries.py
-# An official (not GGUF) model compiles its INT8 or FP8 transformer, so a fixed choice is refused without Triton.
 _STILL_WORKS = (
     "Pictures and videos still work, only slower, with Precision (Advanced settings) on Auto: a fixed INT8 or FP8 may "
     "not load now"
@@ -187,7 +186,6 @@ def _explain(exc: BaseException) -> tuple[str, str]:
 
 
 def refusal_fix() -> str:
-    """How to get Triton back after Windows refused the file it built here."""
     if importlib.util.find_spec("unsloth_triton_helper") is None:
         return (
             "Run `unsloth studio update` in a terminal: it installs Unsloth's signed Triton helper, which Windows "
@@ -197,7 +195,6 @@ def refusal_fix() -> str:
 
 
 def precision_blocked_reason() -> str | None:
-    """Why a compiled precision (INT8, FP8) cannot load here, or None while Triton is on."""
     reason = triton_off_reason()
     if reason is None:
         return None
