@@ -37,7 +37,7 @@ import {
   threadScopedDefault,
   useChatRuntimeStore,
 } from "./chat-runtime-store";
-import { type ComparePaneKey, withComparePaneReasoning } from "./compare-reasoning-store";
+import { type ComparePaneKey, useCompareReasoningStore, withComparePaneReasoning } from "./compare-reasoning-store";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 type Values = Partial<PresetOwnedParams>;
@@ -696,14 +696,16 @@ const setChatParams: ChatRuntime["setParams"] = (params, options) => {
   state.setParams({ ...params, maxTokens: state.params.maxTokens }, options);
 };
 
-let last: { state: ChatRuntime; compare: CompareSettingsState; shown: ChatRuntime } | null = null;
+type Reasoning = ReturnType<typeof useCompareReasoningStore.getState>;
+let last: { state: ChatRuntime; compare: CompareSettingsState; reasoning: Reasoning; shown: ChatRuntime } | null = null;
 
 function shownState(state: ChatRuntime): ChatRuntime {
   const compare = useCompareSettingsStore.getState();
-  if (last?.state === state && last.compare === compare) return last.shown;
+  const reasoning = useCompareReasoningStore.getState();
+  if (last?.state === state && last.compare === compare && last.reasoning === reasoning) return last.shown;
   const shown = compare.openId === null ? shownChat(state) : shownCompare(state, compare, compare.openId);
   if (shown !== state && last && shallow(last.shown.params, shown.params)) shown.params = last.shown.params;
-  last = { state, compare, shown };
+  last = { state, compare, reasoning, shown };
   return shown;
 }
 
@@ -732,6 +734,7 @@ function shownCompare(state: ChatRuntime, { byPair, waiting, pane }: CompareSett
 
 export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
   useCompareSettingsStore();
+  useCompareReasoningStore();
   return useChatRuntimeStore((state) => selector(shownState(state)));
 }
 useRunSettingsStore.getState = () => shownState(useChatRuntimeStore.getState());
