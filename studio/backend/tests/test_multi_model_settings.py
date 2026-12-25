@@ -369,8 +369,7 @@ def test_image_and_video_loads_follow_only_a_saved_mode(store, gpus, monkeypatch
         mms.set_multi_model_mode(stored)
     assert mms.get_multi_model_mode() == (stored or "fit")
     assert mms.mode_for_media(mms.get_multi_model_mode()) == media
-    assert gpu_residency.current_policy() == (stored or "fit")
-    assert gpu_residency.current_media_policy() == media
+    assert gpu_residency.current_policy() == media
 
     selection = multigpu.MultiGpuSelection(primary = 0, secondaries = (1,))
     monkeypatch.setattr(multigpu, "make_selection", lambda *_a, **_k: selection)

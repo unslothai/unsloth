@@ -55,19 +55,14 @@ class ChatNeed(dict):
 
 
 def current_policy() -> str:
-    """Keep multiple models loaded, read as the owner. Never call this under the arbiter lock (it reads a database)."""
+    """Keep multiple models loaded as an image or video load follows it (mode_for_media), read as the owner. A chat load
+    reads get_multi_model_mode. Never call this under the arbiter lock (it reads a database)."""
     try:
-        from utils.multi_model_settings import get_multi_model_mode
-        return get_multi_model_mode()
+        from utils.multi_model_settings import get_multi_model_mode, mode_for_media
+        return mode_for_media(get_multi_model_mode())
     except Exception as exc:  # noqa: BLE001 - an unreadable setting keeps today's behaviour
         logger.warning("gpu_residency: could not read Keep multiple models loaded: %s", exc)
         return "off"
-
-
-def current_media_policy() -> str:
-    """current_policy() for image and video loads, which read a never-set mode as Off."""
-    from utils.multi_model_settings import mode_for_media
-    return mode_for_media(current_policy())
 
 
 def _media_records() -> dict[str, dict]:
@@ -165,7 +160,7 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
     gone), for a download plan made before it. Only with one model at a time: the other modes may keep them. Never
     raises. ``own_pipe``: ``owner``'s loaded pipeline, which the caller counts itself, with the staging pool both
     engines share (a video caller its server processes too)."""
-    if current_media_policy() != "off":
+    if current_policy() != "off":
         return 0
     try:
         held = arb.residents()
@@ -206,7 +201,7 @@ def _media_load_frees_host_mib() -> int:
     try:
         own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
         others = outgoing_host_mib(own)
-        if own is None or current_media_policy() != "off":
+        if own is None or current_policy() != "off":
             return others
         from core.inference.diffusion_memory import pipeline_host_mib
 
@@ -220,7 +215,7 @@ def outgoing_server_host_bytes() -> int:
     """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
     at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
     added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
-    alone = current_media_policy() == "off"
+    alone = current_policy() == "off"
     try:
         return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
     except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
@@ -1583,7 +1578,7 @@ def media_fit_kwargs(
     gpu_ordinal: Optional[int],
     policy: Optional[str] = None,
 ) -> dict:
-    policy = policy or current_media_policy()
+    policy = policy or current_policy()
     if policy == "off":
         return {}
     need = media_load_need_mib(owner, request, gpu_ordinal)

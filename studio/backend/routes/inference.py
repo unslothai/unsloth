@@ -21859,9 +21859,9 @@ async def load_model_gated(
                         if not measured:
                             if extra is None and _ran_out_of_memory(exc):
                                 if (impl_kwargs or {}).get("restoring_chat_swap"):
-                                    from core.inference.gpu_residency import current_policy
+                                    from utils.multi_model_settings import get_multi_model_mode
                                     if (
-                                        await asyncio.to_thread(current_policy) == "fit"
+                                        await asyncio.to_thread(get_multi_model_mode) == "fit"
                                         and not _unified_metal_host()
                                     ):
                                         # Retry the layout that already fit; real memory pressure still falls back to Fit.
