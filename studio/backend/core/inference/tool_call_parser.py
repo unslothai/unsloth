@@ -3872,8 +3872,14 @@ def _next_top_level_comma(text: str, start: int, end: int) -> "int | None":
     return None
 
 
-def strip_leading_bare_json_call(text: str, enabled_tool_names: Optional[set] = None) -> str:
-    """Consume the whole ;-chain, or a leftover executed call is replayed beside tool_calls."""
+def strip_leading_bare_json_call(
+    text: str,
+    enabled_tool_names: Optional[set] = None,
+    *,
+    blocked_too: bool = False,
+) -> str:
+    """Consume the whole ;-chain, or a leftover executed call is replayed beside tool_calls.
+    ``blocked_too`` also drops the calls that are never run from bare JSON; nothing is run here."""
     remainder = text
     stripped_any = False
     # The blocked call-shaped objects the parser skipped, in order, so parse and strip agree.
@@ -3907,7 +3913,7 @@ def strip_leading_bare_json_call(text: str, enabled_tool_names: Optional[set] = 
             return _out(sep + probe)
         if not _bare_json_call_shaped(obj):
             return _out(sep + probe)
-        if blocked:
+        if blocked and not blocked_too:
             kept.append(sep + probe[: end + 1])  # visible as text; the scan goes on
         else:
             stripped_any = True
