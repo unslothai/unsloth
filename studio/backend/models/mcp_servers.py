@@ -142,6 +142,7 @@ class AgentAppResult(BaseModel):
     text: str
     images: list[dict[str, Any]] = Field(default_factory = list)
     is_error: bool = False
+    from_app: bool = True
 
 
 class McpServerTestRequest(BaseModel):

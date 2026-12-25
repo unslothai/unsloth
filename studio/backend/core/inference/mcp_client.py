@@ -3873,6 +3873,10 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
 
 
 _RESTARTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESTARTED", default = False)
+# Whether the app itself reported an error; None when it never answered.
+APP_FAILED: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "mcp_app_failed", default = None
+)
 OUTCOME_UNKNOWN = (
     "It had already been sent, so it may have taken effect. Check before calling it again."
 )
@@ -4208,8 +4212,11 @@ def call_tool_sync(
                 f"{REFUSED_ADVICE}"
             )
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
+        if _is_tool_error(exc) or _is_protocol_error(exc):
+            APP_FAILED.set(True)
         return f"Error: MCP tool '{name}' failed: {_call_failure(exc, url)}{_after_sending(exc)}"
 
+    APP_FAILED.set(bool(getattr(result, "is_error", False)))
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
@@ -4320,6 +4327,8 @@ def _ui_request_sync(
         _hide_address(exc, url)
         if refused:
             raise McpAccessRefused(refused[0]) from exc
+        if _is_protocol_error(exc):
+            APP_FAILED.set(True)
         raise
 
 
@@ -4336,12 +4345,14 @@ def call_tool_structured_sync(
 
 def read_resource_sync(url: str, headers: Optional[dict], uri: str, **kw) -> dict:
     dispatch = lambda client: client.read_resource(uri)  # noqa: E731
-    return _resource_contents(
+    contents = _resource_contents(
         _ui_request_sync(
             url, headers, f"MCP resource '{uri}'", dispatch, rpc = ("resources/read", uri), **kw
         ),
         uri,
     )
+    APP_FAILED.set(False)
+    return contents
 
 
 def _resource_contents(blocks: Any, uri: str) -> dict:

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Optional
 
 from fastmcp import Context
+from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from mcp.types import ImageContent, ToolAnnotations
 from pydantic import Field
@@ -52,7 +53,8 @@ async def use_app_tool(
     body = {"app_id": app_id, "tool": tool, "arguments": arguments or {}}
     answer = await route_json("POST", f"{ROUTE}/call", json_body = body)
     if answer["is_error"]:
-        raise tool_error(answer["text"].removeprefix("Error:"))
+        # The app's own words go through whole; the path scrub is for Unsloth Studio's errors.
+        raise ToolError(answer["text"]) if answer["from_app"] else tool_error(answer["text"])
     images = [
         ImageContent(type = "image", data = image["data"], mimeType = image["mimeType"])
         for image in answer["images"]

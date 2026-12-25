@@ -62,6 +62,23 @@ def says_it_only_reads(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bool
     )
 
 
+def asks_by_default(
+    name: str,
+    raw_name: str,
+    tool: Optional[Mapping[str, Any]],
+    arguments: Any,
+    risky: Callable[[], bool],
+) -> bool:
+    from core.inference import tools
+
+    if may_change_something(raw_name, tool):
+        return True
+    if says_it_only_reads(raw_name, tool):
+        # The arguments still count: a read aimed at a key file asks.
+        return tools.mcp_arguments_are_risky(name, arguments)
+    return risky()
+
+
 def _asks_by_itself(row: Mapping[str, Any]) -> bool:
     from core.inference.mcp_client import is_studio_decisions, is_studio_tools
     from core.inference.mcp_connectors import is_google
@@ -110,9 +127,4 @@ def needs_approval(
         ),
         None,
     )
-    if may_change_something(raw_name, tool):
-        return True
-    if says_it_only_reads(raw_name, tool):
-        # The arguments still count: a read aimed at a key file asks.
-        return tools.mcp_arguments_are_risky(name, arguments)
-    return risky()
+    return asks_by_default(name, raw_name, tool, arguments, risky)

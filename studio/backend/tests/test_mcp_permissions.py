@@ -79,8 +79,7 @@ def test_choices_for_the_app_and_for_one_tool():
 
 def test_a_tool_marked_as_changing_something_is_shown_as_asking_and_can_be_allowed():
     listed = routes_mcp.list_mcp_server_tools("app1", current_subject = "u")
-    assert {t["name"] for t in listed if t["changes"]} >= {"respond_to_event", "completeTask"}
-    assert not {t["name"] for t in listed if t["changes"]} & {"list_events", "list_issues"}
+    assert {t["name"]: t["changes"] for t in listed} == {t: asks for t, (_, asks) in ASKS.items()}
     _update(tool_permissions = {"respond_to_event": "allow"})
     assert _asks("respond_to_event") is False and _asks("schedule_meeting") is True
 

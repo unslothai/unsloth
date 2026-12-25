@@ -89,7 +89,7 @@ from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
 from core.inference.mcp_permissions import (
     ALLOW,
     EVERY_TOOL,
-    may_change_something,
+    asks_by_default,
     permissions_json,
     saved_permissions,
 )
@@ -1001,13 +1001,20 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
-    if changes.get("url", old["url"]) != old["url"] and (
-        is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"])
+    moved = changes.get("url", old["url"]) != old["url"]
+    if (
+        moved
+        and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
+        and payload.tool_permissions is None
     ):
-        if payload.tool_permissions is None:
-            changes["tool_permissions_json"] = permissions_json(
-                {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
-            )
+        changes["tool_permissions_json"] = permissions_json(
+            {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
+        )
+    turned_on = (changes.get("is_enabled") and not old["is_enabled"]) or (
+        disabled_tool_names(old) - disabled_tool_names({**old, **changes})
+    )
+    # An agent holds an API key: what its key turns back on, only the owner may share again.
+    if moved or (turned_on and (via_api_key or no_credential)):
         changes.setdefault("shared_with_agents", None)
     return changes
 
@@ -1164,6 +1171,12 @@ def _tool_summary(tool: dict) -> dict:
     }
 
 
+def _asks_by_default(server_id: str, tool_name: str, tool: Optional[dict]) -> bool:
+    from core.inference.tools import is_high_risk_tool_call
+    name = f"mcp__{server_id}__{tool_name}"
+    return asks_by_default(name, tool_name, tool, {}, lambda: is_high_risk_tool_call(name, {}))
+
+
 @router.get("/{server_id}/tools")
 def list_mcp_server_tools(
     server_id: str,
@@ -1186,7 +1199,7 @@ def list_mcp_server_tools(
             "name": tool["name"],
             "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
             **_tool_summary(tool),
-            "changes": may_change_something(tool["name"], tool),
+            "changes": _asks_by_default(server_id, tool["name"], tool),
         }
         for tool in tools
         if isinstance(tool, dict)
@@ -1200,7 +1213,8 @@ def list_mcp_server_tools(
         and (allowed is None or MCP_RESOURCE_TOOL in allowed)
     ):
         if not any(tool["name"] == MCP_RESOURCE_TOOL for tool in listed):
-            listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True})
+            asks = _asks_by_default(server_id, MCP_RESOURCE_TOOL, None)
+            listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True, "changes": asks})
     return listed
 
 

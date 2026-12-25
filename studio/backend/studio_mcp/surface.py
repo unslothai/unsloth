@@ -84,8 +84,8 @@ def compact_schema(
     return out
 
 
-# Dataset rows as Unsloth Studio wrote them: a null there is data, and an all-null column is still a column.
-_VERBATIM = frozenset({"data_rows"})
+# A null is data in dataset rows, where an all-null column is still a column, and in an app's own schema.
+_VERBATIM = frozenset({"data_rows", "input_schema"})
 
 
 def _drop_nulls(value: Any) -> Any:

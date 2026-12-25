@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth.authentication import get_current_subject, request_admitted_without_credential
 from core.inference.mcp_client import (
+    APP_FAILED,
     is_stdio,
     is_studio_decisions,
     is_studio_tools,
@@ -17,17 +18,22 @@ from core.inference.mcp_client import (
 )
 from models.mcp_servers import AgentApp, AgentAppCall, AgentAppResult, AgentApps, AgentAppTool
 from storage import mcp_servers_db
+from utils import mcp_access
 from utils.host_policy import is_loopback_host
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 
 
 def can_share(url: str, request: Optional[Request] = None) -> bool:
+    try:
+        parts = urlsplit(url)
+        url_port = parts.port
+    except ValueError:
+        return False
     if is_stdio(url) or is_studio_tools(url) or is_studio_decisions(url):
         return False
-    parts = urlsplit(url)
     port = getattr(request.app.state, "server_port", None) if request else None
-    own = port is not None and parts.port == port and is_loopback_host(parts.hostname or "")
+    own = port is not None and url_port == port and is_loopback_host(parts.hostname or "")
     return not (own and parts.path.rstrip("/") == "/mcp")
 
 
@@ -47,13 +53,26 @@ async def _shared(
 ) -> list[dict]:
     if no_credential:
         raise HTTPException(status_code = 403, detail = "Shared apps need an Unsloth API key.")
+    await _require_on()
     return await asyncio.to_thread(_shared_rows, request)
 
 
-def _require_tools_on() -> None:
+def _off_reason(mcp_tool: Optional[str]) -> Optional[str]:
     from state.tool_policy import get_tool_policy, tools_off_message
-    if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = tools_off_message())
+    from studio_mcp.gate import OFF_HINT
+
+    if not mcp_access.is_mcp_enabled():
+        return OFF_HINT
+    if mcp_tool and not mcp_access.tool_enabled(mcp_tool):
+        from studio_mcp.tool_access import disabled_message
+        return disabled_message(mcp_tool)
+    return tools_off_message() if mcp_tool and get_tool_policy() is False else None
+
+
+async def _require_on(mcp_tool: Optional[str] = None) -> None:
+    reason = await asyncio.to_thread(_off_reason, mcp_tool)
+    if reason:
+        raise HTTPException(status_code = 403, detail = reason)
 
 
 def _needs_permission(name: str, arguments: dict) -> bool:
@@ -89,7 +108,7 @@ async def find_agent_app_tools(
 ):
     from core.inference.tools import _mcp_ranked
 
-    _require_tools_on()
+    await _require_on("find_app_tools")
     listed = await _tools_of(rows)
 
     def match() -> list[AgentAppTool]:
@@ -132,7 +151,7 @@ async def call_agent_app_tool(payload: AgentAppCall, rows: list[dict] = Depends(
     from core.inference.tool_loop_controller import strip_result_for_model
     from core.inference.tools import execute_tool
 
-    _require_tools_on()
+    await _require_on("use_app_tool")
     row = next((row for row in rows if row["id"] == payload.app_id), None)
     if row is None:
         raise HTTPException(status_code = 404, detail = "No app with this id is shared with agents.")
@@ -153,28 +172,50 @@ async def call_agent_app_tool(payload: AgentAppCall, rows: list[dict] = Depends(
         )
     cancelled = threading.Event()
 
-    def run() -> Optional[str]:
+    def still_allowed() -> bool:
+        current = mcp_servers_db.get_server(row["id"])
+        return (
+            current is not None
+            and bool(current.get("shared_with_agents"))
+            and _off_reason("use_app_tool") is None
+            and not _needs_permission(name, payload.arguments)
+        )
+
+    def run() -> tuple[Optional[str], Optional[bool]]:
         if _needs_permission(name, payload.arguments):
-            return None
-        return execute_tool(
+            return None, None
+        APP_FAILED.set(None)
+        result = execute_tool(
             name,
             payload.arguments,
             cancel_event = cancelled,
             mcp_approval = mcp_servers_db.approval_identity(row),
+            mcp_still_allowed = still_allowed,
         )
+        return result, APP_FAILED.get()
 
     try:
-        result = await asyncio.to_thread(run)
+        result, app_failed = await asyncio.to_thread(run)
     except asyncio.CancelledError:
         cancelled.set()
         raise
     if result is None:
-        raise HTTPException(
-            status_code = 403,
-            detail = f"{payload.tool} needs permission, and an agent's call cannot ask for it. "
-            f"Set the tool to Allow on the {app} page in Unsloth first.",
+        detail = (
+            f"{payload.tool} needs permission, and an agent's call cannot ask for it. "
+            f"Set the tool to Allow on the {app} page in Unsloth first."
         )
+        # The page already shows Allow when only the arguments ask, and picking it again saves nothing.
+        if not await asyncio.to_thread(_needs_permission, name, {}):
+            detail = (
+                f"{payload.tool} needs permission for these arguments, and an agent's call cannot "
+                f"ask for it. On the {app} page in Unsloth, set the tool to Ask and then to Allow."
+            )
+        raise HTTPException(status_code = 403, detail = detail)
     text = strip_result_for_model(result, name)
+    is_error = app_failed is not False
     return AgentAppResult(
-        text = text, images = split_images(result)[1], is_error = text.startswith("Error:")
+        text = text.removeprefix("Error: ") if is_error else text,
+        images = split_images(result)[1],
+        is_error = is_error,
+        from_app = app_failed is not None,
     )
