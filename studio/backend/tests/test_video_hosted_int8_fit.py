@@ -841,6 +841,8 @@ def test_every_kept_chat_model_counts(monkeypatch, kind, held):
     monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: "fit")
     target = types.SimpleNamespace(device = "cuda", ordinal = 0)
     assert V._evictable_before_video_load_mib(target) == held * GIB
+    monkeypatch.setattr(model_slots, "stuck", [model_slots.slots.pop()])
+    assert V._evictable_before_video_load_mib(target) == held * GIB
 
 
 @pytest.mark.parametrize(

@@ -1090,7 +1090,7 @@ _EXTRACT_TEXT_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TEXT_EXTS = frozenset(".png .jpg .jpeg .webp .gif .bmp .tif .tiff".split())
 # A letter page at OCR_DPI, as PDF OCR sends.
 _IMAGE_MAX_PIXELS = int(8.5 * 11 * config.OCR_DPI**2)
-_IMAGE_DECODE_MAX_PIXELS = 50_000_000
+_IMAGE_DECODE_MAX_PIXELS = config.IMAGE_MAX_PIXELS
 
 
 def _image_png(opened) -> bytes:

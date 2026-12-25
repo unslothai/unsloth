@@ -595,4 +595,4 @@ def test_the_warm_cache_preview_load_is_rng_isolated():
     block = src[src.index("if caption_embeds is not None and sample_texts:") :]
     block = block[: block.index("sample_embeds = dict(")]
     assert "with isolated_sampling(device, False):" in block
-    assert block.index("isolated_sampling") < block.index("spec.load_conditioners")
+    assert block.index("isolated_sampling") < block.index("_load_conditioning(")
