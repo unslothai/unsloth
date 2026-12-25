@@ -126,6 +126,14 @@ def test_other_package_managers_install_bwrap_and_never_the_ubuntu_profile(linux
     assert "apparmor" not in plan.manual_command
 
 
+def test_pacman_without_databases_fetches_them_first(linux, monkeypatch, tmp_path):
+    monkeypatch.setattr(os_sandbox, "_PACMAN_ROOT", str(tmp_path))
+    linux["tool"]("pacman")
+    plan = plan_mod.detect(False)
+    assert plan.steps == (("pacman", "-Sy", "--needed", "--noconfirm", "bubblewrap"),)
+    assert plan.manual_command == "sudo pacman -Sy --needed --noconfirm bubblewrap"
+
+
 def test_installed_but_blocked_bwrap_only_needs_the_profile(linux):
     linux["tool"]("apt-get", "bwrap")
     linux["restricted"] = linux["blocked"] = True

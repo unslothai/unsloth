@@ -1144,10 +1144,21 @@ _BWRAP_INSTALL_COMMANDS = (
 )
 
 
+_PACMAN_ROOT = "/var/lib/pacman"
+
+
+def pacman_lists_missing() -> bool:
+    """Arch's own image ships no package databases; with any present, -Sy would be a partial upgrade."""
+    root = Path(_PACMAN_ROOT)
+    return root.is_dir() and not any(root.glob("sync/*.db"))
+
+
 def bwrap_install_command() -> str | None:
     """The one command that installs bubblewrap here, or None on an unknown package manager."""
     for manager, command in _BWRAP_INSTALL_COMMANDS:
         if shutil.which(manager):
+            if manager == "pacman" and pacman_lists_missing():
+                return command.replace(" -S ", " -Sy ")
             return command
     return None
 
@@ -1184,12 +1195,18 @@ def linux_unavailable_remediation() -> str:
             f"it up within a minute, no restart needed. {_FALLBACK_NOTE}"
         )
     if _linux_userns_blocked_by_apparmor():
+        # Without apt-get this is another distribution in a container on an Ubuntu host.
+        fix = (
+            "Load Ubuntu's own bwrap profile, which covers only /usr/bin/bwrap: "
+            f"`sudo apt-get update; {_BWRAP_APPARMOR_FIX}`. "
+            if shutil.which("apt-get")
+            else ""
+        )
         return (
             "This host denies unprivileged user namespaces "
             "(kernel.apparmor_restrict_unprivileged_userns=1, the default on Ubuntu 23.10 and "
-            "newer), so bubblewrap cannot build a sandbox even though it is installed. Load "
-            f"Ubuntu's own bwrap profile, which covers only /usr/bin/bwrap: `{_BWRAP_APPARMOR_FIX}`. "
-            f"{_FALLBACK_NOTE}"
+            "newer), so bubblewrap cannot build a sandbox even though it is installed. "
+            f"{fix}{_FALLBACK_NOTE}"
         )
     return f"This host cannot start an OS sandbox. {_FALLBACK_NOTE}"
 

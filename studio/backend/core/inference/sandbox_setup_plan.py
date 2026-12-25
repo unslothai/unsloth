@@ -318,6 +318,8 @@ def _linux_plan() -> SetupPlan:
     steps: list[tuple[str, ...]] = []
     if bwrap_missing:
         steps.extend(_INSTALL_STEPS[manager])
+        if manager == "pacman" and os_sandbox.pacman_lists_missing():
+            steps = [("pacman", "-Sy", *step[2:]) for step in steps]
     blocked = _apparmor_restricts_userns() and (
         bwrap_missing or os_sandbox._linux_userns_blocked_by_apparmor()
     )
