@@ -2025,6 +2025,13 @@ def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
     )
 
 
+@pytest.mark.parametrize("unit", [b'full-path="content.xml" ', b"<", b"<a", b"<x:encryption-data "])
+def test_odf_encryption_check_takes_linear_time(unit):
+    started = time.perf_counter()
+    assert not office_formats._odf_encrypted(b"<!-- " + unit * (4_000_000 // len(unit)) + b" -->")
+    assert time.perf_counter() - started < 5
+
+
 def test_ods_leaves_out_what_a_merged_cell_covers(tmp_path):
     path = _odf(
         tmp_path / "merged.ods",

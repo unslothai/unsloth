@@ -1101,16 +1101,23 @@ def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
     return lines
 
 
-# Other entries can be encrypted while the text is not, such as a macro library with a password.
-_ODF_ENCRYPTED = re.compile(
-    rb"""full-path=["'](?:content\.xml|encrypted-package)["'][^>]*>\s*<[\w:]*encryption-data"""
-)
+_ODF_TEXT_ENTRY = re.compile(rb"""full-path=["'](?:content\.xml|encrypted-package)["']""")
+
+
+def _odf_encrypted(manifest: bytes) -> bool:
+    """Whether the text is encrypted, not only another entry such as a macro library."""
+    for mark in re.finditer(rb"<[\w:]*encryption-data", manifest):
+        # The entry's own tag comes right before, so no byte is searched twice.
+        entry = manifest[manifest.rfind(b"<", 0, mark.start()) : mark.start()]
+        if _ODF_TEXT_ENTRY.search(entry):
+            return True
+    return False
 
 
 def opendocument(path: str) -> list[Section]:
     with _Archive(path) as zf:
         manifest = "META-INF/manifest.xml"
-        if zf.has(manifest) and _ODF_ENCRYPTED.search(zf.read(manifest)):
+        if zf.has(manifest) and _odf_encrypted(zf.read(manifest)):
             raise ValueError("file is password protected")
         budget = _Budget()
         if zf.has("mimetype") and zf.read("mimetype").strip().endswith(
