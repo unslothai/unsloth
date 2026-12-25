@@ -49,6 +49,7 @@ from urllib.parse import urlparse
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
 MODEL_TS = SRC / "features" / "chat-background" / "model.ts"
+EN_TS = SRC / "i18n" / "locales" / "en.ts"
 CUSTOM_TS = SRC / "features" / "settings" / "stores" / "appearance-custom-store.ts"
 SHORTCUTS_TS = SRC / "features" / "settings" / "lib" / "keyboard-shortcuts.ts"
 SETTINGS_STORE_TS = SRC / "features" / "settings" / "stores" / "settings-dialog-store.ts"
@@ -371,16 +372,26 @@ PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
 PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
 
 
-def pane_tab(name: str) -> dict:
+def surface_title(key: str) -> str:
+    surfaces = re.search(
+        r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
+    )
+    return json.loads(re.search(rf'^      {key}: (".*"),$', surfaces[1], re.M)[1])
+
+
+def pane_tab(key: str, *older: str) -> dict:
+    """`older`: titles of earlier builds, which long_thread_ab.py still compares against."""
+    names = [surface_title(key), *older]
+    tab = f"{PANE} [role=\"tab\"]:is({', '.join(f'[title={json.dumps(n)}]' for n in names)})"
     return {
         "setup": ("click", PANE_OPEN),
         "open": (
             "click",
-            f"js|[...document.querySelectorAll('section button')].find((b) => b.textContent.trim() === '{name}')",
+            f"js|[...document.querySelectorAll('section button')].find((b) => {json.dumps(names)}.includes(b.textContent.trim()))",
         ),
-        "ready": ("sel", f'{PANE} [role="tab"][title="{name}"]'),
+        "ready": ("sel", tab),
         "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
-        "gone": ("gone", f'{PANE} [role="tab"][title="{name}"]'),
+        "gone": ("gone", tab),
         "teardown": ("click", PANE_CLOSE),
         "covers": [],
     }
@@ -500,9 +511,9 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Steps"),
-    "pane_files": pane_tab("Files"),
-    "pane_side_chat": pane_tab("Side chat"),
+    "pane_activity": pane_tab("activity", "Steps"),
+    "pane_files": pane_tab("files"),
+    "pane_side_chat": pane_tab("side"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
