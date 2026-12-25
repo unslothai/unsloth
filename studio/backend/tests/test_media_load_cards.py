@@ -118,7 +118,9 @@ def test_paths_are_not_looked_up(pc, monkeypatch):  # noqa: F811
     monkeypatch.setattr(
         media_locality, "_pick_card_rule", lambda _owner, pick, _settings: asked.append(pick) or {}
     )
-    _list(pc.host, "4060+3090", (0.9, 0.1), rows = ["/etc/passwd", "../../a", "C:\\x\\y", "a/b"])
+    _list(
+        pc.host, "4060+3090", (0.9, 0.1), rows = ["/etc/passwd", "../../a", "../a", "C:\\x\\y", "a/b"]
+    )
     assert [pick.model_path for pick in asked if pick] == ["a/b"]
 
 

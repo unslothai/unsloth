@@ -21,7 +21,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-_REPO_ID_RE = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
+_REPO_ID_RE = re.compile(r"\w[\w.-]{0,99}/\w[\w.-]{0,99}")
 
 # the image family whose pipeline loads a separate encoder repo its own directory cannot hold
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
