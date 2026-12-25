@@ -199,7 +199,18 @@ export function ComputerUseTab() {
         {on ? (
           <SettingsRow
             label={t("computerUse.settings.mode")}
-            description={t("computerUse.settings.modeDescription")}
+            description={
+              <span className="flex flex-col gap-1">
+                <span>
+                  <span className="font-medium text-foreground">{t("computerUse.settings.modeLegacy")}. </span>
+                  {t("computerUse.settings.modeLegacyDescription")}
+                </span>
+                <span>
+                  <span className="font-medium text-foreground">{t("computerUse.settings.modeHarness")}. </span>
+                  {t("computerUse.settings.modeHarnessDescription")}
+                </span>
+              </span>
+            }
           >
             <Select
               value={status.mode}
@@ -208,7 +219,7 @@ export function ComputerUseTab() {
                 void run(() => updateComputerUseSettings({ mode: value as ComputerUseMode }))
               }
             >
-              <SelectTrigger className="w-64" aria-label={t("computerUse.settings.mode")}>
+              <SelectTrigger className="w-72" aria-label={t("computerUse.settings.mode")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
