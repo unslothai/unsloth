@@ -36343,7 +36343,13 @@ async def _proxy_to_external_provider(
         await client.ask_ahead(
             model,
             ollama = _date_asks_server,
-            window = _effective_max_tokens(payload) is None or (payload.stream and not _asks_engine),
+            # Where a step before the request body asks it: a window known earlier adds include_usage.
+            window = _effective_max_tokens(payload) is None
+            or (
+                payload.context_overflow == "truncate_oldest"
+                and not payload.context_window
+                and (not payload.compaction_threshold or (_ui_events and payload.stream))
+            ),
             engine = _asks_engine,
         )
     if _date_asks_server:

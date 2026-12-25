@@ -179,7 +179,17 @@ def _one_by_one(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("answers", [{}, _LLAMA_SERVER], ids = ["knows nothing", "llama-server"])
-@pytest.mark.parametrize("fields", [{}, _EFFORT, {"top_k": 20}, {"max_tokens": 9}])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        _EFFORT,
+        {"top_k": 20},
+        {"max_tokens": 9},
+        {"max_tokens": 9, "context_window": 8192},
+        {"max_tokens": 9, "context_overflow": "error"},
+    ],
+)
 def test_the_chat_request_is_the_one_sent_when_asking_one_by_one(monkeypatch, answers, fields):
     ahead, serial = _Server(answers), _Server(answers)
     asyncio.run(_turn(ahead, **{**_UI, **fields}))
