@@ -521,8 +521,6 @@ def test_push_to_hub_gguf_preserves_positional_max_shard_size():
 
 @pytest.fixture
 def torchao_counts_as_installed(monkeypatch):
-    """These tests stop before torchao is used, so they also run without it. The check itself:
-    test_torchao_missing_message.py."""
     from unsloth import import_fixes
     monkeypatch.setattr(import_fixes, "require_torchao", lambda feature: None)
 
