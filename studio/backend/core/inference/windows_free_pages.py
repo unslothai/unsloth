@@ -201,11 +201,17 @@ def models_in_use() -> list[str]:
 
         return read
 
+    def image_worker(module: Any) -> Iterable[Any]:
+        backend = module._worker_backend
+        status = backend.status()
+        return status["repo_id"], status["base_repo"], *backend.loading_repo_ids()
+
     ask("llama_cpp", lambda m: [b.gguf_path for b in m._serving_backends_snapshot() if b.is_active])
     ask("orchestrator", lambda m: [getattr(m._inference_backend, "active_model_name", None)])
     ask("model_slots", lambda m: [slot.orchestrator.active_model_name for slot in m.resident()])
     ask("sd_cpp_backend", pipeline("_sd_cpp_backend"))
     ask("diffusion", pipeline("_diffusion_backend"))
+    ask("diffusion_worker", image_worker)
     ask("video", pipeline("_backend"))
     return [str(name) for name in found if name]
 

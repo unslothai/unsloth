@@ -259,6 +259,8 @@ def media_load_frees_vram_mib() -> dict[int, int]:
                     add(llama.gpu_footprint_gb(), 1024)
         if any(owner in held for owner in MEDIA_OWNERS):
             add(_own_cuda_mib())
+        if arb.DIFFUSION in held:
+            add(_worker_cuda_mib())
         for owner in MEDIA_OWNERS:
             state = getattr(_media_engine(owner), "_state", None) if owner in held else None
             server = getattr(state, "server", None)
@@ -290,6 +292,17 @@ def _own_cuda_mib() -> dict[int, int]:
         int(card): max(0, int(torch.cuda.memory_reserved(o)) - kept.get(o, 0)) >> 20
         for o, card in enumerate(cards)
     }
+
+
+def _worker_cuda_mib() -> dict[int, int]:
+    """``_own_cuda_mib`` of the image worker process."""
+    worker = _image_worker()
+    if worker is None:
+        return {}
+    from utils.hardware import hardware as hw
+
+    reserved = worker.worker_memory()["reserved_bytes"]
+    return {int(card): held >> 20 for card, held in zip(hw.get_parent_visible_gpu_ids(), reserved)}
 
 
 def outgoing_server_host_bytes() -> int:

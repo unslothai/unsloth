@@ -68,9 +68,11 @@ _IDLE_METHODS = frozenset(
 # Server state the backend reads or restores; in the child these ask the server.
 _SERVER_CALLS = (
     ("core.inference.diffusion_gguf_int8", "_training"),
+    ("core.inference.gpu_residency", "media_load_frees_vram_mib"),
     ("core.inference.gpu_residency", "shared_metal_headroom_bytes"),
     ("core.inference.gpu_arbiter", "restore_media_need"),
     ("core.inference.gpu_arbiter", "restore_owner_account"),
+    ("core.inference.windows_free_pages", "models_in_use"),
     ("hub.services.models.account_access", "foreign_slot_holders"),
     ("hub.services.models.account_access", "require_resident_control"),
     ("hub.services.models.account_access", "restore_resident_metadata"),
@@ -1041,7 +1043,7 @@ def _bootstrap() -> None:
 
 
 def child_backend() -> Any:
-    from core.inference import gpu_residency
+    from core.inference import gpu_residency, page_read_ahead
     from core.inference.diffusion import get_diffusion_backend
     from hub.services.models import account_access
     from utils import gpu_memory_events
@@ -1082,6 +1084,16 @@ def child_backend() -> Any:
         return invalidate(reason)
 
     gpu_memory_events.invalidate_gpu_memory = invalidate_gpu_memory
+
+    load_started = page_read_ahead.load_started
+    load_started_in_server = asking("core.inference.page_read_ahead:load_started")
+
+    def media_load_started(kind: str) -> None:
+        # The server's page reader makes way for the load; the list of files is kept here.
+        load_started_in_server(kind)
+        load_started(kind)
+
+    page_read_ahead.load_started = media_load_started
     return get_diffusion_backend()
 
 

@@ -1123,33 +1123,52 @@ def test_any_scope_of_the_backends_modules_crosses():
     assert contextvars.Context().run(collect) == dict.fromkeys(scopes)
 
 
-def test_metal_headroom_beside_chat_is_read_in_the_server(tmp_path, monkeypatch):
-    from core.inference import gpu_residency
+def test_what_a_load_asks_about_the_other_models_is_answered_by_the_server(tmp_path, monkeypatch):
+    from core.inference import gpu_residency, page_read_ahead, windows_free_pages
 
-    (tmp_path / "metal_target.py").write_text(
+    (tmp_path / "asking_target.py").write_text(
         textwrap.dedent(
             """
+            from core.inference import diffusion_device, page_read_ahead, windows_free_pages
             from core.inference import diffusion_gguf_dense_cache as cache
             from core.inference.diffusion_worker import child_backend
 
 
-            class Metal:
+            class Asking:
                 def headroom(self):
                     return cache._chat_headroom_bytes()
+
+                def freed(self):
+                    return diffusion_device._outgoing_vram_bytes()
+
+                def in_use(self):
+                    return windows_free_pages.models_in_use()
+
+                def load_started(self):
+                    page_read_ahead.load_started("images")
+                    return page_read_ahead._latest.kind
 
 
             def make():
                 child_backend()
-                return Metal()
+                return Asking()
             """
         )
     )
     monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", lambda: 5 << 30)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {1: 2048})
+    monkeypatch.setattr(windows_free_pages, "models_in_use", lambda: ["chat/model"])
+    monkeypatch.setattr(page_read_ahead, "_latest", None)
+    monkeypatch.setattr(page_read_ahead, "_reader", None)
     client = DiffusionWorkerClient(
-        target = "metal_target:make", env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+        target = "asking_target:make", env = {**os.environ, "PYTHONPATH": str(tmp_path)}
     )
     try:
         assert client.call("headroom") == 5 << 30
+        assert client.call("freed") == {1: 2048 << 20}
+        assert client.call("in_use") == ["chat/model"]
+        assert client.call("load_started") == "images"
+        assert page_read_ahead._latest.kind == "images"
     finally:
         client.shutdown()
 
@@ -1193,6 +1212,47 @@ def test_the_backend_reads_no_server_state_nobody_sorted():
         }
     assert "shared_metal_headroom_bytes" in read
     assert read <= asked | safe
+
+
+def test_no_helper_of_the_backend_looks_for_a_server_model_nobody_sorted():
+    # A helper that finds another engine in ``sys.modules`` finds none in the worker.
+    asked = {name for _, name in diffusion_worker._SERVER_CALLS}
+    safe = {
+        "_chat_needs_the_pc",  # the page reader, which runs in the server
+        "_training_needs_the_pc",
+    }
+    engines = re.compile(
+        r"(core\.inference\.)?(llama_cpp|orchestrator|model_slots)"
+        r"|routes\.inference|core\.training\.(training|diffusion_training_service)"
+    )
+    # Asked about as a whole by the scan above.
+    sorted_by_name = {"gpu_arbiter", "gpu_residency"}
+    folder = Path(diffusion_worker._BACKEND_PATH) / "core" / "inference"
+    trees = {path.stem: ast.parse(path.read_text(encoding = "utf-8")) for path in folder.glob("*.py")}
+    server = {"diffusion_detailer", "diffusion_engine_router", "diffusion_segment", "diffusion_worker"}
+    backend = {name for name in trees if name.startswith("diffusion")} - server
+    helpers = {
+        name
+        for module in backend
+        for node in ast.walk(trees[module])
+        if isinstance(node, ast.ImportFrom)
+        for name in ((node.module or "").rpartition(".")[2], *(alias.name for alias in node.names))
+    }
+    found = {
+        function.name
+        for module in backend | (helpers & set(trees)) - sorted_by_name - server
+        for function in ast.walk(trees[module])
+        if isinstance(function, ast.FunctionDef)
+        and "sys.modules" in ast.unparse(function)
+        and any(
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and engines.fullmatch(node.value)
+            for node in ast.walk(function)
+        )
+    }
+    assert "models_in_use" in found
+    assert found <= asked | safe
 
 
 _HUB_TARGET = textwrap.dedent(
