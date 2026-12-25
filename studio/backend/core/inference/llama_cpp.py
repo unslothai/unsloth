@@ -4963,6 +4963,29 @@ def _pick_dflash_sidecar(
     return files[0] if files else None
 
 
+def _small_dflash_beside(path: str) -> Optional[str]:
+    """The 4-bit file of the same DFlash drafter in the folder of a larger one."""
+    from utils.models.drafters import dflash_is_small, is_dflash_architecture
+
+    whole = Path(path)
+    stem = re.sub(r"(?i)-(?:q8_0|bf16|f16)$", "", whole.stem)
+    if dflash_is_small(whole.name) or stem == whole.stem:
+        return None
+    try:
+        for other in sorted(whole.parent.iterdir()):
+            if (
+                other.name.lower() == f"{stem}-q4_k_m.gguf".lower()
+                and other.is_file()
+                # Only the given file was authorized: no link that leads out of its folder (Hub links share blobs/).
+                and other.resolve().parent == whole.resolve().parent
+                and is_dflash_architecture(str(other))
+            ):
+                return str(other)
+    except OSError:
+        pass
+    return None
+
+
 def _dflash_rejection_key(path: str) -> str:
     """Repo-relative name of a candidate or a resolved snapshot path, so a rejected root file does not shadow its MTP/ namesake."""
     parts = path.replace("\\", "/").rsplit("/", 2)
@@ -9729,6 +9752,15 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 # Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
 # Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
+# A Qwen4 that is whole on one NVIDIA card keeps its context: the 4-bit DFlash2 file goes into the 3% Auto keeps free.
+_DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
+# Elsewhere the 4-bit file is priced like the 8-bit one: no plan changes, and what it saves goes to the expert cache.
+_QWEN4_DFLASH_PRICED_BYTES = 431_124_544
+_DFLASH_BESIDE_MIN_FREE_MIB = 256
+# Windows pages past the card instead of failing.
+_DFLASH_BESIDE_MIN_FREE_WINDOWS_MIB = 512
+# The drafter's layer-input buffer holds one whole batch, so llama.cpp's 2,048 costs four times the memory.
+_DFLASH_BESIDE_BATCH = 512
 # Muse Glimmer 1.5 30B: DFlash2 beat ngram-mod on RTX 5090 and M5 Max; default on for measured archs only.
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
@@ -14026,6 +14058,27 @@ def _tensor_split_share_buffers_env(cmd: Sequence[str], env: Mapping[str, str]) 
     return {**env, _SHARE_COMPUTE_BUFFERS_ENV: "0"}
 
 
+_LOGITS_PRESERVE_ENV = "LLAMA_SHARED_LOGITS_PRESERVE"
+
+
+def _kv_lend_logits_env(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[dict]:
+    """``env`` for a build that frees the last reply's logits before saving them when the KV is resized, else None.
+    Only shared compute buffers need the save: without sharing it is left out, with sharing KEEP is."""
+    try:
+        keeps = all(int(env.get(name) or 0) > 0 for name in ("LLAMA_KV_LEND", _KV_LEND_KEEP_ENV))
+    except ValueError:
+        return None
+    if not cmd or not keeps or _LOGITS_PRESERVE_ENV in env:
+        return None
+    if _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0])):
+        return None
+    if env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0":
+        return {**env, _LOGITS_PRESERVE_ENV: "0"}
+    if _KV_LEND_KEEP_ENV in os.environ:
+        return None
+    return {k: v for k, v in env.items() if k != _KV_LEND_KEEP_ENV}
+
+
 def _moe_layer_major_batch_env(
     env: Mapping[str, str],
     cmd: Sequence[str],
@@ -16385,14 +16438,18 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only: Gemma-3-12B or Gemma-4-26B, whole on the card, flash attention, F16 K/V."""
+    """Measured on Linux only: Gemma-3-12B, Gemma-4-12B or 26B, whole on the card, flash attention, F16 K/V."""
     return (
         sys.platform.startswith("linux")
         and _argv_fully_gpu_resident(cmd, env)
         and _cpu_fa_f16_kv_on(cmd, env)
         and any(
             _argv_gguf_ints_match(cmd, env, {key: width})
-            for key, width in (("gemma3.embedding_length", 3840), ("gemma4.embedding_length", 2816))
+            for key, width in (
+                ("gemma3.embedding_length", 3840),
+                ("gemma4.embedding_length", 3840),
+                ("gemma4.embedding_length", 2816),
+            )
         )
     )
 
@@ -16472,7 +16529,7 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return (
         _x86_64_linux()
         and "ud-q4_k_xl" in os.path.basename(model).lower()
-        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) == "1536"
+        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) in ("1536", "1120")
         and _last_flag_value(cmd, frozenset(_PARALLEL_FLAGS)) == "1"
         and fit_is_effectively_on(cmd, env)
         and int(env.get("LLAMA_KV_LEND") or 0) > 0
@@ -16496,6 +16553,8 @@ def _x86_64_linux() -> bool:
 
 # Only the safe-scope build has it; the earlier full-scope build drifts on looped multi-token verify batches.
 _MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
+# Older ROCm builds read the same switch, but add all values up in fp16 (6% error at 32K cells); only the exact form says this.
+_HIP_FA_WMMA_512_EXACT_MARKER = b"head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
 
 
 _KV_LEND_CELLS = 20480
@@ -16517,6 +16576,8 @@ _QWEN4_ARCHS = frozenset({"qwen4exp"})
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
+# First public in b13656-mix-4a00bd3, the first build that saves the logits before it frees them (unslothai/llama.cpp#929).
+_KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
 _KV_LEND_KEEP_CELLS = 8192
 _KV_LEND_KEEP_SETS = (
     (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
@@ -16525,6 +16586,10 @@ _KV_LEND_KEEP_SETS = (
     ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),  # shrink at the first short request
     ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
 )
+
+
+def _kv_lend_saves_logits_first(lib_dir: Optional[Path]) -> bool:
+    return _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_SAMPLED_MARKER)
 
 
 # Prompt kernels of the ROCm library with fp16 matrix instructions. One R9700 (gfx1201), Qwen4-35B-A3B UD-Q4_K_XL whole on
@@ -16606,6 +16671,16 @@ def _argv_gguf_ints_match(
     from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
 
     return read_gguf_ints(str(model), want) == want
+
+
+# Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
+# checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
+_CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
+
+
+def _hip_ckpt_min_span_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured on Linux only, with the whole model on the GPU."""
+    return sys.platform.startswith("linux") and _argv_fully_gpu_resident(cmd, env)
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -17435,6 +17510,17 @@ _PIN_OPT_INS = (
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _hip_ckpt_min_span_ok,
+        value = "64",
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -17449,7 +17535,7 @@ _PIN_OPT_INS = (
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
     # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
-    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level.
+    # Gemma-3-12B -11%, Gemma-4-12B -8%, Gemma-4-26B -9%; short chats and prompt speed level.
     _PinOptIn(
         "LLAMA_SWA_KV_MAX",
         "UNSLOTH_SWA_KV_MAX",
@@ -17459,6 +17545,19 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_measured,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions. Measured on Linux only.
+    _PinOptIn(
+        "GGML_HIP_FA_WMMA_512",
+        "UNSLOTH_HIP_FA_WMMA_512",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = lambda cmd, env: sys.platform.startswith("linux")
+        and not _args_keep_target_on_cpu(cmd, env),
+        markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
+        hip_archs = frozenset({"gfx1151"}),
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
@@ -17568,6 +17667,18 @@ _PIN_OPT_INS = (
         when = _spec_verifies_three_rows,
         host = _x86_64_linux,
         cpu_only = True,
+    ),
+    # Uploads a looped layer's down experts during the product before them: 8K prompts +3.9% on an RTX 5060 Ti 16 GB. Takes up to
+    # 64 MiB of VRAM, so not on the tight 8 to 12 GB plans.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_STAGE_LOOP",
+        "UNSLOTH_INKLING_STAGE_LOOP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (13 * 1024, 1 << 20),
     ),
 )
 
@@ -20007,6 +20118,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_reason: Optional[str] = None
         # The _Old Inkling DSpark sidecar the request named when the 7900 XTX W1 launch ran the mainline one.
         self._inkling_hip_w1_old_path: Optional[str] = None
+        # (4-bit DFlash file that runs, larger file that was asked for).
+        self._dflash_small_for: Optional[tuple[str, str]] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
         # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
@@ -21939,6 +22052,9 @@ class LlamaCppBackend:
                 # The W1 launch runs the mainline sidecar for a request naming _Old.
                 if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
                     _loaded = self._inkling_hip_w1_old_path
+                _small_for = getattr(self, "_dflash_small_for", None)
+                if _small_for and _loaded == _small_for[0]:
+                    _loaded = _small_for[1]
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
             except OSError:
                 return False
@@ -35256,6 +35372,46 @@ class LlamaCppBackend:
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
 
+    def _dflash_beside_bytes(
+        self,
+        path: Optional[str],
+        n_ctx: int,
+        *,
+        n_parallel: int,
+        n_ubatch: Optional[int],
+        n_batch: Optional[int],
+        n_max: int,
+        kv_unified: bool = True,
+        flash_attn: bool = True,
+    ) -> int:
+        """What a DFlash2 drafter takes from the card beside a Qwen4 that is whole on it; 0 when unknown."""
+        shape = _dflash2_draft_shape(path)
+        weights = self._get_gguf_size_bytes(path) if path else 0
+        kv = self._mtp_draft_kv_bytes(
+            n_ctx,
+            drafter_path = path,
+            n_parallel = n_parallel,
+            kv_unified = kv_unified,
+            n_ubatch = n_ubatch,
+            flash_attn = flash_attn,
+        )
+        embd = int(getattr(self, "_embedding_length", None) or 0)
+        if shape is None or not weights or kv is None or embd <= 0:
+            return 0
+        block, n_extract = shape
+        slots = max(1, int(n_parallel or 1))
+        rows = max(int(n_batch or _DEFAULT_LLAMA_N_BATCH), int(n_ubatch or self._DEFAULT_N_UBATCH))
+        return int(
+            weights
+            + kv
+            + self._target_spec_state_bytes(slots, n_max)
+            + n_extract * embd * rows * 4
+            + _DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES * (block + 1) * slots
+            + self._spec_verify_output_bytes(
+                n_ubatch = n_ubatch, n_parallel = slots, spec_draft_n_max = n_max
+            )
+        )
+
     def _spec_verify_rows_bytes(self, n_parallel: int, spec_draft_n_max: int) -> int:
         """Target output rows for verified draft tokens, wherever the drafter runs."""
         return (
@@ -39180,8 +39336,11 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
         binary: Optional[str] = None,
+        small: bool = False,
     ) -> Optional[str]:
-        """Auto fetches this ~1.5 GiB sidecar, gated on supports_dflash (--spec-type draft-dflash); a raised probe still fetches."""
+        """Auto fetches this ~1.5 GiB sidecar, gated on supports_dflash (--spec-type draft-dflash); a raised probe still fetches.
+        ``small`` prefers the 4-bit file, for a card that the model just fills."""
+        from utils.models.drafters import dflash_is_small
 
         cancel_event = cancel_event if cancel_event is not None else self._cancel_event
         if cancel_event.is_set():
@@ -39267,7 +39426,9 @@ class LlamaCppBackend:
                 kept,
                 key = lambda name: (
                     _dflash_sidecar_depth(name, qwen4),
-                    *dflash_repo_preference_key(Path(name).name, weight_name, others),
+                    *(key := dflash_repo_preference_key(Path(name).name, weight_name, others))[:2],
+                    small and not dflash_is_small(name),
+                    *key[2:],
                 ),
             )
             return files[0] if files else None
@@ -39316,7 +39477,9 @@ class LlamaCppBackend:
         except Exception as exc:
             logger.debug("DFlash capability probe failed before the sidecar fetch: %s", exc)
 
-        if cached:
+        # A larger file on disk stays the answer where the small one cannot be had.
+        larger = cached if cached and small and not dflash_is_small(cached) else None
+        if cached and (larger is None or hf_env_offline()):
             logger.info("Reusing cached DFlash drafter: %s", cached)
             return cached
         outcome: dict = {}
@@ -39331,9 +39494,10 @@ class LlamaCppBackend:
                 label = "DFlash drafter",
                 cancel_event = cancel_event,
                 near_path = near_path,
+                **({"reuse_snapshot_sibling": False} if larger else {}),
                 outcome = outcome,
                 # Only a Hub failure, not a header rejection, leaves a real sidecar unfetched.
-                on_transient_failure = _mark_retry_needed,
+                on_transient_failure = None if larger else _mark_retry_needed,
             )
             if candidate is None or candidate in fetched:
                 break
@@ -39342,8 +39506,8 @@ class LlamaCppBackend:
             if found:
                 break
         # Tells a repo with no usable sidecar apart from a fetch that may yet succeed; an ordinary dflash- weight counts as no usable sidecar.
-        self._dflash_sidecar_absent = outcome.get("listed") is False
-        return found
+        self._dflash_sidecar_absent = outcome.get("listed") is False and larger is None
+        return found or larger
 
     @staticmethod
     def _remote_root_gguf_sizes(hf_repo: str, hf_token: Optional[str] = None) -> dict[str, int]:
@@ -42755,8 +42919,13 @@ class LlamaCppBackend:
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         rows = _PIN_OPT_INS
-        if margin is not None and margin < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB:
+        if (
+            margin is not None
+            and (_single_device_fit_margin(cmd, _env) or 0)
+            < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
+        ):
             # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
+            # Judged by what the card gets: Studio's own flag wins over the variable, and a list is per card.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         _set = _pin_opt_in_env(
             cmd,
@@ -42948,6 +43117,7 @@ class LlamaCppBackend:
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
+        env = _kv_lend_logits_env(cmd, env) or env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
@@ -43615,6 +43785,15 @@ class LlamaCppBackend:
                     )
                 return _auto_dflash_spill_verdict[0]
 
+            def _auto_dflash_small() -> bool:
+                """Auto takes DFlash for Qwen4 only where the model about fills the card, and there the small file."""
+                return bool(
+                    _spec_canon_requested == "auto"
+                    and not _auto_dflash_enabled()
+                    and _is_qwen4_family((model_identifier, hf_repo, model_path), ())
+                    and _auto_dflash_wanted()
+                )
+
             _dflash_tap_fix_verdicts: dict = {}
 
             def _dflash_lacks_tap_fix() -> bool:
@@ -43769,6 +43948,7 @@ class LlamaCppBackend:
                                     cancel_event = download_cancel_event,
                                     near_path = model_path,
                                     binary = binary,
+                                    small = _auto_dflash_small(),
                                 )
                         _can_fetch_mmproj_sibling = bool(
                             is_vision
@@ -44031,6 +44211,13 @@ class LlamaCppBackend:
                     "than MTP there. Update llama.cpp, or use Auto to keep MTP.",
                     _DFLASH2_TAP_FIX_ENV,
                 )
+
+            self._dflash_small_for = None
+            if _spec_canon == "dflash" and dflash_draft_path and _auto_dflash_small():
+                _small = _small_dflash_beside(dflash_draft_path)
+                if _small:
+                    self._dflash_small_for = (_small, dflash_draft_path)
+                    dflash_draft_path = _small
 
             # From here mtp_draft_path is whichever drafter launches; _spec_canon says which.
             if _spec_canon == "dspark":
@@ -44777,6 +44964,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _draft_beside = False
                 _unused_head_bytes = 0
                 _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
@@ -45951,6 +46139,10 @@ class LlamaCppBackend:
                     if _mtp_draft_for_budget:
                         try:
                             _mtp_draft_weights = self._get_gguf_size_bytes(_mtp_draft_for_budget)
+                            if _mtp_effective == "dflash" and _auto_dflash_small():
+                                _mtp_draft_weights = max(
+                                    _mtp_draft_weights, _QWEN4_DFLASH_PRICED_BYTES
+                                )
                         except Exception:
                             _mtp_draft_weights = 0
                     if _ink_w1_host:
@@ -52907,6 +53099,70 @@ class LlamaCppBackend:
                                     _RESIDENT_MOE_UBATCH_MIN_FREE_MIB,
                                 )
 
+                    # The drafter was priced against the context; here it goes into what the plan keeps free.
+                    if (
+                        _spec_dropped_no_vram
+                        and not _spec_dropped_moe_spill
+                        and _mtp_effective == "dflash"
+                        and _spec_canon_requested == "auto"
+                        and _res_resident
+                        and gpu_memory_mode != "manual"
+                        and len(gpus) == 1
+                        and _vram_frac == _CTX_FIT_VRAM_FRACTION
+                        and self._is_qwen4_model(model_path)
+                        and self._dflash_draft_gpu_backend(binary) == "cuda"
+                        and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
+                        and not _oom_headroom_mib
+                    ):
+                        _beside_batch = n_batch
+                        if n_batch is None and not _user_named_batch:
+                            _beside_batch = max(
+                                _DFLASH_BESIDE_BATCH,
+                                int(_effective_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            )
+                        _beside_bytes = self._dflash_beside_bytes(
+                            mtp_draft_path,
+                            effective_ctx,
+                            n_parallel = n_parallel,
+                            n_ubatch = _effective_ubatch,
+                            n_batch = _layer_input_batch(
+                                extra_args, os.environ, effective_ctx, _beside_batch, n_ubatch
+                            ),
+                            n_max = _mtp_eff_n_max,
+                            kv_unified = planned_kv_unified,
+                            flash_attn = planned_flash_attn,
+                        )
+                        # Without ngram-mod's 64 rows per slot, which the drafter replaces.
+                        _mtp_will_engage = True
+                        _beside_free_mib = float(gpus[0][1]) - (
+                            model_size
+                            - _host_input_embd
+                            - _discrete_host_only()
+                            + _compute_buffer_pipeline
+                            + _soft_overhead
+                            + _kv_bytes(effective_ctx)
+                            + _cc_bytes(effective_ctx, 1)
+                            + (_beside_bytes or 0)
+                        ) / (1024 * 1024)
+                        _mtp_will_engage = False
+                        _beside_min_free = (
+                            _DFLASH_BESIDE_MIN_FREE_WINDOWS_MIB
+                            if _sysmem_fallback
+                            else _DFLASH_BESIDE_MIN_FREE_MIB
+                        )
+                        _draft_beside = bool(_beside_bytes and _beside_free_mib >= _beside_min_free)
+                        if _draft_beside:
+                            n_batch = _beside_batch
+                        logger.info(
+                            "Auto: DFlash %s beside the whole model at context %d: %.0f MiB would stay free, "
+                            "%d are needed (%s=off drops it).",
+                            "goes" if _draft_beside else "does not fit",
+                            effective_ctx,
+                            _beside_free_mib,
+                            _beside_min_free,
+                            _DFLASH_BESIDE_ENV,
+                        )
+
                     _moe_cache_candidate = self._moe_cache_auto_eligible(
                         caps = server_caps,
                         gpu_memory_mode = gpu_memory_mode,
@@ -56136,7 +56392,7 @@ class LlamaCppBackend:
                     _this_plan = _one_card.Plan(
                         int(effective_ctx or 0),
                         int(n_parallel or 1),
-                        bool(_mtp_will_engage),
+                        bool(_mtp_will_engage or _draft_beside),
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
                         bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
                     )
@@ -56377,7 +56633,7 @@ class LlamaCppBackend:
                     dflash_fit_sized = _sidecar_fit_sized,
                     # Fallback says unopenable, not missing; DSpark/DFlash skip the drop.
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
-                    drafter_no_vram = _spec_dropped_no_vram,
+                    drafter_no_vram = _spec_dropped_no_vram and not _draft_beside,
                     drafter_moe_spill = _spec_dropped_moe_spill,
                     embedded_mtp_partial_offload = bool(
                         _spec_canon == "auto"
@@ -60225,6 +60481,9 @@ class LlamaCppBackend:
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
+                        _attempt_env = (
+                            _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
+                        )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -75332,6 +75591,7 @@ _binary_scan.register(
 _binary_scan.register(
     _LLAMA_LIB_GLOBS,
     _HOST_FORCED_TABLE_MARKER,
+    re.compile(re.escape(_KV_LEND_SAMPLED_MARKER)),
     *(
         _env_marker(name)
         for name in (

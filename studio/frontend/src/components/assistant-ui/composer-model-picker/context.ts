@@ -17,6 +17,8 @@ import { createContext, useContext } from "react";
 export interface ComposerModelPickerSource {
   models: readonly ModelOption[];
   loraModels: readonly LoraModelOption[];
+  /** `loraModels` comes from the chat store, whose refresh mark says when to read its folders again. */
+  lorasFromChatStore?: boolean;
   externalModels: readonly ExternalModelOption[];
   onPick: (id: string, meta: ModelSelectorChangeMeta) => void;
   eject: (modelId?: string) => void;
