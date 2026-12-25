@@ -50,7 +50,7 @@ test("a host-resident table inside the estimate's weights is not charted as VRAM
 test("a pinned quant row hands the bar the same listing figures as the sole-quant row", () => {
   const start = pickers.indexOf("const renderPinnedQuantRow");
   assert.ok(start > 0);
-  const body = pickers.slice(start, pickers.indexOf("gpuGb={expanderGpuGb}", start));
+  const body = pickers.slice(start, pickers.indexOf("?? expanderGpuGb}", start));
   assert.match(body, /repoId: entry\.repoId,\s*quant: entry\.quant,[\s\S]*sizeBytes,/);
   assert.match(body, /lookupTableBytes: pinnedQuantValidation\.lookupTables\.get\(/);
   assert.match(pickers, /lookupTables: downloaded\.map\([\s\S]*?ggufVariantLookupTableBytes\(variant\)/);
