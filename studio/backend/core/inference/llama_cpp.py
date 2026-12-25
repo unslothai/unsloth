@@ -15931,6 +15931,8 @@ def _gemma_lend_fit_target_argv(
             want = _GEMMA_10GB_FIT_TARGET_MIB
         elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
             want = _GEMMA_12GB_FIT_TARGET_MIB
+            if _argv_loads_pinned(cmd, env):
+                want = _GEMMA_12GB_PINNED_FIT_TARGET_MIB
             if env.get("LLAMA_MOE_LAYER_MAJOR_STRIDE") == "all":
                 want = _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
     if not 0 < have < want:
@@ -16543,6 +16545,18 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return batch > ubatch > 0 and batch % ubatch != 0
 
 
+def _gemma4_lends_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The Gemma-4-26B launch with lent KV and its drafter that the kept graphs were timed on."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
+    return (
+        _x86_64_linux()
+        and "ud-q4_k_xl" in os.path.basename(model).lower()
+        and _extra_args_requests_mtp(cmd, env)
+        and _kv_lend_keep_pinned_launch(cmd, env)
+        and _kv_lend_carry_launch(cmd, env)
+    )
+
+
 def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """The Gemma-4-26B launch the grouped prompts were timed on."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
@@ -16775,6 +16789,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
+# With pinned experts, over 60 prompts of 3K to 9K tokens on an RTX 3060: 832 left 215 MiB free, 896 left 279.
+_GEMMA_12GB_PINNED_FIT_TARGET_MIB = 896
 # With grouped prompts: at least 308 MiB free over 82 requests on an RTX 3060.
 _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB = 896
 # RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
@@ -17345,6 +17361,16 @@ _PIN_OPT_INS = (
         value = "all",  # llama.cpp takes "1" for NemoChonk only
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
+    ),
+    # A graph per draft length speeds up small expert caches. Here it takes the memory long prompts need and gains nothing.
+    _PinOptIn(
+        "LLAMA_GRAPH_SMALL_CACHE_MOE",
+        "UNSLOTH_GEMMA_FEWER_GRAPHS",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _gemma4_lends_with_drafter,
+        value = "0",
+        free_mib = _KV_LEND_FREE_MIB_16,
     ),
     # llama.cpp#904: the MTP context holds no compute buffers until it computes. Measured on an RX 9060 XT under Linux only.
     _PinOptIn(
@@ -18459,9 +18485,8 @@ def _moe_pin_sized_cache_on(
     env: Optional[Mapping[str, str]] = None,
     free_mib: Sequence[int] = (),
 ) -> bool:
-    """Inkling 2, and Gemma 4 on a 10 GB card, on Linux unless asked for more: Gemma 4 on 8 and 12 GB is not fully
-    measured yet; Qwen4's mapped experts are page-locked already; on Windows no check compares pinned experts with
-    the commit limit."""
+    """Inkling 2, and Gemma 4 on one 8, 10 or 12 GB card, on Linux unless asked for more: Qwen4's mapped experts are
+    page-locked already; on Windows no check compares pinned experts with the commit limit."""
     switch = _moe_switch(_MOE_PIN_SIZED_CACHE_ENV, env = env)
     if switch != "auto":
         return switch == "on"
@@ -18470,7 +18495,10 @@ def _moe_pin_sized_cache_on(
     return architecture in _INKLING2_ARCHS or (
         architecture in _GEMMA4_ARCHS
         and len(free_mib) == 1
-        and _KV_LEND_FREE_MIB_10[0] < free_mib[0] <= _KV_LEND_FREE_MIB_10[1]
+        and any(
+            low < free_mib[0] <= high
+            for low, high in (_KV_LEND_FREE_MIB_8, _KV_LEND_FREE_MIB_10, _KV_LEND_FREE_MIB)
+        )
     )
 
 
