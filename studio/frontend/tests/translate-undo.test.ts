@@ -145,7 +145,6 @@ function openPage() {
       last.action!.onClick();
       await view.settle();
     },
-    // What the page starts by itself once the typing pause is over.
     pause: async () => {
       for (const [id, run] of timers) {
         timers.delete(id);

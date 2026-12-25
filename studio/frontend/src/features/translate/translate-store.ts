@@ -120,7 +120,6 @@ type TranslateState = {
   attempt: Result | null;
   historyUnsaved: boolean;
   clipped: boolean;
-  /** Names a downloaded subtitle file after the one it came from. */
   sourceFile: string | null;
   /** An image Tesseract read, while the box still holds its text. */
   imageSource: (ImageOverlaySource & { text: string }) | null;
@@ -997,7 +996,6 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
 export type Undo = () => Undo | null;
 
-// What opening a history entry changes.
 const ENTRY_PREFS = [
   "from",
   "target",
