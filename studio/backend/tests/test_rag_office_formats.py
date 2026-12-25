@@ -2306,7 +2306,6 @@ def _gap_rows(
 
 
 def test_ods_refuses_runaway_empty_columns(tmp_path, monkeypatch):
-    """Each row asks for 1023 empty columns in a few bytes: 450 KB of zip took 10 GB."""
     monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 100_000)
     assert _text(_odf(tmp_path / "sparse.ods", _gap_rows(200, 32))).count("1") == 200
     with pytest.raises(ValueError, match = "repeats too much"):

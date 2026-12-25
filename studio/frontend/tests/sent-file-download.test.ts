@@ -90,7 +90,7 @@ const SENT: [name: string, type: string, text: string, body: string, shown: bool
   ["mail.eml", "message/rfc822", wrapped("mail.eml", "From: a"), "From: a", true],
   ["quick.msg", "", wrapped("quick.msg", "From: a"), "From: a", true],
   ["photos.zip", "application/zip", "[photos.zip: only the python tool can read this file]", "[photos.zip: only the python tool can read this file]", false],
-  // Chats saved before the server read these files keep the labelled form.
+  // As older chats saved it.
   ["note.odt", "application/vnd.oasis.opendocument.text", "[ODT: note.odt]\nHello", "Hello", true],
   ["memo.odt", "application/vnd.oasis.opendocument.text", wrapped("memo.odt", "Hello"), "Hello", true],
   ["Sales.ODS", "application/vnd.oasis.opendocument.spreadsheet", wrapped("Sales.ODS", "Sheet: A"), "Sheet: A", true],

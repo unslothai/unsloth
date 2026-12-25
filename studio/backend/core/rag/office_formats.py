@@ -937,14 +937,12 @@ def _odf_hidden_fields(node: ET.Element):
 
 
 def _odf_hidden(node: ET.Element) -> bool:
-    """Whether this is a section or paragraph that is hidden in the saved document."""
     if node.tag not in _ODF_HIDEABLE:
         return False
     if node.tag == _q("text", "section"):
         # A conditional section records its state in is-hidden, and only while it is hidden.
         display, hidden = node.get(_q("text", "display")), node.get(_q("text", "is-hidden"))
         return display == "none" or hidden == "true"
-    # One field that does not hide the paragraph keeps it visible.
     fields = list(_odf_hidden_fields(node))
     return bool(fields) and all(fields)
 
@@ -1107,7 +1105,7 @@ _ODF_TEXT_ENTRY = re.compile(rb"""full-path=["'](?:content\.xml|encrypted-packag
 def _odf_encrypted(manifest: bytes) -> bool:
     """Whether the text is encrypted, not only another entry such as a macro library."""
     for mark in re.finditer(rb"<[\w:]*encryption-data", manifest):
-        # The entry's own tag comes right before, so no byte is searched twice.
+        # Only the tag before it: one regex over both takes quadratic time.
         entry = manifest[manifest.rfind(b"<", 0, mark.start()) : mark.start()]
         if _ODF_TEXT_ENTRY.search(entry):
             return True
@@ -1331,7 +1329,6 @@ def _rtf_codec(code_page: str) -> str | None:
 
 def _rtf_font_codecs(data: str) -> dict[int, str]:
     """Font number -> codec, from each font table entry's cpg or fcharset."""
-    # RTF ignores line breaks between a brace and its control word.
     opening = re.search(r"\{[\r\n]*\\fonttbl", data)
     if opening is None:
         return {}
@@ -1375,7 +1372,6 @@ def _rtf_text(data: str) -> str:
     stack: list[tuple[bool, int, bool, str, bool, list[str]]] = []
     skip, uc, to_skip = False, 1, 0
     in_table = False
-    # Footnote bodies are collected apart from the text and listed after it.
     sink = out
     notes: list[list[str]] = []
     note_refs: list[tuple[int, int]] = []
