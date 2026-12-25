@@ -1396,7 +1396,11 @@ def _peft_base(name, call, revision):
         )
     except Exception:
         return None
-    return getattr(config, "base_model_name_or_path", None) or None
+    base = getattr(config, "base_model_name_or_path", None) or None
+    from ._fp8_adapter import fp8_copy_source
+
+    # As the loaders: an adapter that names a temporary FP8 copy loads the model it was converted from.
+    return (fp8_copy_source(base) or {}).get("model_name", base)
 
 
 def _loader_precision():

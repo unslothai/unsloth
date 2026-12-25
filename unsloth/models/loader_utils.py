@@ -10,6 +10,7 @@
 # limitations under the License.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
+from .._fp8_adapter import ADAPTER_FP8_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
 import hashlib
@@ -3452,9 +3453,6 @@ def _offline_quantize_to_fp8(
     return new_model_name
 
 
-FP8_SOURCE_FILE = "unsloth_fp8_source.json"
-
-
 def _fp8_source_version(
     source,
     revision = None,
@@ -3505,6 +3503,40 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
     import vllm
 
     return Version(vllm.__version__) < Version("0.12.0")
+
+
+def _adapter_fp8_source(
+    adapter_name,
+    peft_config,
+    load_in_fp8,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """{"load_in_fp8", "model_name", "revision"} when the adapter was trained on a base `load_in_fp8` converted, else
+    None. An adapter that still names the temporary copy is pointed at the original."""
+    named = peft_config.base_model_name_or_path
+    source = resolve_adapter_fp8_base(adapter_name, named)
+    if source is not None:
+        peft_config.base_model_name_or_path = source["model_name"]
+        return source
+    # A Hub adapter only costs the extra request when FP8 is asked for.
+    if load_in_fp8 == False and not os.path.isdir(adapter_name):
+        return None
+    from .._gguf_load import _adapter_config
+
+    record, _ = _adapter_config(
+        adapter_name, token, revision, cache_dir, local_files_only, filename = ADAPTER_FP8_RECORD
+    )
+    # An older record can lie in a folder that another adapter was saved to since.
+    if (
+        not record
+        or record.get("model_name") != named
+        or record.get("load_in_fp8") not in (True, "block")
+    ):
+        return None
+    return record
 
 
 def _drop_fp8_dequantize_conversions(model):

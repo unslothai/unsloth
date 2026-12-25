@@ -22,6 +22,7 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from .._fp8_adapter import point_adapters_at_original, record_fp8_source
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
@@ -84,6 +85,7 @@ from .loader_utils import (
     OFFLOAD_EMBEDDING_AUTO,
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
+    _adapter_fp8_source,
     _fp8_load_as_is,
     _fp8_checkpoint_is_prequantized,
     _first_fp8_notice_of_this_load,
@@ -330,6 +332,56 @@ def _revision_for_resolved_repo(
         f"`{model_name}`, which does not have that revision.{remedy}"
     )
     return None
+
+
+def _adapter_base_in_fp8(
+    base,
+    mapped,
+    source,
+    load_in_fp8,
+    fast_inference,
+    full_finetuning,
+    load_in_4bit,
+    load_in_8bit,
+    load_in_16bit,
+    *,
+    text_only = False,
+    token = None,
+    trust_remote_code = False,
+):
+    """`load_in_fp8` for the base of an adapter, as for a model loaded by name: (FP8 copy, mode), or (mapped, None)
+    when nothing is converted."""
+    revision = (source or {}).get("revision")
+    if load_in_fp8 == False:
+        if source is not None and _first_fp8_notice_of_this_load(base):
+            pinned = f" at revision `{revision}`" if revision is not None else ""
+            print(
+                f"Unsloth: this LoRA was trained on `{base}`{pinned} converted to FP8. To load it the same way, pass "
+                f"`load_in_4bit = False, load_in_fp8 = {source['load_in_fp8']!r}`."
+            )
+        return mapped, None
+    if (
+        _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
+        or not _fp8_needs_offline_quantize(mapped, base, fast_inference)
+        or _fp8_load_as_is(base, revision, token, trust_remote_code)
+    ):
+        return mapped, None
+    if load_in_fp8 is True and (source or {}).get("load_in_fp8") == "block":
+        load_in_fp8 = "block"
+    fp8_mode = _get_fp8_mode_and_check_settings(
+        load_in_fp8, fast_inference, full_finetuning, load_in_4bit, load_in_8bit, load_in_16bit
+    )
+    return (
+        _offline_quantize_to_fp8(
+            base,
+            fp8_mode,
+            text_only = text_only,
+            revision = revision,
+            token = token,
+            trust_remote_code = trust_remote_code,
+        ),
+        fp8_mode,
+    )
 
 
 def _record_modelscope_repo_id(model, repo_id, local_dir):
@@ -2627,6 +2679,15 @@ class FastLanguageModel(FastLlamaModel):
         if peft_config is not None:
             # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
             _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
+            adapter_fp8_source = _adapter_fp8_source(
+                model_name,
+                peft_config,
+                load_in_fp8,
+                token = token,
+                revision = revision,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+            )
         else:
             # The snapshot the config probe pinned, which the weight load reuses.
             _refuse_network_share_raw_adapter_base(
@@ -2689,6 +2750,20 @@ class FastLanguageModel(FastLlamaModel):
                     if fast_inference
                     else kwargs.get("quantization_config", None),
                 )
+            model_name, fp8_mode = _adapter_base_in_fp8(
+                peft_config.base_model_name_or_path,
+                model_name,
+                adapter_fp8_source,
+                load_in_fp8,
+                fast_inference,
+                full_finetuning,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                text_only = text_only,
+                token = token,
+                trust_remote_code = trust_remote_code,
+            )
             # Pre-quantized models allowed? AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use 64.
             if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
                 ("-unsloth-bnb-4bit", "-bnb-4bit")
@@ -2964,6 +3039,7 @@ class FastLanguageModel(FastLlamaModel):
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
         )
+        record_fp8_source(model, model_name)
         # Also a caller's FineGrainedFP8Config(dequantize = True) and transformers' own pre-sm89 / CPU
         # dequantize; a no-op unless the load kept Fp8Dequantize conversions.
         _drop_fp8_dequantize_conversions(model)
@@ -3094,6 +3170,7 @@ class FastLanguageModel(FastLlamaModel):
                     trust_remote_code = trust_remote_code,
                     **peft_load_kwargs,
                 )
+            point_adapters_at_original(model, adapter_fp8_source)
             restore_embedding_for_trained_tokens(model)
             if fast_pissa:
                 record_fast_pissa(model)
@@ -3853,6 +3930,15 @@ class FastModel(FastBaseModel):
         if peft_config is not None:
             # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
             _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
+            adapter_fp8_source = _adapter_fp8_source(
+                model_name,
+                peft_config,
+                load_in_fp8,
+                token = token,
+                revision = revision,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+            )
         else:
             _refuse_network_share_raw_adapter_base(
                 modelscope_repo_id or model_name,
@@ -4193,12 +4279,27 @@ class FastModel(FastBaseModel):
                 model_name = get_model_name(
                     model_name,
                     load_in_4bit,
+                    load_in_fp8 = load_in_fp8,
                     local_files_only = kwargs.get("local_files_only", False),
                     cache_dir = kwargs.get("cache_dir", None),
                     quantization_config = None
                     if fast_inference
                     else kwargs.get("quantization_config", None),
                 )
+            model_name, fp8_mode = _adapter_base_in_fp8(
+                peft_config.base_model_name_or_path,
+                model_name,
+                adapter_fp8_source,
+                load_in_fp8,
+                fast_inference,
+                full_finetuning,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                text_only = text_only,
+                token = token,
+                trust_remote_code = trust_remote_code,
+            )
             # Pre-quantized models allowed? AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use 64.
             if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
                 ("-unsloth-bnb-4bit", "-bnb-4bit")
@@ -4728,6 +4829,7 @@ class FastModel(FastBaseModel):
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
         )
+        record_fp8_source(model, model_name)
 
         if resize_model_vocab is not None:
             _resize_vocab(model, resize_model_vocab)
@@ -4930,6 +5032,7 @@ class FastModel(FastBaseModel):
                 if _clippable_linear_cls is not None:
                     _LoraModel._create_and_replace = _original_car
 
+            point_adapters_at_original(model, adapter_fp8_source)
             restore_embedding_for_trained_tokens(model)
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code

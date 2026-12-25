@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""`load_in_fp8` trains a LoRA on a temporary FP8 copy of the model. The saved adapter must name the original model, or
+it loads on no other machine and not after the temp folder is emptied; unsloth_fp8.json beside it says how the base was
+converted. Adapters saved before that load through the copy's record, or stop with the fix. The copies here are plain
+tiny checkpoints: no FP8 hardware, no download."""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import types
+
+import pytest
+
+pytest.importorskip("peft")
+loader = pytest.importorskip("unsloth.models.loader")
+
+from unsloth import _fp8_adapter as fp8  # noqa: E402
+
+COPY_NAME = "tiny-fp8-block-0123456789ab"
+
+
+def _tiny(folder):
+    from transformers import LlamaConfig, LlamaForCausalLM
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    LlamaForCausalLM(config).save_pretrained(folder)
+
+
+def _copy(
+    folder,
+    revision = None,
+    source = "org/tiny",
+):
+    copy = folder / "unsloth-fp8-1000" / COPY_NAME
+    _tiny(copy)
+    (copy / fp8.FP8_SOURCE_FILE).write_text(
+        json.dumps({"model_name": source, "revision": revision})
+    )
+    return str(copy)
+
+
+def _lora(copy, adapter = "default"):
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaForCausalLM
+
+    model = LlamaForCausalLM.from_pretrained(copy)
+    fp8.record_fp8_source(model, copy)
+    config = LoraConfig(r = 2, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    return get_peft_model(model, config, adapter_name = adapter)
+
+
+def _check(
+    folder,
+    copy,
+    revision = None,
+):
+    config = json.loads((folder / "adapter_config.json").read_text())
+    assert (config["base_model_name_or_path"], config["revision"]) == ("org/tiny", revision)
+    note = json.loads((folder / fp8.ADAPTER_FP8_RECORD).read_text())
+    assert note == {"load_in_fp8": "block", "model_name": "org/tiny", "revision": revision}
+    for path in folder.rglob("*"):
+        if path.suffix in (".json", ".md"):
+            assert copy not in path.read_text(encoding = "utf-8"), path
+
+
+@pytest.mark.parametrize("revision", [None, "v1.0"])
+def test_a_saved_adapter_names_the_original(tmp_path, revision):
+    copy = _copy(tmp_path, revision)
+    model = _lora(copy)
+    model.save_pretrained(tmp_path / "lora")
+    _check(tmp_path / "lora", copy, revision)
+    assert "base_model: org/tiny" in (tmp_path / "lora" / "README.md").read_text()
+    # save_pretrained_merged finds the 16-bit weights and their revision through the copy.
+    assert model.config._name_or_path == copy
+
+
+def test_the_copy_may_be_gone_when_the_adapter_is_saved(tmp_path):
+    import shutil
+
+    copy = _copy(tmp_path)
+    model = _lora(copy)
+    shutil.rmtree(copy)
+    model.save_pretrained(tmp_path / "lora")
+    _check(tmp_path / "lora", copy)
+
+
+def test_save_lora_and_named_adapters(tmp_path):
+    from unsloth.models._utils import save_lora_adapter
+
+    copy = _copy(tmp_path)
+    functools.partial(save_lora_adapter, _lora(copy))(tmp_path / "save_lora")
+    _check(tmp_path / "save_lora", copy)
+    _lora(copy, adapter = "mine").save_pretrained(str(tmp_path / "named"))
+    _check(tmp_path / "named" / "mine", copy)
+
+
+def test_other_ranks_write_nothing(tmp_path):
+    copy = _copy(tmp_path)
+    (tmp_path / "rank1").mkdir()
+    _lora(copy).save_pretrained(tmp_path / "rank1", is_main_process = False)
+    assert not (tmp_path / "rank1" / fp8.ADAPTER_FP8_RECORD).exists()
+
+
+def test_a_trainer_checkpoint_names_the_original(tmp_path):
+    import torch
+    from transformers import Trainer, TrainingArguments
+
+    copy = _copy(tmp_path)
+    rows = [{"input_ids": torch.arange(8), "labels": torch.arange(8)} for _ in range(2)]
+    args = TrainingArguments(
+        output_dir = str(tmp_path / "out"),
+        max_steps = 1,
+        save_steps = 1,
+        per_device_train_batch_size = 1,
+        report_to = [],
+        use_cpu = True,
+    )
+    trainer = Trainer(model = _lora(copy), args = args, train_dataset = rows)
+    trainer._save(str(tmp_path / "out" / "checkpoint-1"))
+    _check(tmp_path / "out" / "checkpoint-1", copy)
+
+
+def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatch):
+    import transformers.utils.hub as hub
+
+    copy, sent = _copy(tmp_path), {}
+    url = types.SimpleNamespace(repo_id = "me/lora")
+    monkeypatch.setattr(hub, "create_repo", lambda *a, **k: url, raising = False)
+
+    def upload(self, working_dir, repo_id, files_timestamps, *a, **k):
+        import pathlib
+        for path in pathlib.Path(working_dir).iterdir():
+            if path.suffix in (".json", ".md"):
+                sent[path.name] = path.read_text(encoding = "utf-8")
+
+    model = _lora(copy)
+    monkeypatch.setattr(type(model), "_upload_modified_files", upload)
+    monkeypatch.setattr(type(model), "_create_repo", lambda self, *a, **k: "me/lora", raising = False)
+    model.push_to_hub("me/lora")
+    assert fp8.ADAPTER_FP8_RECORD in sent
+    assert json.loads(sent["adapter_config.json"])["base_model_name_or_path"] == "org/tiny"
+    assert not [name for name, text in sent.items() if copy in text]
+
+
+def test_gguf_exports_see_the_original(tmp_path):
+    from unsloth.save import _lora_base_model_id
+    assert _lora_base_model_id(_lora(_copy(tmp_path))) == "org/tiny"
+
+
+def test_a_plain_adapter_is_untouched_and_replaces_an_old_note(tmp_path):
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaForCausalLM
+
+    _lora(_copy(tmp_path)).save_pretrained(tmp_path / "lora")
+    plain = str(tmp_path / "plain")
+    _tiny(plain)
+    config = LoraConfig(r = 2, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    get_peft_model(LlamaForCausalLM.from_pretrained(plain), config).save_pretrained(
+        tmp_path / "lora"
+    )
+    saved = json.loads((tmp_path / "lora" / "adapter_config.json").read_text())
+    assert saved["base_model_name_or_path"] == plain
+    assert not (tmp_path / "lora" / fp8.ADAPTER_FP8_RECORD).exists()
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab",
+        "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-rev-v1_0-0123456789ab-text-only",
+        "/tmp/tiny-fp8-row",  # before the per-user folder
+        "C:\\Users\\me\\AppData\\Local\\unsloth\\fp8-cache\\tiny-fp8-row-0123456789ab",
+    ],
+)
+def test_a_copy_that_is_gone_names_the_fix(base):
+    with pytest.raises(ValueError) as error:
+        fp8.resolve_adapter_fp8_base("me/lora", base)
+    for text in ("base_model_name_or_path", "unsloth/tiny", "load_in_fp8 = True", "me/lora"):
+        assert text in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "base", [None, "org/tiny", "org/tiny-fp8-row", "/data/tiny", "unsloth/Qwen3-8B-FP8"]
+)
+def test_other_bases_are_left_alone(base):
+    assert fp8.resolve_adapter_fp8_base("me/lora", base) is None
+
+
+class _Reached(Exception):
+    pass
+
+
+def _saved(
+    tmp_path,
+    base,
+    note = None,
+):
+    folder = tmp_path / "adapter"
+    folder.mkdir()
+    config = {
+        "peft_type": "LORA",
+        "base_model_name_or_path": base,
+        "r": 2,
+        "target_modules": ["q_proj"],
+    }
+    (folder / "adapter_config.json").write_text(json.dumps(config))
+    if note is not None:
+        (folder / fp8.ADAPTER_FP8_RECORD).write_text(json.dumps(note))
+    return str(folder)
+
+
+def _load(monkeypatch, entry, adapter, **flags):
+    calls = []
+
+    def convert(name, mode, **kwargs):
+        calls.append((name, mode, kwargs["revision"]))
+        raise _Reached()
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(loader, "get_model_name", lambda name, *_a, **_k: name)
+    monkeypatch.setattr(
+        loader,
+        "_get_fp8_mode_and_check_settings",
+        lambda want, *a, **k: "row" if want is True else want,
+    )
+    monkeypatch.setattr(loader, "_offline_quantize_to_fp8", convert)
+    try:
+        getattr(loader, entry).from_pretrained(adapter, fast_inference = False, **flags)
+    except _Reached:
+        pass
+    return calls
+
+
+ENTRIES = pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+
+
+@ENTRIES
+@pytest.mark.parametrize(
+    "trained, asked, mode",
+    [("block", True, "block"), (True, True, "row"), (True, "block", "block")],
+)
+def test_a_reload_converts_the_original_again(monkeypatch, tmp_path, entry, trained, asked, mode):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    note = {"load_in_fp8": trained, "model_name": base, "revision": "v1.0"}
+    adapter = _saved(tmp_path, base, note)
+    calls = _load(monkeypatch, entry, adapter, load_in_4bit = False, load_in_fp8 = asked)
+    assert calls == [(base, mode, "v1.0")]
+
+
+@ENTRIES
+def test_a_reload_in_another_precision_says_how_to_get_fp8(monkeypatch, tmp_path, entry, capsys):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    adapter = _saved(tmp_path, base, {"load_in_fp8": True, "model_name": base, "revision": None})
+
+    def stop(name, *_a, **_k):  # right after the base is chosen
+        if name == base:
+            raise _Reached()
+        return False
+
+    monkeypatch.setattr(loader, "bf16_repo_loads_16bit", stop)
+    assert _load(monkeypatch, entry, adapter) == []
+    assert "load_in_4bit = False, load_in_fp8 = True" in capsys.readouterr().out
+
+
+@ENTRIES
+def test_a_16bit_adapter_reloads_in_fp8_when_asked(monkeypatch, tmp_path, entry):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    calls = _load(monkeypatch, entry, _saved(tmp_path, base), load_in_4bit = False, load_in_fp8 = True)
+    assert calls == [(base, "row", None)]
+
+
+@ENTRIES
+def test_an_older_adapter_loads_through_the_record_of_the_copy(monkeypatch, tmp_path, entry):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    adapter = _saved(tmp_path, _copy(tmp_path, "v1.0", source = base))
+    calls = _load(monkeypatch, entry, adapter, load_in_4bit = False, load_in_fp8 = True)
+    assert calls == [(base, "block", "v1.0")]
+
+
+@ENTRIES
+@pytest.mark.parametrize("flags", [{}, {"load_in_4bit": False, "load_in_fp8": True}])
+def test_both_loaders_name_the_fix_when_the_copy_is_gone(monkeypatch, tmp_path, entry, flags):
+    adapter = _saved(tmp_path, f"/tmp/unsloth-fp8-1000/{COPY_NAME}")
+    with pytest.raises(ValueError, match = "base_model_name_or_path"):
+        _load(monkeypatch, entry, adapter, **flags)
