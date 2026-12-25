@@ -17054,6 +17054,7 @@ _PIN_OPT_INS = (
         frozenset({"qwen35"}),
     ),
     # unslothai/llama.cpp#941. RTX 4090 prompts: 9B +3%, 4B +5%. Not with a drafter (Gemma 4 MTP: decode -0.4%) or on ROCm (+0.4%).
+    # b13683-mix-ca6b126 without it misreads every image after a server's first (Qwen3.5, checked against the CPU).
     _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
