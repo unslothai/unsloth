@@ -120,7 +120,7 @@ function hookHarness(fetchSidebarRows: (request: { limit: number; cursor: string
     at = 0;
     return mod.useSidebarRowPages(slots as never, true).lists.recents;
   };
-  return { render };
+  return { render, onSidebarRowsDrawn: mod.onSidebarRowsDrawn };
 }
 
 function sidebarRows(ids: string[]) {
@@ -221,3 +221,26 @@ test("Select All's full read rejects when a page fails, so no partial list is ta
   await new Promise((resolve) => setTimeout(resolve, 10));
   await assert.rejects(render().loadAll());
 });
+
+for (const outcome of ["answers", "fails"]) {
+  test(`a reload waits for the sidebar's lists, until the read ${outcome}`, async () => {
+    let settle = () => {};
+    const gate = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const { render, onSidebarRowsDrawn } = hookHarness(async () => {
+      await gate;
+      if (outcome === "fails") throw new Error("offline");
+      return offsetPage(sidebarRows(["saved"]), 20, null);
+    });
+    render();
+    const calls: string[] = [];
+    onSidebarRowsDrawn(() => calls.push("shown"));
+    onSidebarRowsDrawn(() => calls.push("cancelled"))();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(calls, []);
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(calls, ["shown"]);
+  });
+}

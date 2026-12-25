@@ -10,6 +10,7 @@ export const settingsHttp = {
   gets: 0,
   beforeConditionalApply: null as (() => void) | null,
   conditionalStatus: 200,
+  patchStatus: 200,
   puts: [] as Record<string, unknown>[],
   putFailures: [] as Array<{ status: number; detail?: unknown }>,
   release: null as (() => void) | null,
@@ -112,6 +113,9 @@ export async function authFetch(
       status: saved === "unavailable" ? 500 : 200,
       json: async () => ({ defaults: {}, resolved: saved }),
     } as Response;
+  }
+  if (init?.method === "PATCH" && settingsHttp.patchStatus !== 200) {
+    return { ok: false, status: settingsHttp.patchStatus } as Response;
   }
   let responseSettings = settingsHttp.settings;
   let applied: boolean | undefined;

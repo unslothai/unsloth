@@ -1300,3 +1300,20 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     assert any(
         not torch.allclose(out["adamw"][1][k], v, atol = 1e-4) for k, v in out["alone"][1].items()
     )
+
+
+@pytest.mark.parametrize(
+    "embedding, layers, expected",
+    [
+        ("cpu", ["meta", "cuda:0"], "cuda:0"),  # embedding and some layers in host RAM
+        ("cuda:0", ["cuda:0", "cuda:1"], "cuda:0"),
+        ("cpu", ["cpu", "cpu"], "cpu"),
+    ],
+)
+def test_the_batch_runs_where_the_layers_are(embedding, layers, expected):
+    weight, *rest = (types.SimpleNamespace(device = torch.device(d)) for d in (embedding, *layers))
+    model = types.SimpleNamespace(
+        get_input_embeddings = lambda: types.SimpleNamespace(weight = weight),
+        parameters = lambda: iter([weight, *rest]),
+    )
+    assert mlt._model_device(model) == torch.device(expected)
