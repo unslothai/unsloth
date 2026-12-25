@@ -493,6 +493,44 @@ class DeepseekV41HyperConnection(nn.Module):
         return pre, post, comb
 
 
+_MIXING_ROUNDS = {"kernel": None, "failed": False}
+
+
+def _token_mixing(hc, x):
+    """``hc(x)`` for a one-token step: its 20 rounds are 117 tiny launches there, in one kernel instead. The module itself
+    keeps its loop (unsloth_zoo's compiler matches it, and training needs its gradient)."""
+    if (
+        not x.is_cuda
+        or torch.version.hip is not None
+        or _MIXING_ROUNDS["failed"]
+        or hc.hc_mult & (hc.hc_mult - 1)
+    ):
+        return hc(x)
+    try:
+        if _MIXING_ROUNDS["kernel"] is None:
+            from ._mixing_kernel import mixing_rounds
+            _MIXING_ROUNDS["kernel"] = mixing_rounds
+        with torch.cuda.device(x.device):
+            return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:
+        _MIXING_ROUNDS["failed"] = True
+        return hc(x)
+
+
+def _mixing_in_one_kernel(hc, x, rounds):
+    n, eps = hc.hc_mult, hc.hc_eps
+    flat = x.flatten(2).float()
+    rsqrt = torch.rsqrt(flat.square().mean(-1, keepdim = True) + hc.norm_eps)
+    mixes = fp32_linear(flat, hc.fn) * rsqrt
+    scale, base = hc.scale.float(), hc.base.float()
+    pre = torch.sigmoid(mixes[..., :n] * scale[0] + base[:n]) + eps
+    post = 2 * torch.sigmoid(mixes[..., n : 2 * n] * scale[1] + base[n : 2 * n])
+    comb = (mixes[..., 2 * n :] * scale[2] + base[2 * n :]).unflatten(-1, (n, n))
+    return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
+
+
 def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
 
@@ -1583,11 +1621,14 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
             if self.engram is not None and engram_rows is not None:
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
-            attn_pre, attn_post, attn_comb = self.attn_hc(x)
+            one_token = decode_cache is not None and not decode_cache.prefilling
+            attn_pre, attn_post, attn_comb = (
+                _token_mixing(self.attn_hc, x) if one_token else self.attn_hc(x)
+            )
             h = self.input_layernorm(hc_pre(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
-            if decode_cache is not None and not decode_cache.prefilling:
+            if one_token:
                 # Through the module: accelerate loads offloaded weights in its forward hook.
                 h = self.self_attn(h, None, None, decode_cache = decode_cache)
             else:
@@ -1597,7 +1638,9 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                     decode_cache.capture(self.self_attn, attn_input, group)
             x = hc_post(h, residual, attn_post, attn_comb)
             residual = x
-            ffn_pre, ffn_post, ffn_comb = self.ffn_hc(x)
+            ffn_pre, ffn_post, ffn_comb = (
+                _token_mixing(self.ffn_hc, x) if one_token else self.ffn_hc(x)
+            )
             h = self.post_attention_layernorm(hc_pre(x, attn_pre))
             h = self.mlp(h)
             x = hc_post(h, residual, ffn_post, ffn_comb)
