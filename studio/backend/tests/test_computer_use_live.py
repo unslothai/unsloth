@@ -444,7 +444,13 @@ def test_a_scripted_model_types_into_a_real_window(real_desktop, tmp_path, monke
     state.reset()
     host_policy._reset_loopback_default_state()
     host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
-    chosen = {"enabled": True, "coordinates": "pixels", "allowed_apps": [], "blocked_apps": []}
+    chosen = {
+        "enabled": True,
+        "coordinates": "pixels",
+        "mode": "legacy",
+        "allowed_apps": [],
+        "blocked_apps": [],
+    }
     monkeypatch.setattr(policy, "settings", lambda: dict(chosen))
     asked: list = []
     monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})

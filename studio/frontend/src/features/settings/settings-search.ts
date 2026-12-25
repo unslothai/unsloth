@@ -452,6 +452,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "computerUse.settings.title",
     "computerUse.settings.control",
     "computerUse.settings.anyApp",
+    "computerUse.settings.mode",
     "computerUse.settings.browser",
     "computerUse.settings.allowedApps",
     "computerUse.settings.blockedApps",

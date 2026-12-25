@@ -24,7 +24,13 @@ def desktop(monkeypatch):
     state.reset()
     host_policy._reset_loopback_default_state()
     host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
-    chosen = {"enabled": True, "coordinates": "auto", "allowed_apps": [], "blocked_apps": []}
+    chosen = {
+        "enabled": True,
+        "coordinates": "auto",
+        "mode": "harness",
+        "allowed_apps": [],
+        "blocked_apps": [],
+    }
     monkeypatch.setattr(policy, "settings", lambda: dict(chosen))
     monkeypatch.setattr(screen, "_SETTLE_FIRST_S", 0.0)
     monkeypatch.setattr(screen, "_SETTLE_STEP_S", 0.0)
@@ -233,6 +239,31 @@ def test_a_multi_step_request_does_not_block_until_why_names_the_step(desktop, m
     )
     assert refused.startswith("Error:") and "control 2" in refused
     assert desktop.presses == 0
+
+
+def test_the_existing_mode_still_points_with_coordinates(desktop, monkeypatch):
+    monkeypatch.setattr(
+        policy,
+        "settings",
+        lambda: {
+            "enabled": True,
+            "coordinates": "auto",
+            "mode": "legacy",
+            "allowed_apps": [],
+            "blocked_apps": [],
+        },
+    )
+    text, _images = split_images(run({"action": "screenshot"}, approved = True))
+    state.session(state.session_key(SESSION)).apps.add("notes")
+    assert "Type here" not in text and "Controls are numbered" not in text
+    assert "element" not in computer_use.computer_tool()["function"]["parameters"]["properties"]
+    refused = run({"action": "click", "element": "OK"})
+    assert refused.startswith("Error:") and "x and y" in refused
+    assert desktop.presses == 0
+    frame = state.session(state.session_key(SESSION)).frame
+    x, y = frame.from_desktop(640, 450)
+    assert run({"action": "click", "x": round(x), "y": round(y)}).startswith("Done:")
+    assert desktop.presses == 1
 
 
 def test_a_decision_answer_that_names_no_listed_control_is_ignored():

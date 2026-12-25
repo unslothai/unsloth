@@ -60,6 +60,22 @@ def _point_rule(mode: str) -> str:
 def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> dict:
     backend = backend or get_backend()
     mod = backend.shortcut_modifier
+    listed = policy.harness()
+    aiming = (
+        " The screenshot also lists numbered controls when the app exposes them. "
+        "Prefer element, a control number or its name, over x and y: a number is only "
+        "good for the screenshot that listed it, and a control that moved is refused. "
+        "Use x and y for a canvas or when no control matches. If a decision model is on, "
+        "put the current step in why: it picks the listed control for that step, and a "
+        "named click on a different control is refused."
+        if listed
+        else ""
+    )
+    secrets = (
+        " Password fields are listed without their contents, and this tool does not type into them."
+        if listed
+        else ""
+    )
     return {
         "type": "function",
         "function": {
@@ -69,17 +85,12 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                 "screen, mouse and keyboard. No other tool can do that, code tools included. "
                 "Start with a screenshot. "
                 + _point_rule(mode)
-                + " The screenshot also lists numbered controls when the app exposes them. "
-                "Prefer element, a control number or its name, over x and y: a number is only "
-                "good for the screenshot that listed it, and a control that moved is refused. "
-                "Use x and y for a canvas or when no control matches. If a decision model is on, "
-                "put the current step in why: it picks the listed control for that step, and a "
-                "named click on a different control is refused. After an action the result "
+                + aiming
+                + " After an action the result "
                 "shows the screen again, so look before the next step. open_app opens or switches "
                 "to an application; shortcuts such as "
                 f"{mod}+c are often quicker than the mouse. Ask the user before anything that "
-                "buys, sends, deletes or signs in. Password fields are listed without their "
-                "contents, and this tool does not type into them. " + _UNTRUSTED_NOTE
+                "buys, sends, deletes or signs in." + secrets + " " + _UNTRUSTED_NOTE
             ),
             "parameters": {
                 "type": "object",
@@ -87,19 +98,31 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                     "action": {"type": "string", "enum": list(ACTIONS)},
                     "x": {"type": "number"},
                     "y": {"type": "number"},
-                    "element": {
-                        "type": "string",
-                        "description": (
-                            "A control number or name from the latest screenshot, such as "
-                            '"3" or "Save". Used instead of x and y when both are given.'
-                        ),
-                    },
+                    **(
+                        {
+                            "element": {
+                                "type": "string",
+                                "description": (
+                                    "A control number or name from the latest screenshot, such as "
+                                    '"3" or "Save". Used instead of x and y when both are given.'
+                                ),
+                            }
+                        }
+                        if listed
+                        else {}
+                    ),
                     "to_x": {"type": "number", "description": "Where a drag ends."},
                     "to_y": {"type": "number"},
-                    "to_element": {
-                        "type": "string",
-                        "description": "For drag: the control the drag ends on.",
-                    },
+                    **(
+                        {
+                            "to_element": {
+                                "type": "string",
+                                "description": "For drag: the control the drag ends on.",
+                            }
+                        }
+                        if listed
+                        else {}
+                    ),
                     "text": {"type": "string", "description": "What to type."},
                     "submit": {"type": "boolean", "description": "Press Enter after typing."},
                     "keys": {
@@ -131,8 +154,14 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                             "properties": {
                                 "action": {"type": "string", "enum": list(ACTIONS)},
                                 **{name: {"type": "number"} for name in ("x", "y", "to_x", "to_y")},
-                                "element": {"type": "string"},
-                                "to_element": {"type": "string"},
+                                **(
+                                    {
+                                        "element": {"type": "string"},
+                                        "to_element": {"type": "string"},
+                                    }
+                                    if listed
+                                    else {}
+                                ),
                                 "text": {"type": "string"},
                                 "submit": {"type": "boolean"},
                                 "keys": {"type": "string"},
@@ -385,6 +414,10 @@ class _Run:
             )
 
     def _remember(self, frame: screen.Frame) -> None:
+        if not policy.harness():
+            self.session.controls = []
+            self.session.picks = {}
+            return
         listed = controls.read(self.backend)
         # Only controls whose centre is on this screenshot.
         kept = []
@@ -692,7 +725,7 @@ class _Run:
                 self._post(backend.click, x, y, "left", 1, ())
                 self._moved(x, y)
             else:
-                live = controls.focused(controls.read(self.backend))
+                live = controls.focused(controls.read(self.backend)) if policy.harness() else None
                 if live is not None and live.password:
                     raise _Halt(
                         "the focused field is a password field, so nothing was typed. Ask the "
@@ -727,6 +760,8 @@ class _Run:
             note = "Screenshot attached. x and y run from 0 to 1000 across it, from its top-left corner."
         else:
             note = f"Screenshot attached: {frame.width}x{frame.height} pixels. x and y are pixels in it."
+        if not policy.harness():
+            return note
         shown = controls.restore(self.session.controls)
         if not shown:
             return note + " No controls were listed; use x and y."

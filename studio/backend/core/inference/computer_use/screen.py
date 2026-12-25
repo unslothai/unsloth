@@ -149,7 +149,10 @@ def take(
         windows = backend.window_stack()
     except Exception:  # noqa: BLE001 - the pixels are still compared without it
         windows = None
-    full = _hide_secrets(backend, display, backend.capture(display))
+    from .policy import harness
+
+    captured = backend.capture(display)
+    full = _hide_secrets(backend, display, captured) if harness() else captured
     size = fit_size(display.width, display.height, budget, tuple(full.size))
     image = full.resize(size, Image.Resampling.LANCZOS, reducing_gap = 2.0)
     frame = Frame(display, size[0], size[1], windows = windows)

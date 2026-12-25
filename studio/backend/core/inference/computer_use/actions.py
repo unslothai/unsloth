@@ -202,15 +202,24 @@ def _element(raw: dict, *keys: str) -> Optional[str]:
     return None
 
 
+def _harness() -> bool:
+    from .policy import harness
+    return harness()
+
+
 def _target(raw: dict, op: str) -> dict:
     """A point, a control, or both. The control is what runs when both are given."""
     action: dict = {}
-    element = _element(raw)
+    element = _element(raw) if _harness() else None
     point = _point(raw)
+    if not _harness() and _element(raw) is not None and point is None:
+        raise ValueError(f"{op} needs x and y, taken from the latest screenshot.")
     if element is None and point is None:
-        raise ValueError(
-            f"{op} needs element, a control number or name, or x and y from the latest screenshot."
-        )
+        if _harness():
+            raise ValueError(
+                f"{op} needs element, a control number or name, or x and y from the latest screenshot."
+            )
+        raise ValueError(f"{op} needs x and y, taken from the latest screenshot.")
     if point is not None:
         action["x"], action["y"] = point
     if element is not None:
@@ -259,7 +268,7 @@ def _scroll(raw: dict) -> dict:
     point = _point(raw)
     if point is not None:
         action["x"], action["y"] = point
-    element = _element(raw)
+    element = _element(raw) if _harness() else None
     if element is not None:
         action["element"] = element
     direction = str(raw.get("direction") or raw.get("scroll_direction") or "").strip().lower()
@@ -324,12 +333,14 @@ def _drag(raw: dict) -> dict:
             start = other
         elif end is None:
             end = other
-        start_element = _element(raw, "element", "control")
-        end_element = _element(raw, "to_element", "to_control")
+        start_element = _element(raw, "element", "control") if _harness() else None
+        end_element = _element(raw, "to_element", "to_control") if _harness() else None
         if (start is None and start_element is None) or (end is None and end_element is None):
-            raise ValueError(
-                "drag needs a start and an end: element or x and y, and to_element or to_x and to_y."
-            )
+            if _harness():
+                raise ValueError(
+                    "drag needs a start and an end: element or x and y, and to_element or to_x and to_y."
+                )
+            raise ValueError("drag needs x and y to start from, and to_x and to_y to end at.")
         action = {"op": "drag"}
         if start is not None:
             action["x"], action["y"] = _coordinate(start[0], "x"), _coordinate(start[1], "y")
@@ -384,7 +395,7 @@ def _text(raw: dict) -> dict:
     if text == "" and not submit:
         raise ValueError("type needs text.")
     action = {"op": "type", "text": text, "submit": submit}
-    element = _element(raw)
+    element = _element(raw) if _harness() else None
     if element is not None:
         action["element"] = element
     return action

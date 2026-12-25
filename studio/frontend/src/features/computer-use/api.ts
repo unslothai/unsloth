@@ -7,6 +7,7 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 const ROUTE = "/api/computer-use";
 
 export type ComputerUseCoordinates = "auto" | "pixels" | "grid";
+export type ComputerUseMode = "legacy" | "harness";
 export type ComputerUsePermission = "screen" | "input";
 
 /** `available` is false when this server can't control the computer it runs on. */
@@ -15,6 +16,7 @@ export type ComputerUseStatus = {
   reason: string | null;
   enabled: boolean;
   coordinates: ComputerUseCoordinates;
+  mode: ComputerUseMode;
   platform: string;
   /** null where the operating system has no such grant. */
   permissions: Record<ComputerUsePermission, boolean | null>;
@@ -37,6 +39,7 @@ function fromApi(body: unknown): ComputerUseStatus {
     reason: typeof raw.reason === "string" ? raw.reason : null,
     enabled: raw.enabled === true,
     coordinates: raw.coordinates === "pixels" || raw.coordinates === "grid" ? raw.coordinates : "auto",
+    mode: raw.mode === "harness" ? "harness" : "legacy",
     platform: typeof raw.platform === "string" ? raw.platform : "none",
     permissions: { screen: grant(grants.screen), input: grant(grants.input) },
     allowedApps: names(raw.allowed_apps),
@@ -60,6 +63,7 @@ export async function loadComputerUseStatus(): Promise<ComputerUseStatus | null>
 export async function updateComputerUseSettings(patch: {
   enabled?: boolean;
   coordinates?: ComputerUseCoordinates;
+  mode?: ComputerUseMode;
 }): Promise<ComputerUseStatus> {
   const res = await authFetch(`${ROUTE}/settings`, {
     method: "PUT",
