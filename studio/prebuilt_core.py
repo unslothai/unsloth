@@ -461,6 +461,16 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
     raise FileExistsError(f"no free staging name under {parent}")
 
 
+@contextmanager
+def staging_dir(parent: Path, prefix: str) -> Iterator[Path]:
+    """make_staging_dir, removed at the end: for an install that renames part of it into place."""
+    path = make_staging_dir(parent, prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors = True)
+
+
 # The random end of a make_staging_dir name: mkdtemp's 8 characters, or 12 hex digits on Windows.
 _STAGING_DIR_TAIL = re.compile(r"[a-z0-9_]{8}|[0-9a-f]{12}")
 

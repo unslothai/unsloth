@@ -9,12 +9,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tarfile
-import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Optional
+
+from utils.staging_dir import make_staging_dir
 
 FORK_REPO = "unslothai/llama.cpp"
 SHA256_ASSET_NAME = "llama-prebuilt-sha256.json"
@@ -164,8 +166,9 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
         return target
     asset, expected = source_artifact(checksums, release_tag)
     Path(parent).mkdir(parents = True, exist_ok = True)
-    with tempfile.TemporaryDirectory(dir = parent, prefix = ".llama.cpp-source-") as tmp:
-        archive = Path(tmp) / asset
+    tmp = make_staging_dir(parent, ".llama.cpp-source-")
+    try:
+        archive = tmp / asset
         digest = hashlib.sha256()
         with (
             _open(_asset_url(release_tag, archive.name), timeout = 300) as response,
@@ -178,7 +181,7 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
             raise RuntimeError(
                 f"{archive.name} sha256 mismatch: expected {expected}, got {digest.hexdigest()}"
             )
-        extract_dir = Path(tmp) / "extract"
+        extract_dir = tmp / "extract"
         extract_dir.mkdir()
         safe_extract_tar(archive, extract_dir)
         roots = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -192,4 +195,6 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
             except OSError:
                 if not (target / "convert_lora_to_gguf.py").is_file():
                     raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors = True)
     return target

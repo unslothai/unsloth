@@ -270,12 +270,32 @@ def _studio_root() -> Path:
     return Path(override).expanduser() if override else Path.home() / ".unsloth" / "studio"
 
 
+def user_package_root(root: Path) -> Path:
+    return root.with_name(f"{root.name}-user")
+
+
+def usable_package_root(root: Path) -> Path:
+    """``root``, or the folder beside it when this account may not read ``root``.
+
+    An older installer, run by an elevated Unsloth, left ``root`` to administrators only: without elevation it can
+    be neither read nor renamed nor deleted (#24860). An elevated installer run repairs it, and ``root`` is used again."""
+    if sys.platform != "win32":
+        return root
+    try:
+        os.stat(root / _WXC_EXEC_NAME)
+    except PermissionError:
+        return user_package_root(root)
+    except OSError:
+        pass
+    return root
+
+
 def _installed_package_root() -> Path:
     try:
         architecture = _expected_architecture()
     except MxcRuntimeUnavailable:
         architecture = "x86_64"
-    return _studio_root() / "mxc-runtime" / f"windows-{architecture}"
+    return usable_package_root(_studio_root() / "mxc-runtime" / f"windows-{architecture}")
 
 
 def dacl_state_path() -> Path:
@@ -714,7 +734,12 @@ def _validate_artifact(
     _member, size, sha256 = _artifact(architecture, kind, pin)
     root = _require_plain_directory(package_root)
     executable = root / name
-    if not executable.is_file() or executable.is_symlink():
+    try:
+        # Python 3.12+ raises here, instead of answering False, for a folder this account may not read (#24860).
+        regular = executable.is_file() and not executable.is_symlink()
+    except OSError as exc:
+        raise MxcRuntimeUnavailable(f"the managed {name} is unreadable") from exc
+    if not regular:
         raise MxcRuntimeUnavailable(f"the managed {name} is missing or is not a regular file")
     try:
         metadata = executable.stat()
