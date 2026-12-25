@@ -36,7 +36,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
-  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
+  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "runsPage", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
   { currentEntry, isEditorPreviewTab },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
@@ -302,6 +302,24 @@ test("the fourth most recent draft leaves the live set only after consent", () =
   assert.deepEqual(confirmed.pendingDrafts, []);
   assert.deepEqual([...confirmed.live], [f, e, d, c, b]);
   assert.ok(!mountedTabIds(mounted, tabs(), f).includes(a));
+});
+
+test("websites and pages from chat share the three draft slots", () => {
+  const [site, looked, shown, ...sites] = openTabs(["a", "b", "c", "d", "e"].map((name) => `https://${name}.example/`));
+  for (const tab of tabs()) useBrowserStore.getState().updateTab(tab.id, { loading: false });
+  const pages = ["one", "two", "three"].map((name) => {
+    useBrowserStore.getState().openFile({ blob: new Blob([name]), name: `${name}.html`, contentType: "text/html", key: `html:${name}` });
+    return useBrowserStore.getState().activeTabId ?? "";
+  });
+  const pending = (ids: string[]) => retainedTabs(visit(ids), tabs(), shown);
+  for (const id of [site, pages[0], pages[1]]) type(id);
+  assert.deepEqual(pending([site, ...pages, looked, shown]).pendingDrafts, []);
+  type(pages[2]);
+  assert.deepEqual(pending([site, ...pages, looked, shown]).pendingDrafts.map((tab) => tab.id), [site]);
+  for (const id of sites) type(id);
+  const { live, pendingDrafts } = pending([site, ...pages, ...sites, looked, shown]);
+  assert.deepEqual(pendingDrafts.map((tab) => tab.id), [site, pages[0], pages[1]]);
+  assert.ok(!live.has(shown), "the shown tab waits rather than run one more page");
 });
 
 test("the active draft is separate from the three hidden draft slots", () => {

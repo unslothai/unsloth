@@ -4348,6 +4348,48 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
+        // While its chat is not on screen, a kept page waits: timers, drawing, sound and video.
+        const installPause = () => {
+          let paused = false;
+          const due = new Map(), playing = new Set(), stopped = new Set(), later = window.setTimeout;
+          // This name lets canvasStack() cut it from an error's stack.
+          const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
+          // WebKit keeps drawing in a hidden frame.
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"]]) {
+            const start = window[name], clear = window[stop];
+            window[name] = (run, ...rest) => {
+              const id = start(typeof run !== "function" ? run : (...args) => {
+                if (!paused) unslothRenderArtifactTimer(run, args);
+                else if (name !== "setInterval") due.set(kind + id, [run, args]);
+              }, ...rest);
+              return id;
+            };
+            window[stop] = (id) => { due.delete(kind + id); clear(id); };
+          }
+          const { play } = window.HTMLMediaElement?.prototype ?? {}, { connect } = window.AudioNode?.prototype ?? {};
+          if (play) HTMLMediaElement.prototype.play = function () {
+            for (const item of playing) if (item.paused) playing.delete(item);
+            (paused ? stopped : playing).add(this);
+            return paused ? Promise.resolve() : play.call(this);
+          };
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            if (this.context.close) playing.add(this.context);
+            return connect.apply(this, to);
+          };
+          return (on) => {
+            if (on === paused) return;
+            paused = on;
+            const hold = (item) => {
+              if (!item || item.speaking === false || (item.paused ?? item.state !== "running")) return;
+              stopped.add(item);
+              item.pause ? item.pause() : item.suspend();
+            };
+            if (on) return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            for (const item of stopped) (item.play ? play.call(item) : item.resume())?.then(() => paused && hold(item), () => {});
+            stopped.clear();
+            for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
+          };
+        };
         // Stamp the load this frame was served for. A report still in flight
         // when the canvas is swapped would otherwise be read as the new one's.
         const loadVersion = new URLSearchParams(location.search).get("v") || "";
@@ -4512,7 +4554,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             } else if (data.command === "annotate") {
               if (data.on === true) annotation?.start(data.color);
               else annotation?.stop();
-            } else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
+            } else if (data.command === "pause") pause(data.on === true);
+            else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
             else if (data.command === "annotateNumbers") annotation?.number(data.numbers);
             else if (data.command === "agent" && typeof data.id === "string") {
               if (!agent && typeof data.code === "string" && data.code.length <= 262144) agent = buildAgent(data.code);
@@ -4522,10 +4565,15 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           postAnnotation({ type: "annotate", event: "ready" });
           // document.open() drops listeners bound before it, so rebind here.
           document.addEventListener("securitypolicyviolation", reportBlocked, true);
+          const reportUse = (event) => {
+            if (event.isTrusted) parent.postMessage({ type: "unsloth:artifact-used", v: loadVersion }, "*");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop"]) window.addEventListener(type, reportUse, true);
         };
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
         installRandomUUIDFallback();
+        const pause = installPause();
         window.addEventListener("message", (event) => {
           // The canvas shares this window, so it can post to itself. Only the embedder drives unslothRenderArtifact().
           if (event.source !== parent) return;

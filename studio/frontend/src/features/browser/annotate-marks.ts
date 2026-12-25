@@ -214,7 +214,7 @@ export function followTabs(tabs: readonly MarkedTab[], previous: readonly Marked
     const nextKey = to !== null && (to === key || !documents[to]) ? to : key;
     const document = nextKey === key ? marked.document : (documentOf(heir!) ?? marked.document);
     const tabId = nextKey === key ? marked.tabId : heir!.id;
-    const chat = owner?.chat ?? marked.chat;
+    const chat = owner?.chat || marked.chat;
     changed ||= nextKey !== key || chat !== marked.chat;
     next[nextKey] = nextKey === key && chat === marked.chat ? marked : { ...marked, tabId, chat, document };
   }
