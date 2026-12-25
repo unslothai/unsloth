@@ -237,10 +237,19 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
   return response.json();
 }
 
+export class RecipeGetError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const response = await authFetch(`${DATA_DESIGNER_API_BASE}${path}`);
   if (!response.ok) {
-    throw new Error(await parseErrorResponse(response));
+    throw new RecipeGetError(await parseErrorResponse(response), response.status);
   }
   return response.json();
 }
