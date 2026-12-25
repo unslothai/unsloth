@@ -58,6 +58,7 @@ ROCM_SHELL_ENV_ALLOWLIST: tuple[str, ...] = (
     "AMD_SERIALIZE_COPY",
     # Linux, Ryzen AI: main.py defaults it; a shell value wins.
     "GPU_PINNED_MIN_XFER_SIZE",
+    "UNSLOTH_ROCM_PIN_COPIES",
     "GPU_MAX_HW_QUEUES",
 )
 # Not HSA_TOOLS_LIB: HSA dlopens it, so it loads a library rather than tuning one.

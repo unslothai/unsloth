@@ -5,9 +5,9 @@
 
 To copy a tensor between RAM and GPU memory, AMD's HIP runtime pins the tensor's own pages when it is larger than
 1 MiB (ROCm 7.x) or 64 KiB (10.0, 10.1). On a Ryzen AI Max (HIP 7.13) that was short of memory, a model moved to RAM
-and back then held whole 4 KiB pages of other data, without any error: in 15 of 21 runs, and in 0 of 10 with this
-setting. From ROCm 10.2 on, HIP no longer pins on chips that share the RAM (ROCm/rocm-systems#10962).
-``GPU_PINNED_MIN_XFER_SIZE`` (in MiB) gives older releases the same behaviour: copies go through HIP's own buffer.
+and back then held whole 4 KiB pages of other data, without any error: in 42 of 65 runs, and in 0 of 51 with this
+setting. Only gfx1151 was tested. With ``GPU_PINNED_MIN_XFER_SIZE`` (in MiB) copies go through HIP's own buffer. HIP does
+that by itself on gfx1151 from ROCm 10.2 on (ROCm/rocm-systems#10962), on the other chips in 10.2 alone (#13126).
 
 HIP reads it once, at its first call, so this runs before torch loads. Child processes inherit it. A value set by the
 user wins; ``UNSLOTH_ROCM_PIN_COPIES=1`` keeps HIP's default. Machines that also have a Radeon card are left alone,
@@ -25,23 +25,23 @@ MESSAGE = (
     f"ROCm on a chip that shares the RAM: {ENV}={NEVER}, so that copies do not pin ordinary memory "
     f"({KEEP_ENV}=1 keeps ROCm's default)"
 )
-FIXED_IN = (10, 2)
+GFX1151 = 110501
+GFX1151_FIXED_IN = (10, 2)
 KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"
 # gfx1103, gfx1150, gfx1151, gfx1152, gfx1153 as the kernel writes them
 SHARED_RAM_CHIPS = frozenset({110003, 110500, 110501, 110502, 110503})
 
 
-def _only_shared_ram_gpus(nodes):
-    """Whether the kernel lists at least one GPU and every one of them shares the RAM."""
-    found = False
+def _gpu_chips(nodes):
+    """The chips of every GPU the kernel lists."""
+    chips = set()
     for entry in os.listdir(nodes):
         with open(os.path.join(nodes, entry, "properties"), encoding = "utf-8") as f:
             version = re.search(r"\bgfx_target_version\s+(\d+)\b", f.read())
         chip = int(version.group(1)) if version else 0
-        if chip and chip not in SHARED_RAM_CHIPS:
-            return False
-        found = found or bool(chip)
-    return found
+        if chip:
+            chips.add(chip)
+    return chips
 
 
 def _torch_version():
@@ -62,10 +62,13 @@ def install(
             return False
         if environ.get(KEEP_ENV, "").strip().lower() in ("1", "on", "true", "yes"):
             return False
-        if not _only_shared_ram_gpus(nodes):
+        chips = _gpu_chips(nodes)
+        if not chips or not chips <= SHARED_RAM_CHIPS:
             return False
         rocm = re.search(r"rocm(\d+)\.(\d+)", torch_version())
-        if rocm is None or tuple(map(int, rocm.groups())) >= FIXED_IN:
+        if rocm is None:
+            return False
+        if chips == {GFX1151} and tuple(map(int, rocm.groups())) >= GFX1151_FIXED_IN:
             return False
         environ[ENV] = NEVER
         logging.getLogger(__name__).info(MESSAGE)

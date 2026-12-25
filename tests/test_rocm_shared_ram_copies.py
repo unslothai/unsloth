@@ -40,6 +40,7 @@ def _nodes(tmp_path, *chips):
         ("linux", [110500], "2.11.0+rocm7.2", True),
         ("linux", [110501], "2.13.0+rocm10.1.0", True),
         ("linux", [110501], "2.14.0+rocm10.2.0", False),  # HIP does it by itself
+        ("linux", [110500], "2.14.0+rocm10.3.0", True),  # there HIP does it for gfx1151 only
         ("linux", [110501], "2.11.0+cu130", False),
         ("linux", [110001], "2.11.0+rocm7.13.0", False),  # a Radeon card
         ("linux", [110501, 120001], "2.11.0+rocm7.13.0", False),  # beside a Radeon card
