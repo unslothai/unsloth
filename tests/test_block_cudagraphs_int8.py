@@ -51,6 +51,12 @@ def test_a_tensor_parallel_block_never_takes_graphs(monkeypatch):
     monkeypatch.setattr(bc, "_rank0_note", lambda key, message: seen.append(message))
     assert bc._graphs_unsafe_tensor_parallel(layer)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks for them
     assert len(seen) == 1 and "UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in seen[0]
+    # Layers that are not split keep their graphs, asked once per layer.
+    for plain in [_Layer(torch.nn.Linear(8, 8)) for _ in range(3)]:
+        assert bc._auto_call_reason(plain, torch.zeros(1, 4, 8), (), {}) is None
+        monkeypatch.setattr(plain, "modules", None)
+        assert not bc._graphs_unsafe_tensor_parallel(plain)
+    assert len(seen) == 1
 
 
 def test_a_16bit_block_may_still_take_graphs():

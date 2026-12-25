@@ -544,6 +544,10 @@ def test_the_graphs_on_line_waits_for_a_recorded_graph(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
     assert Manager().record_function() == Manager().record_function() == "out"
     assert capsys.readouterr().out.count("CUDA graphs on") == 1
+    # Decided on, then refused before the switch.
+    auto["pending"] = "Unsloth: block CUDA graphs on."
+    bc._auto_off(auto, "batch shape changed")
+    assert "pending" not in auto
     # Vetoed before anything was recorded: only the reason is printed.
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     bc._CUDAGRAPH_STATE["auto"]["pending"] = "Unsloth: block CUDA graphs on."

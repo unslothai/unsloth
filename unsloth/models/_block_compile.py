@@ -2415,9 +2415,12 @@ def _graphs_unsafe_moe(layer, note = True):
 
 
 def _graphs_unsafe_tensor_parallel(layer, note = True):
-    """Tensor parallel layers hold collectives, and their gradients live in graph memory that the next replay reuses:
-    the optimizer step raised "accessing gradient tensor output of CUDAGraphs that has been overwritten"."""
-    split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+    """Their gradients live in graph memory the next replay reuses: the optimizer step raised "accessing gradient
+    tensor output of CUDAGraphs that has been overwritten"."""
+    split = layer.__dict__.get("_unsloth_block_graphs_tp")
+    if split is None:
+        split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+        layer.__dict__["_unsloth_block_graphs_tp"] = split
     if split and note:
         _rank0_note(
             "tensor_parallel",
@@ -2959,9 +2962,8 @@ def _run_pays_for_graphs():
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "careful", "shapes", "note", "late", "collated"):
+    for key in "detail saving launch careful shapes note pending late collated".split():
         auto.pop(key, None)
-    auto.pop("pending", None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
     auto["gpu"].clear()
@@ -2985,6 +2987,7 @@ def _auto_off(auto, why):
     auto["phase"] = "off"
     auto["why"] = why
     auto["first"] = None
+    auto.pop("pending", None)
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
