@@ -57,6 +57,8 @@ interface CompareSettings extends Settings {
   preset: string;
   models: Record<string, Settings>;
   newChat?: NewChat;
+  /** An import leaves its instructions out, so a preset of the same name here does not bring its own. */
+  imported?: boolean;
 }
 
 interface Change {
@@ -93,6 +95,8 @@ const useCompareSettingsStore = create<CompareSettingsState>(() => ({
 }));
 
 const OWNED_KEYS = Object.keys(getPresetOwnedParams(DEFAULT_INFERENCE_PARAMS)) as (keyof PresetOwnedParams)[];
+
+const INSTRUCTION_KEYS = ["systemPrompt", "systemVariables"] as const;
 
 function pick<T extends object, K extends keyof T>(from: T, keys: readonly K[]): Pick<T, K> {
   return Object.fromEntries(keys.filter((key) => key in from).map((key) => [key, from[key]])) as Pick<T, K>;
@@ -149,7 +153,10 @@ function settingsForNewModel(state: ChatRuntime, own: CompareSettings): NewChat 
   if (own.newChat) return own.newChat;
   const now = newChatNow(state);
   const preset = state.customPresets.find(({ name }) => name === own.preset);
-  if (preset) return { ...now, values: getPresetOwnedParams(preset.params), recommended: [], byModel: {} };
+  if (preset) {
+    const values = { ...getPresetOwnedParams(preset.params), ...(own.imported && pick(now.values, INSTRUCTION_KEYS)) };
+    return { ...now, values, recommended: [], byModel: {} };
+  }
   return getPresetSource(state.activePreset) === "custom"
     ? { ...now, values: getPresetOwnedParams(DEFAULT_INFERENCE_PARAMS), recommended: RECOMMENDED_SAMPLING_KEYS }
     : now;
@@ -232,6 +239,7 @@ export function withCompareSettings<T extends ChatRuntime>(
   if (threadId !== undefined) {
     rows.get(pairId)?.set(threadId, run.params.checkpoint);
     recommendedByRow.set(threadId, pick(recommendation(run), RECOMMENDED_SAMPLING_KEYS));
+    ranRows.add(threadId);
   }
   if (own) noteRun(run, pairId, own);
   return ran;
@@ -268,6 +276,10 @@ const beacons = new Map<string, { row: CompareRow; done: Promise<void> }>();
 const appliedReads = new Map<string, number>();
 let reads = 0;
 const unsaved = new Set<string>();
+/** Of those, the ones changed here; the others only ran. */
+const edited = new Set<string>();
+/** Rows whose last run is not saved yet. */
+const ranRows = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let edits = 0;
 
@@ -322,6 +334,7 @@ function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): 
       recommended: recommended.filter((key) => changed.includes(key) === here),
     });
     own ??= { preset, ...split(true), models: {} };
+    if (!("systemPrompt" in values) && (model !== undefined || changed.includes("systemPrompt"))) own.imported = true;
     if (model !== undefined) own.models[model] = split(false);
   }
   return own;
@@ -367,6 +380,7 @@ function saveNow(leaving = false): void {
     for (const [id, model] of modelByRow(pairId)) {
       const row = toRow(own, model, id);
       const json = JSON.stringify(row);
+      ranRows.delete(id);
       if (savedRows.get(id) === json) continue;
       savedRows.set(id, json);
       sending.set(id, row);
@@ -378,6 +392,7 @@ function saveNow(leaving = false): void {
     }
   }
   unsaved.clear();
+  edited.clear();
   if (!leaving) return;
   for (const [id, row] of sending) {
     if (beacons.get(id)?.row === row) continue;
@@ -398,7 +413,11 @@ function saveNow(leaving = false): void {
 
 function saveAgain(id: string): void {
   savedRows.delete(id);
-  for (const [pairId, models] of rows) if (models.has(id)) unsaved.add(pairId);
+  for (const [pairId, models] of rows) {
+    if (!models.has(id)) continue;
+    unsaved.add(pairId);
+    edited.add(pairId);
+  }
 }
 
 /** The page was hidden, not closed: what it sent then can have failed. */
@@ -459,6 +478,7 @@ export function settleCompareSettings(pairId: string): void {
   const own = held.changes.reduce(withChange, byPair[pairId] ?? unchanged(held.newChat ?? newChatNow(state)));
   put(pairId, withRowModels(state, pairId, own));
   writeSlot({ pairId });
+  edited.add(pairId);
   keep(pairId);
 }
 
@@ -473,6 +493,16 @@ export function compareRowSaved(pairId: string): void {
 }
 
 export async function refreshCompareSettings(pairId: string): Promise<void> {
+  // A run alone changed nothing here, so it is saved over what the other tab wrote, not before it.
+  const onlyRan = !edited.has(pairId) && unsaved.delete(pairId);
+  try {
+    await readCompareSettings(pairId);
+  } finally {
+    if (onlyRan) keep(pairId);
+  }
+}
+
+async function readCompareSettings(pairId: string): Promise<void> {
   const ids = [...modelByRow(pairId).keys()];
   const before = edits;
   await saveAfterBeacons(ids);
@@ -488,7 +518,7 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
   appliedReads.set(pairId, turn);
   ids.forEach((id, index) => {
     savedRows.delete(id);
-    if (recommendedByRow.get(id) === noted[index]) {
+    if (recommendedByRow.get(id) === noted[index] && !ranRows.has(id)) {
       const settings = read[index]?.settings;
       const models = modelByRow(pairId);
       models.set(id, (settings as CompareRow | null | undefined)?.compare?.model ?? models.get(id));
@@ -496,7 +526,12 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
     }
   });
   const here = useCompareSettingsStore.getState().byPair[pairId];
-  put(pairId, { ...own, newChat: here?.newChat, models: { ...here?.models, ...own.models } });
+  const ranHere = ids.flatMap((id) => (ranRows.has(id) && modelByRow(pairId).get(id)) || []);
+  put(pairId, {
+    ...own,
+    newChat: here?.newChat,
+    models: { ...here?.models, ...own.models, ...pick(here?.models ?? {}, ranHere) },
+  });
 }
 
 export function openCompareSettings(pairId: string): void {
@@ -547,6 +582,7 @@ function change(next: Change): void {
     return;
   }
   put(openId, withRowModels(state, openId, withChange(own ?? unchanged(newChatNow(state)), next)));
+  edited.add(openId);
   keep(openId);
 }
 

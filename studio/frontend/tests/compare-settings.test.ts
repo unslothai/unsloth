@@ -352,6 +352,24 @@ test("a Compare open in another tab follows a change saved there, but not over a
   assert.equal(threadRows.rows.get(PANES[0])?.systemPrompt, "typed here meanwhile");
 });
 
+test("asking in one tab does not take back what another one just set", async () => {
+  const page = await start("compare-two-tabs-run");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  page.runs("pair");
+  await settle();
+  page.load(B);
+  page.runs("pair");
+  for (const pane of PANES) threadRows.rows.set(pane, { ...threadRows.rows.get(pane), systemPrompt: "Answer in Welsh." });
+  await page.compare.refreshCompareSettings("pair");
+  assert.equal(page.shown()[0], "Answer in Welsh.");
+  await settle();
+  const saved = PANES.map((pane) => threadRows.rows.get(pane));
+  assert.deepEqual(saved.map((row) => row?.systemPrompt), ["Answer in Welsh.", "Answer in Welsh."]);
+  assert.deepEqual([saved[1]?.temperature, (saved[1]?.compare as { model?: string }).model], [RECOMMENDED[B], B]);
+});
+
 test("leaving a Compare for a chat, another Compare or a new chat leaves its settings behind", async () => {
   const page = await start("compare-left");
   page.openCompare("pair");
@@ -1231,6 +1249,28 @@ test("a Compare restored from an export has its settings back, without its promp
     const { temperature, seed, maxTokens, topK, systemPrompt } = imported.runs("pair");
     assert.deepEqual([temperature, seed, maxTokens, topK, systemPrompt], [0.2, 7, 512, ran[model], "house rules"], model);
     assert.equal(imported.shown()[1], 0.2);
+  }
+});
+
+test("an imported Compare does not take the prompt of a preset that has its preset's name here", async () => {
+  const page = await start("compare-import-preset");
+  makeCreative(page);
+  page.openCompare("pair");
+  page.pick("Creative");
+  page.makeRows("pair");
+  page.runs("pair");
+  await settle();
+  for (const pane of PANES) {
+    const kept = { ...threadRows.rows.get(pane) };
+    delete kept.systemPrompt;
+    delete kept.systemVariables;
+    threadRows.rows.set(pane, kept);
+  }
+  const imported = await open("compare-import-preset-later");
+  imported.openCompare("pair");
+  for (const model of [A, B]) {
+    imported.load(model);
+    assert.deepEqual(imported.sent("pair"), ["house rules", CREATIVE.temperature], model);
   }
 });
 
