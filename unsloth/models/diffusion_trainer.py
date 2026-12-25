@@ -182,6 +182,7 @@ class DiffusionTrainer(UnslothTrainer):
         devices = [d for d in devices if d.type in ("cuda", "xpu", "npu", "mps")]
         with torch.random.fork_rng(devices, device_type = devices[0].type if devices else "cpu"):
             torch.manual_seed(self.args.seed)
+            self._reseed_eval_noise = True
             return super().evaluation_loop(*args, **kwargs)
 
     def prediction_step(
@@ -192,6 +193,10 @@ class DiffusionTrainer(UnslothTrainer):
         ignore_keys = None,
     ):
         inputs = self._prepare_inputs(inputs)
+        if getattr(self, "_reseed_eval_noise", False):
+            # The loader has drawn its worker seed by now, which persistent workers do in the first evaluation only.
+            self._reseed_eval_noise = False
+            torch.manual_seed(self.args.seed)
         with torch.no_grad(), self.compute_loss_context_manager():
             loss = self.compute_loss(model, inputs)
         return (loss.detach(), None, None)

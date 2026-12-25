@@ -843,7 +843,8 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
             ),
         )
 
-    trainer = make_trainer()
+    # Persistent workers draw from the random stream in the first evaluation only.
+    trainer = make_trainer(dataloader_num_workers = 1, dataloader_persistent_workers = True)
     training_noise = torch.get_rng_state()
     losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
     assert len(losses) == 1  # nothing was trained in between
