@@ -15964,7 +15964,7 @@ def _cache_fit_target_argv(
 # Reading a prompt that fills the context takes up to 900 MiB that fit does not count. RTX 3090 at 153K, lowest free:
 # 1024 left 123 MiB, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes.
 _CARD24_DFLASH_FIT_TARGET_MIB = 1344
-# What a group of prompt micro-batches must leave free there. Without it b13656-mix-4a00bd3 left 181 MiB (RTX 3090).
+# llama.cpp's own floor lets prompt groups grow until 128 MiB is free: an RTX 4090 fell to 127 MiB, 448 left 413.
 _CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
