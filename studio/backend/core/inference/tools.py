@@ -12575,7 +12575,7 @@ def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
         if not entries:
             return None
     except FileNotFoundError:
-        return None  # no root yet: no tool has run
+        return None
     except OSError:
         entries = []
     # Only names derived from this id: tools can write any owner into the marker.

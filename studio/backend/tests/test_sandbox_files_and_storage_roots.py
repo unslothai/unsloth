@@ -5983,7 +5983,6 @@ def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("has_root", [True, False])
 def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch, has_root):
-    """The Library asks for every chat, so each of these lookups is paid once per chat."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     if has_root:
         tools.get_sandbox_workdir("chat-other-1")
