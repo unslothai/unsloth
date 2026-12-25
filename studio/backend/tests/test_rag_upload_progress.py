@@ -428,3 +428,69 @@ def test_cancelling_an_orphan_retry_keeps_the_original_upload(rag_home, stub_emb
         assert store.get_document(conn, original)["status"] == "failed"
     finally:
         conn.close()
+
+
+def _upload(home, scope, name):
+    path = home / f"{scope[-1]}_{name}"
+    path.write_text(f"shared words of {name}", encoding = "utf-8")
+    return ingestion.start_ingestion(scope, None, None, name, str(path))
+
+
+def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
+    rag_home, stub_embeddings, monkeypatch
+):
+    """Each one in flight holds a database connection: hundreds ran the process out of open files."""
+    monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 3, raising = False)
+    release, full, lock = threading.Event(), threading.Event(), threading.Lock()
+    running = {"now": 0, "peak": 0}
+    real = parsers.parse
+
+    def slow(path, *args, **kwargs):
+        if "A_" not in path:
+            return real(path, *args, **kwargs)
+        with lock:
+            running["now"] += 1
+            running["peak"] = max(running["peak"], running["now"])
+            if running["now"] >= 3:
+                full.set()
+        try:
+            assert release.wait(60)
+            return real(path, *args, **kwargs)
+        finally:
+            with lock:
+                running["now"] -= 1
+
+    monkeypatch.setattr(parsers, "parse", slow)
+    many, chat = store.kb_scope("A"), store.thread_scope("B")
+    try:
+        started = [_upload(rag_home, many, f"{n}.txt") for n in range(12)]
+        workers = [ingestion._workers[job] for _, job in started]
+        assert full.wait(30)
+        # A file added to a chat meanwhile does not queue behind the folder.
+        chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
+        list(ingestion.job_events(chat_job))
+        assert ingestion.get_job_status(chat_job)["status"] == "completed"
+        states = [ingestion.get_job_status(job)["status"] for _, job in started]
+        assert states.count("running") == 3 and states.count("pending") == 9
+        assert all(ingestion.job_worker_alive(job) for _, job in started)
+        # Adding a file that still waits answers with its document, and one removed is not indexed.
+        waiting = [n for n, state in enumerate(states) if state == "pending"]
+        assert _upload(rag_home, many, f"{waiting[0]}.txt") == started[waiting[0]]
+        conn = rag_db.get_connection()
+        try:
+            store.delete_document(conn, started[waiting[1]][0])
+        finally:
+            conn.close()
+    finally:
+        release.set()
+    for worker in workers:
+        worker.join(60)
+    assert running["peak"] == 3
+    states = [ingestion.get_job_status(job)["status"] for _, job in started]
+    assert states.count("completed") == 11 and states[waiting[1]] == "cancelled"
+    conn = rag_db.get_connection()
+    try:
+        assert len(store.search_lexical(conn, many, "shared", 50)) == 11
+    finally:
+        conn.close()
+    assert not ingestion._upload_slots

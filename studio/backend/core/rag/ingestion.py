@@ -17,6 +17,7 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable
 
 from core.rag import account_db as rag_db
@@ -29,6 +30,11 @@ logger = logging.getLogger(__name__)
 _jobs: dict[str, "queue.Queue"] = {}
 _workers: dict[str, threading.Thread] = {}
 _jobs_lock = threading.Lock()
+
+# Uploads indexed at once per destination: each holds a database connection from parse to store, and
+# macOS allows a process 256 open files. Per destination, so a chat's file never waits for a folder.
+_UPLOADS_IN_FLIGHT = 32
+_upload_slots: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
 
 _EMBED_BATCH = 64
 # Only waits while some document is still parsing.
@@ -823,6 +829,11 @@ def _run(
         _emit(job_id, None)
 
 
+def _run_upload(slots: threading.Semaphore, *args) -> None:
+    with slots:
+        _run(*args)
+
+
 def start_ingestion(
     scope: str,
     kb_id: str | None,
@@ -1011,10 +1022,15 @@ def start_ingestion(
         if not background:
             _run(*args)
             return document_id, job_id
+        with _jobs_lock:
+            # Kept by the workers that hold or await it.
+            slots = _upload_slots.setdefault(
+                account_key(scope), threading.Semaphore(_UPLOADS_IN_FLIGHT)
+            )
         worker = account_thread(
-            target = _run,
+            target = _run_upload,
             # Use effective_model, not model_name: a mid-job Settings change must not swap tokenizer or embedder.
-            args = args,
+            args = (slots, *args),
             daemon = True,
         )
         with _jobs_lock:
@@ -1116,11 +1132,24 @@ def _reap_finished_jobs() -> None:
             if (isinstance(key, str) and current_account().is_owner)
             or (isinstance(key, tuple) and key[0] == current_account().account_id)
         ]
-    for jid in job_ids:
-        row = get_job_status(jid)
-        if row is not None and row.get("status") in _TERMINAL_JOB_STATUSES:
-            with _jobs_lock:
-                _jobs.pop(account_key(jid), None)
+    if not job_ids:
+        return
+    finished = []
+    conn = rag_db.get_connection()
+    try:
+        for batch, marks in rag_db._id_batches(job_ids):
+            finished += [
+                row["id"]
+                for row in conn.execute(
+                    f"SELECT id, status FROM ingestion_jobs WHERE id IN ({marks})", batch
+                )
+                if row["status"] in _TERMINAL_JOB_STATUSES
+            ]
+    finally:
+        conn.close()
+    with _jobs_lock:
+        for jid in finished:
+            _jobs.pop(account_key(jid), None)
 
 
 def delete_terminal_job(job_id: str) -> bool:
