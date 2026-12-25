@@ -127,21 +127,13 @@ def test_plan_and_report_are_asked_for_in_the_users_language(tmp_path, monkeypat
         assert GERMAN not in json.dumps(prompts[phase], ensure_ascii = False)
 
 
-def test_a_request_for_english_inside_a_long_message_is_kept(tmp_path, monkeypatch):
-    message = f"{GERMAN} " * 20 + "Bitte auf Englisch antworten. " + f"{GERMAN} " * 20
+@pytest.mark.parametrize("rest", ["", f" {GERMAN}" * 20])
+def test_a_request_for_english_keeps_its_prompts(tmp_path, monkeypatch, rest):
+    message = f"{GERMAN}{rest} Bitte auf Englisch antworten.{rest}"
     prompts = _prompts(tmp_path, monkeypatch, message, HANDED_OVER)
 
     assert prompts["planning"][-1]["content"].endswith(f"Latest research request:\n{HANDED_OVER}")
     assert prompts["synthesis"][-1]["content"].endswith("\n</untrusted_evidence>")
-
-
-def test_a_request_for_english_is_not_overruled(tmp_path, monkeypatch):
-    message = f"{GERMAN} Bitte auf Englisch antworten."
-    prompts = _prompts(tmp_path, monkeypatch, message, HANDED_OVER)
-
-    for phase in ("planning", "synthesis"):
-        prompt = prompts[phase][-1]["content"]
-        assert message in prompt and "not in English" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -350,7 +342,7 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
 )
 def test_requests_in_other_languages_are_recognized(message, question):
     from core.research.language import own_words
-    assert own_words(message, question, []) == (message, True)
+    assert own_words(message, question, []) == message
 
 
 @pytest.mark.parametrize(
@@ -385,6 +377,10 @@ def test_requests_in_other_languages_are_recognized(message, question):
             "Analyze housing expenses across three major German cities.",
         ),
         ("Pokémon card resale prices", "How much do collectors pay for used Pokemon cards?"),
+        ("Compare naïve versus memory-optimized attention", "Analyze attention trade-offs."),
+        ("Compare Yang-Mills theory with quantum electrodynamics", "Compare gauge theories."),
+        ("APA citation style changes", "What changed in the seventh edition of the manual?"),
+        ("Rio de la Plata pollution", "How dirty is the estuary of the two capitals?"),
         ("Los Angeles rent prices", "Analyze housing costs in Southern California."),
         ("Notre Dame restoration cost", "What did rebuilding the cathedral cost?"),
         ("cheap flights Madrid Buenos Aires", "cheap flights Madrid Buenos Aires"),
@@ -396,33 +392,14 @@ def test_requests_in_other_languages_are_recognized(message, question):
 )
 def test_english_requests_are_left_alone(message, question):
     from core.research.language import own_words
-    assert own_words(message, question, []) == ("", False)
-
-
-@pytest.mark.parametrize(
-    "message, question",
-    [
-        (
-            "Compare naïve versus memory-optimized attention",
-            "Analyze the trade-offs between standard and memory-efficient attention.",
-        ),
-        ("Balkonkraftwerk Förderung Berlin 2026", "What is the current funding in Berlin?"),
-    ],
-)
-def test_one_accent_does_not_rule_english_out(tmp_path, monkeypatch, message, question):
-    prompts = _prompts(tmp_path, monkeypatch, message, question)
-
-    for phase in ("planning", "synthesis"):
-        prompt = prompts[phase][-1]["content"]
-        assert f"<user_message>\n{message}\n</user_message>" in prompt
-        assert "not in English" not in prompt
+    assert own_words(message, question, []) == ""
 
 
 @pytest.mark.parametrize(
     "first, reply, expected",
     [
-        (GERMAN, "ja bitte", (f"{GERMAN}\nja bitte", True)),
-        ("Is a balcony power plant worth it in Berlin?", "yes please", ("", False)),
+        (GERMAN, "ja bitte", f"{GERMAN}\nja bitte"),
+        ("Is a balcony power plant worth it in Berlin?", "yes please", ""),
     ],
 )
 def test_a_short_reply_takes_its_language_from_the_chat(first, reply, expected):

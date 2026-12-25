@@ -23,23 +23,25 @@ _ENGLISH_WORDS = frozenset(
     "that the their then there these they this those to we were what when where which who why "
     "with would you your".split()
 )
-# Common words of other languages that are not English words or parts of well-known names.
+# Small words of other languages. Names and acronyms use them too, so it takes two.
 _FOREIGN_WORDS = frozenset(
-    "auf bei bitte dem diese diesen dieser dieses durch ein eine einem einen einer gegen gibt ich ist kann kostet nach nicht "
-    "oder recherchiere sich sind soll und untersuche vergleich vergleiche warum wann welche welcher "
-    "welches wie wir zum zur "
-    "avec cette combien comparez dans fais pourquoi quel quelle quelles quels qui sont une "
-    "compara cual cuales cuando cuanto cuesta donde entre investiga mejores para porque que sobre tiene "
-    "melhor melhores pesquise quais quanto uma "
-    "confronta conviene della delle fai migliori nel nella perche quali sono sulla "
-    "beste een het kost naar niet onderzoek vergelijk voor waarom zijn "
-    "czy dlaczego ile jaka jakie jest kosztuje porownaj hur hva hvad hvorfor koster kostar och og vad varfor "
-    "apa bagaimana bagi bandingkan berapa dengan untuk yang karsilastir icin nasil neden kolik".split()
+    "am auf aus bei beste besten bitte die diese diesen dieser dieses durch ein eine einem einen "
+    "einer erstelle gegen gibt hat ich im ist kann kostet lohnt mit nach nicht oder recherchiere "
+    "sich sind soll und untersuche vergleich vergleiche wann war warum welche welchen welcher "
+    "welches wie wir zu zum zur au aux avec ce ces cette combien comment comparez dans en est et "
+    "fais par peut plus pour pourquoi qu quel quelle quelles quels qui sont sur un une como con "
+    "compara cual cuales cuando cuanto cuesta dame donde entre es este estudiar hay investiga mejor "
+    "mejores para por porque que se sin sobre son tiene una ao com custa dos em mais melhor melhores "
+    "na nos o os pesquise quais qual quanto um uma vale al che chi come confronta conviene costa "
+    "cosa dal della delle fai gli ha il migliori nel nella per perche piu quali si sono sulla een "
+    "het hoe kost naar niet onderzoek op te vergelijk voor waarom wat werkt zijn czy dlaczego ile "
+    "jaka jakie jest kosztuje porownaj w z av det er hur hva hvad hvorfor koster kostar och og vad "
+    "varfor apa bagaimana bagi bandingkan berapa cara dengan untuk yang icin karsilastir nasil neden "
+    "ve".split()
 )
-# These are parts of names too, so one is not enough.
+# Parts of names: together they count once, for "Rio de la Plata".
 _NAME_WORDS = frozenset(
-    "av chi come costa da dame das de del den der des di die du el en er es est hat il im la las le les los "
-    "por un van von war".split()
+    "da das de del dem den der des di do du el la las le les los van von".split()
 )
 # "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
@@ -76,23 +78,19 @@ def _plain(word: str) -> str:
     return unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode()
 
 
-def _is_foreign(words: list[str], known: set[str]) -> bool | None:
-    """None when only an accent hints at it: "naïve" is English too."""
+def _is_foreign(words: list[str], known: set[str]) -> bool:
     # A question may spell "São Paulo" without its accent.
     known = (known | {_plain(word) for word in known}) - {""}
     new = {word for word in words if word not in known and _plain(word) not in known}
-    accents = {word for word in new if not word.isascii()}
     plain = {_plain(word) for word in new}
     # Nothing is left of a word in another script.
-    if "" in plain or plain & _FOREIGN_WORDS:
-        return True
-    if len(new & _NAME_WORDS) + bool(accents) > 1 or len(accents) > 2:
-        return True
-    return None if accents else False
+    accents = any(not word.isascii() for word in new)
+    signs = len(plain & _FOREIGN_WORDS) + bool(plain & _NAME_WORDS) + accents
+    return "" in plain or signs > 1
 
 
-def _is_english(message: str, question: str) -> bool | None:
-    """English shares its small words, and its topic with an English ``question``; None when unsure."""
+def _is_english(message: str, question: str) -> bool:
+    """English shares its small words, and its topic with an English ``question``; names alone do not."""
     known = _known_words(question)
     message = _URL.sub(" ", message)
     # One English sentence is enough: the rest may be a quote.
@@ -115,14 +113,11 @@ def _is_english(message: str, question: str) -> bool | None:
     words = _words(message)
     share = _english_share(words, known)
     # Terse English scores low too, so something must show the other language.
-    if share >= 0.4:
-        return True
-    foreign = _is_foreign(words, known)
-    return None if foreign is None else not foreign
+    return share >= 0.4 or not _is_foreign(words, known)
 
 
-def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> tuple[str, bool]:
-    """What the user wrote, cut to show its language, "" for English; and whether to rule English out."""
+def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
+    """What the user wrote, cut to show its language, or "" when it is English or names English."""
     said = message
     for turn in reversed(earlier):
         if len(_words(said)) >= 4 or not said.isascii():
@@ -130,14 +125,7 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> tup
         # "Yes please" does not show a language.
         if turn["role"] == "user":
             said = f"{turn['content']}\n{said}"
-    english = _is_english(said, question)
-    if english:
-        return "", False
-    asks_for_english = names_english(said)
-    if len(said) > _MAX_OWN_WORDS_CHARS:
-        # The cut could hide "answer in English".
-        if asks_for_english:
-            return "", False
-        half = _MAX_OWN_WORDS_CHARS // 2
-        said = f"{said[:half]}\n...\n{said[-half:]}"
-    return said, english is False and not asks_for_english
+    if names_english(said) or _is_english(said, question):
+        return ""
+    half = _MAX_OWN_WORDS_CHARS // 2
+    return said if len(said) <= 2 * half else f"{said[:half]}\n...\n{said[-half:]}"

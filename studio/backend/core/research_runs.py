@@ -403,15 +403,8 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     _, earlier, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    words, not_english = own_words(typed, question, json.loads(earlier)) if typed else ("", False)
-    if not words:
-        return ""
-    return _LANGUAGE_PROMPT.format(
-        words = _shield_untrusted(words),
-        output = output,
-        and_not_in_english = ", and not in English" if not_english else "",
-        not_in_english = ", not in English" if not_english else "",
-    )
+    words = own_words(typed, question, json.loads(earlier)) if typed else ""
+    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
 def _fit_conversation_context(context: str, limit: int) -> str:
