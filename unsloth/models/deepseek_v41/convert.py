@@ -368,6 +368,20 @@ def _convert_into(src, tmp, dst):
             handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
         return handles[f].get_tensor(name)
 
+    if any(name.endswith(".weight_scale_2") for name in weight_map):
+        from ..nvfp4_experts_as_mxfp4 import _View, as_mxfp4_experts
+
+        for f in set(weight_map.values()) - set(handles):
+            handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
+        stored, read = (
+            as_mxfp4_experts({n: handles[f].get_slice(n) for n, f in weight_map.items()}),
+            get,
+        )
+        weight_map = dict.fromkeys(stored) | {n: f for n, f in weight_map.items() if n in stored}
+
+        def get(name):
+            return stored[name][...] if isinstance(stored[name], _View) else read(name)
+
     pack_fp4 = keep_fp4_experts_packed()
     has_fp4 = any(
         _EXPERT.match(n) and n.endswith(".scale") and n[: -len("scale")] + "weight" in weight_map
