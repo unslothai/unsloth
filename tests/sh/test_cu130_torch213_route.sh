@@ -115,18 +115,22 @@ assert_eq "a user's index still keeps the old window after the fallback" "no" "$
 
 echo "=== a mirror the installer picked answers before PyPI ==="
 cat > "$VENV_DIR/mirror.py" <<'PY'
-import gzip, http.server, json, sys
+import gzip, http.server, json, sys, time
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        pin = {"/open": "torch<2.15.0,>=2.4.0", "/capped": "torch<2.14.0,>=2.4.0", "/old": "numpy"}.get(self.path[:-len("/pypi/web/json/unsloth")])
+        pin = {"/open": "torch<2.15.0,>=2.4.0", "/capped": "torch<2.14.0,>=2.4.0", "/old": "numpy", "/slow": "torch<2.15.0,>=2.4.0"}.get(self.path[:-len("/pypi/web/json/unsloth")])
         ok = pin and self.path.endswith("/pypi/web/json/unsloth") and self.headers["User-Agent"] == "unsloth-installer"
         body = json.dumps({"info": {"requires_dist": [pin]}}).encode() if ok else b"no"
         zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+        if self.path.startswith("/slow/"):
+            time.sleep(10)
         self.send_response(200 if ok else 403)
         if zipped:
             self.send_header("Content-Encoding", "gzip")
             body = gzip.compress(body)
         self.end_headers()
+        if self.path.startswith("/slow/"):
+            time.sleep(10)
         self.wfile.write(body)
     def log_message(self, *a): pass
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
@@ -149,6 +153,16 @@ assert_eq "PyPI blocked: the mirror's release opens the route" "yes" "$(_answer_
 assert_eq "the mirror's no is final" "the newest Unsloth release does not allow it yet" "$(_answer_through capped)"
 assert_eq "an old copy without torch is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through old)"
 assert_eq "a mirror without the file is no answer" "neither the PyPI mirror nor PyPI answered" "$(_answer_through missing)"
+_t0=$(date +%s)
+assert_eq "a mirror slow in headers and body gets 15 s in all" "neither the PyPI mirror nor PyPI answered" "$(_answer_through slow)"
+assert_eq "... and leaves PyPI its own 15 s" "yes" "$([ $(( $(date +%s) - _t0 )) -lt 19 ] && echo yes)"
+_owner() (  # the marker a Studio started by install.sh inherits
+    _mirror_fallback() { export _UNSLOTH_MIRROR_PROBED=1; }
+    eval "$(sed -n '/^_uv_index_by_user=no$/,/^\[ .*_UNSLOTH_MIRROR_PROBED=/p' "$INSTALL_SH")"
+    echo "$_UNSLOTH_MIRROR_PROBED"
+)
+assert_eq "a picked mirror is marked as picked" "1" "$(_owner)"
+assert_eq "the user's own index is marked as the user's" "user" "$(UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple _owner)"
 _asked() (
     unset UNSLOTH_PYPI_JSON_URL
     _run_bounded() { shift 5; echo "$*" > "$VENV_DIR/asked"; }

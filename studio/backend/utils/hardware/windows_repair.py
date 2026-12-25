@@ -99,13 +99,14 @@ _UV_INDEX_LINE = re.compile(
 )
 
 
-# The mirror the installers switch to by themselves; a Studio they start inherits the variable.
+# The mirror the installers switch to by themselves; a Studio they start inherits the variable, with
+# _UNSLOTH_MIRROR_PROBED "1", or "user" when the index was the user's.
 _INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
 
 
 def _user_index_in_env(environ) -> bool:
     default = environ.get("UV_DEFAULT_INDEX")
-    if default == _INSTALLER_PYPI_MIRROR and environ.get("_UNSLOTH_MIRROR_PROBED"):
+    if default == _INSTALLER_PYPI_MIRROR and environ.get("_UNSLOTH_MIRROR_PROBED") == "1":
         default = None
     return bool(default) or any(
         environ.get(name) for name in ("UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")

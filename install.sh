@@ -3657,6 +3657,8 @@ fi
 _uv_index_by_user=no
 ! _mirror_configured uv || _uv_index_by_user=yes
 _mirror_fallback
+# A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
+[ "$_uv_index_by_user" = no ] || [ -z "${_UNSLOTH_MIRROR_PROBED:-}" ] || export _UNSLOTH_MIRROR_PROBED=user
 
 version_ge() {
     # returns 0 if $1 >= $2
@@ -6282,24 +6284,25 @@ _pypi_unsloth_admits_torch() {
         esac
     fi
     _pua_out=$(_run_bounded --secs "$_pua_secs" "$VENV_DIR/bin/python" - "$@" 2>/dev/null <<'PY' || true
-import gzip, json, re, sys, time, urllib.request
+import gzip, json, re, signal, sys, urllib.request
 want, urls = sys.argv[1], sys.argv[2:]
 def rel(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
+def late(*_):
+    # Not an OSError: the connect loop would take that for one dead address and go on.
+    raise RuntimeError("deadline")
+signal.signal(signal.SIGALRM, late)
 def fetch(url):
-    end = time.monotonic() + 15
     # The mirror answers 403 without a User-Agent.
     req = urllib.request.Request(url, headers = {"User-Agent": "unsloth-installer", "Accept-Encoding": "gzip"})
-    body = b""
-    with urllib.request.urlopen(req, timeout = 15) as r:
-        while True:
-            part = r.read1(65536)
-            if not part:
-                break
-            body += part
-            if time.monotonic() > end:
-                raise TimeoutError(url)
-        packed = r.headers.get("Content-Encoding") == "gzip"
+    # The socket timeout restarts with every packet; the alarm bounds headers and body together.
+    signal.alarm(15)
+    try:
+        with urllib.request.urlopen(req, timeout = 15) as r:
+            body = r.read()
+            packed = r.headers.get("Content-Encoding") == "gzip"
+    finally:
+        signal.alarm(0)
     return json.loads(gzip.decompress(body) if packed else body)
 def admits(reqs):
     specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q]

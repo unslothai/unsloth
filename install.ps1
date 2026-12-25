@@ -6501,6 +6501,8 @@ exit 0
     # Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks is not an index the user chose.
     $script:UvIndexByUser = Test-MirrorConfigured -Tool uv
     Invoke-MirrorFallback
+    # A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
+    if ($script:UvIndexByUser -and $env:_UNSLOTH_MIRROR_PROBED) { $env:_UNSLOTH_MIRROR_PROBED = 'user' }
 
     # -- Install uv --
     Write-TauriLog "STEP" "Installing uv package manager"

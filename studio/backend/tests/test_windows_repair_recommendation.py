@@ -158,6 +158,7 @@ _MIRROR = wr._INSTALLER_PYPI_MIRROR
     [
         ({"UV_DEFAULT_INDEX": _MIRROR, "_UNSLOTH_MIRROR_PROBED": "1"}, True),
         ({"UV_DEFAULT_INDEX": _MIRROR}, False),
+        ({"UV_DEFAULT_INDEX": _MIRROR, "_UNSLOTH_MIRROR_PROBED": "user"}, False),
         ({"UV_DEFAULT_INDEX": "https://own.example/simple", "_UNSLOTH_MIRROR_PROBED": "1"}, False),
         (
             {

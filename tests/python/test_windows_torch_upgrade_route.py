@@ -69,7 +69,9 @@ def test_only_a_user_index_closes_the_route(tmp_path, shell, user_index, mirror_
         )
     )
     # install.ps1's own lines around the fallback, with a fallback that finds PyPI slow.
-    call = _extract(r"^(    [$]script:UvIndexByUser = [^\n]*\n)?    Invoke-MirrorFallback$")
+    call = _extract(
+        r"^(    [$]script:UvIndexByUser = [^\n]*\n)?    Invoke-MirrorFallback(\n    #[^\n]*\n    if [^\n]*PROBED[^\n]*)?$"
+    )
     script = f"""
 Set-Location -LiteralPath '{tmp_path}'
 foreach ($name in 'UV_INDEX_URL', 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_OFFLINE', 'UV_EXCLUDE_NEWER',
@@ -85,11 +87,13 @@ function Get-UnslothReleaseJson {{ param($Url)
     if ('{mirror_answers}' -ne 'True' -or $Url -ne '{CERNET.removesuffix("simple")}json/unsloth') {{ throw 'blocked' }}
     '{metadata}' | ConvertFrom-Json
 }}
-function Invoke-MirrorFallback {{ if (-not $env:UV_DEFAULT_INDEX) {{ $env:UV_DEFAULT_INDEX = '{CERNET}' }} }}
+function Invoke-MirrorFallback {{ $env:_UNSLOTH_MIRROR_PROBED = '1'; if (-not $env:UV_DEFAULT_INDEX) {{ $env:UV_DEFAULT_INDEX = '{CERNET}' }} }}
 {call}
 "$(Test-PypiUnslothAdmitsTorch -Want '2.14.0') $script:TorchRouteClosed".Trim()
+$env:_UNSLOTH_MIRROR_PROBED
 """
-    assert _run(shell, script) == expected
+    owner = "user" if user_index else "1"
+    assert _run(shell, script).splitlines() == [expected, owner]
 
 
 class _Release(BaseHTTPRequestHandler):
