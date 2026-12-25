@@ -6923,8 +6923,8 @@ def name_empty_train_dataset(cls):
             try:
                 bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
             except Exception:
-                bound = kwargs
-            refuse_empty_train_dataset(bound.get("train_dataset"))
+                bound = {}
+            refuse_empty_train_dataset(kwargs.get("train_dataset", bound.get("train_dataset")))
             raise
 
     cls.__init__ = __init__

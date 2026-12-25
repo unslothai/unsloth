@@ -66,6 +66,10 @@ def test_an_empty_dataset_is_named_only_when_creating_the_trainer_fails():
         ):
             next(iter(train_dataset))
 
+    class Forwards(ReadsTheFirstRow):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+
     class BringsItsOwnRows:
         def __init__(
             self,
@@ -75,6 +79,9 @@ def test_an_empty_dataset_is_named_only_when_creating_the_trainer_fails():
         ):
             pass
 
+    name_empty_train_dataset(Forwards)
+    with pytest.raises(ValueError, match = "train_dataset has no rows"):
+        Forwards(None, train_dataset = _rows(0))
     for cls in (ReadsTheFirstRow, BringsItsOwnRows):
         name_empty_train_dataset(cls)
     with pytest.raises(ValueError, match = "train_dataset has no rows"):
