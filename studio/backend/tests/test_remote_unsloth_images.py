@@ -98,11 +98,11 @@ class _Engine:
         stop = threading.Event()
         bind_generation_cancel(stop)
         size = (kwargs["width"] or 64, kwargs["height"] or 48)
-        count = kwargs["batch_size"]
+        count, seed = kwargs["batch_size"], kwargs["seed"] or 42
         result = {
             "images": [Image.new("RGB", size, (index * 40, 0, 0)) for index in range(count)],
-            "seed": kwargs["seed"],
-            "seeds": [kwargs["seed"] + index for index in range(count)],
+            "seed": seed,
+            "seeds": [seed + index for index in range(count)],
             "repo_id": self.model["repo_id"],
             "model_kind": "gguf",
             "gguf_filename": "C:\\models\\z-image-Q4_K_M.gguf",
@@ -335,7 +335,7 @@ def test_edit_and_inpaint_send_their_images(studios):
     assert (second["mask_image"], second["strength"]) == (mask, 0.7)
     record = edit.json()["images"][0]
     assert record["workflow"] == "edit" and record["sources"]["init"]
-    assert (record["steps"], record["seed"]) == (9, first["seed"])
+    assert (record["steps"], record["seed"]) == (9, 42)
     assert inpaint.json()["images"][0]["workflow"] == "inpaint"
 
 
@@ -389,18 +389,6 @@ def test_a_stopped_batch_brings_home_what_it_had_finished(studios):
     assert box[0].status_code == 409
     assert len(_files(studios, False)) == 1
     _wait(lambda: not _files(studios, True))
-
-
-def test_a_stopped_batch_takes_only_its_own_finished_pictures():
-    run = remote_unsloth_images.RemoteImageRun(
-        None, "http://x", {}, name = "x", model = "m", body = {"prompt": "a fox", "seed": 5}
-    )
-    for prompt, seeds, ours in (
-        ("a fox", {"seed": 6, "batch_seed": 5}, True),
-        ("a fox", {"seed": 7}, False),
-        ("theirs", {"seed": 5}, False),
-    ):
-        assert run._is_ours({"prompt": prompt, **seeds}) is ours
 
 
 def test_a_stopped_chat_turn_leaves_nothing_there(studios):

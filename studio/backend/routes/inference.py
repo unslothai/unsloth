@@ -60086,6 +60086,11 @@ async def _external_image_generation(
                 status_code = 400,
                 detail = f"{hosted.label} makes at most {hosted.max_images} images per request.",
             )
+        if editing and 1 + len(body.reference_images or []) > hosted.max_inputs:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
+            )
 
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
@@ -62708,7 +62713,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import media_keepwarm
+    from core.inference import finished_images, media_keepwarm
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -62732,7 +62737,11 @@ async def _run_queued_image_job(job) -> list[str]:
             raise
         try:
             account_access.require_live_account()
-            with generation_ticket(job.ticket), pin_checkpoint(job.load[1]):
+            with (
+                generation_ticket(job.ticket),
+                pin_checkpoint(job.load[1]),
+                finished_images.ids_kept_in(job.image_ids),
+            ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
                 )
