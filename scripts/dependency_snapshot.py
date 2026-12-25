@@ -703,6 +703,7 @@ def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, b
     ):
         top = module.parent[top]
     tokens = _without(reader, top, node, scope) if top is not node else []
+    tokens += _passed_on(reader, top, scope)
     holder = module.parent.get(top)
     if isinstance(holder, ast.Return):
         returned = True
@@ -719,21 +720,62 @@ def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, b
                     for n in ast.walk(value)
                 ):
                     tokens += reader.read(value, scope)
-        for use in module.by_owner.get(scope.node, []):
-            if not isinstance(use, ast.Name) or use.id != name:
-                continue
-            if not isinstance(use.ctx, ast.Load):
-                continue
-            outer = use
-            while isinstance(
-                module.parent.get(outer), (ast.BinOp, ast.List, ast.Starred, ast.IfExp)
-            ):
-                outer = module.parent[outer]
-            if isinstance(module.parent.get(outer), ast.Return):
-                returned = True
-            if outer is not use:
-                tokens += _without(reader, outer, use, scope)
+        added, handed_back = _uses(reader, name, scope)
+        tokens += added
+        returned = returned or handed_back
     return tokens, returned
+
+
+def _uses(
+    reader: Reader,
+    name: str,
+    scope: Scope,
+    seen: tuple = (),
+) -> tuple[list, bool]:
+    """Words added where the command in `name` is used, also in a function it is passed to."""
+    module = scope.module
+    tokens, returned = [], False
+    for use in module.by_owner.get(scope.node, []):
+        if not isinstance(use, ast.Name) or use.id != name:
+            continue
+        if not isinstance(use.ctx, ast.Load):
+            continue
+        outer = use
+        while isinstance(module.parent.get(outer), (ast.BinOp, ast.List, ast.Starred, ast.IfExp)):
+            outer = module.parent[outer]
+        holder = module.parent.get(outer)
+        returned = returned or isinstance(holder, ast.Return)
+        if outer is not use:
+            tokens += _without(reader, outer, use, scope)
+        tokens += _passed_on(reader, outer, scope, seen)
+    return tokens, returned
+
+
+def _passed_on(
+    reader: Reader,
+    command,
+    scope: Scope,
+    seen: tuple = (),
+) -> list:
+    """Words a function adds to the command it is given as an argument."""
+    call = scope.module.parent.get(command)
+    if isinstance(call, ast.keyword):
+        call = scope.module.parent[call]
+    target = reader._function(call, scope) if isinstance(call, ast.Call) else None
+    if target is None:
+        return []
+    fn, inside = target
+    tokens = []
+    for param, (values, _) in inside.bindings.items():
+        if command not in values or (fn, param) in seen:
+            continue
+        for value in inside.assigned(param):
+            if isinstance(value, ast.AST) and param not in {
+                n.id for n in ast.walk(value) if isinstance(n, ast.Name)
+            }:
+                tokens += reader.read(value, inside)
+        tokens += _uses(reader, param, inside, (*seen, (fn, param)))[0]
+    return tokens
 
 
 def _without(reader: Reader, top, node, scope: Scope) -> list:

@@ -415,6 +415,11 @@
       "reason": "A helper only callers outside this repo use."
     },
     {
+      "file": "unsloth/save.py",
+      "code": "f'pillow=={before}'",
+      "reason": "Puts back the version that was installed before."
+    },
+    {
       "file": "studio/install_hnsw_prebuilt.py",
       "code": "usearch",
       "reason": "studio/hnsw_prebuilt.txt, installed with --require-hashes.",

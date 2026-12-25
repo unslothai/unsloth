@@ -65,6 +65,15 @@ READABLE = [
         'def g(*a):\n    run(["uv", "pip", "install", *a])\ng("--index-url", url(), "fake-package==1.2")',
     ),
     (PYTHON_FILE, 'os.system("pip install -q fake-package==1.2")'),
+    (
+        PYTHON_FILE,
+        'def j(cmd):\n    run([*cmd, "--no-deps", "fake-package==1.2"])\n'
+        'def f():\n    pip = ["pip", "install"]\n    j(cmd = pip)',
+    ),
+    (
+        PYTHON_FILE,
+        'def j(cmd):\n    cmd += ["fake-package==1.2"]\n    run(cmd)\nj(["pip", "install", "-U"])',
+    ),
     ("install.sh", 'uv pip install --python "$_VENV_PY" "fake-package==1.2"'),
     (
         "install.sh",
@@ -101,6 +110,11 @@ UNREADABLE = [
         'def k(x):\n    for x in x:\n        subprocess.run(["pip", "install", "-U", x])\nk(k)',
     ),
     (PYTHON_FILE, 'subprocess.run(["pip", "install", specs_for(index_url)])'),
+    (
+        PYTHON_FILE,
+        'def j(old, cmd):\n    run([*cmd, f"fake-package=={old}"])\n'
+        'def f():\n    pip = ["pip", "install"]\n    run(pip + ["boto3>=1"])\n    j(version(), pip)',
+    ),
     ("install.sh", 'uv pip install "$(pick_a_package)"'),
     ("studio/setup.ps1", "Fast-Install $pickedAtRunTime"),
     ("install.sh", "uv pip install fake-package"),
