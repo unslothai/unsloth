@@ -3,8 +3,11 @@
 
 """The worker files activation records under the run, so its config has to carry the run id."""
 
+import importlib
 import queue
-from types import SimpleNamespace
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -76,6 +79,14 @@ def test_a_multi_lora_batch_runs_without_capture():
     assert all(m["config"]["enable_activation_capture"] is False for m in seen["batch_members"])
 
 
+def _load_capture():
+    """The real capture module without the unsloth package import, which needs unsloth_zoo."""
+    package = ModuleType("_capture_under_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[3] / "unsloth")]
+    sys.modules.setdefault(package.__name__, package)
+    return importlib.import_module("_capture_under_test.activation_capture")
+
+
 def _attach(
     rank = 0,
     is_audio = False,
@@ -92,7 +103,11 @@ def _attach(
     )
     events = queue.Queue()
     config = {"enable_activation_capture": True, "job_id": "run-123", **config}
-    with patch("core.training.parallel_launch.rank", return_value = rank):
+    modules = {"unsloth": ModuleType("unsloth"), "unsloth.activation_capture": _load_capture()}
+    with (
+        patch.dict(sys.modules, modules),
+        patch("core.training.parallel_launch.rank", return_value = rank),
+    ):
         worker._attach_activation_capture(config, trainer, events)
     return len(trainer.extra_hf_callbacks), [e["message"] for e in events.queue]
 
