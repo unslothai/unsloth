@@ -15,6 +15,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
+from real_accelerator import has_real_cuda
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -158,7 +159,7 @@ def test_lora_is_written_first_and_rounded_once(monkeypatch, rows, bias_dtype):
     assert U._nf4_onto_lora(X, W, _state(U, N, K), A, B, 2.0) is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs an NVIDIA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs an NVIDIA GPU")
 @pytest.mark.parametrize("rows", [1, 2, 4])
 def test_decode_step_on_a_gpu(rows, monkeypatch):
     import bitsandbytes as bnb
