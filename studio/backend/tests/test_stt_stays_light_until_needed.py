@@ -55,6 +55,8 @@ def test_first_dictation_and_listing_do_not_import_transformers(tmp_path):
         "HF_HOME": str(tmp_path / "hf"),
         "HF_HUB_CACHE": str(tmp_path / "hf" / "hub"),
         "HUGGINGFACE_HUB_CACHE": str(tmp_path / "hf" / "hub"),
+        # The listing also scans the default cache, which may hold real models.
+        "XDG_CACHE_HOME": str(tmp_path / "xdg"),
         "HF_HUB_OFFLINE": "1",
     }
     result = subprocess.run(
