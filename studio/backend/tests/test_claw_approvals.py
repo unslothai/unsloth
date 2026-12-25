@@ -539,7 +539,13 @@ async def test_a_job_that_may_not_ask_leaves_the_rule_file_as_it_was(ruled):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "left", ["os.mkdir(n)", "os.symlink('evil.txt', n)", "os.mkfifo(n)", "open(n, 'w')"]
+    "left",
+    [
+        "os.mkdir(n)",
+        "os.symlink('evil.txt', n)",
+        "open(n, 'w')",
+        *(["os.mkfifo(n)"] if hasattr(os, "mkfifo") else []),
+    ],
 )
 async def test_something_that_is_no_text_is_only_put_back(ruled, left):
     service, call = ruled

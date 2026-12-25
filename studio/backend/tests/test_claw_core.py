@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import stat
+import sqlite3
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -472,6 +473,10 @@ def test_reports_queued_at_once_are_all_kept(monkeypatch):
     assert sorted(item["id"] for item in kept) == ["a", "b"]
 
 
+@pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "this Python cannot load sqlite-vec",
+)
 def test_a_search_of_a_new_conversation_goes_on_in_the_earlier_ones(ws):
     filler = "The weather was fine and we walked along the coast for hours. " * 20
     _talk(f"My train was late. {filler}The train to Utrecht leaves from platform 11b. {filler}")

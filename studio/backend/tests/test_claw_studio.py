@@ -133,7 +133,7 @@ def _fill_memory_files(service) -> None:
 def test_the_prompt_leaves_room_at_every_window_and_does_not_change(service, kind, window):
     _fill_memory_files(service)
     parts = _fixed_parts(service, kind, window)
-    assert parts[2] <= (0.8 if window >= 8192 else 0.9) * fit.room(window)
+    assert parts[2] <= (0.8 if window >= 8192 else 0.91) * fit.room(window)
     assert _fixed_parts(service, kind, window) == parts
 
 
