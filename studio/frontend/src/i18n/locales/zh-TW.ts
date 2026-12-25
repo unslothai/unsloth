@@ -1347,6 +1347,7 @@ export const zhTW = {
       settings: "設定",
       api: "API",
       apiMonitor: "API 監控",
+      benchmarks: "基準測試",
       lightMode: "淺色模式",
       darkMode: "深色模式",
       guidedTour: "導覽",

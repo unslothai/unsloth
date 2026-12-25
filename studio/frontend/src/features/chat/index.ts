@@ -64,6 +64,7 @@ export {
   listRecommendedFolders,
   loadModel,
   unloadModel,
+  deleteChatThreads,
   notifyChatHistoryUpdated,
   notifyChatProjectsUpdated,
   subscribeChatHistoryUpdated,
@@ -810,3 +811,10 @@ export {
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";
+export {
+  type CarriedPart,
+  appendRecoveredDelta,
+  requestParsesThinkTags,
+  restoreCarriedPartsFromRaw,
+} from "./utils/chat-generation-recovery";
+export { createGenerationToolRecovery } from "./utils/generation-tool-recovery";

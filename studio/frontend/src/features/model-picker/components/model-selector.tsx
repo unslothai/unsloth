@@ -68,6 +68,7 @@ import {
   artifactForRepoId,
   type CatalogGroup,
 } from "./model-selector/model-catalog";
+import type { FormatFilter } from "./model-selector/recommended-fit";
 import {
   HubModelPicker,
   hasDownloadedModels,
@@ -131,6 +132,8 @@ interface ModelSelectorProps {
   /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
+  /** The only format the Hub and On Device lists show, for a runtime that loads just one. */
+  format?: FormatFilter;
   /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
   cpuLoad?: boolean;
   /** A second Recommended group under its own label, e.g. "More models". */
@@ -329,6 +332,7 @@ function ModelSelectorContent({
   communityModelPolicy,
   opaqueKind,
   rowFilter,
+  format,
   cpuLoad,
   moreModels,
 }: {
@@ -352,6 +356,7 @@ function ModelSelectorContent({
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
+  format?: FormatFilter;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -606,6 +611,7 @@ function ModelSelectorContent({
               communityModelPolicy={communityModelPolicy}
               opaqueKind={opaqueKind}
               rowFilter={rowFilter}
+              format={format}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -657,6 +663,7 @@ export function ModelSelector({
   communityModelPolicy = "none",
   opaqueKind,
   rowFilter,
+  format,
   cpuLoad,
   moreModels,
   hubCapability,
@@ -850,6 +857,7 @@ export function ModelSelector({
         communityModelPolicy={communityModelPolicy}
         opaqueKind={opaqueKind}
         rowFilter={rowFilter}
+        format={format}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
       />

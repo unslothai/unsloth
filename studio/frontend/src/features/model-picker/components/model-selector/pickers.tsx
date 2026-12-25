@@ -3928,6 +3928,7 @@ export function HubModelPicker({
   opaqueKind,
   npu,
   rowFilter,
+  format,
   moreModels,
   cpuLoad = false,
 }: {
@@ -3968,6 +3969,8 @@ export function HubModelPicker({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
+  /** The only format listed; the format menu is hidden. */
+  format?: FormatFilter;
   /** A second Recommended group under its own ListLabel; rows reuse the recommended renderer. */
   moreModels?: {
     label: string;
@@ -4754,10 +4757,8 @@ export function HubModelPicker({
       ),
     [offeredFormatFilters],
   );
-  const formatFilter = coerceFormatFilter(
-    chosenFormatFilter,
-    offeredFormatFilters,
-  );
+  const formatFilter =
+    format ?? coerceFormatFilter(chosenFormatFilter, offeredFormatFilters);
   const [npuOnDeviceCollapsed, setNpuOnDeviceCollapsed] = useState(false);
   // Chat passes no task filter and keeps the full set.
   const capabilityScope = useMemo<readonly (keyof ModelCapabilities)[] | null>(() => {
@@ -8125,22 +8126,24 @@ export function HubModelPicker({
             </div>
           ) : (
             <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-              <HubOptionMenu
-                value={formatFilter}
-                options={formatFilterOptions}
-                onValueChange={setFormatFilter}
-                ariaLabel="Filter by format"
-                align="end"
-                className={sortTriggerClassName}
-                contentClassName={sortMenuContentClassName}
-                composer={false}
-                // Audio has no sort for its listing, so the fit toggle lives here.
-                footer={
-                  audioTaskPicker && section === "recommended"
-                    ? fitOnDeviceFooter
-                    : undefined
-                }
-              />
+              {format ? null : (
+                <HubOptionMenu
+                  value={formatFilter}
+                  options={formatFilterOptions}
+                  onValueChange={setFormatFilter}
+                  ariaLabel="Filter by format"
+                  align="end"
+                  className={sortTriggerClassName}
+                  contentClassName={sortMenuContentClassName}
+                  composer={false}
+                  // Audio has no sort for its listing, so the fit toggle lives here.
+                  footer={
+                    audioTaskPicker && section === "recommended"
+                      ? fitOnDeviceFooter
+                      : undefined
+                  }
+                />
+              )}
               {sectionSortDropdown}
             </div>
           )}

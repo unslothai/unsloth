@@ -1356,6 +1356,7 @@ export const sv = {
       settings: "Inställningar",
       api: "API",
       apiMonitor: "API-monitor",
+      benchmarks: "Benchmarks",
       lightMode: "Ljust läge",
       darkMode: "Mörkt läge",
       guidedTour: "Guidad tur",

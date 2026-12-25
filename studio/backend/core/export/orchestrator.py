@@ -626,6 +626,13 @@ class ExportOrchestrator:
                         "sidecar; retry when it completes."
                     )
                     raise SidecarSwapInProgress(op_message)
+                from core.inference import gpu_arbiter
+
+                try:
+                    gpu_arbiter.refuse_during_benchmark()
+                except gpu_arbiter.BenchmarkRunningError as exc:
+                    op_message = str(exc)
+                    return False, op_message
                 if self._ensure_subprocess_alive():
                     if self._shutdown_subprocess() is False:
                         # A survivor of SIGKILL still holds GPU memory; do not spawn a second worker over it.

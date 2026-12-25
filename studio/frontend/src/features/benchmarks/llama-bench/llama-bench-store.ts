@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// The server owns the run, from unloading chat's model to loading it back. This is the tab's
+// view of it, so closing the tab changes nothing.
+
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import {
+  type LlamaBenchConfig,
+  type LlamaBenchJob,
+  type SavedLlamaBenchRun,
+  cancelLlamaBench,
+  deleteLlamaBenchRun,
+  getLlamaBenchStatus,
+  listLlamaBenchRuns,
+  startLlamaBench,
+} from "./llama-bench-api";
+
+const DEFAULT_LLAMA_BENCH: LlamaBenchConfig = {
+  prompt_tokens: [512],
+  gen_tokens: [128],
+  depths: [0],
+  repetitions: 5,
+  flash_attn: "auto",
+};
+
+interface LlamaBenchState {
+  config: LlamaBenchConfig;
+  available: boolean | null;
+  /** The GGUF chat has loaded, which a run without a pick measures. */
+  loaded: string | null;
+  restores: boolean;
+  /** The server's current or last run. */
+  job: LlamaBenchJob | null;
+  starting: boolean;
+  error: string | null;
+  /** The last finished run whose outcome this browser has shown, so each is reported once. */
+  reportedId: string | null;
+  runs: SavedLlamaBenchRun[];
+  shownId: string | null;
+  setConfig: (patch: Partial<LlamaBenchConfig>) => void;
+  /** Reads the server's state; the tab calls it every second while a run is going. */
+  refresh: () => Promise<void>;
+  /** Resolves to whether the list could be read. */
+  loadRuns: () => Promise<boolean>;
+  start: (pick: { model: string; variant: string | null } | null) => Promise<void>;
+  cancel: () => Promise<void>;
+  show: (id: string | null) => void;
+  remove: (id: string) => Promise<void>;
+}
+
+export const isRunning = (s: Pick<LlamaBenchState, "job" | "starting">) =>
+  s.starting || s.job?.status === "running";
+
+export const useLlamaBenchStore = create<LlamaBenchState>()(
+  persist(
+    (set, get) => ({
+      config: DEFAULT_LLAMA_BENCH,
+      available: null,
+      loaded: null,
+      restores: true,
+      job: null,
+      starting: false,
+      error: null,
+      reportedId: null,
+      runs: [],
+      shownId: null,
+      setConfig: (patch) => set({ config: { ...get().config, ...patch } }),
+      refresh: async () => {
+        const status = await getLlamaBenchStatus().catch(() => null);
+        // A failed read says nothing about the run, so the last known state stays.
+        if (!status) return;
+        const job = status.job;
+        set({
+          available: status.available,
+          loaded: status.model,
+          restores: status.restores,
+          job,
+        });
+        // Also a run that ended while this page was closed.
+        if (!job || job.status === "running" || job.id === get().reportedId)
+          return;
+        const failed =
+          job.status === "error" ? (job.error ?? "llama-bench failed") : null;
+        set({ error: [failed, job.notice].filter(Boolean).join(" ") || null });
+        // Its rows show from the saved list from now on, so a failed read is retried next time.
+        if (await get().loadRuns()) set({ reportedId: job.id });
+      },
+      loadRuns: async () => {
+        const runs = await listLlamaBenchRuns().catch(() => null);
+        if (runs) set({ runs });
+        return runs !== null;
+      },
+      start: async (pick) => {
+        if (isRunning(get())) return;
+        set({ starting: true, error: null, shownId: null });
+        try {
+          set({ job: await startLlamaBench(get().config, pick) });
+        } catch (err) {
+          // The answer can be lost after the server took the run, so look before reporting.
+          await get().refresh();
+          if (get().job?.status !== "running")
+            set({ error: err instanceof Error ? err.message : String(err) });
+        } finally {
+          set({ starting: false });
+        }
+      },
+      cancel: async () => {
+        await cancelLlamaBench().catch(() => undefined);
+      },
+      show: (id) => set({ shownId: id }),
+      remove: async (id) => {
+        await deleteLlamaBenchRun(id);
+        set({
+          runs: get().runs.filter((r) => r.id !== id),
+          shownId: get().shownId === id ? null : get().shownId,
+        });
+      },
+    }),
+    {
+      name: "unsloth_llama_bench",
+      partialize: (s) => ({ config: s.config, reportedId: s.reportedId }),
+    },
+  ),
+);

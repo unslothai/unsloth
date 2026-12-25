@@ -32,6 +32,7 @@ test("the phone bar can find each page's title", () => {
     "export/export-page",
     "studio/studio-page",
     "monitor/monitor-page",
+    "benchmarks/benchmarks-page",
     "translate/translate-page",
     "scheduled-tasks/tasks-page",
     "characters/components/characters-page-header",

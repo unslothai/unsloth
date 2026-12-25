@@ -29,6 +29,7 @@ from routes.research_runs import router as research_runs_router
 from routes.chat_generation_runs import router as chat_generation_runs_router
 from routes.youtube import router as youtube_router
 from routes.openai_fine_tuning import router as openai_fine_tuning_router
+from routes.benchmarks import router as benchmarks_router
 
 __all__ = [
     "training_router",
@@ -56,6 +57,7 @@ __all__ = [
     "chat_generation_runs_router",
     "youtube_router",
     "openai_fine_tuning_router",
+    "benchmarks_router",
 ]
 
 # Bind the re-export so the import-hoist verifier counts it as used.
@@ -67,4 +69,5 @@ _ = (
     chat_generation_runs_router,
     youtube_router,
     openai_fine_tuning_router,
+    benchmarks_router,
 )

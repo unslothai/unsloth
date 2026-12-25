@@ -481,6 +481,7 @@ _TRANSIENT_CONFLICTS = (
     "inference request is in progress",
     "installation is in progress",
     "is replacing the latest sidecar",
+    "llama-bench is using the GPU",
 )
 _ALIAS_TABLE = "openai_fine_tuning_aliases"
 
