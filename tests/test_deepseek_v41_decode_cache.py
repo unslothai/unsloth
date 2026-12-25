@@ -246,6 +246,20 @@ class _HostRecorder:
         return graph, graph.output
 
 
+def _experts_without_host_reads(monkeypatch):
+    """The usual CPU loop over the experts (transformers 4) splits the rows by counts it reads on the host. No recording
+    can take that, on a card such a step is refused; the kernels a card uses read nothing."""
+    from unsloth.models.deepseek_v41 import modeling
+
+    def forward(self, x, picks, weights):
+        out = torch.einsum("nh,eoh->neo", x, self.gate_up_proj.to(x.dtype))
+        out = torch.einsum("nei,eoi->neo", self._apply_gate(out), self.down_proj.to(x.dtype))
+        out = out.gather(1, picks.unsqueeze(-1).expand(-1, -1, out.shape[-1]))
+        return (out * weights.unsqueeze(-1)).sum(1).to(x.dtype)
+
+    monkeypatch.setattr(modeling.DeepseekV41Experts, "forward", forward)
+
+
 def _recording(monkeypatch):
     from unsloth.models import _generic_decode_graphs as generic
     from unsloth.models.deepseek_v41 import recorded_token
@@ -262,6 +276,7 @@ def _recording(monkeypatch):
 @pytest.mark.parametrize("lengths", [(5,), (4, 11), (1, 2, 9, 17)])
 def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
     """Groups of the ratio 2 layers complete on different tokens per row, the ring of 8 wraps, rows keep growing."""
+    _experts_without_host_reads(monkeypatch)
     model = _model(index_n_heads = 16)
     ids, mask = _batch(lengths)
     kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 30, min_new_tokens = 30)
@@ -277,6 +292,7 @@ def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
 def test_a_recording_never_outlives_its_generate_call(monkeypatch):
     """Weight addresses and LoRA scales are fixed in a recording. A caller who continues the cache may have changed
     them: a later generate call records again, and the caller's own loop runs the usual step."""
+    _experts_without_host_reads(monkeypatch)
     model = _model()
     ids, mask = _batch((9, 9))
     backend, stats = _recording(monkeypatch)
@@ -305,6 +321,7 @@ def test_a_recording_never_outlives_its_generate_call(monkeypatch):
 def test_a_long_answer_records_again_when_its_rows_are_full(monkeypatch):
     from unsloth.models.deepseek_v41 import decode_cache
 
+    _experts_without_host_reads(monkeypatch)
     model = _model()
     ids, mask = _batch((4, 11))
     kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 40, min_new_tokens = 40)
@@ -328,3 +345,42 @@ def test_a_callers_own_loop_moves_the_rows_once():
             model(input_ids = ids[:, :1], use_cache = True, past_key_values = cache)
             places.add(tuple(rows.data.data_ptr() for rows in cache.compressed.values()))
     assert len(places) == 1
+
+
+def test_a_step_that_reads_the_host_is_refused_and_the_text_is_right(monkeypatch):
+    from unsloth.models.deepseek_v41 import modeling
+
+    usual = modeling.hc_pre
+    model = _model()
+    ids, mask = _batch((4, 11))
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 12, min_new_tokens = 12)
+    monkeypatch.setenv("UNSLOTH_DSV41_RECORD_TOKENS", "0")
+    # A factor read back from the tensors: a recording would keep the value of the token it was made on.
+    monkeypatch.setattr(
+        modeling, "hc_pre", lambda x, mix: usual(x, mix) * (1 + float(x.mean()) % 0.1)
+    )
+    expected = model.generate(**kwargs)
+    monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
+    backend, stats = _recording(monkeypatch)
+    assert torch.equal(model.generate(**kwargs), expected)
+    assert (stats["recorded"], stats["replayed"]) == (1, 0)
+    assert dict(stats["refused"]) == {"the replay differs from the usual step": 1}
+
+
+def test_a_recording_that_runs_out_of_memory_leaves_the_usual_step(monkeypatch):
+    model = _model()
+    ids, mask = _batch((4, 11))
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 12, min_new_tokens = 12)
+    monkeypatch.setenv("UNSLOTH_DSV41_RECORD_TOKENS", "0")
+    expected = model.generate(**kwargs)
+    monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
+    backend, stats = _recording(monkeypatch)
+
+    def full(pool, call, cache):
+        raise torch.OutOfMemoryError("CUDA out of memory.")
+
+    backend.record = full
+    backend.current_device = lambda: 0
+    assert torch.equal(model.generate(**kwargs), expected)
+    assert (stats["recorded"], stats["replayed"]) == (0, 0)
+    assert list(stats["refused"].values()) == [1] and "out of memory" in str(stats["refused"])
