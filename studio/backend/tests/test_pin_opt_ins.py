@@ -993,7 +993,7 @@ def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypa
     assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
     none = (None, None, None)
     assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
-    assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(ub = "1120", free = (11100,)) == groups()
     assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
     assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
     assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
@@ -1501,9 +1501,12 @@ FA512 = "GGML_HIP_FA_WMMA_512"
 FA512_MARK = "head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
 
 
-def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc.sys, "platform", "linux")
-    binary = _build(tmp_path, {"libggml-hip.so": (FA512, FA512_MARK)})
+@pytest.mark.parametrize("system, lib", [("linux", "libggml-hip.so"), ("win32", "ggml-hip.dll")])
+def test_hip_fa_wmma_512_gemma4_on_strix_halo_needs_the_exact_sum(
+    tmp_path, monkeypatch, system, lib
+):
+    monkeypatch.setattr(lc.sys, "platform", system)
+    binary = _build(tmp_path, {lib: (FA512, FA512_MARK)})
     gemma = {"arch": "gemma4", "hip_arch": "gfx1151"}
     on = ([FA512], {FA512: "1"})
     for backend in ("rocm", "unified"):
@@ -1522,7 +1525,7 @@ def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path
     # b13559 reads the switch too, but its sum loses 6% at 32K cells.
     (tmp_path / "old").mkdir()
     old_text = "head-512 prompt attention (n_q > 8, F16 K/V)"
-    old = _build(tmp_path / "old", {"libggml-hip.so": (FA512, old_text)})
+    old = _build(tmp_path / "old", {lib: (FA512, old_text)})
     assert _run(old, [], backend = "rocm", **gemma) == ([], {})
     monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "on")
     assert _run(old, [], backend = "rocm", **gemma) == ([], {})
@@ -1530,8 +1533,6 @@ def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path
     assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
     monkeypatch.delenv("UNSLOTH_HIP_FA_WMMA_512")
     assert _run(binary, [], backend = "rocm", **gemma) == on
-    monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
