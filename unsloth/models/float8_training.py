@@ -908,7 +908,10 @@ def int8_lora_auto_reason(
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
+    stage = False,
 ):
+    """Why LoRA on `model` trains on the base as loaded, None: the int8 base. `stage`: `model` holds one pipeline
+    stage's layers, whole and on this GPU, and has its adapter already (int8_lora_stage.py)."""
     import os
 
     if model is None:
@@ -925,22 +928,22 @@ def int8_lora_auto_reason(
         return "QAT fake-quantizes the base weight"
     if fast_inference:
         return "fast_inference shares the weights with vLLM"
-    if getattr(model, "peft_config", None):
+    if not stage and getattr(model, "peft_config", None):
         return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
     from .int8_lora_ddp import local_ranks, plain_ddp_launch
 
     try:
-        ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+        ddp = stage or int(os.environ.get("WORLD_SIZE", "1")) > 1
     except ValueError:
         return "multi-GPU run"
-    if _parallel_layout_requested() or (ddp and not plain_ddp_launch()):
+    if not stage and (_parallel_layout_requested() or (ddp and not plain_ddp_launch())):
         return "multi-GPU run"
     # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
     from_fp8 = from_nf4 = False
     if _loaded_base_kind(model) is not None:
         from_fp8 = _fp8_base_convertible(model)
         if from_fp8 and ddp:
-            return "an FP8 checkpoint keeps its loaded precision under DDP"
+            return "an FP8 checkpoint keeps its loaded precision on several GPUs"
         if not from_fp8:
             from_nf4 = _nf4_base_convertible(model)
             if not from_nf4:
@@ -1740,7 +1743,12 @@ def _plan_int8_lora_nf4(model, bases, inputs):
     return part or (), reserve, why
 
 
-def _settle_int8_lora_nf4(model, inputs):
+def _settle_int8_lora_nf4(
+    model,
+    inputs,
+    floor = None,
+):
+    """`floor`: the tokens a micro-batch needs, when the caller did not count them already (0)."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
@@ -1763,7 +1771,8 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay("layers are offloaded to host RAM")
     device = bases[0].weight.device
     hidden = _model_hidden_size(model)
-    floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
+    if floor is None:
+        floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
     if tokens < floor:
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
@@ -2150,6 +2159,10 @@ def int8_lora_from_env(
     if model is None:
         return None
     if not int8_lora_requested():
+        from . import int8_lora_stage
+
+        if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
+            return None
         try:
             why = int8_lora_auto_reason(
                 model,
