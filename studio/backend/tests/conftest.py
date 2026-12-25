@@ -59,6 +59,9 @@ _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
+# Tests patch the PDF parser in this process; test_pdf_worker.py turns the reader processes on.
+os.environ.setdefault("UNSLOTH_STUDIO_PDF_WORKER", "0")
+
 # Import the real loggers package first: test stubs without __path__ break
 # 'from loggers.media_progress import' when pytest runs from the repo root.
 try:

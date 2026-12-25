@@ -1479,6 +1479,7 @@ async def upload_unstructured_file(
         )
     except Exception as e:
         from core.rag.pdf_ocr import PDFOCRError
+        from core.rag.pdf_worker import PdfStopped
 
         raw_path.unlink(missing_ok = True)
         extracted_path.unlink(missing_ok = True)
@@ -1492,7 +1493,7 @@ async def upload_unstructured_file(
             filename = original_filename,
             size_bytes = size_bytes,
             status = "error",
-            error = str(e) if isinstance(e, PDFOCRError) else "Text extraction failed.",
+            error = str(e) if isinstance(e, (PDFOCRError, PdfStopped)) else "Text extraction failed.",
         )
 
     except BaseException:

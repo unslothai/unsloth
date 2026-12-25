@@ -150,7 +150,11 @@ def _text(
     stopped = None,
 ):
     if data.startswith(b"%PDF-"):
-        return _pdf_text(data, end, stopped)
+        from core.rag.pdf_worker import stop_when
+
+        # One at a time already: _pdf_text holds its lock while it reads.
+        with stop_when(lambda: stopped is not None and stopped.is_set()):
+            return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
         result = io.StringIO()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
