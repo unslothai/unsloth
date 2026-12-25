@@ -8537,9 +8537,15 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   }
   modelPillsAppliedFor = remembered ? checkpoint : null;
   if (!remembered) modelPillsUnderneath = {};
+  // Search wins over a default Thinking on Kimi, as when a chat is opened.
+  const searchReplaces =
+    patch.toolsEnabled &&
+    !(patch.deepResearchEnabled ?? state.deepResearchEnabled) &&
+    thinkingExcludesSearch(state);
   if (hasKeys(patch)) {
     useChatRuntimeStore.setState({
       ...patch,
+      ...(searchReplaces ? { reasoningEnabled: false } : {}),
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
     });
   }

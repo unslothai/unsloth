@@ -788,7 +788,7 @@ async function bootKimi(t: TestContext) {
   };
   const grantFullAccess = (threadId: string) =>
     store.getState().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "session" });
-  return { runtime, store, armResearchThenThinking, seen, reopen, openResearchChat, grantFullAccess };
+  return { runtime, store, armResearchThenThinking, seen, open, reopen, openResearchChat, grantFullAccess };
 }
 
 test("Search stays off after Research when Kimi is thinking", async (t) => {
@@ -864,6 +864,25 @@ test("leaving a Kimi Research chat for a temporary one keeps its Thinking", asyn
   await reopen();
   assert.deepEqual(seen(), { search: false, thinking: true, research: false });
 });
+
+for (const research of [true, false]) {
+  test(`a new Kimi chat never has both Search and Thinking, ${research ? "after" : "without"} Research`, async (t) => {
+    const { store, seen, open, openResearchChat } = await bootKimi(t);
+    store.getState().setToolsEnabled(false);
+    store.setState({ reasoningEnabled: true });
+    if (research) openResearchChat();
+    else {
+      open(THREAD);
+      store.getState().setToolsEnabled(true);
+      store.getState().setReasoningEnabled(true);
+      store.getState().setToolsEnabled(false, { persist: false });
+    }
+    store.getState().setDeepResearchEnabled(false);
+    assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+    open(null);
+    assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+  });
+}
 
 test("Fetch switched on in Compare while Research is on stays on", async (t) => {
   const runtime = await boot(t);
