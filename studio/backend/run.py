@@ -1440,6 +1440,9 @@ def _console_event_is_shutdown(event: int) -> bool:
     return event in _CONSOLE_SHUTDOWN_EVENTS
 
 
+_CONSOLE_SYSTEM_SHUTDOWN_EVENTS = (5, 6)
+
+
 def _run_console_shutdown(shutdown) -> None:
     try:
         shutdown()
@@ -1452,10 +1455,19 @@ def _run_console_shutdown(shutdown) -> None:
     _drain_session_log(timeout = 2.0)
 
 
+# Not a signal handler: Windows runs this off the main thread, where signal.signal() raises.
+def _console_shutdown() -> None:
+    _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
+    _graceful_shutdown(_server)
+    _shutdown_event.set()
+
+
 def _install_windows_console_handler(shutdown) -> bool:
     """Closing the console skips signal handlers and atexit; Windows kills the process ~5s later, so shutdown takes no args and must not touch signal.signal."""
     if sys.platform != "win32":
         return False
+    if "_WINDOWS_CONSOLE_HANDLER" in globals():
+        return True
     try:
         import ctypes
         from ctypes import wintypes
@@ -1466,6 +1478,9 @@ def _install_windows_console_handler(shutdown) -> bool:
 
         def _on_console_event(event: int) -> bool:
             if _console_event_is_shutdown(event):
+                if event in _CONSOLE_SYSTEM_SHUTDOWN_EVENTS:
+                    from utils.gpu_stop import note_system_shutdown
+                    note_system_shutdown()
                 worker = threading.Thread(
                     target = _run_console_shutdown, args = (shutdown,), daemon = True
                 )
@@ -1525,6 +1540,17 @@ def _forget_running_models_on_hangup() -> None:
     signal.signal(hangup, _handler)
 
 
+def _end_running_chats() -> None:
+    """Not the API's requests: a cancelled one reads as a complete answer, a cut one as an error."""
+    try:
+        state = getattr(getattr(sys.modules.get("main"), "app", None), "state", None)
+        supervisor = getattr(state, "chat_generation_supervisor", None)
+        if supervisor is not None:
+            supervisor.end_for_shutdown()
+    except Exception as e:
+        logger.warning("Could not end the running chats: %s", e)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1561,6 +1587,8 @@ def _graceful_shutdown(server = None):
                 logger.warning("Shutdown: diffusion training did not finish saving in time")
     except Exception as e:
         logger.warning("Error stopping the diffusion training run for shutdown: %s", e)
+
+    _end_running_chats()
 
     if server is not None:
         server.should_exit = True
@@ -1620,8 +1648,13 @@ def _graceful_shutdown(server = None):
         logger.warning("Error stopping Cloudflare tunnel: %s", e)
 
     try:
+        from utils.gpu_stop import any_working, wake_card
         from utils.process_lifetime import clear_breadcrumb, terminate_all
+
+        card_works = any_working()
         terminate_all()
+        if card_works:
+            wake_card()
         clear_breadcrumb()  # nothing left for the next startup to sweep
     except Exception as e:
         logger.warning("Error in process-lifetime sweep: %s", e)
@@ -1656,7 +1689,10 @@ def _clean_up_past_open_requests(server):
         await asyncio.shield(cleanup)
 
     async def _after_grace() -> None:
-        await asyncio.sleep(server.open_request_grace)
+        # Reread: a console closed after Ctrl+C shortens the grace that is already running.
+        started = time.monotonic()
+        while time.monotonic() - started < server.open_request_grace:
+            await asyncio.sleep(0.1)
         if cleanup is None:
             logger.info("Cleaning up while a request is still open")
         await _once()
@@ -2711,7 +2747,7 @@ def run_server(
     request's own ``enable_tools: false``. ``ssl_certfile`` + ``ssl_keyfile`` serve HTTPS from that pair.
 
     Signal handlers are NOT registered here, so embedders keep their own interrupt semantics;
-    standalone callers register them afterwards.
+    standalone callers register them afterwards. Only the Windows handler for a closed console is.
     """
     global _server, _server_thread, _shutdown_event, _url_scheme
 
@@ -2854,10 +2890,15 @@ def run_server(
     _gc_threshold = gc.get_threshold()
     if _gc_threshold[0]:
         gc.set_threshold(max(_gc_threshold[0], 100_000), *_gc_threshold[1:])
+    _shared_process = any(name in sys.modules for name in ("torch", "mlx", "IPython"))
     try:
         from main import app, setup_frontend, _desktop_owner, _IS_COLAB
     finally:
         gc.set_threshold(*_gc_threshold)
+    # Full collections over the app's own modules stop every reply, so keep them out. Not in a notebook: Unsloth's
+    # gc_thawed() refreezes a frozen heap with the user's models in it, and those are then never freed.
+    if not _shared_process:
+        gc.freeze()
 
     # A callable, re-asked at shutdown. On app.state: main.py must not import this module.
     app.state.live_sibling_backend = live_sibling_backend
@@ -3215,6 +3256,9 @@ def run_server(
         (time.perf_counter() - boot_started) * 1000,
     )
 
+    # Here, not in a caller: `unsloth studio` and `unsloth studio run` wait in loops of their own.
+    _install_windows_console_handler(_console_shutdown)
+
     port = _final_bound_port(_server, port)
     app.state.server_port = port
     app.state.server_request_host = _bound_request_host(_server)
@@ -3538,14 +3582,6 @@ if __name__ == "__main__":
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _signal_handler)
-
-    # Not _signal_handler: Windows runs this off the main thread, where signal.signal() raises.
-    def _console_shutdown():
-        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
-        _graceful_shutdown(_server)
-        _shutdown_event.set()
-
-    _install_windows_console_handler(_console_shutdown)
 
     # A timeout-less Event.wait() blocks SIGINT delivery on Linux.
     while not _shutdown_event.is_set():

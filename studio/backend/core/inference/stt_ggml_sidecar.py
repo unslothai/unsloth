@@ -67,9 +67,11 @@ from core.inference.stt_sidecar import (
     _write_revision_record,
     normalize_whisper_language,
 )
+from utils import gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -344,6 +346,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scrubs secrets and points home vars at a scratch dir so the binary cannot read token caches; WSL2 ROCm system HIP libs go first."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
+    strip_torch_blas_env(env)
     isolate_home(env, str(_managed_whisper_cpp_dir() / ".child_home"))
     bin_dir = str(Path(binary).parent)
     # CUDA bundles need PyTorch's nvidia wheel lib dirs; after bin_dir so co-located libs win.
@@ -638,6 +641,7 @@ class GgmlSttSidecar:
                 process.wait(timeout = 10)
         if process is not None:
             forget_pid(process.pid)
+            gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
         """Compared under the lock: another surface can switch the resident model before the release
@@ -1031,6 +1035,8 @@ class GgmlSttSidecar:
         connection = http.client.HTTPConnection(
             "127.0.0.1", self._port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
         )
+        pid = getattr(self._process, "pid", None)
+        gpu_stop.begin_work(pid)
         cancel_done = threading.Event()
         if cancel_event is not None:
             threading.Thread(
@@ -1046,6 +1052,7 @@ class GgmlSttSidecar:
                 headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
             with connection.getresponse() as response:
+                gpu_stop.end_work(pid)
                 if not 200 <= response.status < 300:
                     raise SttEngineUnavailableError(
                         f"The local transcription runtime returned HTTP {response.status}."
