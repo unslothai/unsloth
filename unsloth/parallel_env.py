@@ -15,8 +15,10 @@ is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (
 default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
 UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
 ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts); with cp or with fsdp=1, not with tp / pp yet. transformers' DistributedConfig names are
-accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size); efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
+block's routed experts); with cp or with fsdp=1, not with tp / pp yet. If ep=N alone is short of memory, add
+offload_layers = N to from_pretrained before fsdp=1: on GPUs linked by PCIe it saves about as much, at no visible cost
+in time. transformers' DistributedConfig names are accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size);
+efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
 the existing paths read: UNSLOTH_TP_SIZE, UNSLOTH_PP_SIZE, UNSLOTH_FSDP2, UNSLOTH_PP_SCHEDULE,
 UNSLOTH_PP_MICROBATCHES, UNSLOTH_PP_STAGES_PER_RANK, UNSLOTH_CP_SIZE and UNSLOTH_CP_BACKEND. Those variables keep working on their own; a
 variable that disagrees with the flag is refused.
@@ -28,8 +30,9 @@ flattened (dp, cp) mesh, because context parallel peers hold different tokens of
 splits over dp only. Size-1 axes are left out of the mesh, so they create no process group.
 
 UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, DDP with
-offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, else native FSDP2, once
-per process at the first from_pretrained (unsloth/parallel_auto.py).
+offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, expert parallel (with offload_layers
+when memory is short) for MoE families measured with it, else native FSDP2, once per process at the first
+from_pretrained (unsloth/parallel_auto.py).
 
 Imports nothing heavy at module level: the flag is translated before transformers / accelerate read it.
 """

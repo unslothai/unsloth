@@ -11,6 +11,7 @@ import torch
 
 __all__ = [
     "quantized_base_format",
+    "has_bnb_weights",
     "write_base_checkpoint_16bit",
     "dense_state_dict",
     "saved_as_dense",
@@ -50,6 +51,55 @@ def _method(quant):
         else getattr(quant, "quant_method", None)
     )
     return str(getattr(method, "value", method)).lower().replace("_", "-")
+
+
+def _bnb_weights(model):
+    """(name, param, scale) of every weight bitsandbytes holds as codes, also after merge_and_unload(). `scale` is the
+    row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
+    if _method(_quantization_config(model)) != "bitsandbytes":
+        return
+    # Every alias: the state dict names each of them.
+    for prefix, module in model.named_modules(remove_duplicate = False):
+        for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
+            if param.is_floating_point():
+                continue
+            scale = getattr(param, "SCB", None)
+            if scale is None and param.dtype == torch.int8:
+                scale = getattr(getattr(module, "state", None), "SCB", None)
+            if scale is not None or getattr(param, "quant_state", None) is not None:
+                yield f"{prefix}.{name}" if prefix else name, param, scale
+
+
+def has_bnb_weights(model):
+    return next(_bnb_weights(model), None) is not None
+
+
+def _dense_bnb_state_dict(model, dtype):
+    import bitsandbytes.functional as bnb_F
+
+    print(
+        "Unsloth: this model's weights are in bitsandbytes 4-bit or 8-bit, so they are written as the 16-bit values "
+        "they decode to. To merge a LoRA into the original 16-bit weights instead, call save_pretrained_merged or "
+        "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
+    )
+    out = model.state_dict()
+    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
+    for key in list(out):
+        # weight.absmax, weight.quant_state.bitsandbytes__nf4
+        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
+            del out[key]
+    for name, (param, scale) in weights.items():
+        base, _, _ = name.rpartition(".")
+        if scale is None:
+            dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
+            # A fused expert stack keeps its 3D shape beside the quant state.
+            dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
+        else:
+            dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
+        out.pop(f"{base}.SCB", None)
+        out.pop(f"{base}.weight_format", None)
+        out[name] = dense.to(device = "cpu", dtype = dtype)
+    return out
 
 
 def quantized_base_format(model):
@@ -176,6 +226,10 @@ def write_base_checkpoint_16bit(
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
         return False
+    from .loader_utils import checkpoint_folder_quant_method
+
+    if checkpoint_folder_quant_method(folder) == "bitsandbytes":
+        return False  # already 4-bit or 8-bit on disk: decoded from the loaded weights instead
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
@@ -253,6 +307,8 @@ def dense_state_dict(
     dtype = None,
 ):
     dtype = dtype or _export_dtype(model)
+    if state_dict is None and has_bnb_weights(model):
+        return _dense_bnb_state_dict(model, dtype)
     state_dict = model.state_dict() if state_dict is None else state_dict
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
