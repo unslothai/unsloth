@@ -2,7 +2,7 @@
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
 """The no-torch runtime picks exactly one Pillow per environment, and on Apple Silicon it stays
-inside the MLX image engine's Pillow range: 13 from Python 3.11, below 13 on 3.10 (mflux 0.22)."""
+inside the MLX image engine's Pillow range."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ def _pillow_pins() -> list[Requirement]:
 
 
 def _mlx_pillow_range(python: str) -> Requirement:
-    """The pillow entry of _MLX_DIFFUSION_DEPS as the installer builds it on that Python."""
     names = {"sys": SimpleNamespace(version_info = tuple(map(int, python.split("."))))}
     wanted = ("_MLX_PILLOW_SPEC", "_MLX_PILLOW_PY310_SPEC", "_MLX_DIFFUSION_DEPS")
     for node in ast.parse(INSTALLER.read_text(encoding = "utf-8")).body:
@@ -78,7 +77,6 @@ def test_apple_silicon_pillow_stays_inside_the_mlx_image_range(python):
     version = next(iter(pin.specifier)).version
     allowed = _mlx_pillow_range(python)
     assert allowed.specifier.contains(version), (str(pin), str(allowed))
-    # Pillow 12 has known security flaws; 13 needs Python 3.11 and breaks the mflux 3.10 gets.
     assert version.split(".")[0] == ("12" if python == "3.10" else "13")
     assert allowed.specifier.contains("12.3.0") == (python == "3.10")
     assert allowed.specifier.contains("13.0.0") == (python != "3.10")

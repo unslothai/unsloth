@@ -30,7 +30,7 @@ PATCHES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"^Requires-Dist: mcp<2,>=1\.26\.0$", re.MULTILINE),
         "Requires-Dist: mcp<3,>=2.3",
     ),
-    # Studio installs Pillow 13 from Python 3.11, which data-designer-config 1.2.0 requires itself.
+    # Studio installs Pillow 13 from Python 3.11; data-designer-config 1.2.0 declares pillow<13.
     (
         re.compile(r"^Requires-Dist: pillow<13,>=12\.1\.1$", re.MULTILINE),
         "Requires-Dist: pillow<14,>=12.1.1",

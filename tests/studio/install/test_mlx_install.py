@@ -656,7 +656,6 @@ def test_mlx_image_engine_skipped_off_the_wheel_floor(monkeypatch):
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason = "Pillow 13 needs Python 3.11")
 def test_an_update_raises_an_old_pillow_once(monkeypatch):
-    """An install from before the change has everything at its pin except Pillow 12.3.0."""
     installed = {"mflux": stack._MFLUX_PIN.partition("==")[2], "pillow": "12.3.0"}
     installed |= {"piexif": "1.1.3", "platformdirs": "4.3.8", "toml": "0.10.2"}
     monkeypatch.setattr(stack, "_installed_distribution_version", installed.get)

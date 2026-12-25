@@ -10663,7 +10663,7 @@ _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PIN
 # MLX broken. 0.24 needs Python 3.11 and Pillow 13; 3.10 keeps 0.22, which Pillow 13 breaks.
 _MFLUX_PIN = "mflux==0.24.0"
 _MFLUX_PY310_PIN = "mflux==0.22.0"
-_MLX_PILLOW_SPEC = "pillow>=13.0.0,<14"  # Pillow 12 has known security flaws in its image decoders
+_MLX_PILLOW_SPEC = "pillow>=13.0.0,<14"
 _MLX_PILLOW_PY310_SPEC = "pillow>=12.3.0,<13"
 _MLX_DIFFUSION_PINS: tuple[str, ...] = (
     _MFLUX_PIN if sys.version_info >= (3, 11) else _MFLUX_PY310_PIN,

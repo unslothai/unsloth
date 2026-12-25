@@ -595,7 +595,6 @@ def test_runtime_requirements_match_the_installer():
     light = {s for s in r._MLX_RUNTIME_REQUIREMENTS if not s.startswith(("mlx", "pillow"))}
     entries = literals["_MLX_DIFFUSION_DEPS"].elts
     assert {ast.literal_eval(e) for e in entries if isinstance(e, ast.Constant)} == light
-    # The installer raises Pillow to 13 with mflux 0.24; the router takes that and what is there before an update.
     pillow, pillow_py310 = (
         ast.literal_eval(literals[name]) for name in ("_MLX_PILLOW_SPEC", "_MLX_PILLOW_PY310_SPEC")
     )
