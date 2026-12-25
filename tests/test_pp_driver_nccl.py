@@ -53,6 +53,11 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
         assert two[0]["fold"].get("packed", 0) >= 1, two[0]["fold"]
     else:
         assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
+    if (
+        trainer == "grpo" and family == "qwen3"
+    ):  # rollouts take the fast one-token step on every stage
+        stats = two[1]["driver"]
+        assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
     same_training(two, one, limit = 3e-2, loss = 5e-3)
 
 
