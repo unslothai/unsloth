@@ -21,6 +21,7 @@ _WANTED = {
     "_stop_events",
     "_prompt_layers",
     "_wait_for_earlier_layer",
+    "_drop_static_cache",
     "_stoppable_prompt",
     "_generate_supported",
     "_refuse_without_generate",

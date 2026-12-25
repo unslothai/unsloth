@@ -897,6 +897,13 @@ def _wait_for_earlier_layer(passed: list, device) -> None:
         passed.pop(0).synchronize()
 
 
+def _drop_static_cache(model) -> None:
+    """Transformers 5.5 and older fail the next generate() on a kept cache that only some layers filled."""
+    for module in getattr(model, "modules", tuple)():
+        if "cache_utils" in type(module.__dict__.get("_cache")).__module__:
+            del module._cache
+
+
 @contextlib.contextmanager
 def _stoppable_prompt(model, events):
     """Stopping criteria first run after a token, so check for a stop before each layer that reads
@@ -919,6 +926,7 @@ def _stoppable_prompt(model, events):
     except _GenerationHalted:
         # Its kept decode buffers may hold part of this prompt.
         _release_decode_graphs(model, None)
+        _drop_static_cache(model)
         raise
     finally:
         for hook in hooks.values():
