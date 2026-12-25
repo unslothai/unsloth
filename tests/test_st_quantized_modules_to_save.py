@@ -95,7 +95,7 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
     torch.testing.assert_close(_encode(model), want, atol = 1e-2, rtol = 0)
 
     encoder = model[0].auto_model
-    tokens = model.tokenize(TEXTS)  # newer versions add texts beside the tensors
+    tokens = model.tokenize(TEXTS)
     out = encoder(
         **{k: v.to(encoder.device) for k, v in tokens.items() if isinstance(v, torch.Tensor)}
     )
@@ -106,7 +106,7 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
         for param in copies.values():
             param.mul_(4)
     trained = _encode(model)
-    if name != "pooler":  # mean pooling does not read the pooler
+    if name != "pooler":
         assert (trained - want).abs().max() > 5e-2
     folder = str(tmp_path / "lora")
     model.save_pretrained(folder)
