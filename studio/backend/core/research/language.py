@@ -26,6 +26,7 @@ _ENGLISH_WORDS = frozenset(
     "these they this those through to until using versus we were what when where which while who why "
     "with within without would you your".split()
 )
+# Names and acronyms use these too, so it takes two.
 _FOREIGN_WORDS = frozenset(
     "aan aber aby ada adalah akan al albo ale alla alle als anche anda ao aos apa apakah aqui asi "
     "atau att au auf aus autre aux av avec bagaimana bagi bandingkan banyak bara bei beim berapa "
@@ -53,6 +54,7 @@ _FOREIGN_WORDS = frozenset(
     "voce vom voor vos votre vous waarom wann wanneer warum welche welchen welcher welches welke "
     "wenn werden wie wir wird worden wordt wurde ya yang yok za ze zijn zu zum zur zwischen".split()
 )
+# Also English or parts of names: "Rio de la Plata" counts once, three of them twice.
 _SHARED_WORDS = frozenset(
     "am chi com come comment como con costa da dame dan das de del dem den der des di die dos du el "
     "en es est et ha hat hay hoe il im la las le les lo los met mit na non nos op os par para pa per "
@@ -103,6 +105,7 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
 
 def _is_english(message: str, question: str) -> bool:
     known = _known_words(question)
+    # Makes "CO₂" plain "CO2".
     message = unicodedata.normalize("NFKC", _URL.sub(" ", message))
     asked = _QUOTE.sub("\n", message)
     message = asked if _WORD.search(asked) else message
@@ -120,6 +123,7 @@ def _is_english(message: str, question: str) -> bool:
     latin = _LATIN_WORD.findall(message)
     opens_in_latin = bool(latin) and message.lstrip().startswith(latin[0])
     lower_latin = sum(word[0].islower() for word in latin[opens_in_latin:]) + opens_in_latin
+    # "Investigate 東京 office rents" is English, "Сравни iPhone и Samsung Galaxy" is not.
     if len(other_script) >= max(1, lower_latin):
         return False
     share = _english_share(words, known)

@@ -395,6 +395,7 @@ def _research_question_context(
 
 
 def _language_prompt(run: dict, question: str, output: str) -> str:
+    # A small model ignores "answer in English" when it plans a request in another language.
     if names_english(str(run["config"].get("instructions") or "")):
         return ""
     _, earlier, typed = _research_question_context(
