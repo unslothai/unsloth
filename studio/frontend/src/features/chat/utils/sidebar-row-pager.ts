@@ -193,7 +193,8 @@ export class RowPager<Q, T extends { id: string }> {
     }
     const generation = this.generation;
     if (count === this.options.pageSize) this.wantedDepth = this.state.rows.length + count;
-    this.patch({ loading: true });
+    // Quiet: no list shows a page on its way, and telling them redraws every row.
+    this.patch({ loading: true }, true);
     const run = (async () => {
       try {
         const result = await this.read(this.cursor, count, generation);

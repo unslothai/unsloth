@@ -22,7 +22,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import {
-  ContextMenu,
+  RowContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuLabel,
@@ -6100,7 +6100,7 @@ export function AppSidebar() {
     );
 
     return (
-      <ContextMenu key={item.id}>
+      <RowContextMenu key={item.id} menu={() => renderChatContextMenu(item)}>
         <ContextMenuTrigger asChild>
           <SidebarMenuItem
             className={cn(
@@ -6307,12 +6307,11 @@ export function AppSidebar() {
                 </button>
               )}
             >
-              {renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}
+              {() => renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}
             </NonModalDropdownMenu>
           </SidebarMenuItem>
         </ContextMenuTrigger>
-        {renderChatContextMenu(item)}
-      </ContextMenu>
+      </RowContextMenu>
     );
   }
 
@@ -6404,7 +6403,7 @@ export function AppSidebar() {
         : { scope: order.scope, id: project.id };
     return (
     <Fragment key={project.id}>
-    <ContextMenu>
+    <RowContextMenu menu={() => renderProjectContextMenu(project)}>
       <ContextMenuTrigger asChild>
         <SidebarMenuItem
           className={cn(
@@ -6508,12 +6507,11 @@ export function AppSidebar() {
               </button>
             )}
           >
-            {renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}
+            {() => renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
-      {renderProjectContextMenu(project)}
-    </ContextMenu>
+    </RowContextMenu>
     <MountedFolder id={project.id} onChange={setFolderMounted} />
     {expanded && (
       <ProgressiveRows
