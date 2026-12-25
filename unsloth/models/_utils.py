@@ -8095,7 +8095,7 @@ def _make_seq2seq_aware_get_batch_samples(original):
 
 
 def trainer_source_namespace(module_globals):
-    # A copy to exec rewritten Trainer source in: exec'd into the module itself, Trainer's `logger` replaces ours.
+    # Exec in a copy: exec'd into this module, Trainer's `logger` would replace ours.
     names = vars(transformers.trainer).items()
     return module_globals | {name: value for name, value in names if not name.startswith("__")}
 

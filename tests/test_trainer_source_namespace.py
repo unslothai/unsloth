@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Trainer's rewritten loop and steps run in their own namespace: Trainer's `logger` used to replace Unsloth's, whose
-warnings then followed Transformers' verbosity."""
+"""Patched Trainer code must not rebind Unsloth's module names, such as `logger`."""
 
 from __future__ import annotations
 
