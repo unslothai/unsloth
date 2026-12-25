@@ -310,6 +310,13 @@ def test_text_the_json_reader_may_turn_into_a_date_is_refused():
     assert exact_rows(body, {}, PARQUET, 10) == [{"day": "2023-01-01"}]
 
 
+def test_csv_floats_are_refused():
+    body = _body([{"score": 0.9961210191249849}], {"score": FLOAT})
+    csv = ViewerSplit("default", "a.csv", False, False)
+    assert exact_rows(body, {}, csv, 10) is None
+    assert exact_rows(body, {}, JSONL, 10) == [{"score": 0.9961210191249849}]
+
+
 def test_a_cut_cell_or_another_column_order_is_refused():
     body = _body([{"a": "1", "b": "2"}], {"a": STRING, "b": STRING})
     columns = [{"name": "b", "dtype": "string"}, {"name": "a", "dtype": "string"}]

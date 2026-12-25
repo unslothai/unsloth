@@ -147,7 +147,7 @@ def _card_columns(card: dict, config: str) -> Optional[list]:
     return None
 
 
-def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
+def _cells_exact(kind, cells: list, file_ext: Optional[str]) -> bool:
     present = [cell for cell in cells if cell is not None]
     if isinstance(kind, list):
         kind = {"_type": "List", "feature": kind[0]} if len(kind) == 1 else None
@@ -160,7 +160,7 @@ def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
         if not all(isinstance(cell, dict) and list(cell) == list(kind) for cell in present):
             return False
         return all(
-            _cells_exact(child, [cell[name] for cell in present], typed_file)
+            _cells_exact(child, [cell[name] for cell in present], file_ext)
             for name, child in kind.items()
         )
     if type_name in ("List", "LargeList", "Sequence"):
@@ -170,7 +170,7 @@ def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
             return False
         if not all(isinstance(cell, list) for cell in present):
             return False
-        return _cells_exact(child, [item for cell in present for item in cell], typed_file)
+        return _cells_exact(child, [item for cell in present for item in cell], file_ext)
     if type_name == "ClassLabel":
         return all(type(cell) is int for cell in present)
     if type_name != "Value":
@@ -178,7 +178,8 @@ def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
     dtype = kind.get("dtype")
     if dtype in ("string", "large_string"):
         return all(
-            isinstance(cell, str) and (typed_file or not _DATE_LIKE.match(cell)) for cell in present
+            isinstance(cell, str) and (file_ext == ".parquet" or not _DATE_LIKE.match(cell))
+            for cell in present
         )
     if dtype in _INT_DTYPES:
         return all(type(cell) is int for cell in present)
@@ -186,7 +187,9 @@ def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
         return all(type(cell) is bool for cell in present)
     if dtype in ("float32", "float64"):
         # JSON has no NaN or infinity: the viewer sends null for them.
-        return len(present) == len(cells) and all(type(cell) is float for cell in present)
+        # The CSV reader's last digit depends on its version.
+        exact = file_ext != ".csv" and len(present) == len(cells)
+        return exact and all(type(cell) is float for cell in present)
     return dtype == "null" and not present
 
 
@@ -200,15 +203,15 @@ def exact_rows(
     if any(entry.get("truncated_cells") for entry in entries):
         return None
     features = {item["name"]: item["type"] for item in body.get("features") or []}
-    typed_file = _file_ext(split.first_file) == ".parquet"
+    file_ext = _file_ext(split.first_file)
     card_columns = _card_columns(card, split.config)
     if card_columns is not None and (
         card_columns != list(features)
         # A JSON / CSV file read by name does not get the card's types, the viewer's rows do.
-        or (split.file_by_name and not typed_file)
+        or (split.file_by_name and file_ext != ".parquet")
     ):
         return None
     if not features:
         return None
     rows = [entry["row"] for entry in entries[:preview_size]]
-    return rows if _cells_exact(features, rows, typed_file) else None
+    return rows if _cells_exact(features, rows, file_ext) else None
