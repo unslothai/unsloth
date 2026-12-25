@@ -149,7 +149,9 @@ test("xlsx: amounts use the thousands and decimal signs of the reader's region, 
   for (const region of ["en-US", "en-GB", "es-MX", "ja-JP", "en-IN", "fa-IR", "ar-EG"]) assert.deepEqual(await shown(region), american, region);
   for (const region of ["de-DE", "es-ES", "it-IT", "pt-BR", "tr-TR"]) assert.deepEqual(await shown(region), german, region);
   assert.deepEqual((await shown("fr-FR")).slice(0, 4), ["27\u202f300 €", "1\u202f455", "(1\u202f234\u202f567,89)", "1,989"]);
-  assert.deepEqual((await shown("de-CH")).slice(0, 4), ["27’300 €", "1’455", "(1’234’567.89)", "1.989"]);
+  // Newer language data writes the Swiss thousands sign as ' instead of ’.
+  const swiss = new NumberFormat("de-CH").format(1234567)[1];
+  assert.deepEqual((await shown("de-CH")).slice(0, 4), [`27${swiss}300 €`, `1${swiss}455`, `(1${swiss}234${swiss}567.89)`, "1.989"]);
   const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => '["de-DE"]' } });
   try {
