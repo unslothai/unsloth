@@ -34,7 +34,7 @@ AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 GPU_RESOURCE_CACHE_ENV = "GPU_RESOURCE_CACHE_SIZE"
 GPU_RESOURCE_CACHE_DEFAULT = "64"
 GPU_RESOURCE_CACHE_MARKER_ENV = "UNSLOTH_GPU_RESOURCE_CACHE_DEFAULTED"
-_SMALL_RAM_BYTES = 40 * 1024**3
+_SMALL_PC_BYTES = 40 * 1024**3
 # Radeon GPUs inside a processor that Studio's Windows PyTorch runs on; never sold as a card.
 _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
@@ -131,15 +131,22 @@ def apply_windows_rocm_copy_serialize_default(
 
 
 def _small_ram_apu_only() -> bool:
-    """A PC with at most 40 GB of RAM whose only AMD GPUs are part of the processor."""
+    """A PC with at most 40 GB of memory whose only AMD GPUs are part of the processor. What the firmware sets aside for
+    the GPU counts: with 96 of 128 GB set aside Windows shows 32 GB of RAM, and freed GPU memory is no loss there."""
     import psutil
 
-    if psutil.virtual_memory().total > _SMALL_RAM_BYTES:
+    ram = psutil.virtual_memory().total
+    if ram > _SMALL_PC_BYTES:
         return False
     from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
 
     cards = _windows_amd_adapter_records_by_luid()
-    return bool(cards) and all(card.get("gfx") in _APU_ARCHES for card in cards.values())
+    set_aside = sum(int(card.get("dedicated_memory_bytes") or 0) for card in cards.values())
+    return (
+        bool(cards)
+        and ram + set_aside <= _SMALL_PC_BYTES
+        and all(card.get("gfx") in _APU_ARCHES for card in cards.values())
+    )
 
 
 def apply_windows_rocm_small_ram_default(

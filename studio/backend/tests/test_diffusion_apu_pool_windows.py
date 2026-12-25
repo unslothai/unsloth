@@ -88,6 +88,24 @@ def test_a_picture_that_passes_the_share_streams(
     assert status["loaded"] is True and status["cpu_offload"] is (policy != "none")
 
 
+@pytest.mark.parametrize("weights_gib, loads", [(20, True), (60, True), (84, True), (90, False)])
+def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
+    fake_runtime, monkeypatch, tmp_path, weights_gib, loads
+):
+    # Windows shows 31.8 GB of RAM there, 19 of them free; HIP names 107.9 GB
+    total, usable = 110505, 98304 + int(16268 * 0.64)
+    _windows_pc(monkeypatch, share = (usable - 1000, usable), ram_free_gib = 19, total = total)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(31.8 * GIB))
+    if loads:
+        status, plans = _load(monkeypatch, tmp_path, weights_gib - 9, 9)
+        assert status["offload_policy"] == "none" and len(plans) == 1
+        assert plans[0].device_memory.memory_kind == "unified_memory"
+        assert plans[0].device_memory.total_mib == total
+    else:
+        with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
+            _load(monkeypatch, tmp_path, weights_gib - 9, 9)
+
+
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(
@@ -223,6 +241,8 @@ APU, CARD = {"gfx": "gfx1151"}, {"gfx": "gfx1201"}
     "platform, version, ram_gib, cards, value",
     [
         ("win32", ROCM, 31.2, {1: APU}, "64"),
+        ("win32", ROCM, 15.7, {1: {**APU, "dedicated_memory_bytes": 16 << 30}}, "64"),
+        ("win32", ROCM, 31.8, {1: {**APU, "dedicated_memory_bytes": 96 << 30}}, None),
         ("win32", ROCM, 63, {1: APU}, None),
         ("win32", ROCM, 31.2, {1: CARD}, None),
         ("win32", ROCM, 31.2, {1: APU, 2: CARD}, None),
