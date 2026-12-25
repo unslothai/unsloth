@@ -474,21 +474,24 @@ def _norm_cache_key(
         or _uncacheable(device)
     ):
         return None
-    return (
-        _OPTIMIZER_STEPS,
-        _NORM_EPOCH,
-        _version_key(lora_A_weight),
-        _version_key(lora_B_weight),
-        _version_key(base_weight),
-        tuple(_version_key(t) for t in scales),
-        tuple(shape),
-        wdtype,
-        device,
-        float(scaling),
-        dtype,
-        # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
-        getattr(getattr(base_weight, "quant_state", None), "dtype", None),
-    )
+    try:
+        return (
+            _OPTIMIZER_STEPS,
+            _NORM_EPOCH,
+            _version_key(lora_A_weight),
+            _version_key(lora_B_weight),
+            _version_key(base_weight),
+            tuple(_version_key(t) for t in scales),
+            tuple(shape),
+            wdtype,
+            device,
+            float(scaling),
+            dtype,
+            # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
+            getattr(getattr(base_weight, "quant_state", None), "dtype", None),
+        )
+    except RuntimeError:  # storage-less wrappers (DTensor, torchao's Float8Tensor)
+        return None
 
 
 _WDTYPE_SLOT = 7
@@ -754,7 +757,8 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
             scaling,
             dtype,
         )
-    if _NORM_CACHE and _HAS_NORM_OP:
+    # torchao's FP8 weight refuses ops it does not know: its norm is computed in the graph.
+    if _NORM_CACHE and _HAS_NORM_OP and not hasattr(type(base_weight), "__tensor_flatten__"):
         with torch.no_grad():
             return torch.ops.unsloth.dora_cached_weight_norm(
                 weight,
