@@ -8217,6 +8217,13 @@ def patch_gradient_accumulation_fix(Trainer):
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
                     packed = sys.modules.get("unsloth.models.gguf_packed")
                     if packed is not None:
+                        packed.settle_gguf_int8_rollouts(
+                            getattr(self, "model", None),
+                            any(
+                                c.__name__.endswith(_MULTI_FORWARD_TRAINERS)
+                                for c in type(self).__mro__
+                            ),
+                        )
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )

@@ -1720,6 +1720,39 @@ def _trainable_bytes(model, device):
     )
 
 
+_GGUF_INT8_ROLLOUTS = "_unsloth_gguf_int8_rollouts"
+
+
+def settle_gguf_int8_rollouts(model, rollouts):
+    """Automatic int8 leaves FastModel's layers packed while a trainer writes its answers inside the step: GRPO on
+    Gemma 4 E4B took 4.32 s with it, 4.35 s without, for 3.4 GB more. Called with the first step of every trainer."""
+    if model is None or not _gguf_int8_live_mode()[1]:
+        return
+    roots = _gguf_int8_roots(model)
+    if rollouts == any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
+        return
+    ids = _marked_gguf_bases(model) - (_gguf_int8_fused_bases(model) or set())
+    bases = [m for m in model.modules() if id(m) in ids]
+    if not bases:
+        return
+    for root in roots:
+        if rollouts:
+            root.__dict__[_GGUF_INT8_ROLLOUTS] = True
+        else:
+            root.__dict__.pop(_GGUF_INT8_ROLLOUTS, None)
+    held = any("_unsloth_gguf_int8_codes" in base.__dict__ for base in bases)
+    for base in bases:
+        base.__dict__.pop(_GGUF_INT8_TIGHT, None)
+        if not rollouts and base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None):
+            base.__dict__.pop("_unsloth_gguf_int8_ok", None)
+    prepare_gguf_int8(model)
+    if rollouts and held:
+        print(
+            "Unsloth: this trainer writes its answers inside the step, where int8 saves no time: the packed GGUF base "
+            "stays as is (UNSLOTH_GGUF_LORA_INT8=1 forces int8)."
+        )
+
+
 def settle_tight_gguf_int8(model, can_retry):
     if model is None:
         return 0
@@ -1772,7 +1805,8 @@ def prepare_gguf_int8(model):
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
     fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
     if fused is not None and not fsdp:
-        fused = fused | _marked_gguf_bases(model)
+        if not any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
+            fused = fused | _marked_gguf_bases(model)
     unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")
