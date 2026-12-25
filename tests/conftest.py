@@ -278,6 +278,20 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+_pytest_importorskip = pytest.importorskip
+
+
+def _importorskip(modname, *args, **kwargs):
+    """unsloth_zoo's bitsandbytes stub (Apple Silicon) counts as not installed: a test that needs the real one skips."""
+    module = _pytest_importorskip(modname, *args, **kwargs)
+    if getattr(module, "IS_UNSLOTH_STUB", False) is True:
+        pytest.skip(f"{modname} is unsloth_zoo's stub", allow_module_level = True)
+    return module
+
+
+pytest.importorskip = _importorskip
+
+
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
     """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""

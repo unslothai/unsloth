@@ -51,3 +51,11 @@ def test_reset_skips_the_stub_and_resets_a_real_manager(optimizer_module):
     if getattr(optimizer_module, "IS_UNSLOTH_STUB", False):
         return  # reaching the test body means the reset did not call the stub
     assert optimizer_module.GlobalOptimManager._instance.resets == 1
+
+
+def test_importorskip_takes_the_stub_for_a_missing_package(optimizer_module):
+    if getattr(optimizer_module, "IS_UNSLOTH_STUB", False):
+        with pytest.raises(pytest.skip.Exception, match = "stub"):
+            pytest.importorskip(_NAME)
+    else:
+        assert pytest.importorskip(_NAME) is optimizer_module
