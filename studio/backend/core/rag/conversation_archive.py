@@ -2886,11 +2886,15 @@ def _transcript_records(messages):
 
 
 NO_TURNS_MATCHED = "No earlier turns of this conversation matched that query."
-_CURSOR = re.compile(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}")
+_CURSOR = re.compile(
+    r"(?<![\w.])[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}(?!\w|\.\w)", re.ASCII
+)
 
 
-def is_cursor(value) -> bool:
-    return isinstance(value, str) and _CURSOR.fullmatch(value) is not None
+def cursor_in(value) -> Optional[str]:
+    """The cursor a result gave, also when copied with its label ("cursor=2.1.0", "[2.1.0 user]")."""
+    found = _CURSOR.search(value) if isinstance(value, str) else None
+    return found and found.group()
 
 
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
@@ -2916,8 +2920,8 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     context = 96 if context in (None, "") else context
     cursor = arguments.get("cursor") or "1.1.0"
     # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
-    if isinstance(cursor, str) and not is_cursor(cursor):
-        cursor = "1.1.0"
+    if isinstance(cursor, str):
+        cursor = cursor_in(cursor) or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))

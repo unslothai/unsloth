@@ -17262,7 +17262,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
             page != conversation_archive.NO_TURNS_MATCHED
             or not query.strip()
             or arguments.get("exact") is True
-            or conversation_archive.is_cursor(arguments.get("cursor"))
+            or conversation_archive.cursor_in(arguments.get("cursor"))
         ):
             return page
     if budget is not None:
