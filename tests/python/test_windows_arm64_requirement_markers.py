@@ -357,4 +357,4 @@ def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():
         pins = [r for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
         (cap,), ((studio,),) = live, [[s.version for s in r.specifier] for r in pins]
         allowed = [v for v in (studio, "24.0.0", "25.0.0", "27.0.0") if cap.specifier.contains(v)]
-        assert allowed == [studio, "24.0.0"]  # 24: datasets 5.1 and later need it
+        assert allowed == [studio, "24.0.0"]
