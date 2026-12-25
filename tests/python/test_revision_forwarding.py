@@ -342,7 +342,6 @@ def test_the_adapter_load_keeps_the_callers_revision():
         for call in peft_loads:
             keyword = _revision_kwarg(call)
             assert keyword is not None and getattr(keyword.value, "id", None) == "adapter_commit"
-        # The commit the caller's ref points to, or that ref itself.
         values = [
             ast.unparse(n.value)
             for n in ast.walk(function)

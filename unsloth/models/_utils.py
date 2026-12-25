@@ -4406,7 +4406,7 @@ def _adapter_repo_has_safetensors(
     """Best-effort: does the adapter repo ship a root safetensors adapter weight (making the .bin redundant)? Scoped to root adapter_model* files; any failure returns False."""
     siblings = _fetch_repo_siblings(model_name, token = token, revision = revision) or []
     return any(
-        "/" not in sibling.rfilename.replace("\\", "/")  # root only
+        "/" not in sibling.rfilename.replace("\\", "/")
         and sibling.rfilename.startswith("adapter_model")
         and sibling.rfilename.endswith(".safetensors")
         for sibling in siblings

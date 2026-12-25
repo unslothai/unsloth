@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A Hugging Face Hub on 127.0.0.1 that counts requests: repos with commits, refs, tokens and gating, all in memory."""
 
 import hashlib
 import json
@@ -16,7 +15,7 @@ class FakeHub:
     def __init__(self):
         self.repos = {}
         self.requests = []
-        self.api = True  # False: a mirror or a token that answers files but not /api
+        self.api = True
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -57,7 +56,6 @@ class FakeHub:
         token = None,
         gated = False,
     ):
-        """Point `ref` of `repo` at a new commit holding exactly `files` ({name: bytes}); returns its hash."""
         sha = hashlib.sha1(repr(sorted(files.items())).encode()).hexdigest()
         entry = self.repos.setdefault(repo, {"commits": {}, "refs": {}})
         entry["commits"][sha] = dict(files)
@@ -66,7 +64,6 @@ class FakeHub:
         return sha
 
     def take(self):
-        """The requests since the last call, as "METHOD path"."""
         seen, self.requests = self.requests, []
         return [f"{method} {path}" for method, path, _, _ in seen]
 
@@ -122,8 +119,7 @@ class FakeHub:
 
 
 def hub_for_this_process():
-    """(hub, home): this process and its children talk to a new FakeHub, with an empty cache in `home`. Call before
-    huggingface_hub is imported: it reads HF_ENDPOINT and the cache folder then."""
+    """Call before importing huggingface_hub, which reads HF_ENDPOINT and the cache folder at import."""
     hub, home = FakeHub(), tempfile.mkdtemp()
     for key in ("HF_TOKEN", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TRANSFORMERS_CACHE"):
         os.environ.pop(key, None)

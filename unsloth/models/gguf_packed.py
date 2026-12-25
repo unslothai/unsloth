@@ -5338,7 +5338,6 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
 
 
 def _pinned_hub_kwargs(model_name, hub_kwargs):
-    """hub_kwargs without the unset ones, at the commit this load already looked up: a cached GGUF needs no request."""
     from .loader_utils import _confirmed_revision
 
     options = {k: v for k, v in hub_kwargs.items() if v is not None}

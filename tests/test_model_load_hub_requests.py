@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One load asks the Hub about a repo once: its commit, file list, chat templates and tags come from one answer, which
-the next load does not see."""
 
 import json
 import os

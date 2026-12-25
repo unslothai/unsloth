@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Loads a tiny model from a fake Hub (tests/_shared/fake_hub.py) with FastLanguageModel and prints what each load
-asked and read, as JSON."""
 
 import json
 import os

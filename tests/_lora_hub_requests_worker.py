@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Loads LoRAs from a fake Hub (tests/_shared/fake_hub.py) and prints what each load asked and read, as JSON. Its own
-process: HF_ENDPOINT and the cache folder are read when huggingface_hub is imported."""
 
 import json
 import os
@@ -52,7 +50,6 @@ def loaded(model):
     raise Loaded(model)
 
 
-# The base's weights and the patches after the adapter are not under test.
 loader.FastLlamaModel.from_pretrained = staticmethod(base_model)
 loader.FastLlamaModel.patch_peft_model = staticmethod(lambda model, *args, **kwargs: model)
 loader.FastBaseModel.from_pretrained = staticmethod(base_model)
@@ -77,7 +74,6 @@ def adapter_files(value):
 
 
 def load(cls, name, **kwargs):
-    """{"value": the LoRA weight that was loaded, or "error": text, "requests": [...], "tokens": [...]}"""
     HUB.take()
     out = {}
     try:

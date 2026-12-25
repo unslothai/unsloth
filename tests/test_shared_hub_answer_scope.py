@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The shared Hub answer stays inside its load and never turns a Hub hiccup into "file is missing"."""
 
 import contextvars
 import copy
@@ -111,7 +110,7 @@ def worker():
         api.model_info("org/model")
         out["asked outside"] = len(hub.take())
 
-    # Commit 1 lacks the files, and the cache knows it. The Hub then fails to say that main is commit 2.
+    # Commit 1 lacks the adapter files; the first loads cache that, then main moves to commit 2.
     adapter = b'{"peft_type": "LORA", "base_model_name_or_path": "org/base"}'
     hub.commit("org/lora", {"README.md": b"x"})
 

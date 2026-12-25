@@ -2582,8 +2582,7 @@ def _confirmed_revision(
     local_files_only = False,
     cache_dir = None,
 ):
-    """_resolved_revision, but `revision` itself if the Hub did not answer and the commit is the disk cache's: a newer
-    commit may hold a file that one lacks."""
+    """_resolved_revision, but `revision` if this load's model_info does not confirm its commit (offline loads do not check)."""
     resolved = _resolved_revision(model_name, revision, token, local_files_only, cache_dir)
     commit = _pinned_commit(resolved)
     if commit is None or commit == revision or local_files_only or _env_says_offline():
@@ -2630,7 +2629,6 @@ def _cached_missing_adapter_error(
 
 
 def _pinned_commit(revision):
-    """The full commit hash `revision` stands for, or None: a branch or tag can move."""
     if _ResolvedRevision is not None and isinstance(revision, _ResolvedRevision):
         return revision.resolved
     if isinstance(revision, str) and _COMMIT_HASH_RE.fullmatch(revision):
@@ -2645,8 +2643,7 @@ def _probed_adapter_commit(
     local_files_only = False,
     cache_dir = None,
 ):
-    """The commit this load looked up for the adapter, so its other files come from it and cached ones need no
-    request; `revision` when the Hub did not answer: the files then have to say why."""
+    """The commit this load looked up for the adapter, so its files come from it; `revision` if the Hub did not answer (their errors then say why)."""
     if (
         local_files_only
         or not isinstance(adapter_name, str)
@@ -2744,7 +2741,6 @@ def _load_repo_files(
     token = None,
     api = None,
 ):
-    """Every file name of the repo if this load has already seen them all, else None."""
     memo = _load_memo()
     if memo is None or _env_says_offline():
         return None
@@ -2759,14 +2755,11 @@ def _load_repo_files(
 
 
 def _share_transformers_model_info():
-    """transformers asks the Hub for the commit, the file list, the chat template folder and the tags in separate
-    requests, for every tokenizer it loads: inside a load its HfApi answers them from one model_info. Outside one, and
-    for any other argument, each call goes to the original method as it came."""
     try:
         from transformers.utils import hub
         api = hub.hf_api()
     except Exception:
-        return  # older transformers without the shared HfApi: every request is sent as before
+        return
     stock = type(api)
     if getattr(stock, "_unsloth_one_listing", False):
         return
@@ -2852,7 +2845,7 @@ def _kwargs_with_resolved_revision(
 
 def _memo_config_probe(loader, model_name, **kwargs):
     memo = _load_memo()
-    # Keyed on the owning class: import_fixes wraps AutoConfig.from_pretrained.
+    # Module from the owning class, not the loader: import_fixes wraps AutoConfig.from_pretrained.
     owner = getattr(loader, "__self__", loader)
     module = getattr(owner, "__module__", None) or ""
     pin = module.startswith(("transformers.", "peft."))
