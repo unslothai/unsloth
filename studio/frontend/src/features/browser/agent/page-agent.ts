@@ -772,21 +772,21 @@ export function installPageAgent(): PageAgent {
             }));
         if (!more && (role !== "combobox" || field)) return;
       }
+      const refHere = () => {
+        elementLine(el, "clickable");
+        return `[${refOf(el)}] `;
+      };
       const handled = !role && shown && !inPre && sized(rect) && clickable(el, style);
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
         if (shown && sized(rect)) {
           const label = clean(tag === "img" ? el.getAttribute("alt") : tag === "iframe" ? el.getAttribute("title") : "", 80);
           if (tag !== "img" || label) {
             flush();
-            push(handled && label ? elementLine(el, "image") : `${tag === "img" ? "image" : tag}${label ? ` ${quoted(label)}` : ""}`);
+            push(`${handled && label ? refHere() : ""}${tag === "img" ? "image" : tag}${label ? ` ${quoted(label)}` : ""}`);
           }
         }
         return;
       }
-      const refHere = () => {
-        elementLine(el, "clickable");
-        return `[${refOf(el)}] `;
-      };
       const heading = /^h([1-6])$/.exec(tag);
       if (heading) {
         flush();

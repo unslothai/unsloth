@@ -387,6 +387,15 @@ def test_a_card_keeps_the_words_its_label_leaves_out(agent):
     assert "$49" in text and "$59" in text and len(re.findall(r"\[r\d+\]", text)) == 2
 
 
+def test_a_clickable_picture_keeps_its_words(agent):
+    page, run, ref = agent(
+        "<img alt='Next photo' width=40 height=40 style='cursor:pointer' onclick='window.hit = 1'>"
+    )
+    text = run("snapshot")["text"]
+    assert re.search(r'^\[r\d+\] image "Next photo"$', text, re.M), text
+    assert run("click", ref = ref("Next photo"))["ok"] and page.evaluate("window.hit") == 1
+
+
 def test_a_block_too_long_for_the_last_screen_ends_the_scrolling(agent):
     lines = "\n".join(f"L{i} {'log words ' * 25}" for i in range(260))
     _page, run, _ref = agent(
