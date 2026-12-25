@@ -1123,7 +1123,7 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
 
 /** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
-  const { incognito, mcpEnabledForChat, params } = useChatRuntimeStore.getState();
+  const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
   if (incognito) return;
   const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
   const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
@@ -1133,7 +1133,10 @@ function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   const changed = idsChanged || mcpEnabledForChat !== enabled;
   persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
   // Research left on as the default would pause MCP in the next new chat.
-  if (enabled) persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", false, false);
+  if (enabled) {
+    rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", deepResearchEnabled, false);
+  }
   const defaults = changedPills("mcpEnabledForChat", enabled);
   if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
   if (pairingWindowDefaults) pairingWindowDefaults = { ...pairingWindowDefaults, ...defaults };
@@ -7365,7 +7368,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
     captureThreadScopedEdit("mcpChatServerIds", null, ids);
     captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
-    if (enabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
     saveDefaultChatApps(enabled, ids);
     set((state) => ({
       ...changedPills("mcpEnabledForChat", enabled),
@@ -7376,8 +7379,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
       captureThreadScopedEdit("mcpEnabledForChat", null, mcpEnabledForChat);
+      if (mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);
       saveDefaultChatApps(mcpEnabledForChat, mcpEnabledForChat ? state.mcpChatServerIds ?? [] : undefined);
-      if (mcpEnabledForChat) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
       if (mcpEnabledForChat && !state.mcpEnabledForChat) {
         saveCapPickedWithMcp(false);
       }
@@ -8317,10 +8320,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         }
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
-      // Turning MCP off saves no list, so one still queued here stands.
-      if (field === "mcpEnabledForChat" && value === true) {
+      if (field === "mcpEnabledForChat") {
+        // Shared storage holds the newest list, whichever window picked it.
+        const ids = MCP_SERVER_IDS_SETTING.decode(readStorageValue(CHAT_MCP_SERVER_IDS_KEY) ?? "");
         scalarSettingMutationVersions.mcpChatServerIds += 1;
-        for (const patch of queuedSettingsPatches()) delete patch.mcpChatServerIds;
+        for (const patch of queuedSettingsPatches()) {
+          if (ids && patch.mcpChatServerIds) patch.mcpChatServerIds = ids as string[];
+        }
       }
       if (globalThreadScopedDefaults) {
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };

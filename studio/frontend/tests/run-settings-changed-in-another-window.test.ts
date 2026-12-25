@@ -1477,3 +1477,24 @@ test("turning MCP on tells other tabs when only this model had it off", async ()
   state().setMcpEnabledForChat(true);
   assert.equal(JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "null")?.key, CHAT_MCP_ENABLED_KEY);
 });
+
+test("the last app unchecked in another tab outlives settings that were still loading", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().resetDraftChatSettings();
+  await flushPendingChatSettings();
+  settingsHttp.settings = { mcpEnabledForChat: true, mcpChatServerIds: ["telegram"] };
+  useChatRuntimeStore.setState({ settingsHydrated: false });
+  settingsHttp.hold();
+  const hydrate = state().hydratePersistedSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", "[]");
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydrate;
+  assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), "[]");
+  assert.equal(state().mcpChatServerIds, undefined);
+});

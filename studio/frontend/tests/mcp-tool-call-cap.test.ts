@@ -340,6 +340,17 @@ test("a temporary chat starts with the default apps but never changes them", asy
   assert.deepEqual(apps(runtime), [true, ["telegram"]]);
 });
 
+test("an app picked in a temporary chat leaves a model's Deep research memory alone", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const remembered = JSON.stringify({ model: { deepResearchEnabled: true } });
+  storage.set("unsloth_chat_pills_by_model", remembered);
+  store.setState({ params: { ...store.getState().params, checkpoint: "model" } });
+  store.getState().setIncognito(true);
+  store.getState().selectMcpServers(["telegram"]);
+  store.getState().setMcpEnabledForChat(true);
+  assert.equal(storage.get("unsloth_chat_pills_by_model"), remembered);
+});
+
 test("default apps do not override what a model remembers about MCP", async (t) => {
   const { useChatRuntimeStore: store } = await boot(t);
   store.getState().selectMcpServers(["telegram"]);
