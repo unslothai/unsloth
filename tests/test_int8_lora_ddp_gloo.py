@@ -186,6 +186,18 @@ def test_4bit_resume_keeps_the_recorded_layers(packed):
     assert len(packed.part) == 6
 
 
+@pytest.mark.parametrize("theirs, base", [((0, 512), "int8"), ((0, 4096), "off"), ((1, 0), "off")])
+def test_mixed_cards_follow_the_strictest_one(packed, monkeypatch, theirs, base):
+    """2,048 tokens here. The other card: (int8 not possible, tokens int8 needs to win on it)."""
+    from unsloth.models import int8_lora_ddp
+
+    def highest(ddp, values):
+        return [max(values[0], theirs[0]), *values[1:4], max(values[4], theirs[1]), *values[5:]]
+
+    monkeypatch.setattr(int8_lora_ddp, "_highest", highest)
+    assert packed.settle() == base
+
+
 def test_4bit_stays_everywhere_when_one_rank_has_no_room(packed):
     packed.other = [0]
     assert packed.settle() == "off"
