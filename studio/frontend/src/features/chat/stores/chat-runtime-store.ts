@@ -3551,6 +3551,8 @@ type ChatRuntimeStore = {
   activeProjectId: string | null;
   /** Lives only in memory, never studio.db, so a refresh always exits incognito. */
   incognito: boolean;
+  /** Unsent chats with memory off: "" for the new chat, else a comparison's pair id. */
+  draftMemoryOff: readonly string[];
   settingsPanelOpen: boolean;
   editingMessageId: string | null;
   pendingAudioBase64: string | null;
@@ -3638,6 +3640,7 @@ type ChatRuntimeStore = {
   ) => void;
   setActiveProjectId: (projectId: string | null) => void;
   setIncognito: (incognito: boolean) => void;
+  setDraftMemoryOff: (off: boolean, pairId?: string) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   setEditingMessageId: (id: string | null) => void;
   clearCheckpoint: (options?: { persist?: boolean; preserveChatRuns?: boolean }) => void;
@@ -5716,6 +5719,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
+  draftMemoryOff: [],
   settingsPanelOpen: false,
   editingMessageId: null,
   pendingAudioBase64: null,
@@ -6538,6 +6542,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
+        ...(activeThreadId || state.activeThreadId
+          ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
+          : {}),
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
           own && own.modelId && own.modelId !== state.params.checkpoint ? null : own,
@@ -6833,6 +6840,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     else applyRememberedModelPills(get());
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setDraftMemoryOff: (off, pairId = "") =>
+    set((state) => ({
+      draftMemoryOff: [
+        ...state.draftMemoryOff.filter((id) => id !== pairId),
+        ...(off ? [pairId] : []),
+      ],
+    })),
   setIncognito: (incognito) => {
     if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     set(

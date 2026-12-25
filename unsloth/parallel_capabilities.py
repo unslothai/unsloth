@@ -105,6 +105,9 @@ class Query:
     tiled: bool = False
     # offload_layers = N or "auto" (block swap).
     block_swap: bool = False
+    swapped_first: bool = (
+        False  # layers already swapped by a call that did not know of the layout that cuts them
+    )
 
 
 @dataclasses.dataclass(frozen = True)
@@ -292,13 +295,6 @@ RULES = (
         "attention sdpa / flash, or drop cp",
     ),
     Rule(
-        "cp x precision",
-        "context parallel with FP8 / NVFP4 / MXFP8 training",
-        lambda q: q.cp > 1 and q.mode in ("fp8", "nvfp4", "mxfp8"),
-        "low precision training is not composed with the sequence exchange",
-        "LoRA / QLoRA / full in 16-bit, or drop cp",
-    ),
-    Rule(
         "tp / pp x precision",
         "tensor / pipeline parallel with FP8 / NVFP4 / MXFP8 training",
         lambda q: (q.tp > 1 or q.pp > 1) and q.mode in ("fp8", "nvfp4", "mxfp8"),
@@ -350,12 +346,12 @@ RULES = (
         "weight over the ranks), AdamW, or DDP (dp without ep)",
     ),
     Rule(
-        "fsdp2 x memory",
-        "block swap (offload_layers) under native FSDP2",
-        lambda q: q.fsdp2 and q.block_swap,
-        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, and fully_shard "
-        "would turn those into DTensors (models/fsdp2_native.py refuses it in shard_model on every rank)",
-        "offload_layers = 0 at load (and get_peft_model(offload_layers = 0)), or launch without UNSLOTH_FSDP2",
+        "fsdp2 / tp / pp / ep x memory",
+        "offload_layers installed before the layout cuts the model",
+        lambda q: q.swapped_first and (q.fsdp2 or q.tp > 1 or q.pp > 1 or q.ep > 1),
+        "block swap keeps decoder layers in host RAM behind empty placeholders, which nothing can cut into "
+        "shards, stages or experts",
+        "set UNSLOTH_PARALLEL before from_pretrained: offload_layers then swaps what the layout leaves on each GPU",
     ),
     Rule(
         "tp x model",
@@ -417,15 +413,6 @@ RULES = (
         "models/ep_native.py apply_expert_parallel shards fused expert stacks by expert index and refuses a model "
         "with none (its reason follows the layout below)",
         "drop ep (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
-    ),
-    Rule(
-        "ep x memory",
-        "block swap (offload_layers) under expert parallel",
-        lambda q: q.ep > 1 and q.block_swap,
-        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, while expert "
-        "parallel replaces each rank's expert parameters by its own slice (models/ep_native.py refuses it on "
-        "every rank); no run proves the two compose",
-        "offload_layers = 0 at load and in get_peft_model, or drop ep (DDP with offload_layers)",
     ),
 )
 
@@ -781,6 +768,9 @@ _CP_TP = {
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
+_CP_FP8 = (
+    "tests/test_cp_low_precision_gloo.py::test_fp8_lora_with_per_token_scales_matches_one_process"
+)
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
 _CP_DP.update(family = ("llama",), kernels = (False,), loss = ("standard",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
@@ -951,6 +941,24 @@ CELLS = (
         engagement = _CP_TP_CUDA + "[cp2_tp2_4bit] (Linear4bit layers, tokens per rank)",
         compile = _CP_TP_CUDA + "[cp2_tp2_4bit] (block compile on)",
         min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "cp Ulysses on an fp8 base (fp8 LoRA, float8 full finetuning; DDP), eager",
+        {
+            **_CP_DP,
+            "mode": ("fp8",),
+            "memory": ("none",),
+            "fsdp2": (False,),
+            "ep": (1,),
+            "compile": ("eager",),
+            "dp": (1, 2),
+            "cp": (2,),
+        },
+        parity = _CP_FP8,
+        engagement = _CP_FP8 + " (fp8 forward and input gradient GEMMs counted, seq / cp tokens)",
+        compile = "eager: no compiled region",
+        note = "packed MXFP4 / NVFP4 / FP8 checkpoints and packed GGUF: "
+        "tests/test_cp_low_precision_gloo.py::test_packed_bases_match_one_process",
     ),
     Cell(
         "packed rows x cp Ulysses (DDP), eager",
@@ -1154,9 +1162,15 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-# Two stages with checkpointing, eager only: block compile's trial run calls the router again (the aux loss counts it
-# twice), and a 4-bit recompute returned float32 where the forward saved bf16.
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
+_MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
+_MOE_CP2_GC = (
+    "tests/test_cp_moe_trainer_gloo.py::"
+    "test_cp2_moe_with_unsloth_checkpointing_matches_one_process"
+)
+_MOE_PP2_COMPILED = (
+    "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
+)
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
@@ -1523,6 +1537,45 @@ def _moe_cells():
                                 note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
                             )
                         )
+                        proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        cells.append(
+                            Cell(
+                                name + ", two stages, checkpointing, block compile",
+                                {**two, "compile": ("block",)},
+                                proof,
+                                proof,
+                                proof,
+                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                min_torch = BLOCK_COMPILE_TORCH,
+                            )
+                        )
+                    if (
+                        mode == "cp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
+                    ):
+                        two = {
+                            **match,
+                            "cp": (2,),
+                            "dp": (1,),
+                            "cp_backend": ("ulysses",),
+                            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                            "block_swap": (False,),
+                        }
+                        for how in ("eager", "block"):
+                            proof = f"{_MOE_CP2}[{family}-{_MOE_PP2_CASES[precision]}-{how}]"
+                            cells.append(
+                                Cell(
+                                    f"{name}, two ranks, {how}",
+                                    {**two, "compile": (how,)},
+                                    proof,
+                                    proof,
+                                    proof if how == "block" else "eager: no compiled region",
+                                    note = f"Unsloth's checkpoint: {_MOE_CP2_GC}[{family}]",
+                                    min_torch = BLOCK_COMPILE_TORCH if how == "block" else None,
+                                )
+                            )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}
@@ -1731,10 +1784,18 @@ _LEGACY_CELLS = (
         note = _LEGACY_NOTE + "; resume: " + _TP_RESUME + "[tp2_fsdp2_dp2]",
     ),
 )
-# The refusal names the knob to turn off: dropping an axis is not the fix for a swapped model.
-_NO_BLOCK_SWAP = (
-    "; load with offload_layers = 0 (and get_peft_model(offload_layers = 0)) to run this layout"
-)
+# offload_layers under each axis (models/layout_offload.py): (test that holds loss and gradients against one process,
+# what the run measured on real cards). The swapper moves a layer's weights and leaves its arithmetic alone, so a
+# layout's own cell plus this one covers the two together (cell_status).
+_SWAP_TEST = "tests/test_layout_offload_nccl.py::test_offload_layers_matches_one_card"
+SWAP_AXES = {
+    "dp": _SWAP_TEST + "[dp]",
+    "cp": _SWAP_TEST + "[cp]",
+    "tp": _SWAP_TEST + "[tp]",
+    "pp": _SWAP_TEST + "[pp]",
+    "ep": _SWAP_TEST + "[ep]",
+    "fsdp2": _SWAP_TEST + "[fsdp2]",
+}
 CELLS = (
     CELLS
     + _moe_cells()
@@ -1793,24 +1854,6 @@ CELLS = (
             _INKLING2_EP + "test_ep_env_trainer_matches_one_process",
             "eager: Inkling 2 trains with UNSLOTH_COMPILE_DISABLE=partial",
         ),
-        Cell(
-            "block swap x tp",
-            {"block_swap": (True,), "tp": _AboveOne()},
-            None,
-            None,
-            None,
-            note = "the block swap check of models/tp_native.py refuses swapped layers"
-            + _NO_BLOCK_SWAP,
-        ),
-        Cell(
-            "block swap x pp",
-            {"block_swap": (True,), "pp": _AboveOne()},
-            None,
-            None,
-            None,
-            note = "models/pp_native.py has no block swap check and no run splits swapped layers yet"
-            + _NO_BLOCK_SWAP,
-        ),
     )
 )
 
@@ -1851,7 +1894,8 @@ def settle_pipeline_moe_defaults(
     if int(os.environ.get("RANK", "0") or 0) == 0:
         print(
             f"Unsloth: pipeline parallel runs the {layers} decoder layers of this mixture-of-experts model without "
-            "torch.compile (not supported for it over several stages yet). Gradient checkpointing stays as you set it."
+            f"torch.compile (over several stages it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
+            "family it was tested on). Gradient checkpointing stays as you set it."
         )
     return True
 
@@ -1876,6 +1920,16 @@ def _gated(query: Query) -> bool:
 
 def cell_status(query: Query) -> tuple:
     """("supported", cell) | ("unverified", reason) | ("single", None) for one axis alone or none."""
+    if query.block_swap:
+        # offload_layers = 0 is the layout's own cell; the swap adds nothing to refuse where its axis was measured.
+        axes = [k for k in ("dp", "cp", "tp", "pp", "ep") if getattr(query, k) > 1]
+        unproven = [k for k in axes + ["fsdp2"] * query.fsdp2 if k not in SWAP_AXES]
+        if unproven:
+            return (
+                "unverified",
+                f"offload_layers under {', '.join(unproven)} has no run against one card; load with offload_layers = 0",
+            )
+        return cell_status(dataclasses.replace(query, block_swap = False))
     # ep counts beside dp (its ranks are data parallel too): ep with anything no cell covers is not "single".
     axes = sum(1 for n in (query.tp, query.pp, query.cp, query.ep) if n > 1) + (query.dp > 1)
     for cell in CELLS:
@@ -2290,8 +2344,18 @@ def _tiled(model) -> bool:
         return False
 
 
+def _swapped_first(model) -> bool:
+    """A live swap that models/layout_offload.py did not install after the layout's cut."""
+    if not _block_swap(model):
+        return False
+    from .models.layout_offload import asked, installed
+
+    return not installed(model) and asked(model) is None
+
+
 def _block_swap(model) -> bool:
-    """As fsdp2_native._refuse_block_swap: "auto" counts even on a rank that swapped none."""
+    """offload_layers is on: swapped layers, an "auto" plan (also on a rank that swapped none), or a request a layout
+    that cuts the model takes up later."""
     if model is None or isinstance(model, str) or not callable(getattr(model, "modules", None)):
         return False
     try:
@@ -2299,6 +2363,8 @@ def _block_swap(model) -> bool:
             d = getattr(module, "__dict__", {})
             swapper = d.get("_unsloth_block_swap", None)
             if swapper is not None and len(getattr(swapper, "indices", None) or ()) > 0:
+                return True
+            if d.get("_unsloth_offload_layers_asked") or d.get("_unsloth_offload_layers_layout"):
                 return True
             if d.get("_unsloth_offload_layers_auto_ddp", False) or (
                 d.get("_unsloth_offload_layers_auto", None) is not None
@@ -2523,6 +2589,7 @@ def query_from(
         optim = _optimizer_name(args, optimizer),
         tiled = _tiled(model),
         block_swap = _block_swap(model),
+        swapped_first = _swapped_first(model),
     )
 
 

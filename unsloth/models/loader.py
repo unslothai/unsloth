@@ -965,7 +965,9 @@ def _sync_registered_auto_classes(auto_model):
     for config_class, model_class in list(extra.items()):
         if not isinstance(model_class, type):
             continue
-        module = sys.modules.get(getattr(model_class, "__module__", None) or "")
+        # A class of Unsloth's own names the modeling module it was added to; its source lives elsewhere.
+        home = getattr(model_class, "_unsloth_modeling_module", None) or model_class.__module__
+        module = sys.modules.get(home or "")
         current = getattr(module, model_class.__name__, None) if module is not None else None
         if (
             isinstance(current, type)

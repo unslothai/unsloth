@@ -120,8 +120,10 @@ import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
+  showActivitySidebar,
   useActivitySidebar,
   useActivitySidebarFits,
+  useActivitySidebarShown,
 } from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useSideChatFileSessions } from "../stores/side-chat-files";
@@ -1421,7 +1423,8 @@ export function ChatFilesMenu() {
   const hasFiles = useChatFiles((state) => state.files.length > 0);
   const shown = useActivityShown();
   const fits = useActivitySidebarFits();
-  const docked = useActivitySidebar((state) => state.open) && fits;
+  const docked = useActivitySidebarShown();
+  const dockedPage = useActivitySidebar((state) => state.page);
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
@@ -1439,8 +1442,12 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      if (docked) useActivitySidebar.setState({ page: "files" });
-      else changeOpen(!open, "files");
+      if (!fits) return changeOpen(!open, "files");
+      if (docked && dockedPage === "files") return useActivitySidebar.setState({ open: false });
+      showActivitySidebar("files");
+      window.requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-slot="activity-sidebar"] input[type="search"]')?.focus(),
+      );
     },
     { enabled: hasFiles },
   );
@@ -1453,7 +1460,7 @@ export function ChatFilesMenu() {
   const filesPage = page === "files" && hasFiles;
   const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open && !docked} onOpenChange={(next) => changeOpen(next)}>
+    <Popover open={open && !fits} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -1471,7 +1478,8 @@ export function ChatFilesMenu() {
                 if (!fits) return;
                 event.preventDefault();
                 setOpen(false);
-                useActivitySidebar.setState({ open: !docked, page: "summary" });
+                if (docked) useActivitySidebar.setState({ open: false });
+                else showActivitySidebar("summary");
               }}
             >
               <HugeiconsIcon

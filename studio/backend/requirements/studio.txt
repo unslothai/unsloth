@@ -13,9 +13,10 @@ matplotlib==3.10.9
 # Held at 2.3.3 rather than the 3.0.x line: single-env/constraints.txt pins
 # pandas==2.3.3, and 2.3.3 is also the newest release that still installs on
 # 3.9. Bump both together. Windows on ARM is the exception: win_arm64 pandas wheels
-# start at 3.0, and the 3.11 floor there is pandas 3's own requires-python.
+# start at 3.0, and the 3.11 floor there is pandas 3's own requires-python. Its row also
+# admits 2.3.3, which install_python_stack.py pins for x64 Python on such a PC.
 pandas==2.3.3; sys_platform != "win32" or platform_machine != "ARM64" or python_version < "3.11"
-pandas>=3.0,<4; sys_platform == "win32" and platform_machine == "ARM64" and python_version >= "3.11"
+pandas>=2.3.3,<4; sys_platform == "win32" and platform_machine == "ARM64" and python_version >= "3.11"
 nest_asyncio==1.6.0
 datasets==4.3.0
 pyjwt==2.15.1
@@ -41,10 +42,9 @@ diceware==1.0.1
 jeepney>=0.8; sys_platform == "linux"
 ddgs==9.14.4; python_version >= "3.10"
 ddgs==9.8.0; python_version < "3.10"
-cryptography>=42.0.0; sys_platform != "win32" or platform_machine != "ARM64"
-# Windows on ARM: 46.0.7 has no win_arm64 wheel and its sdist needs Rust. Matches
-# constraints.txt, which a plain pip install of the extra never reaches.
-cryptography>=42.0.0,<=46.0.3; sys_platform == "win32" and platform_machine == "ARM64"
+# Web search needs primp. Smart App Control refuses 2.0.3 (2026-12-24): try a newer one on Windows before raising this.
+primp==2.0.2; python_version >= "3.10" and sys_platform == "win32"
+cryptography>=42.0.0
 httpx>=0.27.0
 websockets>=15.0.1
 # zstd request bodies (TypeSafe SDK clients compress JSON of 1 KB or more); stdlib on 3.14.

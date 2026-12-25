@@ -17246,7 +17246,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     budget = scope.get("budget_tokens")
     if transcript:
         page_fits = scope.get("page_fits")
-        return conversation_archive.transcript_page(
+        page = conversation_archive.transcript_page(
             str(thread_id),
             scope.get("branch_messages"),
             arguments,
@@ -17257,6 +17257,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
                 or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
             ),
         )
+        # A question is hardly ever in the chat word for word: without "exact" it is looked up as one.
+        if (
+            page != conversation_archive.NO_TURNS_MATCHED
+            or not query.strip()
+            or arguments.get("exact") is True
+            or conversation_archive.cursor_in(arguments.get("cursor"))
+        ):
+            return page
     if budget is not None:
         default_k = 1
         try:
@@ -20632,9 +20640,9 @@ def _render_page(
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    return (
-        message.startswith("DNSError:")
-        and " > DNS error: error response: Server Failure" in message
+    # 11002: WSATRY_AGAIN from the system lookup on Windows, whose text is localized.
+    return message.startswith("DNSError:") and (
+        " > DNS error: error response: Server Failure" in message or "(os error 11002)" in message
     )
 
 
@@ -20685,11 +20693,17 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        connect = _search_connect_timeout(kwargs.get("timeout"))
-        try:
-            return self._module.Client(*args, **{"connect_timeout": connect, **kwargs})
-        except TypeError:  # primp 0.15 (ddgs 9.8.0) has no connect_timeout
-            return self._module.Client(*args, **kwargs)
+        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        if sys.platform == "win32":
+            # primp's own lookup binds a UDP socket on every address, so Windows Firewall asks about python.exe.
+            ours["dns_resolver"] = "system"
+        while True:
+            try:
+                return self._module.Client(*args, **{**ours, **kwargs})
+            except TypeError:
+                if not ours:
+                    raise
+                ours.popitem()  # newest option first: primp 1.2 lacks only dns_resolver
 
 
 def _ddgs_wait_recording(
