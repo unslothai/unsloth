@@ -50,13 +50,21 @@ def test_fine_tuning_template_uses_one_turn(name):
         tree = ast.parse(f.read())
     values = {
         target.id: node.value
-        for node in tree.body if isinstance(node, ast.Assign)
-        for target in node.targets if isinstance(target, ast.Name)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
     }
     value = values[name]
     template = ast.literal_eval(values[value.id] if isinstance(value, ast.Name) else value)
     messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "Hi"}]
-    prompt = jinja2.Environment().from_string(template).render(
-        messages = messages, add_generation_prompt = True, bos_token = "",
+    prompt = (
+        jinja2.Environment()
+        .from_string(template)
+        .render(
+            messages = messages,
+            add_generation_prompt = True,
+            bos_token = "",
+        )
     )
     assert prompt == "<start_of_turn>user\nSYS\n\nHi<end_of_turn>\n<start_of_turn>model\n"
