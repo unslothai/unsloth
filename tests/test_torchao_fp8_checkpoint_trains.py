@@ -68,28 +68,46 @@ def _checkpoint(folder, mode):
     return str(folder / mode)
 
 
+def _adapter(folder, checkpoint):
+    """A LoRA whose base is that checkpoint, as every adapter trained with `load_in_fp8` was saved so far."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import Qwen3ForCausalLM
+
+    config = LoraConfig(r = 2, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    model = get_peft_model(Qwen3ForCausalLM.from_pretrained(folder / "dense"), config)
+    model.peft_config["default"].base_model_name_or_path = checkpoint
+    model.save_pretrained(folder / "adapter")
+    return str(folder / "adapter")
+
+
 @MODES
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+@pytest.mark.parametrize("adapter", [False, True], ids = ["checkpoint", "adapter"])
 def test_both_loaders_prepare_the_checkpoint(
-    monkeypatch, tmp_path, no_hardware_check, fresh_allow_list, entry, mode
+    monkeypatch, tmp_path, no_hardware_check, fresh_allow_list, entry, mode, adapter
 ):
     from transformers import Qwen3ForCausalLM
 
     checkpoint = _checkpoint(tmp_path, mode)
+    name = _adapter(tmp_path, checkpoint) if adapter else checkpoint
     fresh_allow_list.ALLOWED_CLASSES.pop("PerBlock", None)
 
     # The part that needs an accelerator, reduced to what it does to the weights.
     def load(model_name, **_kwargs):
         model = Qwen3ForCausalLM.from_pretrained(model_name, dtype = torch.bfloat16)
+        model.max_seq_length = 32  # set by the real one
         return model, types.SimpleNamespace()
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(loader.FastQwen3Model, "from_pretrained", staticmethod(load))
     monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", staticmethod(load))
     model, _ = getattr(loader, entry).from_pretrained(
-        checkpoint, max_seq_length = 32, dtype = None, load_in_4bit = False
+        name, max_seq_length = 32, dtype = None, load_in_4bit = False
     )
+    if adapter:
+        model = model.base_model.model
     layer = model.model.layers[0].self_attn.q_proj
+    layer = getattr(layer, "base_layer", layer)
     assert isinstance(layer.weight.data, U.Float8Tensor)
     layer.weight.requires_grad_(False)
     x = torch.randn(3, 128, dtype = torch.bfloat16, requires_grad = True)
