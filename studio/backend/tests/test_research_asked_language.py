@@ -213,6 +213,23 @@ def test_long_requests_stay_within_the_prompt_budget(tmp_path, monkeypatch, cont
         assert len(text) <= (context_length - 4_096) * 3 + 600
 
 
+@pytest.mark.parametrize(
+    "around",
+    [
+        '"' + "The council approved the new rent rules after a long debate. " * 8 + '"',
+        "https://example.com/reports?ref=" + "the-rent-rules-" * 30,
+    ],
+)
+def test_a_request_between_long_quotes_or_links_is_the_part_shown(tmp_path, monkeypatch, around):
+    request = "Vergleiche diese beiden Berichte und prüfe, ob ihre Aussagen stimmen."
+    message = f"{around}\n{request}\n{around}"
+    prompts = _prompts(tmp_path, monkeypatch, message, "Compare the two reports on rent rules.")
+
+    for phase in ("planning", "synthesis"):
+        text = "".join(part["content"] for part in prompts[phase])
+        assert request in text.split("<user_message>")[1].split("</user_message>")[0]
+
+
 def test_a_picture_alone_keeps_the_handed_off_question(tmp_path, monkeypatch):
     photo = {
         "id": "p",

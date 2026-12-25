@@ -103,12 +103,16 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
     return signs + (shared > 0) + (shared > 2) + (accents > 0) + (accents > 2) > 1
 
 
-def _is_english(message: str, question: str) -> bool:
-    known = _known_words(question)
-    # Makes "CO₂" plain "CO2".
+def _unquoted(message: str) -> str:
+    # NFKC makes "CO₂" plain "CO2".
     message = unicodedata.normalize("NFKC", _URL.sub(" ", message))
     asked = _QUOTE.sub("\n", message)
-    message = asked if _WORD.search(asked) else message
+    return asked if _WORD.search(asked) else message
+
+
+def _is_english(message: str, question: str) -> bool:
+    known = _known_words(question)
+    message = _unquoted(message)
     # One English sentence is enough: the rest may be a quote.
     sentences = [_WORD.findall(sentence) for sentence in _SENTENCE_END.split(message)]
     for sentence in ([word.lower() for word in sentence] for sentence in sentences):
@@ -161,4 +165,6 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str
     if names_english(said) or _is_english(said, question):
         return ""
     half = _MAX_OWN_WORDS_CHARS // 2
+    if len(said) > 2 * half:
+        said = _unquoted(said).strip()
     return said if len(said) <= 2 * half else f"{said[:half]}\n...\n{said[-half:]}"
