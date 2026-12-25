@@ -372,7 +372,11 @@ async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optiona
 
 
 async def fetch_remote_sandbox_file(
-    http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
+    http: httpx.AsyncClient,
+    session_id: str,
+    filename: str,
+    account_id: str,
+    chat: Optional[str] = None,
 ) -> Optional[bytes]:
     from urllib.parse import quote
 
@@ -390,7 +394,7 @@ async def fetch_remote_sandbox_file(
                 http,
                 "GET",
                 _native_server_path(base_url, path),
-                params = {"session": session_id},
+                params = {"session": session_id, **({"chat": chat} if chat else {})},
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _REMOTE_FILE_TIMEOUT,
             ) as response:

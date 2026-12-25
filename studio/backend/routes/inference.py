@@ -45238,15 +45238,15 @@ _SANDBOX_DOWNLOAD_SECRET = _secrets.token_bytes(32)
 _SANDBOX_DOWNLOAD_TTL = 300
 
 
-def _sandbox_download_id(session_id: str, filename: str) -> str:
-    return _hashlib.sha256(json.dumps([session_id, filename]).encode()).hexdigest()
+def _sandbox_download_id(session_id: str, filename: str, chat: Optional[str]) -> str:
+    return _hashlib.sha256(json.dumps([session_id, filename, chat]).encode()).hexdigest()
 
 
 def _sandbox_download_signature(payload: str) -> str:
     return _hmac.new(_SANDBOX_DOWNLOAD_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
 
 
-def _sandbox_download_account(token: str, session_id: str, filename: str):
+def _sandbox_download_account(token: str, session_id: str, filename: str, chat: Optional[str]):
     try:
         target, expiration, signature = token.rsplit(".", 2)
         payload = f"{target}.{expiration}"
@@ -45256,7 +45256,23 @@ def _sandbox_download_account(token: str, session_id: str, filename: str):
             return None
     except ValueError:
         return None
-    return media_link_account(target, _sandbox_download_id(session_id, filename))
+    return media_link_account(target, _sandbox_download_id(session_id, filename, chat))
+
+
+def _chat_file_version(
+    session_id: str, filename: str, chat: Optional[str]
+) -> "tuple[Optional[bytes], bool]":
+    if not chat:
+        return None, False
+    from core.inference import file_history
+
+    sandbox_dir, path = _contained_sandbox_path(session_id, filename)
+    rel = os.path.relpath(path, sandbox_dir).replace(os.sep, "/")
+    try:
+        return file_history.store().version_of(chat, sandbox_dir, rel)
+    except Exception:
+        logger.warning("Could not read the file history of %s", chat, exc_info = True)
+        return None, False
 
 
 @router.post("/sandbox-download-link")
@@ -45265,6 +45281,7 @@ async def create_sandbox_download_link(
     filename: str = Query(max_length = 4096),
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    chat: Annotated[Optional[str], Query(max_length = 4096)] = None,
 ):
     from starlette.concurrency import run_in_threadpool
 
@@ -45274,16 +45291,18 @@ async def create_sandbox_download_link(
             status_code = 403,
             detail = "Download links can only be created from the Unsloth UI.",
         )
+    kept, changed = await run_in_threadpool(_chat_file_version, session_id, filename, chat)
     try:
-        await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+        if kept is None:
+            await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
         plain, _ = await run_in_threadpool(split_folder_session, session_id)
         if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
-    target = media_link_target(_sandbox_download_id(session_id, filename))
+    target = media_link_target(_sandbox_download_id(session_id, filename, chat))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
-        {"token": f"{payload}.{_sandbox_download_signature(payload)}"},
+        {"token": f"{payload}.{_sandbox_download_signature(payload)}", "changed": changed},
         headers = {"Cache-Control": "no-store"},
     )
 
@@ -45296,6 +45315,7 @@ async def serve_sandbox_file(
     token: Optional[str] = None,
     session: Optional[str] = None,
     download_token: Optional[str] = None,
+    chat: Optional[str] = None,
 ):
     """
     Serve a file a tool call created in this chat's sandbox.
@@ -45315,7 +45335,7 @@ async def serve_sandbox_file(
         await _authenticate_header_or_query(request, token)
     else:
         account = await run_in_threadpool(
-            _sandbox_download_account, download_token, session or session_id, filename
+            _sandbox_download_account, download_token, session or session_id, filename, chat
         )
         if account is None:
             raise HTTPException(status_code = 401, detail = "Invalid or expired download link")
@@ -45326,7 +45346,10 @@ async def serve_sandbox_file(
     safe_filename = os.path.basename(filename)
 
     # Runs in a worker like the listing: resolving the sandbox and opening the file both touch disk.
-    def _open_checked() -> "tuple[int, int]":
+    def _open_checked() -> "tuple[Optional[int], int, Optional[bytes], bool]":
+        kept, changed = _chat_file_version(session or session_id, filename, chat)
+        if kept is not None:
+            return None, len(kept), kept, False
         _dir, path = _contained_sandbox_path(session or session_id, filename)
         if not os.path.isfile(path):
             # The legacy move can rename the tree after resolve; retry once.
@@ -45349,11 +45372,11 @@ async def serve_sandbox_file(
         except BaseException:
             os.close(handle)
             raise
-        return handle, info.st_size
+        return handle, info.st_size, None, changed
 
-    remote_bytes = None
+    changed = False
     try:
-        handle, size = (
+        handle, size, body, changed = (
             await run_in_threadpool(_open_checked)
             if account is None
             else await run_in_threadpool(run_as, account, _open_checked)
@@ -45367,15 +45390,13 @@ async def serve_sandbox_file(
         async def _fetch_remote():
             plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), plain, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id(), chat
             )
 
-        remote_bytes = await (
-            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
-        )
-        if remote_bytes is None:
+        body = await (_fetch_remote() if account is None else arun_as(account, _fetch_remote()))
+        if body is None:
             raise
-        handle, size = None, len(remote_bytes)
+        handle, size = None, len(body)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
     if head_only and handle is not None:
         # FastAPI adds no HEAD to GET routes; nothing is read since artifacts can be huge.
@@ -45396,11 +45417,13 @@ async def serve_sandbox_file(
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted}"
         )
 
+    if changed:
+        headers["X-Unsloth-File-Changed"] = "1"
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)
-    if remote_bytes is not None:
-        return Response(content = remote_bytes, media_type = media_type, headers = headers)
+    if body is not None:
+        return Response(content = body, media_type = media_type, headers = headers)
 
     def _read():
         # Exactly Content-Length: another call can still append to this file.

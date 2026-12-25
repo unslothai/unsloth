@@ -27,6 +27,7 @@ import {
   folderSession,
   isSandboxToolResult,
   sandboxFilePath,
+  sideSession,
 } from "@/components/assistant-ui/sandbox-files";
 
 import {
@@ -634,14 +635,12 @@ async function loadConversationForHtml(
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
-  const thread =
-    title === undefined || format === "pdf"
-      ? await getStoredChatThread(threadId).catch(() => undefined)
-      : undefined;
+  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const side = thread?.pairId ? threadId : undefined;
   const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
-        content: takeDataImages(await withSandboxImages(msg.content), images),
+        content: takeDataImages(await withSandboxImages(msg.content, side), images),
         attachments: msg.attachments?.map((attachment) => ({
           content: takeDataImages(attachment?.content, images),
         })),
@@ -677,7 +676,7 @@ async function loadConversationForHtml(
   };
 }
 
-async function withSandboxImages(content: unknown): Promise<unknown> {
+async function withSandboxImages(content: unknown, side?: string): Promise<unknown> {
   if (!Array.isArray(content)) return content;
   const parts = await Promise.all(
     content.map(async (part) => {
@@ -691,10 +690,11 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
         return [part];
       }
       const { images } = result as typeof result & { images: unknown[] };
+      const session = side ? sideSession(folderSession(result), side) : folderSession(result);
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(folderSession(result), name)),
+          .map((name) => sandboxImageMarkdown(session, name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),

@@ -109,6 +109,7 @@ export const fr = {
     revealFolder: "Afficher dans le dossier",
     pathCopied: "Chemin copié",
     contentsCopied: "Contenu copié",
+    versionNotKept: "La version de {name} de cette réponse était trop volumineuse pour être conservée. Voici celle qui se trouve maintenant dans le dossier du projet.",
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },

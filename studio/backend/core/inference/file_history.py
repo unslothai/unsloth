@@ -6,6 +6,7 @@ loop; processes and packages not restored"""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -662,6 +663,29 @@ class FileHistory:
                 if (chat, folder) == (chat_id, workdir):
                     wrote.setdefault(rel, set()).add(digest)
         return wrote
+
+    def version_of(self, chat_id, workdir, rel) -> "tuple[Optional[bytes], bool]":
+        """What this chat last wrote there; without a copy of it, whether the file changed since."""
+        workdir = os.path.realpath(workdir)
+        versions = (
+            "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+            " WHERE c.workdir=? AND fv.rel_path=?"
+        )
+        with self._lock:
+            wrote = self._db.execute(
+                f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
+                " ORDER BY c.id DESC LIMIT 1",
+                (workdir, rel, chat_id),
+            ).fetchone()
+            if wrote is None:
+                return None, False
+            if wrote[1] is not None:
+                with contextlib.suppress(OSError):
+                    return self._get_blob(wrote[1]), False
+            changed = self._db.execute(
+                f"SELECT 1 {versions} AND c.id>? LIMIT 1", (workdir, rel, wrote[0])
+            ).fetchone()
+        return None, changed is not None
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""

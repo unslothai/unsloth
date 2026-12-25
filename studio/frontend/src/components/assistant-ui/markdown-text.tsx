@@ -152,6 +152,8 @@ import {
 import { MARKDOWN_TABLE_ICONS, MarkdownTable } from "./markdown-table";
 import { SearchImageElement, SearchImagesContext } from "./search-image";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 import { rehypeAutoDirection } from "./rehype-auto-direction";
 import { rehypeFootnotePosition } from "./rehype-footnote-position";
 import { rehypeSandboxImages } from "./rehype-sandbox-images";
@@ -354,6 +356,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         </span>
       )}
       <span className="pointer-events-none absolute inset-0 hidden rounded-lg bg-black/10 group-hover:block" />
+      <VersionNote state={sandbox.state} url={file} />
       {!failedNow && resolved ? (
         <button
           type="button"
@@ -412,6 +415,7 @@ function SandboxVideo({ url, label }: { url: string; label: string }) {
           className="block aspect-video w-full max-w-xl rounded-lg bg-muted/20"
         />
       )}
+      <VersionNote state={state} url={url} />
     </span>
   );
 }
@@ -1632,8 +1636,9 @@ function MarkdownTextRenderer({
     inMessage ? replySandboxSession(state.message, partIndex) : undefined,
   );
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxSession =
-    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
+  const sandboxSession = useSideSession(
+    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId),
+  );
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
