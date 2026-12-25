@@ -106,6 +106,21 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (rows - want).abs().max() < 1e-12
 
 
+def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):
+    """Gradient checkpointing sizes the layers it keeps from this count."""
+    from unsloth.models._utils import find_decoder_layers
+
+    model, told, seen = load(checkpoint[1]), [], []
+    model.model._unsloth_on_relayout = told.append
+    find_decoder_layers(model)[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[0] * args[0].shape[1])
+    )
+    positions = torch.cat([torch.arange(n) for n in [31] + [2] * 20])[None]
+    with torch.no_grad():
+        model(torch.ones_like(positions), position_ids = positions, use_cache = False)
+    assert len(seen) == 2 and told == [sum(seen)]
+
+
 def test_router_reads_the_streams_from_before_the_attention_write(checkpoint, monkeypatch):
     from unsloth.models.nemochonk import modeling
 

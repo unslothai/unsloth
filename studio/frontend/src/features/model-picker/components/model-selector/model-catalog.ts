@@ -1239,6 +1239,23 @@ function curatedPerfSuffix(
   );
 }
 
+/** Lead the image list on a cpu-only host, by measured seconds per picture, quickest first. */
+const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
+  "unsloth/FLUX.2-klein-4B",
+  "unsloth/Z-Image-Turbo",
+  "Qwen/Qwen-Image-2.1-Turbo",
+  "black-forest-labs/flux-3-image-klein",
+];
+
+/** The groups that lead the model list on this host, in order. */
+export function pinnedGroupsFor(catalog: readonly CatalogGroup[], host: HostClass): CatalogGroup[] {
+  if (host === "cpu-only") {
+    const lead = CPU_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
+    if (lead.length) return lead;
+  }
+  return catalog.filter((g) => g.pinToTop);
+}
+
 /** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF trails, "Slow" or not.
  *  Video only, since its dense rows keep vendor ids and would otherwise sort under the unsloth/* GGUFs; undefined
  *  for Images, Audio and hosts without the Fast / Slow split, whose orders stay as they are. */
