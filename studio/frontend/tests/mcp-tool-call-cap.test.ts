@@ -347,6 +347,7 @@ test("MCP turned on while settings load keeps the saved app list", async (t) => 
   settingsHttp.puts.length = 0;
   settingsHttp.hold();
   const runtime = (await import(`${runtimeUrl}?scenario=on-while-loading`)) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
   const hydration = runtime.useChatRuntimeStore.getState().hydratePersistedSettings();
   runtime.useChatRuntimeStore.getState().setMcpEnabledForChat(true);
   settingsHttp.release?.();
