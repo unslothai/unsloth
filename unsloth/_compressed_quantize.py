@@ -61,7 +61,19 @@ def compressed_ignore_patterns(config):
     return ignore
 
 
+def _guard_fsspec_references():
+    """By path, as this file: `import unsloth` would patch the model code."""
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_fsspec_reference_guard.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_fsspec_reference_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
+
+
 def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_length):
+    _guard_fsspec_references()
     from datasets import DatasetDict, load_dataset, load_from_disk
 
     _tok = tokenizer.tokenizer if hasattr(tokenizer, "tokenizer") else tokenizer
