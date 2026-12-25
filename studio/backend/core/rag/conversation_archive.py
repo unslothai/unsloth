@@ -2897,6 +2897,18 @@ def cursor_in(value) -> Optional[str]:
     return found and found.group()
 
 
+def _without_the_question(messages: list[dict]) -> list[dict]:
+    """The message still being answered without its text: the model reads it anyway, and a copied
+    question would only find itself. The turns keep their numbers."""
+    for at in range(len(messages) - 1, -1, -1):
+        role = messages[at].get("role")
+        if role == "user" and not is_injected(messages[at]):
+            return [*messages[:at], {**messages[at], "content": ""}, *messages[at + 1 :]]
+        if role == "assistant" and not messages[at].get("tool_calls"):
+            break
+    return messages
+
+
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
@@ -2913,7 +2925,9 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                 ]
     query = arguments["query"]
     # A model that spells out every optional argument sends "", 0 or null, not nothing.
-    role = arguments.get("role") or None
+    role = arguments.get("role")
+    if role not in ("user", "assistant", "tool"):
+        role = None
     first = arguments.get("turn") or 1
     last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
     context = arguments.get("context")
@@ -2923,14 +2937,15 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if isinstance(cursor, str):
         cursor = cursor_in(cursor) or "1.1.0"
     if (
-        role not in (None, "user", "assistant", "tool")
-        or any(type(n) is not int for n in (first, last, context))
+        any(type(n) is not int for n in (first, last, context))
         or not (1 <= first <= last and 0 <= context <= 1024)
         or not isinstance(cursor, str)
     ):
         return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
     start_turn, start_record, offset = map(int, cursor.split("."))
     limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+    if query.strip():
+        branch = _without_the_question(branch)
 
     width = 512
 

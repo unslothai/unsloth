@@ -961,7 +961,8 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
 def test_a_filter_sent_empty_is_no_filter(archived):
     """Some models spell out every optional argument, with "" and 0 for those they do not mean."""
     empty = {"exact": False, "role": "", "turn": 0, "end_turn": 0, "context": 0, "cursor": ""}
-    scope = {"thread_id": THREAD, "branch_messages": [{"role": "user", "content": "a bird"}]}
+    said = [{"role": "user", "content": "a bird"}, {"role": "assistant", "content": "Yes."}]
+    scope = {"thread_id": THREAD, "branch_messages": said}
     search = tools_mod._search_conversation
     assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
     assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
@@ -2334,6 +2335,41 @@ def test_a_cursor_copied_with_its_label_goes_on_and_does_not_start_over(archived
     cursor = tools_mod._search_conversation(args, scope).split("cursor=")[1]
     page = tools_mod._search_conversation({**args, "cursor": copied.format(cursor)}, scope)
     assert page.startswith(f"[{cursor} assistant]") and "pelicans" not in page
+
+
+def test_a_role_that_is_none_is_left_out(archived):
+    for role in ("any", "memory"):
+        for query in ("pelicans", "", "which limerick about pelicans was it"):
+            args = {"query": query, "role": role}
+            assert "limerick about pelicans" in tools_mod._search_conversation(
+                args, {"thread_id": THREAD}
+            )
+
+
+def test_a_copied_question_does_not_find_itself(archived):
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a limerick in a file"},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    search = tools_mod._search_conversation
+    found = search({"query": asked, "cursor": "None"}, scope)
+    assert "about pelicans" in found and asked not in found
+    exact = {"exact": True, "query": asked}
+    assert search(exact, scope) == conversation_archive.NO_TURNS_MATCHED
+    # What came after the question is found, under the number that paging gives it.
+    row = "[3.2.0 tool c1] a limerick in a file"
+    assert row in search({"query": "a limerick in a file", "exact": True}, scope)
+    pages = search({"query": "", "top_k": 8}, scope)
+    assert asked in pages and row in pages
+    # Once answered it is an earlier turn like the others.
+    done = [*branch, {"role": "assistant", "content": "It was about pelicans."}]
+    assert asked in search(exact, {**scope, "branch_messages": done})
 
 
 def test_a_search_that_falls_back_stays_in_its_own_chat(archived):
