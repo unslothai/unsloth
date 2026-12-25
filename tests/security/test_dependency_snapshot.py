@@ -177,6 +177,15 @@ def test_normalize(spec, expected):
     assert ds.normalize(spec) == expected
 
 
+def test_every_architecture_a_file_installs_on_is_resolved():
+    """Windows on ARM and Intel Macs get older releases, `cryptography` for one."""
+    assert set(ds.platforms_of("studio/install_python_stack.py", "boto3")) == set(ds.PLATFORMS)
+    assert ds.platforms_of("install.ps1", "uv") == ["windows", "windows-arm"]
+    assert ds.platforms_of("docker/Dockerfile", "uv") == ["linux", "linux-arm"]
+    assert "macos-intel" in ds.platforms_of("install.sh", "uv")
+    assert ds.platforms_of("studio/install_python_stack.py", "mlx-vlm") == ["macos"]
+
+
 class FakeResolver(ds.Resolver):
     def compile(self, specs, platform, python, no_deps, constraints):
         found = {ds.base_name(s): "1.0" for s in specs}

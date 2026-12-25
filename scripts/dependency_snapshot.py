@@ -1133,25 +1133,26 @@ def stale_versions(root: Path) -> list:
 
 PLATFORMS = {
     "linux": "x86_64-unknown-linux-gnu",
+    "linux-arm": "aarch64-unknown-linux-gnu",
     "windows": "x86_64-pc-windows-msvc",
+    "windows-arm": "aarch64-pc-windows-msvc",
     "macos": "aarch64-apple-darwin",
+    "macos-intel": "x86_64-apple-darwin",
 }
 PYTHONS = ("3.13", "3.12", "3.10")
 NO_WHEEL = re.compile(rf"({NAME})(?:\{{[^}}]*\}})?(?:[=<>!~][^\s]*)? (?:has|have) no usable wheels")
 
 
-def platforms_of(file: str) -> list:
+def platforms_of(file: str, package: str) -> list:
+    if "mlx" in file or package.startswith("mlx"):
+        return ["macos"]  # MLX needs Apple Silicon
     if file.endswith(".ps1"):
-        return ["windows"]
-    if file.startswith("docker/") or "rocm" in file:
-        return ["linux"]
-    return (
-        ["macos"]
-        if "mlx" in file
-        else ["macos", "linux"]
-        if file.endswith(".sh")
-        else list(PLATFORMS)
-    )
+        systems = ("windows",)
+    elif file.startswith("docker/") or "rocm" in file:
+        systems = ("linux",)
+    else:
+        systems = ("linux", "macos") if file.endswith(".sh") else ("linux", "macos", "windows")
+    return [name for name in PLATFORMS if name.startswith(systems)]
 
 
 def normalize(spec: str) -> str | None:
@@ -1258,7 +1259,7 @@ def resolve_sites(sites: list, resolver: Resolver) -> dict:
         for spec in site.specs:
             clean = normalize(spec)
             if clean:
-                key = (clean, tuple(platforms_of(site.file)), site.no_deps)
+                key = (clean, tuple(platforms_of(site.file, base_name(clean))), site.no_deps)
                 jobs.setdefault(key, []).append(site)
     with ThreadPoolExecutor(8) as pool:
         results = pool.map(lambda k: resolver.resolve([k[0]], list(k[1]), k[2]), jobs)
