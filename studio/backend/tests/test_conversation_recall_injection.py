@@ -2397,6 +2397,26 @@ def test_a_copied_question_does_not_find_itself(archived):
     assert asked in search(exact, {**scope, "branch_messages": done})
 
 
+def test_a_picture_from_a_tool_does_not_stand_in_for_the_question(archived):
+    """Tool pictures come back as a user turn behind the question."""
+    from core.inference.mcp_images import IMAGE_TURN_TEXT
+
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "mcp__x__chart", "arguments": "{}"}}
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a chart"},
+        {"role": "user", "content": [{"type": "text", "text": IMAGE_TURN_TEXT}, picture]},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    page = tools_mod._search_conversation({"query": asked, "exact": True}, scope)
+    assert page == conversation_archive.NO_TURNS_MATCHED
+
+
 def test_a_file_in_the_message_being_answered_is_searched(archived):
     """The prompt may hold only its first lines."""
     note = (

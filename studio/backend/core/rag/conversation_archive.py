@@ -2901,10 +2901,13 @@ def _without_the_question(messages: list[dict]) -> list[dict]:
     """The message still being answered without its text: the model reads it anyway, and a copied
     question would only find itself. The turns keep their numbers."""
     from core.inference.context_window import _attachment_body_chars
+    from core.inference.mcp_images import is_synthetic_image_turn
 
     for at in range(len(messages) - 1, -1, -1):
         role = messages[at].get("role")
-        if role == "user" and not is_injected(messages[at]):
+        if is_injected(messages[at]) or is_synthetic_image_turn(messages[at]):
+            continue
+        if role == "user":
             # The prompt may hold only the start of a long file.
             if _attachment_body_chars(messages[at]):
                 break
