@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -219,7 +221,7 @@ def test_pip_lists_a_pin_only_while_main_does_not_have_it(tmp_path):
     main, pip = _trees(tmp_path)
     lock = "studio/backend/requirements/engines/vllm.txt"
     engines = "pip branch: Studio engine locks"
-    (main / lock).write_text((pip / lock).read_text())
+    (main / lock).write_text((pip / lock).read_text(encoding = "utf-8"), encoding = "utf-8")
     same, _ = ds.build_manifests(main, pip, FakeResolver())
     assert same[engines]["resolved"] == {} and same[engines]["metadata"]["packages_read"] == 1
     # Main moved to a fixed release, `pip` did not: this is the alert the user must get.
@@ -282,6 +284,61 @@ def test_an_unresolved_package_fails_the_build(tmp_path, monkeypatch):
     assert ds.main(command) == 1
     monkeypatch.setattr(ds, "Resolver", FakeResolver)
     assert ds.main(command) == 0
+
+
+def test_one_platform_that_could_not_be_read_fails_the_build():
+    class WindowsOffline(FakeResolver):
+        problem = "error: Failed to fetch: `https://pypi.org/simple/boto3/`"
+
+        def compile(self, specs, platform, *args):
+            if platform == "windows":
+                raise LookupError(self.problem)
+            return super().compile(specs, platform, *args)
+
+    resolver = WindowsOffline()
+    resolver.resolve(["boto3>=1.34.0"], ["linux", "windows"], False)
+    assert len(resolver.failed) == 1 and "windows" in resolver.failed[0]
+    # A package that has nothing for Windows is an answer, not a hole.
+    resolver = WindowsOffline()
+    resolver.problem = "error: No solution found when resolving dependencies"
+    assert resolver.resolve(["boto3>=1.34.0"], ["linux", "windows"], False)
+    assert not resolver.failed
+
+
+def test_a_package_without_wheels_is_never_built(monkeypatch):
+    """uv picks its version, so a parent's `==4.9.*` holds, and gets its metadata from us."""
+    calls = []
+
+    def run(command, **_):
+        config = Path(command[command.index("--config-file") + 1]).read_text(encoding = "utf-8")
+        calls.append((command, config))
+        if len(calls) == 1:
+            problem = "error: No solution found Because old-one>=4.9,<=4.9.3 has no usable wheels"
+            return subprocess.CompletedProcess(command, 1, "", problem)
+        return subprocess.CompletedProcess(command, 0, "old-one==4.9.3\nparent==1.0\n", "")
+
+    monkeypatch.setattr(ds.subprocess, "run", run)
+    found = ds.Resolver().compile(["parent==1.0"], "linux", "3.13", False, None)
+    assert found == {"old-one": "4.9.3", "parent": "1.0"}
+    first, second = calls
+    assert "--no-binary" not in first[0] and not first[1]
+    assert second[0][second[0].index("--no-binary") + 1] == "old-one"
+    assert 'name = "old-one"\nrequires-dist = []' in second[1]
+    assert all(c[c.index("--only-binary") + 1] == ":all:" for c, _ in calls)
+
+
+@pytest.mark.parametrize(
+    "result, sent", [("SUCCESS", True), ("ACCEPTED", True), ("INVALID", False)]
+)
+def test_a_snapshot_github_calls_invalid_fails_the_job(monkeypatch, result, sent):
+    """GitHub answers 201 to a malformed snapshot too."""
+    answer = io.BytesIO(json.dumps({"id": 1, "result": result, "message": "why"}).encode())
+    monkeypatch.setattr(ds.urllib.request, "urlopen", lambda *_, **__: answer)
+    if sent:
+        assert "why" in ds.submit(_good_snapshot(), "unslothai/unsloth", "not-a-token")
+    else:
+        with pytest.raises(SystemExit, match = "INVALID: why"):
+            ds.submit(_good_snapshot(), "unslothai/unsloth", "not-a-token")
 
 
 def test_the_workflow_is_safe_to_hold_a_write_token():

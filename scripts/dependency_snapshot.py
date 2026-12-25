@@ -1104,17 +1104,23 @@ def find_installs(root: Path) -> list:
     return _merge(python_sites(Tree(root)) + shell_sites(root))
 
 
+def same_quotes(text: str) -> str:
+    """`ast.unparse` picks other quotes for a string inside an f-string on Python 3.12."""
+    return re.sub(r"['\"]+", "'", text)
+
+
 def apply_review(sites: list, root: Path) -> tuple[list, list, list]:
     """(sites with the reviewed packages filled in, unreadable installs, unused review entries)."""
-    entries = {(e["file"], e["code"]): e for e in reviewed()["installs"]}
+    entries = {(e["file"], same_quotes(e["code"])): e for e in reviewed()["installs"]}
     used, unknown = set(), []
     for site in sites:
         for text in site.unread:
-            entry = entries.get((site.file, text))
+            key = (site.file, same_quotes(text))
+            entry = entries.get(key)
             if entry is None:
                 unknown.append(f"{site.file}:{site.line} ({site.where}): {text}")
                 continue
-            used.add((site.file, text))
+            used.add(key)
             site.specs = list(dict.fromkeys([*site.specs, *entry.get("packages", [])]))
     # Tools a script downloads as a pinned file, without pip.
     for entry in reviewed()["downloads"]:
@@ -1147,6 +1153,7 @@ PLATFORMS = {
 }
 # What install.sh and install.ps1 create first; the others only for pins without a 3.13 wheel.
 PYTHONS = ("3.13", "3.12", "3.10")
+NO_WHEEL = re.compile(rf"({NAME})(?:\{{[^}}]*\}})?(?:[=<>!~][^\s]*)? (?:has|have) no usable wheels")
 
 
 def platforms_of(file: str) -> list:
@@ -1193,25 +1200,25 @@ class Resolver:
     def compile(self, specs: list, platform: str, python: str, no_deps: bool, constraints) -> dict:
         """name -> version for one platform. A package without wheels is taken as itself: reading
         its dependencies would run its setup.py."""
-        dropped: dict = {}
-        problem = ""
-        for _ in range(12):
+        no_wheel: list = []
+        while True:
             with tempfile.TemporaryDirectory() as tmp:
                 source = Path(tmp) / "requirements.in"
-                source.write_text("\n".join(s for s in specs if base_name(s) not in dropped) + "\n")
-                override = Path(tmp) / "override.txt"
-                override.write_text("".join(f"{n} ; python_version < '3'\n" for n in dropped))
-                command = [
-                    "uv",
-                    "pip",
-                    "compile",
-                    str(source),
-                    "--quiet",
-                    "--no-config",
-                    "--no-build",
-                ]
+                source.write_text("\n".join(specs) + "\n", encoding = "utf-8")
+                # uv never builds a package whose metadata it is given.
+                config = Path(tmp) / "uv.toml"
+                config.write_text(
+                    "".join(
+                        f'[[dependency-metadata]]\nname = "{n}"\nrequires-dist = []\n'
+                        for n in no_wheel
+                    ),
+                    encoding = "utf-8",
+                )
+                command = ["uv", "pip", "compile", str(source), "--quiet"]
+                command += ["--config-file", str(config), "--only-binary", ":all:"]
+                command += [w for n in no_wheel for w in ("--no-binary", n)]
                 command += ["--python-platform", PLATFORMS[platform], "--python-version", python]
-                command += ["--no-header", "--no-annotate", "--override", str(override)]
+                command += ["--no-header", "--no-annotate"]
                 command += ["--no-deps"] if no_deps else []
                 command += ["--constraint", str(constraints)] if constraints else []
                 env = {
@@ -1222,28 +1229,17 @@ class Resolver:
                 }
                 done = subprocess.run(command, capture_output = True, text = True, env = env, cwd = tmp)
             if done.returncode == 0:
-                return {**parse_pins(done.stdout), **dropped}
+                pins = parse_pins(done.stdout)
+                # NVIDIA's 0.0.1.dev5 placeholder: the real releases have no wheel for this platform.
+                if any(".dev" in pins.get(n, "") for n in no_wheel):
+                    raise LookupError(f"No solution found: only a placeholder of {no_wheel}")
+                return pins
             problem = " ".join(done.stderr.split())
-            missing = re.search(
-                rf"(?:Because |all versions of |that |and )({NAME})(?:\{{[^}}]*\}})?(?:[=<>][^\s]*)? (?:has|have) no usable wheels",
-                problem,
-            )
+            missing = NO_WHEEL.search(problem)
             name = canonical(missing.group(1)) if missing else None
-            if not name or name in dropped:
-                break
-            wanted = next((s for s in specs if base_name(s) == name), name)
-            dropped[name] = self._newest(wanted)
-        raise LookupError(problem)
-
-    @staticmethod
-    def _newest(spec: str) -> str:
-        exact = re.search(r"==\s*([\w.]+)\s*(?:;.*)?$", spec)
-        if exact:
-            return exact.group(1)
-        with urllib.request.urlopen(
-            f"https://pypi.org/pypi/{base_name(spec)}/json", timeout = 60
-        ) as r:
-            return json.load(r)["info"]["version"]
+            if not name or name in no_wheel:
+                raise LookupError(problem)
+            no_wheel.append(name)
 
     def resolve(
         self,
@@ -1266,18 +1262,21 @@ class Resolver:
                     except (LookupError, OSError) as exc:
                         problem = str(exc)
                         # An answer about the packages is final, anything else may be the network.
-                        if "No solution found" in problem or attempt == 2:
+                        if "No solution found" in problem:
                             problems.append(f"{platform}: {problem[-600:]}")
                             break
+                else:
+                    # Never found by the others: without this the platform would just be missing.
+                    self.failed.append(f"{specs}: {platform}: {problem[-600:]}")
+                    return found
             if (
                 found or not problems
             ):  # nothing found, no problem: its markers name no platform here
                 return found
-        if not found:
-            exact = parse_pins("\n".join(specs))
-            if len(exact) == len(specs) and all("No solution found" in p for p in problems):
-                return set(exact.items())  # a pin that is not on PyPI
-            self.failed.append(f"{specs}: {problems[0]}")
+        exact = parse_pins("\n".join(specs))
+        if len(exact) == len(specs):
+            return set(exact.items())  # a pin that is not on PyPI
+        self.failed.append(f"{specs}: {problems[0]}")
         return found
 
 
@@ -1569,11 +1568,15 @@ def submit(data: dict, repository: str, token: str) -> str:
     )
     try:
         with urllib.request.urlopen(request, timeout = 120) as response:
-            return json.load(response).get("message", "")
+            answer = json.load(response)
     except urllib.error.HTTPError as exc:
         raise SystemExit(
             f"GitHub refused the snapshot: {exc.code} {exc.read().decode()[:500]}"
         ) from exc
+    said = f"{answer.get('result')}: {answer.get('message')}"
+    if answer.get("result") not in ("SUCCESS", "ACCEPTED"):  # a malformed one is a 201 too
+        raise SystemExit(f"GitHub refused the snapshot: {said}")
+    return said
 
 
 def _head(root: Path) -> str:
