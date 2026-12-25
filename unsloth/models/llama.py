@@ -619,6 +619,20 @@ def _slice_position_ids(position_ids, seq_length):
     return position_ids
 
 
+def _inputs_to_model_card(model, *inputs):
+    """Inputs in host RAM, as the tokenizer returns them, go to the card the model runs on; transformers' own
+    prepare_inputs_for_generation does the same. Anything else stays where it is."""
+    if not any(isinstance(x, torch.Tensor) and x.device.type == "cpu" for x in inputs):
+        return inputs
+    device = getattr(model, "device", None)
+    if not isinstance(device, torch.device) or device.type in ("cpu", "meta"):
+        return inputs
+    return tuple(
+        x.to(device) if isinstance(x, torch.Tensor) and x.device.type == "cpu" else x
+        for x in inputs
+    )
+
+
 def _fast_prepare_inputs_for_generation(
     self,
     input_ids,
@@ -634,6 +648,12 @@ def _fast_prepare_inputs_for_generation(
         past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
+    input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds
+    )
+    for name in ("position_ids", "cache_position"):
+        if kwargs.get(name) is not None:
+            (kwargs[name],) = _inputs_to_model_card(self, kwargs[name])
     original_attention_mask = attention_mask
 
     # Only use inputs_embeds on the first step (no cache); fixes #3798.

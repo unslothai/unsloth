@@ -26,6 +26,7 @@ from ..utils.attention_dispatch import (
     SDPA,
 )
 from .llama import (
+    _inputs_to_model_card,
     _decode_rotary_seq_len,
     LlamaRotaryEmbedding,
     LlamaLinearScalingRotaryEmbedding,
@@ -620,6 +621,9 @@ def _fast_prepare_inputs_for_generation(
     # Overwritten -- has a unique cache type, `FalconHybridMambaAttentionDynamicCache`
     # transformers 5.24 generate passes the cache as `cache`; the fast forward reads past_key_values.
     past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+    input_ids, attention_mask, inputs_embeds, position_ids, cache_position = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds, position_ids, cache_position
+    )
     empty_past_kv = past_key_values is None
 
     # Slice input_ids to unprocessed tokens, except with input_embeds or synced-GPU overflow.
