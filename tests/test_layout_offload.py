@@ -122,6 +122,36 @@ def test_install_needs_checkpointing(launch, monkeypatch):
     assert not calls and layout_offload.install(Model()) is None  # nothing asked, nothing done
 
 
+def test_vllm_keeps_the_refusal(launch, monkeypatch):
+    from unsloth.models import tp_env
+
+    calls = _installs(monkeypatch)
+    for count in (2, "auto"):
+        model = Model()
+        model.vllm_engine = object()
+        layout_offload.note(model, (count, 2))
+        with pytest.raises(ValueError, match = "fast_inference"):
+            layout_offload.install(model)
+    assert not calls
+
+    seen = []
+
+    @tp_env.tensor_parallel_env_load
+    def from_pretrained(
+        model_name,
+        fast_inference = False,
+        **kwargs,
+    ):
+        seen.append(kwargs.get("offload_layers"))
+        return Model()
+
+    launch("fsdp2")
+    for vllm in (True, False):
+        model = from_pretrained("m", fast_inference = vllm, offload_layers = 2)
+        assert (layout_offload.asked(model) is None) == vllm
+    assert seen == [2, None]  # the loader sees it and refuses, as on one GPU
+
+
 def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkeypatch):
     from unsloth.models.fsdp2_native import FSDP2Config
 

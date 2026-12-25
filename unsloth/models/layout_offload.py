@@ -195,6 +195,11 @@ def install(model):
     from .pp_native import _gradient_checkpointing_on
 
     count, depth = request
+    if getattr(model, "vllm_engine", None) is not None:
+        raise ValueError(
+            "Unsloth: offload_layers cannot be combined with fast_inference = True: vLLM holds the same weights on "
+            "the GPU, so moving them to host RAM frees nothing."
+        )
     if _utils.BlockSwap is None:
         _utils._check_block_swap(model)
     if not _gradient_checkpointing_on(model):
