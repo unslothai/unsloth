@@ -104,7 +104,7 @@ FAKE_SERVER = textwrap.dedent(
             self.reply(200, payload)
 
     class S(ThreadingHTTPServer):
-        allow_reuse_address = os.name != "nt"  # SO_REUSEADDR on Windows would let it share a taken port
+        allow_reuse_address = os.name != "nt"  # with it, Windows says "forbidden", not "in use"
         # HTTPServer.server_bind reverse-resolves the host via getfqdn, ~35 s per start on macOS runners.
         def server_bind(self):
             socketserver.TCPServer.server_bind(self)

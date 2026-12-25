@@ -5,7 +5,7 @@
 
 The port is reserved, released, then bound by the server, so a parallel test or app can take it in
 between. Seen in CI: the fake server died with "OSError: [Errno 98] Address already in use" and the
-transcription test failed. Here the port really is taken, by a listener bound as the reservation closes.
+transcription test failed. Here the port really is taken, by a listener that stays on it once the reservation closes.
 """
 
 import socket
@@ -54,20 +54,6 @@ MODEL = types.SimpleNamespace(
 )
 
 
-class _Thief:
-    """A reservation whose close() hands the port straight to another listener."""
-
-    def __init__(self, reservation, port, taken):
-        self._reservation, self._port, self._taken = reservation, port, taken
-
-    def close(self):
-        self._reservation.close()
-        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        blocker.bind(("127.0.0.1", self._port))
-        blocker.listen(1)
-        self._taken.append(blocker)
-
-
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     script = tmp_path / "fake_server.py"
@@ -98,7 +84,8 @@ def fake(tmp_path, monkeypatch):
         reservation, port = real_reserve()
         if state.steal:
             state.steal -= 1
-            return _Thief(reservation, port, taken), port
+            reservation.listen()
+            taken.append(reservation.dup())
         return reservation, port
 
     def mkdtemp(*args, **kwargs):
