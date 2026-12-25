@@ -839,18 +839,6 @@ def _settle_retired_pools(seen: int) -> None:
         raise CaptureRefused("a retired graph pool could not be flushed; capture deferred")
 
 
-def flush_retired_pools() -> bool:
-    """Best effort, outside any capture: hand retired pools back now rather than at the next capture's entry. False
-    (still due) while another thread records."""
-    seen = _retired_pools_seen()
-    if seen is None:
-        return True
-    with hold_off_capture() as safe:
-        if not safe:
-            return False
-        return _flush_retired_locked(seen)
-
-
 def flush_now_locked(clear_cublas: bool = False) -> bool:
     """For a caller already holding ``hold_off_capture()`` (True): flush now, and acknowledge every retirement counted
     before it, so the next capture's entry does not flush again."""
