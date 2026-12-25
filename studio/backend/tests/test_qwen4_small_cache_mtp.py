@@ -100,3 +100,11 @@ def test_launch_lines(tmp_path):
         assert off[cell][0]["env_added"] == on[cell][0]["env_added"], cell
         # Same context and slot as without the drafter.
         assert (H.flag(want, "-c"), H.flag(want, "--parallel")) == ("32768", "1"), cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_fit_target_the_user_set_keeps_drafting_off(tmp_path):
+    cell = _cell("v08|g4|r32")
+    env = {"LLAMA_ARG_FIT_TARGET": "700"}
+    off, on = H.plan_variants(tmp_path, [([cell], {**env, **OFF}), ([cell], env)])
+    assert on[cell][2] == off[cell][2]

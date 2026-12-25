@@ -56736,6 +56736,8 @@ class LlamaCppBackend:
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
                     and _scratch_cache_type_kv in ("f16", "q8_0")
                     and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    # A target the user set is not raised, and at 512 a draft overruns the card.
+                    and fit_target_margin_in((), os.environ) is None
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     and _qwen4_small_cache_drafts(
