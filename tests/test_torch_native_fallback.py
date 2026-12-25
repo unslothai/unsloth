@@ -196,7 +196,11 @@ def test_one_line_has_the_command_of_this_linux(
         assert [module._driver_ready() for _ in range(3)] == [False] * 3
     (record,) = caplog.records
     command = command.format(f"{sys.version_info[0]}.{sys.version_info[1]}")
-    assert f": {command}, then start again." in record.getMessage()
+    message = record.getMessage()
+    assert message.startswith("Unsloth: Training is up to 5 times slower: ")
+    assert message.endswith(
+        f". Install {'it' if compiler else 'one'}: {command}, then start again."
+    )
 
 
 def test_a_registry_of_another_shape_is_left_alone_and_never_raises(setup):
