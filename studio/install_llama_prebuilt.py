@@ -11748,7 +11748,7 @@ def install_prebuilt(
                 cpu_mechanism = force_cpu,
             )
             # Before the kept-install check and selection, which both read the runtime on disk.
-            ensure_linux_cuda_runtime_before_selection(initial_route)
+            ensure_linux_cuda_runtime_before_selection(initial_route, llama_tag)
             if existing_install_current_without_plan(
                 install_dir,
                 llama_tag = llama_tag,
@@ -12415,13 +12415,13 @@ def _install_cuda_runtime_wheels(wheels: tuple[str, ...]) -> bool:
 
 
 def _published_arm64_cuda_lines(
-    host: HostInfo, published_repo: str, published_release_tag: str
+    host: HostInfo, llama_tag: str, published_repo: str, published_release_tag: str
 ) -> set[str]:
     if _tegra_blocks_arm64_cuda(host):
         return set()
     host_sms = normalize_compute_caps(host.compute_caps)
     release = next(
-        iter(iter_resolved_published_releases("latest", published_repo, published_release_tag)),
+        iter(iter_resolved_published_releases(llama_tag, published_repo, published_release_tag)),
         None,
     )
     return {
@@ -12439,6 +12439,7 @@ def _published_arm64_cuda_lines(
 
 def _linux_cuda_runtime_wheels_to_supply(
     host: HostInfo,
+    llama_tag: str = "latest",
     published_repo: str = "",
     published_release_tag: str = "",
 ) -> tuple[str, ...]:
@@ -12457,7 +12458,9 @@ def _linux_cuda_runtime_wheels_to_supply(
     detected = detected_linux_runtime_lines()[0]
     if host.is_arm64 and driver_lines and driver_lines[0] not in detected:
         # Not every line has an ARM64 bundle; wheels nobody could use are 500 MB.
-        published = _published_arm64_cuda_lines(host, published_repo, published_release_tag)
+        published = _published_arm64_cuda_lines(
+            host, llama_tag, published_repo, published_release_tag
+        )
         driver_lines = [line for line in driver_lines if line in published]
     if any(line in driver_lines for line in detected):
         return ()
@@ -12469,13 +12472,15 @@ def _linux_cuda_runtime_wheels_to_supply(
     return ()
 
 
-def ensure_linux_cuda_runtime_before_selection(route: BackendRoute) -> None:
+def ensure_linux_cuda_runtime_before_selection(
+    route: BackendRoute, llama_tag: str = "latest"
+) -> None:
     """Installs the CUDA runtime wheels a chat-only Linux NVIDIA host lacks; never raises."""
     try:
         if route.backend not in (None, "auto", "cuda"):
             return
         wheels = _linux_cuda_runtime_wheels_to_supply(
-            route.host, route.published_repo, route.published_release_tag
+            route.host, llama_tag, route.published_repo, route.published_release_tag
         )
         if wheels:
             _install_cuda_runtime_wheels(wheels)

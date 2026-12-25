@@ -443,6 +443,7 @@ def arm64_cpu_install(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "resolve_simple_install_release_plans", resolve)
     state = type("State", (), {})()
     state.runtime, state.pip, state.pip_works, state.torch_line = [], [], True, None
+    state.asked = []
     host = logic.linux_host(
         machine = "aarch64",
         is_x86_64 = False,
@@ -482,14 +483,17 @@ def arm64_cpu_install(tmp_path, monkeypatch):
         "detect_torch_cuda_runtime_preference",
         lambda host: L.CudaRuntimePreference(state.torch_line, []),
     )
-    monkeypatch.setattr(
-        L,
-        "iter_resolved_published_releases",
-        lambda *a, **k: iter([L.ResolvedPublishedRelease(bundle = bundle, checksums = checksums)]),
-    )
+
+    def releases(tag, *args, **kwargs):
+        state.asked.append(tag)
+        return iter([L.ResolvedPublishedRelease(bundle = bundle, checksums = checksums)])
+
+    monkeypatch.setattr(L, "iter_resolved_published_releases", releases)
     logic.write_metadata(install_dir, cpu, checksums, llama_tag = "b1")
     state.asset = lambda: L.load_prebuilt_metadata(install_dir)["asset"]
-    state.update = lambda: L.install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    state.update = lambda tag = "latest": L.install_prebuilt(
+        install_dir, tag, "unslothai/llama.cpp", ""
+    )
     state.names = cpu.name, cuda
     return state
 
@@ -520,3 +524,10 @@ def test_an_arm64_wheel_that_does_not_install_leaves_the_cpu_install(arm64_cpu_i
     arm64_cpu_install.pip_works = False
     arm64_cpu_install.update()
     assert arm64_cpu_install.asset() == arm64_cpu_install.names[0]
+
+
+def test_a_pinned_llama_cpp_version_is_the_one_asked_for_a_bundle(arm64_cpu_install):
+    # UNSLOTH_LLAMA_TAG: the newest release says nothing about the bundles of an older one.
+    arm64_cpu_install.update("b1")
+    assert arm64_cpu_install.asset() == arm64_cpu_install.names[1]
+    assert set(arm64_cpu_install.asked) == {"b1"}
