@@ -8243,7 +8243,7 @@ _TRITON_HELPER_TRIED_KEY = "triton_helper_tried"
 
 
 def _add_missing_triton_helper() -> None:
-    """Tried once per dependency pass: the wheel may not fit this PC."""
+    """Tried once per dependency pass, so once per version: the wheel may not fit this PC."""
     global USE_UV
     if (
         not IS_WINDOWS
@@ -8261,7 +8261,7 @@ def _add_missing_triton_helper() -> None:
             return
         USE_UV = _bootstrap_uv()
         _ensure_triton_helper()
-        if _INSTALL_ACTIONS:
+        if _INSTALL_ACTIONS:  # 0: the download was unreachable, not tried
             install_manifest.update_manifest(**{_TRITON_HELPER_TRIED_KEY: TRITON_HELPER_VERSION})
     if _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION:
         _step("triton", "signed helper installed")
