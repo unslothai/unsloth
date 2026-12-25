@@ -43,7 +43,7 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
     {!open && (
       <div
         role="status"
-        className="create-rise create-composer flex max-w-full items-center gap-1 rounded-full py-1 pl-4 pr-1 text-ui-13 backdrop-blur-2xl"
+        className="create-rise create-notice create-composer flex max-w-full items-center gap-1 rounded-full py-1 pl-4 pr-1 text-ui-13 backdrop-blur-2xl"
       >
         <span className="min-w-0 truncate">The full install makes video faster.</span>
         <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setOpen(true)}>

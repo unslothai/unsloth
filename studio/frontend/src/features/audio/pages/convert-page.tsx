@@ -18,9 +18,9 @@ import {
   ArrowRight02Icon,
   ArrowUpDownIcon,
   ClosedCaptionIcon,
-  Mic01Icon,
-  MusicNote03Icon,
+  MusicThreeIcon,
 } from "@hugeicons/core-free-icons";
+import { MicIcon } from "@/lib/mic-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useEffect, useState } from "react";
 import { type AudioGalleryClip, fetchAudioBlob } from "../api";
@@ -147,7 +147,17 @@ function ConvertInputs({
       <ComposerChips>
         {caps && caps.modes.length > 1 ? (
           <ComposerSelect
-            icon={convert.mode === "singing" ? MusicNote03Icon : Mic01Icon}
+            icon={
+              convert.mode === "singing" ? (
+                <HugeiconsIcon
+                  icon={MusicThreeIcon}
+                  strokeWidth={1.75}
+                  className="size-4"
+                />
+              ) : (
+                <MicIcon className="size-4" />
+              )
+            }
             label="What the recording is"
             value={convert.mode}
             onChange={(mode) =>

@@ -41,7 +41,7 @@ export function ComposerField({
   children: ReactNode;
 }) {
   return (
-    <div className="create-rise grid min-w-0 content-start gap-1.5 rounded-[20px] bg-wash-5 px-3.5 py-2.5">
+    <div className="create-rise grid min-w-0 content-start gap-1.5 rounded-[18px] bg-wash-5 px-3 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-3">
         <span className="flex min-w-0 items-center gap-1">
           <FieldLabel

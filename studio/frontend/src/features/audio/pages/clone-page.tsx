@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import {
   ClosedCaptionIcon,
   FloppyDiskIcon,
-  TranslateIcon,
+  AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useState } from "react";
@@ -160,7 +160,13 @@ function CloneInputs({
         <ComposerChips>
           <ComposerSelect
             id="clone-language"
-            icon={TranslateIcon}
+            icon={
+              <HugeiconsIcon
+                icon={AiTranslateIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
             label="Language of the text to speak"
             value={clone.language || AUTO_LANGUAGE}
             onChange={(next) => setLanguage(next === AUTO_LANGUAGE ? "" : next)}

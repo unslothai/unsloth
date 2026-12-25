@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  COMPOSER_RUN,
   ComposerChip,
   ComposerSelect,
   ComposerToggle,
@@ -16,11 +17,11 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  AiTranslateIcon,
   Clock01Icon,
   Download01Icon,
-  TranslateIcon,
-  UserIcon,
-  UserMultipleIcon,
+  UserCircleIcon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -85,7 +86,13 @@ function SwitchChip({
   return (
     <ComposerToggle
       id={`transcribe-${name}`}
-      icon={name === "timestamps" ? Clock01Icon : UserMultipleIcon}
+      icon={
+        <HugeiconsIcon
+          icon={name === "timestamps" ? Clock01Icon : UserGroupIcon}
+          strokeWidth={1.75}
+          className="size-4"
+        />
+      }
       label={name === "timestamps" ? "Timestamps" : "Speakers"}
       title={value.always ? `Always on. ${value.hint}` : value.hint}
       on={value.checked || value.always === true}
@@ -155,7 +162,13 @@ export function TranscribeRail({
         {languages.length > 1 ? (
           <ComposerSelect
             id="transcribe-language"
-            icon={TranslateIcon}
+            icon={
+              <HugeiconsIcon
+                icon={AiTranslateIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
             label="Spoken language. Picking it helps with short or noisy clips."
             value={languageValue}
             onChange={(next) =>
@@ -184,7 +197,7 @@ export function TranscribeRail({
             label="Speaker accent"
             icon={
               <HugeiconsIcon
-                icon={UserIcon}
+                icon={UserCircleIcon}
                 strokeWidth={1.75}
                 className="size-4"
               />
@@ -492,7 +505,7 @@ export function TranscribeFooter({
           <p id="transcribe-notice">{notice}</p>
         ) : null}
       </div>
-      <div className="order-3 flex shrink-0 items-center gap-1.5">
+      <div className={cn(COMPOSER_RUN, "order-3")}>
         <RunButton
           label="Transcribe"
           shortcutLabel={shortcutLabel}

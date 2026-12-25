@@ -2,15 +2,26 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ComposerChip } from "@/features/create";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
-import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
+import {
+  AiMagicIcon,
+  AiTranslateIcon,
+  SmileIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import type { AudioOptionSpec } from "../audio-options";
 import { ComposerChips } from "../components/composer-parts";
 import type { AudioWorkflowId } from "../workflows";
 import { audioToolPanelsFor } from "./registry";
 import { panelValue } from "./select";
 import type { AudioModelContext, CoreInputs } from "./types";
+
+const PANEL_ICONS: Record<string, IconSvgElement> = {
+  "speak-voice": AiSpeechIcon,
+  "index-emotion": SmileIcon,
+  "f5-speed-dialect": SpeedMeterIcon,
+  "supertonic-language": AiTranslateIcon,
+};
 
 export function AudioToolPanels({
   workflow,
@@ -58,11 +69,7 @@ export function AudioToolPanels({
               label={panel.title}
               icon={
                 <HugeiconsIcon
-                  icon={
-                    panel.id === "speak-voice"
-                      ? AiSpeechIcon
-                      : SlidersHorizontalIcon
-                  }
+                  icon={PANEL_ICONS[panel.id] ?? AiMagicIcon}
                   strokeWidth={1.75}
                   className="size-4"
                 />

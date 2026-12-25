@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AiScanTextIcon } from "@hugeicons/core-free-icons";
+import { ScanImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 
@@ -93,7 +93,7 @@ export function DescribeImageButton({
         <TooltipTrigger asChild={true}>
           <PopoverTrigger asChild={true}>
             <button type="button" aria-label="Write a prompt from a picture" className={COMPOSER_PROMPT_BUTTON}>
-              <HugeiconsIcon icon={AiScanTextIcon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon icon={ScanImageIcon} strokeWidth={1.75} className="size-icon" />
             </button>
           </PopoverTrigger>
         </TooltipTrigger>

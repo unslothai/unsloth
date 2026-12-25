@@ -2,8 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  Add01Icon,
   ImageAdd02Icon,
+  PlusSignIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -160,7 +160,7 @@ export function ExtendPreview({
             )}
           >
             <HugeiconsIcon
-              icon={sides[side] ? Tick02Icon : Add01Icon}
+              icon={sides[side] ? Tick02Icon : PlusSignIcon}
               strokeWidth={2}
               className="size-3.5"
             />

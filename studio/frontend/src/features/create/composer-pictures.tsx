@@ -5,11 +5,7 @@ import { Cancel01Icon, ImageAdd02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useRef } from "react";
 
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import {
   Tooltip,
   TooltipContent,
@@ -20,6 +16,7 @@ import { blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
+import { ComposerPopover } from "./composer";
 import { PictureGrid } from "./picture-thumbs";
 
 const SLOT = "size-[calc(48px*var(--ui-space-scale,1))] rounded-[14px]";
@@ -143,21 +140,14 @@ export function AddPictureButton({
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
-      <PopoverContent
-        side="top"
-        align="start"
-        sideOffset={10}
-        // Focus on the first tile would open its hint over the title.
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          (event.currentTarget as HTMLElement | null)?.focus();
-        }}
+      <ComposerPopover
+        button={button}
         // Words come next, and focus back on the button would open its hint over them.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           button.current?.closest("form")?.querySelector("textarea")?.focus();
         }}
-        className="flex w-[min(26rem,calc(100vw-2rem))] flex-col gap-3 rounded-3xl p-3 outline-none"
+        className="w-104 gap-3 outline-none"
       >
         <p className="px-1 text-ui-14 font-medium">{title}</p>
         <PictureGrid
@@ -175,7 +165,7 @@ export function AddPictureButton({
             onItem(item);
           }}
         />
-      </PopoverContent>
+      </ComposerPopover>
     </Popover>
   );
 }

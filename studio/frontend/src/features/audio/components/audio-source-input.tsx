@@ -3,12 +3,9 @@
 
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
+import { ComposerPopover } from "@/features/create";
 import {
   nativeAttachmentIntentToFile,
   registerNativeAttachmentPath,
@@ -21,10 +18,10 @@ import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
   Cancel01Icon,
-  HistoryIcon,
+  Clock01Icon,
   PlusSignIcon,
   Upload01Icon,
-  UserIcon,
+  UserCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -83,7 +80,7 @@ export interface AudioSourceInputHandle {
 }
 
 const TILE =
-  "@container/source grid gap-2.5 rounded-[20px] bg-wash-5 p-2.5 transition-[background-color,box-shadow]";
+  "@container/source grid gap-2.5 rounded-[18px] bg-wash-5 p-2.5 transition-[background-color,box-shadow]";
 const ROUND =
   "grid size-[calc(40px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full bg-wash-8 text-muted-foreground";
 const WAY_IN =
@@ -103,10 +100,12 @@ function SourceList({
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild={true}>
         <Button
+          ref={button}
           type="button"
           variant="ghost"
           disabled={disabled}
@@ -118,14 +117,9 @@ function SourceList({
           <span className={WAY_IN_LABEL}>{label}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align="end"
-        sideOffset={8}
-        className="w-80 rounded-3xl p-3"
-      >
+      <ComposerPopover button={button} align="end" className="p-3">
         {children(() => setOpen(false))}
-      </PopoverContent>
+      </ComposerPopover>
     </Popover>
   );
 }
@@ -298,7 +292,7 @@ export function AudioSourceInput({
           </Button>
         </div>
       ) : showSelected && status.phase !== "error" ? (
-        <div className="create-rise grid gap-1.5 px-1">
+        <div className="create-rise grid gap-1.5 px-0.5">
           <div className="flex min-w-0 items-center gap-2 text-ui-12">
             <span
               id={`${id}-label`}
@@ -342,6 +336,8 @@ export function AudioSourceInput({
               durationS={durationS}
               src={preview.url}
               label={name || label}
+              timeAlign="single"
+              className="pr-1.5 [&_[data-slot=button]]:bg-wash-8"
             />
           )}
           {status.phase === "uploading" ? (
@@ -421,7 +417,7 @@ export function AudioSourceInput({
                   ? recordHint
                   : dragging
                     ? "Drop it here"
-                    : "Drop a file here, or"}
+                    : "Drop a file here"}
               </span>
             </span>
             {/* Announced once. No timer: it would speak every second. */}
@@ -475,7 +471,7 @@ export function AudioSourceInput({
                     label="History"
                     disabled={disabled}
                     icon={
-                      <HugeiconsIcon icon={HistoryIcon} strokeWidth={1.75} />
+                      <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} />
                     }
                   >
                     {(close) =>
@@ -523,7 +519,9 @@ export function AudioSourceInput({
                   <SourceList
                     label="Saved voices"
                     disabled={disabled}
-                    icon={<HugeiconsIcon icon={UserIcon} strokeWidth={1.75} />}
+                    icon={
+                      <HugeiconsIcon icon={UserCircleIcon} strokeWidth={1.75} />
+                    }
                   >
                     {(close) => (
                       <VoicePicker

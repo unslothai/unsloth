@@ -52,7 +52,7 @@ function Thumb({
       title={wallPrompt(item)}
       onClick={() => onPick(item)}
       className={cn(
-        "relative aspect-square shrink-0 overflow-hidden rounded-xl bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
+        "relative aspect-square shrink-0 overflow-hidden rounded-lg bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
         current
           ? "ring-2 ring-foreground ring-offset-2 ring-offset-card"
           : "opacity-75 hover:opacity-100 focus-visible:opacity-100",
@@ -97,7 +97,7 @@ function UploadTile({
             aria-label="Upload a picture"
             onClick={() => input.current?.click()}
             className={cn(
-              "flex aspect-square shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex aspect-square shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               className,
             )}
           >
@@ -199,7 +199,7 @@ export function PictureStrip({
         }
         className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-3xl bg-card/95 p-2 shadow-lg ring-1 ring-border/70 backdrop-blur-xl [scrollbar-width:none]"
       >
-        <UploadTile onFile={onFile} className="rounded-lg" />
+        <UploadTile onFile={onFile} />
         {stacks
           .slice(0, Math.max(shown, at + 1))
           .map(({ item, versions }, index) =>
@@ -215,7 +215,6 @@ export function PictureStrip({
                     item={version}
                     current={version.id === current}
                     onPick={onPick}
-                    className="rounded-lg"
                   />
                 ))}
               </fieldset>
@@ -225,7 +224,6 @@ export function PictureStrip({
                 item={item}
                 current={index === at}
                 onPick={onPick}
-                className="rounded-lg"
               />
             ),
           )}

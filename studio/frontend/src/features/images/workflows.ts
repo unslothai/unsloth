@@ -129,11 +129,11 @@ export function recipeWorkflowTab(workflow: string | null | undefined): Workflow
 }
 
 export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
-  create: "Describe the picture you want",
+  create: "Describe your picture",
   edit: "Say what to change",
   transform: "Describe how the picture should look",
   inpaint: "Describe what goes in the painted area",
-  extend: "Describe what fills the new space",
+  extend: "Describe the new space",
   upscale: "Describe the picture, to guide the new detail",
   reference: "Describe the new picture",
 };

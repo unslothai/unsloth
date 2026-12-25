@@ -248,3 +248,25 @@ test("up in an empty prompt walks back through what was made, each prompt once",
     ["a fox", "a barn"],
   );
 });
+
+test("a tool opened before the gallery loads takes the picture the stage then shows", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(
+    page,
+    /pictureAwaited\.current = next !== "create" && !stagePicture;/,
+  );
+  assert.match(
+    page,
+    /if \(workflow !== "create" && !initImage\) takePicture\(stagePicture\);/,
+  );
+});
+
+test("prompt bar settings open over the bar, never on top of it", () => {
+  const composer = readSrc("features/create/composer.tsx");
+  assert.match(composer, /<PopoverAnchor virtualRef=\{spot\} \/>/);
+  for (const file of [
+    "features/create/composer-pictures.tsx",
+    "features/audio/components/audio-source-input.tsx",
+  ])
+    assert.doesNotMatch(readSrc(file), /<PopoverContent/, file);
+});

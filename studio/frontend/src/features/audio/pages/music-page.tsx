@@ -13,9 +13,9 @@ import { PillTabs } from "@/features/model-picker/components/model-selector/pill
 import {
   Clock01Icon,
   Layers01Icon,
-  Mic01Icon,
-  TextAlignLeftIcon,
+  TextAlignLeft01Icon,
 } from "@hugeicons/core-free-icons";
+import { MicIcon } from "@/lib/mic-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useState } from "react";
 import type { AudioGalleryClip } from "../api";
@@ -219,7 +219,7 @@ function SongInputs({
         {instrumental.shown ? (
           <ComposerToggle
             id="music-instrumental"
-            icon={Mic01Icon}
+            icon={<MicIcon className="size-4" />}
             label="Instrumental"
             title={
               instrumental.reason ?? "No vocals; the lyrics are kept for later."
@@ -231,7 +231,13 @@ function SongInputs({
         ) : null}
         {showLyrics && !required && !lyrics.trim() ? (
           <ComposerToggle
-            icon={TextAlignLeftIcon}
+            icon={
+              <HugeiconsIcon
+                icon={TextAlignLeft01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
             label="Lyrics"
             title="Write what is sung"
             on={writing}

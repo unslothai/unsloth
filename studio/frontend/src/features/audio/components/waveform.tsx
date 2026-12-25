@@ -78,7 +78,7 @@ export function Waveform({
   size?: "default" | "lg";
   /** The host draws its own play button through `controlRef` (the clip card's header). */
   hidePlay?: boolean;
-  timeAlign?: "start" | "end";
+  timeAlign?: "start" | "end" | "single";
 }) {
   const large = size === "lg";
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -318,8 +318,15 @@ export function PlaybackTime({
 }: {
   position: number;
   duration: number;
-  align?: "start" | "end";
+  /** "single" shows one time only, so it needs no room for two. */
+  align?: "start" | "end" | "single";
 }) {
+  if (align === "single")
+    return (
+      <span className="shrink-0 font-mono text-ui-11 tabular-nums text-muted-foreground">
+        {formatSeconds(position > 0 ? position : duration)}
+      </span>
+    );
   return (
     <span
       className={cn(

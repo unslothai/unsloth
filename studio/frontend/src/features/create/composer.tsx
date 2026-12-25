@@ -5,16 +5,23 @@ import {
   Cancel01Icon,
   DiceFaces03Icon,
   SlidersHorizontalIcon,
-  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -31,6 +38,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -43,19 +51,21 @@ export const COMPOSER_INPUT =
   "block max-h-[min(16rem,34dvh)] min-h-12 w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 py-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 // On a phone the chips take a line of their own above the buttons.
 export const COMPOSER_ROW =
-  "flex min-w-0 items-center gap-1.5 pt-2 @max-[34rem]/composer:flex-wrap @max-[34rem]/composer:justify-end";
+  "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:flex-wrap @max-[34rem]/composer:gap-y-2";
+export const COMPOSER_RUN =
+  "flex shrink-0 items-center gap-1.5 @max-[34rem]/composer:flex-1";
 export const COMPOSER_CHIPS =
-  "flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:basis-full";
+  "flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:-mx-2.5 @max-[34rem]/composer:basis-full @max-[34rem]/composer:px-2.5";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-5 px-3 text-ui-13 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 aria-expanded:text-foreground dark:hover:bg-wash-10";
 export const COMPOSER_GO =
-  "h-[calc(38px*var(--ui-space-scale,1))] min-w-28 shrink-0 gap-2 rounded-full px-5 py-0 text-ui-14 font-semibold bg-control-accent text-control-accent-foreground transition-[background-color,opacity,transform] hover:bg-control-accent/85 active:scale-[0.97] disabled:bg-control-accent/25 disabled:text-foreground/45 disabled:opacity-100 motion-reduce:active:scale-100";
+  "h-[calc(38px*var(--ui-space-scale,1))] min-w-28 shrink-0 @max-[34rem]/composer:flex-1 gap-2 rounded-full px-5 py-0 text-ui-14 font-semibold bg-control-accent text-control-accent-foreground transition-[background-color,opacity,transform] hover:bg-control-accent/85 active:scale-[0.97] disabled:bg-control-accent/25 disabled:text-foreground/45 disabled:opacity-100 motion-reduce:active:scale-100";
 export const COMPOSER_CHOOSE =
-  "h-[calc(38px*var(--ui-space-scale,1))] shrink-0 gap-2 rounded-full bg-foreground px-5 py-0 text-ui-14 font-semibold text-background transition-[opacity,transform] hover:bg-foreground hover:opacity-90 active:scale-[0.97] motion-reduce:active:scale-100";
+  "h-[calc(38px*var(--ui-space-scale,1))] shrink-0 @max-[34rem]/composer:flex-1 gap-2 rounded-full bg-foreground px-5 py-0 text-ui-14 font-semibold text-background transition-[opacity,transform] hover:bg-foreground hover:opacity-90 active:scale-[0.97] motion-reduce:active:scale-100";
 export const COMPOSER_STOP =
   "h-[calc(38px*var(--ui-space-scale,1))] shrink-0 gap-2 rounded-full border-0 bg-wash-8 px-4 py-0 text-ui-13 font-medium text-foreground hover:bg-wash-10 dark:hover:bg-wash-10";
 export const COMPOSER_NOTE =
-  "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full @max-[44rem]/composer:pt-1";
+  "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full @max-[34rem]/composer:order-none @max-[34rem]/composer:px-3 @max-[34rem]/composer:text-left";
 
 export interface CreateTool {
   id: string;
@@ -195,7 +205,7 @@ export function ComposerPrompt({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 px-0.5">
+    <div className="flex min-w-0 items-start gap-2 pl-1.5 has-[>ul]:pl-0">
       {slots}
       <div className="min-w-0 flex-1">{children}</div>
       <div className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center">
@@ -224,6 +234,47 @@ export function ComposerPrompt({
   );
 }
 
+/** Opens over the whole bar, level with its button, so it never hides what it changes. */
+export function ComposerPopover({
+  button,
+  className,
+  ...props
+}: ComponentProps<typeof PopoverContent> & {
+  button: RefObject<HTMLElement | null>;
+}) {
+  const spot = useRef({
+    getBoundingClientRect: () => {
+      const own = button.current?.getBoundingClientRect() ?? new DOMRect();
+      const bar =
+        button.current?.closest(".create-composer")?.getBoundingClientRect() ??
+        own;
+      const across = window.innerWidth < 640 ? bar : own;
+      return new DOMRect(across.x, bar.y, across.width, bar.height);
+    },
+  });
+  return (
+    <>
+      <PopoverAnchor virtualRef={spot} />
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        // Focusing the first field would open its hint.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus();
+        }}
+        className={cn(
+          "create-popover flex w-80 flex-col gap-4 rounded-3xl p-4 max-sm:w-(--radix-popover-trigger-width) max-sm:max-w-none",
+          EVEN_LABELS,
+          className,
+        )}
+        {...props}
+      />
+    </>
+  );
+}
+
 export function ComposerChip({
   icon,
   label,
@@ -245,10 +296,12 @@ export function ComposerChip({
   attention?: boolean;
   dataTour?: string;
 }) {
+  const button = useRef<HTMLButtonElement>(null);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild={true}>
         <Button
+          ref={button}
           type="button"
           variant="ghost"
           aria-label={label}
@@ -267,23 +320,9 @@ export function ComposerChip({
           />
         </Button>
       </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align="start"
-        sideOffset={10}
-        // Focusing the first field would open its hint.
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          (event.currentTarget as HTMLElement | null)?.focus();
-        }}
-        className={cn(
-          "flex w-80 flex-col gap-4 rounded-3xl p-4",
-          EVEN_LABELS,
-          className,
-        )}
-      >
+      <ComposerPopover button={button} className={className}>
         {popover}
-      </PopoverContent>
+      </ComposerPopover>
     </Popover>
   );
 }
@@ -298,7 +337,7 @@ export function ComposerSelect({
   disabled,
 }: {
   id?: string;
-  icon: IconSvgElement;
+  icon: ReactNode;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -316,7 +355,7 @@ export function ComposerSelect({
           "!w-auto max-w-52 !bg-wash-5 shadow-none hover:!bg-wash-10 data-[size=default]:h-[calc(34px*var(--ui-space-scale,1))]",
         )}
       >
-        <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+        {icon}
         <SelectValue />
       </SelectTrigger>
       <SelectContent side="top" align="start">
@@ -339,7 +378,7 @@ export function ComposerToggle({
   disabled,
   id,
 }: {
-  icon: IconSvgElement;
+  icon: ReactNode;
   label: string;
   title?: string;
   on: boolean;
@@ -363,11 +402,15 @@ export function ComposerToggle({
           "bg-control-accent/15 text-foreground hover:bg-control-accent/25 dark:hover:bg-control-accent/25",
       )}
     >
-      <HugeiconsIcon
-        icon={on ? Tick02Icon : icon}
-        strokeWidth={on ? 2.25 : 1.75}
-        className={cn("size-4", on && "text-control-accent")}
-      />
+      {on ? (
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          strokeWidth={2.25}
+          className="size-4 text-control-accent"
+        />
+      ) : (
+        icon
+      )}
       {label}
     </Button>
   );
@@ -406,7 +449,7 @@ export function SettingsToggle() {
 }
 
 export const COMPOSER_QUEUE =
-  "create-rise create-composer w-full overflow-hidden rounded-[22px] px-1.5 pb-1.5 text-ui-13 backdrop-blur-2xl";
+  "create-rise create-composer w-full overflow-hidden rounded-[28px] px-2.5 pb-2.5 text-ui-13 backdrop-blur-2xl";
 
 const RING = 2 * Math.PI * 8;
 

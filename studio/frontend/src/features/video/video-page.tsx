@@ -28,11 +28,11 @@ import {
   Cancel01Icon,
   FlimSlateIcon,
   HistoryIcon,
-  Image02Icon,
   ImageAdd02Icon,
   ImageCropIcon,
+  ImageIcon,
   InformationCircleIcon,
-  PaintBrush02Icon,
+  MagicWand01Icon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -49,6 +49,7 @@ import {
   COMPOSER_MODEL,
   COMPOSER_NOTE,
   COMPOSER_ROW,
+  COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerChip,
   ComposerDrop,
@@ -63,6 +64,7 @@ import {
   MediaWall,
   WallViewer,
   RatioGlyph,
+  RatioTiles,
   SettingsToggle,
   StopRing,
   TrainButton,
@@ -4495,12 +4497,12 @@ function VideoGenerator({
     },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", icon: Image02Icon },
+      { id: "animate", label: "Animate", icon: ImageIcon },
       { id: "continue", label: "Continue", icon: ArrowRight02Icon },
       {
         id: "restyle",
         label: "Restyle",
-        icon: PaintBrush02Icon,
+        icon: MagicWand01Icon,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
           : localRefusal !== null
@@ -4587,7 +4589,7 @@ function VideoGenerator({
   const dropTargets: DropTarget[] = supportsReferences
     ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }]
     : [
-        { id: "start", label: "Start from it", icon: Image02Icon },
+        { id: "start", label: "Start from it", icon: ImageIcon },
         ...(supportsLastFrame ? [{ id: "end", label: "End on it", icon: ArrowRight02Icon }] : []),
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
@@ -4638,7 +4640,7 @@ function VideoGenerator({
           setNumFrames(frames);
         }}
       >
-        <SelectTrigger>
+        <SelectTrigger className="w-full">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -4662,8 +4664,24 @@ function VideoGenerator({
       onChange={setRuns}
     />
   );
-  const sizeFields = (
-    <>
+  const ratioTiles = (
+    <RatioTiles
+      value={sourceSized ? MATCH_SOURCE : aspect}
+      portrait={portrait}
+      onPick={(key, turned) => {
+        setAspect(key);
+        setPortrait(turned);
+        const area = Math.sqrt(shownSize[0] * shownSize[1]);
+        const ratio = Math.sqrt(ratioHW(key, turned));
+        applySize(
+          snapVideoDim(area / ratio, sizeLimits),
+          snapVideoDim(area * ratio, sizeLimits),
+          true,
+        );
+      }}
+    />
+  );
+  const ratioField = (
       <Field
         label="Aspect ratio"
         hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height. With a keyframe or a clip to continue staged, Match source keeps its own shape."
@@ -4680,7 +4698,9 @@ function VideoGenerator({
           }
         />
       </Field>
-
+  );
+  const sizeFields = (
+    <>
       <Field
         label="Resolution"
         hint={`Width and height in pixels, in steps of ${sizeLimits.multiple}. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes keep about the same pixel count and may lower quality.`}
@@ -4721,7 +4741,7 @@ function VideoGenerator({
             if (preset) applySize(preset[0], preset[1]);
           }}
         >
-          <SelectTrigger aria-label="Trained sizes">
+          <SelectTrigger aria-label="Trained sizes" className="w-full">
             <SelectValue placeholder="Choose a trained size" />
           </SelectTrigger>
           <SelectContent>
@@ -4734,6 +4754,17 @@ function VideoGenerator({
           </SelectContent>
         </Select>
       </Field>
+    </>
+  );
+  const sizePopover = (
+    <>
+      {ratioTiles}
+      {canvasSource && matchedResolution && !sourceSized && (
+        <Button type="button" size="sm" variant="secondary" onClick={() => changeAspect(MATCH_SOURCE)}>
+          Match the {startFrom === "continue" ? "clip" : "picture"}
+        </Button>
+      )}
+      {sizeFields}
     </>
   );
 
@@ -5001,7 +5032,7 @@ function VideoGenerator({
                     className={COMPOSER_INPUT}
                     placeholder={
                       !hasStart
-                        ? "Describe the video you want"
+                        ? "Describe your video"
                         : startFrom === "continue"
                           ? "Describe what happens next"
                           : "Describe how the picture should move"
@@ -5029,7 +5060,7 @@ function VideoGenerator({
                     {isMobileShell && modelPicker}
                     {!hosted && (
                       <>
-                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeFields}>
+                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizePopover}>
                           {shownSize[0]} × {shownSize[1]}
                         </ComposerChip>
                         <ComposerChip
@@ -5051,7 +5082,7 @@ function VideoGenerator({
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
                   <SettingsToggle />
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className={COMPOSER_RUN}>
                     {generating ? (
                       <>
                         <Button
@@ -5593,6 +5624,7 @@ function VideoGenerator({
                 <ConnectedVideoFields model={hosted} kept={connectedSettings} onChange={setConnectedSettings} />
               ) : (
                 <>
+                  {ratioField}
                   {sizeFields}
                   {durationField}
                 </>

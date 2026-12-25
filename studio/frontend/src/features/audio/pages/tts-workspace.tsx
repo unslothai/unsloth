@@ -21,6 +21,7 @@ import {
   COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
+  COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerPrompt,
   StopRing,
@@ -191,7 +192,7 @@ export function RunButton({
   if (instead) {
     const others = blocker?.actions?.filter((action) => !action.primary) ?? [];
     return (
-      <span className="flex shrink-0 items-center gap-px">
+      <span className="flex shrink-0 items-center gap-px @max-[34rem]/composer:flex-1">
         <Button
           type="button"
           className={cn(COMPOSER_CHOOSE, others.length > 0 && "rounded-r-none pr-4")}
@@ -205,7 +206,7 @@ export function RunButton({
             <DropdownMenuTrigger asChild={true}>
               <Button
                 type="button"
-                className={cn(COMPOSER_CHOOSE, "rounded-l-none pl-2.5 pr-3.5 has-[>svg:last-child]:pl-2.5 has-[>svg:last-child]:pr-3.5")}
+                className={cn(COMPOSER_CHOOSE, "@max-[34rem]/composer:flex-none rounded-l-none pl-2.5 pr-3.5 has-[>svg:last-child]:pl-2.5 has-[>svg:last-child]:pr-3.5")}
                 aria-label="Suggested models"
                 title="Suggested models"
               >
@@ -215,7 +216,12 @@ export function RunButton({
                 />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" side="top" sideOffset={8}>
+            <DropdownMenuContent
+              align="end"
+              side="top"
+              sideOffset={8}
+              className="w-max"
+            >
               {others.map((action) => (
                 <DropdownMenuItem key={action.label} onSelect={action.onClick}>
                   {action.label.charAt(0).toUpperCase() + action.label.slice(1)}
@@ -524,7 +530,7 @@ export function TtsFooter({
           note
         )}
       </div>
-      <div className="order-3 flex shrink-0 items-center gap-1.5">
+      <div className={cn(COMPOSER_RUN, "order-3")}>
         {secondaryAction}
         <RunButton
           label={runLabel}

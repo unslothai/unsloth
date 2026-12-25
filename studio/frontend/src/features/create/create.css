@@ -18,6 +18,30 @@
     rgb(0 0 0 / 0.75);
 }
 
+/* Its own surface: the bar behind it has the same grey. */
+.create-popover {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent), 0 16px 44px -10px
+    rgb(0 0 0 / 0.28);
+}
+
+.dark .create-popover {
+  background-color: color-mix(in oklab, var(--popover) 96%, var(--foreground));
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent), 0 20px 50px -10px
+    rgb(0 0 0 / 0.8);
+}
+
+/* The dark segment is the popover's own grey. */
+.dark .create-popover .hub-tab-toggle-pill {
+  background-color: rgb(255 255 255 / calc(0.12 * var(--contrast-wash-gain, 1)));
+}
+
+/* The space over the bar belongs to whatever just opened there. */
+.create-notice:has(~ .create-composer [aria-expanded="true"]) {
+  visibility: hidden;
+}
+
 .create-tools {
   scrollbar-width: none;
   mask-image: linear-gradient(

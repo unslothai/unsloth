@@ -134,7 +134,7 @@ function EditInputs({
           />
       </ComposerField>
 
-      <div className="grid min-w-0 content-start gap-2">
+      <div className="flex min-w-0 flex-col gap-2 [&>:last-child]:flex-1">
       {deliveryRange ? (
         <PillTabs
           ariaLabel="What to change"

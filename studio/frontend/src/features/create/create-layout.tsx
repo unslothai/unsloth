@@ -2,13 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  ArrowLeft01Icon,
   Cancel01Icon,
   FlimSlateIcon,
   ImageIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
@@ -58,7 +58,7 @@ const ORIGINS = [
 export const HEADER_MODEL =
   "min-w-24 max-w-80 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] bg-card/95 shadow-sm ring-1 ring-border/70 hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
 export const COMPOSER_MODEL =
-  "min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
+  "min-w-40 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
 
 const MEDIA: {
   value: MediaRailKind;
@@ -243,7 +243,7 @@ export function CreateHeader({
           {back && onHome && (
             <HeaderButton
               label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-              icon={ArrowLeft01Icon}
+              icon={ChevronLeftStandardIcon}
               onClick={onHome}
             />
           )}
@@ -377,7 +377,7 @@ export function TrainButton({
       aria-pressed={pressed}
       onClick={onClick}
       className={cn(
-        "ml-1 flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[60rem]:px-2",
+        "ml-1 flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[60rem]:px-2.5",
         pressed
           ? "bg-foreground text-background"
           : "bg-wash-5 text-foreground/85 hover:bg-wash-10 hover:text-foreground",
@@ -414,7 +414,7 @@ export function CreateDock({
     <>
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(var(--create-dock-height,180px)*0.8)] bg-gradient-to-t from-background to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(var(--create-dock-height,180px)*0.8)] bg-gradient-to-t from-background from-20% to-transparent"
       />
       <div
         ref={ref}
@@ -488,7 +488,7 @@ export function RatioTiles({
             aria-pressed={on}
             onClick={() => onPick(tile.key, tile.portrait)}
             className={cn(
-              "grid justify-items-center gap-1.5 rounded-xl pb-1.5 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "grid justify-items-center gap-1.5 rounded-lg pb-2 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
               on
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -583,7 +583,7 @@ export function CreatePanel({
       style={{ maxWidth: `${max * rail.scale}px` }}
       className={cn(
         "relative w-[var(--media-rail-width,408px)] shrink-0 pb-4 pr-4 pt-1.5 @max-[56rem]:absolute @max-[56rem]:inset-0 @max-[56rem]:z-30 @max-[56rem]:w-full @max-[56rem]:!max-w-none @max-[56rem]:bg-background @max-[56rem]:p-0",
-        open ? "flex" : "hidden",
+        open ? "flex items-start" : "hidden",
       )}
     >
       <PanelResizeHandle
@@ -609,7 +609,7 @@ export function CreatePanel({
         dataSlot="media-rail-resize-handle"
         className="@max-[56rem]:hidden"
       />
-      <div className="create-rise flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:rounded-none @max-[56rem]:bg-transparent @max-[56rem]:ring-0">
+      <div className="create-rise flex max-h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:h-full @max-[56rem]:rounded-none @max-[56rem]:bg-transparent @max-[56rem]:ring-0">
         <div className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-3 max-sm:px-4 @max-[56rem]:pt-1">
           <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
             {title}

@@ -34,7 +34,7 @@ import {
   ArrowUpDownIcon,
   HistoryIcon,
   ImageIcon,
-  AiScanTextIcon,
+  ScanImageIcon,
   Edit03Icon,
   FlimSlateIcon,
   ImageAdd02Icon,
@@ -163,6 +163,7 @@ import {
   COMPOSER_MODEL,
   COMPOSER_NOTE,
   COMPOSER_ROW,
+  COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerChip,
   ComposerDrop,
@@ -727,6 +728,10 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
 // Over the picture's foot; a running job shows its progress there instead.
 const STAGE_BAR =
   "absolute bottom-7 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted";
+/** The bar's place on a picture the stage shows with room above and below. */
+const pictureFoot = ({ width, height }: { width: number; height: number }) => ({
+  bottom: `calc(1.75rem + (100cqh - min(100cqh, 100cqw * ${height / width}, ${height}px)) / 2)`,
+});
 const RUNS_SLIDER_MAX = 128;
 const COUNTS = [1, 2, 4, 8];
 const DIM_OPTIONS = [
@@ -2901,6 +2906,7 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
+  const [openingPicture, setOpeningPicture] = useState(false);
   const livePreviewSrc =
     busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
   const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
@@ -6487,7 +6493,7 @@ export function ImagesPage({
     computerProblem,
     missing:
       workflow !== "create" && !initImage
-        ? noModel ? "" : "Pick a picture first."
+        ? noModel || openingPicture ? "" : "Pick a picture first."
         : workflow === "inpaint" && !maskImage
           ? "Paint over the part to change."
           : prompt.trim()
@@ -7118,15 +7124,29 @@ export function ImagesPage({
     icon,
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   }));
+  const takePicture = (picture: StagePicture) => {
+    const claimed = ++editRequest.current;
+    setOpeningPicture(true);
+    picture
+      .read()
+      .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, picture.id))
+      .catch(() => toast.error("Could not read the image"))
+      .finally(() => setOpeningPicture(false));
+  };
+  // A tool opened before the gallery has loaded still works on the picture the stage then shows.
+  const pictureAwaited = useRef(false);
+  useEffect(() => {
+    if (!stagePicture || !pictureAwaited.current) return;
+    pictureAwaited.current = false;
+    if (workflow !== "create" && !initImage) takePicture(stagePicture);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stagePicture]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     setWorkflow(next);
+    pictureAwaited.current = next !== "create" && !stagePicture;
     if (next === "create" || !stagePicture || (initImage && initSourceId === stagePicture.id)) return;
-    const claimed = ++editRequest.current;
-    stagePicture
-      .read()
-      .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, stagePicture.id))
-      .catch(() => toast.error("Could not read the image"));
+    takePicture(stagePicture);
   };
   const tools = {
     label: "Tools",
@@ -7198,7 +7218,7 @@ export function ImagesPage({
           ...(canUse("edit") ? [{ id: "edit", label: "Edit it", icon: Edit03Icon }] : []),
           ...(canUse("reference") ? [{ id: "reference", label: "Use as reference", icon: ImagesIcon }] : []),
           { id: "video", label: "Make a video", icon: FlimSlateIcon },
-          { id: "describe", label: "Write its prompt", icon: AiScanTextIcon },
+          { id: "describe", label: "Write its prompt", icon: ScanImageIcon },
         ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
     const use = (dataUrl: string, id?: string) => {
@@ -7372,7 +7392,6 @@ export function ImagesPage({
   const howManyField = (
     <Field label="How many images">
       <PillTabs
-        compact
         ariaLabel="How many images"
         className="w-full"
         value={String(howMany)}
@@ -7603,7 +7622,7 @@ export function ImagesPage({
                 )}
                 <div
                   className={cn(
-                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4",
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 [container-type:size]",
                     paintShown && "hidden",
                   )}
                 >
@@ -7663,7 +7682,7 @@ export function ImagesPage({
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                           live in the Recipe popover. */}
                       {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div className={cn(STAGE_BAR, busy === "generating" && "hidden")}>
+                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, busy === "generating" && "hidden")}>
                         <Button
                           size="icon-sm"
                           variant="ghost"
@@ -7718,7 +7737,7 @@ export function ImagesPage({
                           className="size-full object-contain"
                         />
                       )}
-                      <div className={STAGE_BAR}>
+                      <div style={pictureFoot(selected)} className={STAGE_BAR}>
                         {srcErrors[selected.id] ? (
                           <>
                             <span role="alert" className="sr-only">Full-resolution download failed.</span>
@@ -7928,7 +7947,7 @@ export function ImagesPage({
                     )
                   )}
                   <SettingsToggle />
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className={COMPOSER_RUN}>
                     {busy === "generating" ? (
                       /* Replaces Generate while a run is in flight. Every workflow funnels through the same
                          handler, so one control stops all of them. */

@@ -9,9 +9,8 @@ import {
   ComposerChip,
   ComposerPrompt,
 } from "@/features/create";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
-import { DashboardSpeed01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps } from "react";
 import { SPEECH_TEXT_EXAMPLES } from "../audio-workspace-constants";
@@ -114,7 +113,7 @@ export function SpeakConnectionRail({
           label="Speed"
           icon={
             <HugeiconsIcon
-              icon={DashboardSpeed01Icon}
+              icon={SpeedMeterIcon}
               strokeWidth={1.75}
               className="size-4"
             />

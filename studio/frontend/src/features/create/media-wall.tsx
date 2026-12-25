@@ -447,6 +447,7 @@ const WallTile = memo(function WallTile({
                 visual
                   ? "bg-black/45 text-white hover:bg-black/65"
                   : "text-muted-foreground hover:bg-accent",
+                !favorite && "pointer-coarse:hidden",
                 favorite && (visual ? "text-amber-300" : "text-amber-500"),
               )}
             >
