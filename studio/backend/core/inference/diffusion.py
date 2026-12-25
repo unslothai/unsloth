@@ -1870,6 +1870,7 @@ def _encoder_layers(pipe: Any) -> list:
 def _release_prefix_kv(pipe: Any) -> None:
     """Drop the denoiser's prefix KV caches (and a CFG-parallel replica's copies) before VAE decode."""
     try:
+        q21_host_prefix.end_render(pipe)
         released = release_prefix_kv(getattr(pipe, "transformer", None))
         if released:
             release_cfg_prefix_kv(pipe)
@@ -3793,7 +3794,9 @@ def _untiled_encode_shortfall_mib(vae: Any, x: Any) -> Optional[int]:
         per_latent = encode_mib_per_latent(ratio, _fused(vae), type(vae).__name__)
         if per_latent is None or ratio <= 0:
             return None
-        free, total = torch.cuda.mem_get_info(x.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(x.device)
         free += cuda_reusable_cache_bytes(x.device)
         free -= user_budget_reserve_bytes(x.device, total)
         elem = next(vae.encoder.parameters()).element_size()
@@ -5596,6 +5599,11 @@ def _pipeline_quant_uncompilable_reason(
             "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
+        from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
+
+        blocked = precision_blocked_reason()
+        if blocked is not None:
+            return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
             "family/device that does not compile), and a quantised transformer that is not "
@@ -16368,8 +16376,19 @@ class DiffusionBackend:
                         install_ref_preprocess(pipe, logger = logger)
                     except Exception as exc:  # noqa: BLE001 - optional: stock CPU path stays
                         logger.warning("diffusion.ref_preprocess: not installed: %s", exc)
-                    # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
+                    gguf_fp16_engaged = False
                     if gguf_transformer:
+                        # Volta / Turing: the float32 blocks multiply in float16. After AdaLN moved the modulation
+                        # layers (it skips wrapped ones), before the offload hooks capture ``forward``.
+                        if speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF:
+                            from .diffusion_gguf_fp16 import install_gguf_fp16
+                            gguf_fp16_engaged = (
+                                install_gguf_fp16(
+                                    pipe, target.torch_device, logger = logger, attention = False
+                                )
+                                > 0
+                            )
+                        # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
                         try:
                             from . import diffusion_gguf_dense_cache as gguf_dense_cache
                             gguf_dense_cache.install(
@@ -16535,6 +16554,8 @@ class DiffusionBackend:
                         transformer_quant_decline = gguf_int8.reason(gguf_filename)
                     elif gguf_int8.waits_for_check(pipe):
                         transformer_quant_decline = gguf_int8.FIRST_START_REASON
+                    if gguf_fp16_engaged:
+                        speed_applied["gguf_fp16"] = True
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -16889,6 +16910,17 @@ class DiffusionBackend:
                         or getattr(plan, "layer_split", None) is not None
                     ):
                         engage_pinned_denoisers(pipe, speed_applied, logger)
+                    if pinned_scales:
+                        from .diffusion_int8_lora_columns import install as _lora_columns
+
+                        # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
+                        for _attr, _root in denoiser_modules(pipe):
+                            try:
+                                _lora_columns(_root, logger)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    "diffusion.int8_lora_columns: not installed: %s", exc
+                                )
                     # Whole-forward graph holds only while no hook moves the denoiser; else, or if unsafe, per-block.
                     if not speed_deferred:
                         if _denoiser_hooked(pipe):
@@ -20170,6 +20202,9 @@ class DiffusionBackend:
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            from .diffusion_fp16_attention import admit
+
+            admit(cn_model, logger)
             self._cn_models[resolved_cn.id] = cn_model
             self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
@@ -20889,6 +20924,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "gguf_fp16" in state.speed_optims:
+            speed_applied["gguf_fp16"] = True
         if "rocm_weight_pitch" in state.speed_optims:
             speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
@@ -22957,8 +22994,15 @@ class DiffusionBackend:
                                     logger = logger,
                                 ):
                                     graphs_held = True  # as much given back: a single image gets its retry too
-                            if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
-                                # Once more at the same size, on the whole card; then as before.
+                            less_kept = (
+                                oom
+                                and not cancel.is_set()
+                                and q21_host_prefix.give_up_room(state.pipe)
+                            )
+                            if less_kept or (
+                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                            ):
+                                # Once more at the same size; then as before.
                                 from .image_request_batching import _drop_tracebacks
 
                                 _drop_tracebacks(exc)
@@ -22974,7 +23018,10 @@ class DiffusionBackend:
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
                                 logger.warning(
-                                    "diffusion.rocm_room: out of memory; once more on the whole card"
+                                    "diffusion.host_prefix: out of memory; once more with all of the pictures' keys "
+                                    "and values in system memory"
+                                    if less_kept
+                                    else "diffusion.rocm_room: out of memory; once more on the whole card"
                                 )
                                 continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
@@ -23033,6 +23080,7 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
+                            q21_host_prefix.end_render(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 # the eager retry is over: later calls (a background compile, the next render) see
                                 # the graphs as this load configures them

@@ -276,6 +276,9 @@ def _icon_uris(card: dict) -> list[str]:
 
 
 def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    # LZMA/BZIP2 decoders allocate what the member asks for, before any limit applies.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise CardError("The CHARX archive must use stored or deflated entries.")
     # Streamed to the declared size: ZipFile.read inflates the whole member before it checks that size.
     with archive.open(info) as member:
         return member.read(info.file_size)

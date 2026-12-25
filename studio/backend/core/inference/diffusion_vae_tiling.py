@@ -359,7 +359,9 @@ def _free_mib(
 
     if getattr(z, "device", None) is None or z.device.type != "cuda":
         return None
-    free, total = torch.cuda.mem_get_info(z.device)
+    from .rocm_card_room import mem_get_info
+
+    free, total = mem_get_info(z.device)
     if cached:
         free += cuda_reusable_cache_bytes(z.device)
     free -= user_budget_reserve_bytes(z.device, total)
