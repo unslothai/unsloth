@@ -152,6 +152,7 @@ def test_a_radeon_without_dense_quant_still_gets_its_labels():
     namespace = {
         "_probe_dense_quant_supported": lambda: False,
         "_probe_slow_media_rows": lambda: {"a": False},
+        "_probe_media_cards": dict,
     }
     assert _main_function("_refresh_dense_quant_capability", namespace)() is False
     assert namespace["_slow_media_rows"] == {"a": False}

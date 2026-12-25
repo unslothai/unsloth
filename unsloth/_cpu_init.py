@@ -156,6 +156,11 @@ from .import_fixes import fix_transformers_torchao_buffer_init
 fix_transformers_torchao_buffer_init()
 del fix_transformers_torchao_buffer_init
 
+from .import_fixes import fix_transformers_torchao_checkpoint_message
+
+fix_transformers_torchao_checkpoint_message()
+del fix_transformers_torchao_checkpoint_message
+
 from .import_fixes import patch_peft_lora_only_bias
 
 patch_peft_lora_only_bias()

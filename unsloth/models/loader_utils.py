@@ -49,7 +49,7 @@ _MAPPER_HELPERS = {
 
 from transformers import __version__ as transformers_version
 from unsloth.models._utils import TorchAOConfig
-from ..import_fixes import unsloth_logging_enabled
+from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
 import gc
@@ -6437,6 +6437,10 @@ def check_and_disable_bitsandbytes_loading(
         if arm_modelopt_fp8_loading(model_config, verbose = verbose) is not None:
             quant_method = "fp8"
 
+    if str(quant_method).lower() == "fp8":
+        from .nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+        install_nvfp4_experts_as_mxfp4()
+
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
     if allow_fp8_to_nf4 and str(quant_method).lower() == "fp8":
         from .fp8_to_nf4 import maybe_arm_fp8_to_nf4
@@ -7065,7 +7069,8 @@ def _get_fp8_mode_and_check_settings(
     # CUDA needs pytorch/ao#3158 (0.15.0); XPU was validated on 0.18.0.
     if importlib.util.find_spec("torchao") is None:
         raise ValueError(
-            "Unsloth: Please install torchao for on the fly float8 to work! Try `unsloth/Qwen3-8B` instead."
+            "Unsloth: On the fly `load_in_fp8` needs torchao, which is not installed. Install it with "
+            f"{torchao_install_hint()} Or load a model that has an FP8 repository, such as `unsloth/Qwen3-8B`."
         )
     import torchao
 
