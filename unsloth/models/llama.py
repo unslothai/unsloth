@@ -31,6 +31,7 @@ from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
@@ -468,6 +469,7 @@ def _offload_frozen_module_for_training(
 
 
 def _cast_inputs_to_weight_dtype(module, args):
+    module.__dict__["_unsloth_input_dtype"] = None
     if not args or torch.is_autocast_enabled():
         return None
     x, weight = args[0], next(module.parameters(), None)
@@ -479,7 +481,20 @@ def _cast_inputs_to_weight_dtype(module, args):
         or x.dtype == weight.dtype
     ):
         return None
+    module.__dict__["_unsloth_input_dtype"] = x.dtype
     return (x.to(weight.dtype), *args[1:])
+
+
+def _cast_output_to_input_dtype(module, args, output):
+    dtype = module.__dict__.get("_unsloth_input_dtype")
+    return output.to(dtype) if dtype is not None and isinstance(output, torch.Tensor) else None
+
+
+def _keep_input_dtype(module) -> None:
+    if _cast_inputs_to_weight_dtype not in module._forward_pre_hooks.values():
+        module.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+    if _cast_output_to_input_dtype not in module._forward_hooks.values():
+        module.register_forward_hook(_cast_output_to_input_dtype)
 
 
 def _match_promoted_copies(model) -> None:
@@ -620,6 +635,12 @@ def _fast_prepare_inputs_for_generation(
         past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
+    input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds
+    )
+    for name in ("position_ids", "cache_position"):
+        if kwargs.get(name) is not None:
+            (kwargs[name],) = _inputs_to_model_card(self, kwargs[name])
     original_attention_mask = attention_mask
 
     # Only use inputs_embeds on the first step (no cache); fixes #3798.
@@ -6722,4 +6743,4 @@ try:
 except Exception:
     pass
 
-PatchFastRL(FastLanguageModel = FastLlamaModel)
+PatchFastRL(FastLanguageModel = FastLlamaModel, trainers_when_asked = True)

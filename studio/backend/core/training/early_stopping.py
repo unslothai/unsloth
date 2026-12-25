@@ -47,6 +47,9 @@ class _DiskBestWeights:
         directory = tempfile.TemporaryDirectory(
             prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
         )
+        from core.export.reap import _register_staging
+
+        _register_staging(directory.name)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.

@@ -28,6 +28,10 @@ STOPPED_MSG = "Error: video generation was stopped."
 STILL_RENDERING_MSG = (
     "Error: the video is still rendering; find it on the Video page when it finishes."
 )
+STILL_RENDERING_TEMPORARY_MSG = (
+    "Error: the video is still rendering. This chat is temporary, so the Video page lists the clip "
+    "only after the chat is saved."
+)
 OTHER_ACCOUNT_MSG = (
     "Error: another account is generating on the video model. Try again when it finishes."
 )
@@ -114,6 +118,11 @@ def run_generate_video(
         return f"Error: video generation failed: {exc}"
 
 
+def _still_rendering() -> str:
+    from core.inference.temporary_media import temporary_chat
+    return STILL_RENDERING_MSG if temporary_chat.get() is None else STILL_RENDERING_TEMPORARY_MSG
+
+
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     from fastapi import HTTPException
 
@@ -175,7 +184,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
                 return STOPPED_MSG
             break
         if time.monotonic() >= create_by:
-            return STILL_RENDERING_MSG
+            return _still_rendering()
         concurrent.futures.wait([future], timeout = 0.25)
     try:
         job = future.result()
@@ -277,7 +286,7 @@ def _await_job(
                 return STOPPED_MSG
             break
         if time.monotonic() >= deadline:
-            return STILL_RENDERING_MSG
+            return _still_rendering()
         if cancel_event is not None:
             cancel_event.wait(_POLL_S)
         else:

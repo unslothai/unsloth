@@ -158,11 +158,10 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
 
     new = [(files[0], 0.5), (files[1], 0.0)]
     assert change(new) == new
-    # An unchanged load is a real reload; so is another setting, set, order or file.
+    # An unchanged load is a real reload; so is another setting, LoRA, order or file.
     assert change(held) is None
     assert change(new, ("MiniMaxAI/MiniMax-H3", "low_vram")) is None
-    assert change(new[:1]) is None
-    assert change([]) is None
+    assert change([*new, (files[0], 0.4)]) is None
     specs, baked = _asked([(files[0], 0.5), (files[1], 0.7)])
     assert video_lora.strength_change_files(pipe, REQUEST, specs[::-1], baked[::-1]) is None
     assert video_lora.strength_change_files(pipe, REQUEST, specs, baked[::-1]) is None
@@ -248,8 +247,10 @@ def test_the_status_keeps_a_lora_at_0(files, ask):
     # Only the build that has the LoRA attached takes a load with nothing above 0.
     assert backend._keeps_loras([{"id": "id0", "weight": 0}])
     assert not backend._keeps_loras([{"id": "other", "weight": 0}])
-    assert not backend._keeps_loras([])
     assert not vid.VideoBackend()._keeps_loras([{"id": "id0", "weight": 0}])
+    # Leaving it out switches it off there; without such a build it is a plain load.
+    assert backend._keeps_loras([]) and backend._keeps_loras(None)
+    assert not vid.VideoBackend()._keeps_loras([])
     assert ask(backend, [(files[0], 0.0)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.0}]
     assert video_lora.lora_fuse_status(pipe) == video_lora.LORA_FUSE_SIDE_BRANCH
@@ -281,6 +282,127 @@ def test_a_superseded_load_changes_nothing(files, ask):
     with pytest.raises(RuntimeError, match = "superseded"):
         ask(backend, [(files[0], 0.3)], backend._load_token + 1)
     assert backend._teardown_waiters == 0
+
+
+def _off(net):
+    return [layer.disable_adapters for layer in _layers(net)]
+
+
+def test_a_lora_left_out_is_a_strength_of_0(files, monkeypatch):
+    held = [(files[0], 1.0), (files[1], 0.8)]
+    pipe = _pipe(_fresh(held), held)
+
+    def change(picked):
+        """``picked``: {position: strength}; the others are not in the request at all."""
+        specs = [(f"id{i}", w) for i, w in picked.items()]
+        baked = tuple((f"l{i}", files[i], w, None) for i, w in picked.items() if w)
+        return video_lora.strength_change_files(pipe, REQUEST, specs, baked)
+
+    assert change({}) == [(files[0], 0.0), (files[1], 0.0)]
+    assert change({1: 0.5}) == [(files[0], 0.0), (files[1], 0.5)]
+    assert change({0: 0.5}) == [(files[0], 0.5), (files[1], 0.0)]
+    assert change({1: 0.5, 0: 0.5}) is None
+    # Off already and asked for again: the user wants the model without its LoRA layers.
+    video_lora.mark_baked(pipe, (), [])
+    assert change({}) is None
+    video_lora.mark_baked(pipe, (), _asked(held)[0])
+    with monkeypatch.context() as m:
+        m.setenv(video_lora.OFF_IN_PLACE_ENV, "0")
+        assert change({}) is None and change({1: 0.5}) is None
+        assert change({0: 0.0, 1: 0.5}) == [(files[0], 0.0), (files[1], 0.5)]
+    # The first one adapts the modulation, so its load took the released denoiser; one without it takes the INT8 one.
+    monkeypatch.setattr(
+        video_lora,
+        "h3_curve_replaced_target",
+        lambda paths: "norm_out.linear" if files[0] in list(paths) else None,
+    )
+    assert change({}) is None and change({1: 0.5}) is None
+    assert change({0: 0.5}) == [(files[0], 0.5), (files[1], 0.0)]
+    # What the page is told, read once per build.
+    assert video_lora.switchable_loras(pipe) == []
+    monkeypatch.setattr(video_lora, "h3_curve_replaced_target", lambda paths: None)
+    assert video_lora.switchable_loras(pipe) == []
+    other = _pipe(_fresh(held), held)
+    assert video_lora.switchable_loras(other) == ["id0", "id1"]
+    assert video_lora.switchable_loras(None) == []
+    monkeypatch.setenv(video_lora.OFF_IN_PLACE_ENV, "0")
+    assert video_lora.switchable_loras(other) == []
+
+
+def test_a_lora_at_0_is_not_computed_and_compiles_once(files, ask):
+    held = [(files[0], 1.0)]
+    pipe = _pipe(_fresh(held), held)
+    backend = _backend(pipe)
+    net = pipe.transformer
+    graphs = []
+
+    def record(gm, _inputs):
+        graphs.append(sum(n.op == "call_function" for n in gm.graph.nodes))
+        return gm.forward
+
+    def run(module):
+        x = torch.randn(5, D, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(3))
+        with torch.no_grad():
+            return module(x)
+
+    torch._dynamo.reset()
+    try:
+        layer = _layers(net)[0]
+        compiled = torch.compile(layer, backend = record)
+        with_lora = run(compiled)
+        plain = _layers(_net())[0]
+        for _ in range(2):
+            assert ask(backend, [(files[0], 0.0)]) and all(_off(net))
+            assert torch.equal(run(compiled), run(plain))
+            assert ask(backend, held) and not any(_off(net))
+            assert torch.equal(run(compiled), with_lora)
+        # One graph with the LoRA and a smaller one without it, each compiled once.
+        assert len(graphs) == 2 and graphs[1] < graphs[0]
+    finally:
+        torch._dynamo.reset()
+
+
+def test_a_padded_layer_switches_too(files, ask):
+    """On NVIDIA cards small INT8 layers sit in a wrapper that hands out the attributes of the layer inside it."""
+    from core.inference.diffusion_quant_pad import PadToMinM
+
+    def padded():
+        net = _net()
+        net.transformer_blocks[0].attn.to_q = PadToMinM(net.transformer_blocks[0].attn.to_q)
+        return net
+
+    held = [(files[0], 1.0)]
+    net = padded()
+    video_lora.attach_side_branch_(net, held, family = H3)
+    with_lora = _out(net)
+    pipe = _pipe(net, held)
+    backend = _backend(pipe)
+    assert ask(backend, [(files[0], 0.4)]) and not any(_off(net))
+    assert ask(backend, []) and all(_off(net))
+    assert all(torch.equal(a, b) for a, b in zip(_out(net), _out(padded())))
+    assert ask(backend, held) and not any(_off(net))
+    assert all(torch.equal(a, b) for a, b in zip(_out(net), with_lora))
+
+
+def test_the_reference_model_switches_its_own_denoiser(files, ask):
+    held = [(files[0], 1.0)]
+    pipe = _pipe(_fresh(held), held)
+    pipe.transformer_ref, pipe.transformer = pipe.transformer, None
+    backend = _backend(pipe)
+    backend._state.h3_task = "ref2va"
+    assert ask(backend, [(files[0], 0.0)]) and all(_off(pipe.transformer_ref))
+    assert ask(backend, held) and not any(_off(pipe.transformer_ref))
+
+
+def test_captured_graphs_are_dropped_when_the_lora_goes_or_comes(files, ask):
+    held = [(files[0], 1.0)]
+    pipe = _pipe(_fresh(held), held)
+    resets = []
+    pipe._unsloth_cuda_graphs = (types.SimpleNamespace(reset = lambda: resets.append(1)),)
+    backend = _backend(pipe)
+    for strength, dropped in ((0.5, 0), (0.0, 1), (0.7, 2)):
+        assert ask(backend, [(files[0], strength)])
+        assert len(resets) == dropped
 
 
 def test_a_load_from_the_start(files, ask, monkeypatch):
@@ -341,3 +463,20 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     assert not in_place([(files[0], 0.2)], memory_mode = "low_vram")
     assert not in_place([(files[0], 0.7)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.7}]
+    # Taken out of the picker: no load, no LoRA layer computed, and the page sees a model without one.
+    for back in (0.7, 0.2):
+        assert in_place([])
+        assert all(_off(pipe.transformer))
+        assert video_lora.baked_lora_specs(pipe) == [] and video_lora.baked_lora_names(pipe) == []
+        assert all(torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_net())))
+        assert in_place([(files[0], back)])
+        assert not any(_off(pipe.transformer))
+        assert all(
+            torch.equal(a, b)
+            for a, b in zip(_out(pipe.transformer), _out(_fresh([(files[0], back)])))
+        )
+    # Asked for once more without it, or with other settings: a real load.
+    assert in_place([])
+    assert not in_place([])
+    assert in_place([(files[0], 0.7)])
+    assert not in_place([], memory_mode = "low_vram")
