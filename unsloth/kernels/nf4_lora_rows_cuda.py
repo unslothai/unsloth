@@ -216,10 +216,15 @@ _FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch befo
 def _config(N, K, capability):
     if _FORCED is not None:
         return _FORCED
-    # T4, CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B: at most 10% behind
-    # the fastest of 8 tiles.
+    # CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B, on a T4 and an RTX 4060 Ti:
+    # at most 10% behind the fastest of 8 tiles.
     if N <= 512:
         tiles, split, ahead, before = 1, 8, 1, 0
+    elif capability >= 80:
+        if K >= 8192:
+            tiles, split, ahead, before = 2, 16, 0, 1
+        else:
+            tiles, split, ahead, before = 2 if min(N, K) <= 1024 else 4, 8, 0, 0
     elif N * K >= 1 << 25:
         tiles, split, ahead, before = 2, 16, 0, 1
     elif N <= 1536:
