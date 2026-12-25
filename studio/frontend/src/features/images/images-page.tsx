@@ -3286,7 +3286,7 @@ export function ImagesPage({
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
     // An unsupported tab would fall back to Create and pair these settings with Create's draft.
     const reopened = recipeWorkflowTab(image.workflow);
-    const connection = image.model_kind === "connection" ? connectionForRestore(connectedImageModels, image, externalModelId) : null;
+    const connection = image.model_kind === "connection" ? connectionForRestore(connectedImageModels, image, externalModelId, via === "import") : null;
     if (connection) {
       setExternalModelId(connectedModelId(connection));
       setConnectionChoices(image.connection_options ?? {});
