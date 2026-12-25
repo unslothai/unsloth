@@ -2826,3 +2826,145 @@ def test_attention_share_bound_matches_the_probe_block():
     assert att._rocm_flash_attention_share(_KLEIN, 256, 256) < att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(_KLEIN, 512, 512) > att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(("x", 1, 1), 256, 256) == 1.0
+
+
+# ---- a batch runs flash_attn's Triton kernel one row per launch
+def _triton_flash(monkeypatch, name = "flash_attn.flash_attn_triton_amd.interface_v2"):
+    """A flash_attn whose ``fwd`` has the package's signature and records the rows of each launch."""
+    torch = pytest.importorskip("torch")
+    launches = []
+
+    def fwd(
+        q,
+        k,
+        v,
+        out,
+        alibi_slopes,
+        dropout_p,
+        softmax_scale,
+        causal,
+        window_size_left,
+        window_size_right,
+        softcap,
+        return_softmax,
+        gen_ = None,
+    ):
+        launches.append(q.shape[0])
+        if out is None:
+            out = torch.zeros_like(q)
+        out.copy_((q * softmax_scale + k.mean(1, keepdim = True) * v.mean(1, keepdim = True)))
+        lse = q.sum(-1).transpose(1, 2).float()
+        return out, lse, (torch.ones(1) if return_softmax else None), torch.tensor([1, 2])
+
+    gpu = types.ModuleType(name)
+    gpu.fwd = fwd
+    interface = types.ModuleType("flash_attn.flash_attn_interface")
+    interface.flash_attn_gpu = gpu
+    package = types.ModuleType("flash_attn")
+    package.__path__ = []
+    monkeypatch.setitem(sys.modules, "flash_attn", package)
+    monkeypatch.setitem(sys.modules, "flash_attn.flash_attn_interface", interface)
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV, raising = False)
+    return torch, gpu, launches
+
+
+def _fwd_args(
+    torch,
+    batch,
+    dropout = 0.0,
+    scores = False,
+    alibi = None,
+):
+    gen = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(batch, 6, 2, 4, generator = gen) for _ in range(3))
+    return q, k, v, None, alibi, dropout, 0.5, False, -1, -1, 0.0, scores, None
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3, 4])
+def test_flash_batch_runs_one_row_per_launch_with_the_same_result(monkeypatch, batch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    args = _fwd_args(torch, batch)
+    want = gpu.fwd(*args)
+    launches.clear()
+    assert att._install_rocm_flash_rows() is True
+    got = gpu.fwd(*args)
+    assert launches == [1] * batch
+    assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+    assert got[2] is None and torch.equal(got[3], want[3])
+    out = torch.empty_like(args[0])
+    assert gpu.fwd(*args[:3], out, *args[4:])[0] is out and torch.equal(out, want[0])
+
+
+def test_flash_rows_leave_dropout_scores_alibi_and_gradients_to_the_package(monkeypatch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    att._install_rocm_flash_rows()
+    for extra in ({"dropout": 0.1}, {"scores": True}, {"alibi": torch.ones(3, 2)}):
+        launches.clear()
+        gpu.fwd(*_fwd_args(torch, 3, **extra))
+        assert launches == [3], extra
+    for needs_grad in range(3):  # training: the backward pass gets the state of one launch
+        launches.clear()
+        args = _fwd_args(torch, 3)
+        args[needs_grad].requires_grad_()
+        with torch.no_grad():
+            gpu.fwd(*args)
+        assert launches == [3], needs_grad
+
+
+def test_flash_rows_install_once_only_on_the_triton_build_and_can_be_turned_off(monkeypatch):
+    _, gpu, _ = _triton_flash(monkeypatch)
+    stock = gpu.fwd
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert att._install_rocm_flash_rows() is False and gpu.fwd is stock
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert att._install_rocm_flash_rows() is True
+    wrapped = gpu.fwd
+    assert att._install_rocm_flash_rows() is True and gpu.fwd is wrapped
+    assert wrapped.__wrapped__ is stock
+    _, ck, _ = _triton_flash(monkeypatch, "flash_attn_2_cuda")
+    stock = ck.fwd
+    assert att._install_rocm_flash_rows() is False and ck.fwd is stock
+
+
+def test_flash_rows_time_a_batch_again_and_keep_the_single_image_verdict(monkeypatch):
+    """A stored verdict of a batch timed in one launch must not decide for one launch per row."""
+    _triton_flash(monkeypatch)
+    timed = []
+
+    def timing(
+        device,
+        dtype,
+        hidden,
+        heads,
+        head_dim,
+        tokens = 4096,
+        batch = 1,
+        **kw,
+    ):
+        timed.append(batch)
+        slow = batch > 1 and att.os.environ.get(att.ROCM_FLASH_ROWS_ENV) == "0"
+        return {
+            "native_ms": 70.0,
+            "flash_ms": 90.0 if slow else 50.0,
+            "rel_l1": 1e-4,
+            "max_rel": 1e-3,
+            "block_rel_l1": None,
+            "finite": True,
+            "tokens": tokens,
+            **({} if batch == 1 else {"batch": batch}),
+        }
+
+    monkeypatch.setattr(att, "_time_rocm_flash_block", timing)
+    geometry = (3840, 30, 128)
+
+    def admitted(batch):
+        monkeypatch.setattr(att, "ROCM_FLASH_ADMISSIONS", {})  # a new process
+        monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set())
+        return att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", geometry, batch = batch)
+
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert admitted(1) is True and admitted(4) is False and timed == [1, 4]
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert admitted(1) is True and timed == [1, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]

@@ -8364,8 +8364,6 @@ export const hi = {
     loadingSelectedGguf: "चुना गया लोकल GGUF मॉडल लोड हो रहा है।",
     loadingDroppedGguf: "छोड़ा गया लोकल GGUF मॉडल लोड हो रहा है।",
     replacingWithDroppedGguf: "छोड़े गए लोकल GGUF मॉडल से बदला जा रहा है।",
-    imageSnippet: "इमेज",
-    audioSnippet: "ऑडियो",
     project: {
       newChatIn: "{name} में नई चैट",
       chats: "चैट",

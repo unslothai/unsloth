@@ -8412,8 +8412,6 @@ export const en = {
     loadingSelectedGguf: "Loading selected local GGUF model.",
     loadingDroppedGguf: "Loading dropped local GGUF model.",
     replacingWithDroppedGguf: "Replacing with dropped local GGUF model.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "New chat in {name}",
       chats: "Chats",
