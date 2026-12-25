@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses the pip.exe and hf.exe that uv makes, so an install swaps them."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -48,7 +46,6 @@ def _package(
 
 @pytest.fixture
 def venv(tmp_path, monkeypatch):
-    """An environment with pip, hf and setuptools; `started` lists the launchers tried."""
     (tmp_path / "Scripts").mkdir()
     _package(tmp_path, "pip", "pip = pip._internal.cli.main:main", PIPS)
     _package(tmp_path, "huggingface_hub", "hf = huggingface_hub.cli.hf:main", ("hf",))
@@ -100,7 +97,6 @@ def test_an_update_starts_nothing_and_writes_nothing(venv):
     before = {p: p.stat().st_mtime_ns for p in prefix.rglob("*")}
     assert stack._use_known_launchers(prefix) == 0
     assert {p: p.stat().st_mtime_ns for p in prefix.rglob("*")} == before
-    # A new pip takes the launcher that hf already uses, without another trial.
     record = _package(prefix, "pip", "pip = pip._internal.cli.main:main", PIPS)
     assert stack._use_known_launchers(prefix) == 3
     assert record.read_text().count("pip-script.py") == 1
@@ -113,7 +109,7 @@ def test_chat_only_gets_setuptools_first(venv, monkeypatch):
     launcher.unlink()
     asked = []
     monkeypatch.setattr(stack, "pip_install_try", lambda *a, **k: asked.append(a[1]) or False)
-    assert stack._use_known_launchers(prefix) == 0  # offline
+    assert stack._use_known_launchers(prefix) == 0
     assert set(_commands(prefix).values()) == {UV}
     monkeypatch.setattr(
         stack, "pip_install_try", lambda *a, **k: asked.append(a[1]) or launcher.write_bytes(KNOWN)

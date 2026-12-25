@@ -1275,7 +1275,6 @@ def _smart_app_control_on() -> bool:
     return _smart_app_control_state() == 1
 
 
-# What people and models type in a terminal. Studio itself starts none of them.
 _TERMINAL_COMMANDS = {
     "pip": ("pip", "pip3", f"pip3.{sys.version_info.minor}"),
     "huggingface_hub": ("hf",),
@@ -1293,12 +1292,11 @@ if __name__ == "__main__":
 def _launcher_python(scripts: Path) -> str:
     """What a script names after #!. The launcher reads it in the ANSI code page, Python in UTF-8."""
     python = str(scripts / "python.exe")
-    # Relative to the folder above the script; Python then sees its own paths as \\?\C:\...
+    # The launcher looks for a relative one from the folder above the script.
     return f'"{python}"' if python.isascii() else r"Scripts\python.exe"
 
 
 def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
-    """The first of *launchers* that starts here, else nothing."""
     for launcher in filter(None, launchers):
         code = None
         try:
@@ -1326,12 +1324,7 @@ def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
 
 
 def _use_known_launchers(prefix: Path) -> int:
-    """Give pip and hf setuptools' launcher, which runs NAME-script.py; return how many changed.
-
-    uv writes this environment's path into its launchers, so no other PC has the same file and
-    Smart App Control refuses it. The names stay for every shell, and RECORD follows, so uv and
-    pip remove both files.
-    """
+    """Give pip and hf setuptools' launchers; Smart App Control refuses uv's per-environment ones."""
     import base64
     import csv
     import hashlib
@@ -1368,7 +1361,6 @@ def _use_known_launchers(prefix: Path) -> int:
     if not any(known()):  # chat-only has no PyTorch, which brings it
         pip_install_try("Installing setuptools", "setuptools", constrain = False)
     ours = known() if platform.machine().lower() == "arm64" else known()[1:]
-    # One that is in use already was tried before.
     launcher = next((data for data in launchers.values() if data and data in ours), b"")
     launcher = launcher or _starting_launcher(prefix, ours)
     done = 0
