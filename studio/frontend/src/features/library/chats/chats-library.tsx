@@ -86,6 +86,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useShallow } from "zustand/shallow";
 import { NameDialog } from "../components/library-dialogs";
 import { type HeaderTab, LibraryHeader } from "../components/library-header";
 import type { LibrarySearch } from "../search";
@@ -279,7 +280,8 @@ export function ChatsLibrary({
     loaded,
   } = useChatSidebarItems({ requireMessages: false });
   const { projects, hasLoaded: projectsLoaded } = useChatProjects();
-  const pinnedIds = usePinnedChatsStore((s) => s.pinnedIds);
+  // The pin sync hands over a new array every 30 seconds.
+  const pinnedIds = usePinnedChatsStore(useShallow((s) => s.pinnedIds));
   const togglePinned = usePinnedChatsStore((s) => s.togglePin);
   const setPinned = usePinnedChatsStore((s) => s.setPinned);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
