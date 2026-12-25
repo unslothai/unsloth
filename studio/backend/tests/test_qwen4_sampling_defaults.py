@@ -113,7 +113,12 @@ def test_preserve_thinking_default_follows_the_template_not_the_name():
         "preserve_thinking is undefined or preserve_thinking", "true or preserve_thinking"
     )
     for model_id in ("org/qwen4-test-gguf", "org/qwen40-test", None):
-        for template, on in ((PRESERVE_TEMPLATE, True), (drops, False), (fixed, False)):
+        for template, on in (
+            (PRESERVE_TEMPLATE, True),
+            ("{{ bos_token + 'x' + eos_token }}" + PRESERVE_TEMPLATE, True),
+            (drops, False),
+            (fixed, False),
+        ):
             flags = detect_reasoning_flags(template, model_id)
             assert flags["supports_preserve_thinking"] is True
             assert flags["preserve_thinking_default"] is on, (model_id, template)

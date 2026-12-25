@@ -3638,6 +3638,8 @@ def _template_replays_past_thought(
         rendered = render_template_probe(
             template,
             messages = messages,
+            bos_token = "",
+            eos_token = "",
             add_generation_prompt = True,
             enable_thinking = True,
             **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
