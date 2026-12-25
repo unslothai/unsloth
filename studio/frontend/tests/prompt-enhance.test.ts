@@ -274,6 +274,38 @@ test("an edited paste whose ending repeats inside it is held out whole", async (
   }
 });
 
+test("words typed between two pastes with the same opening are rewritten alone", async () => {
+  const licence = "# Copyright 2026 the Example authors. Licensed under the MIT licence.\n";
+  const first = `${licence}def total(prices):\n    return sum(prices) if prices else 0`;
+  const second = `${licence}def average(prices):\n    return sum(prices) / len(prices)`;
+  for (const paste of [second, first]) pastedText.rememberInlinePaste?.(paste);
+  for (const above of [first, first.replace("total", "add")]) {
+    for (const below of [second, second.replace("average", "mean")]) {
+      const { requests, text } = await enhance(`${above}\n\ncompare to\n\n${below}`, ["Compare it to:"]);
+      assert.deepEqual([requests[0].draft, text], ["compare to", `${above}\n\nCompare it to:\n\n${below}`]);
+    }
+  }
+});
+
+test("a paste that holds an earlier, shorter one stays one text", async () => {
+  const short = "Trip plan: two nights in Porto, then the train to Lisbon and three nights near the river.";
+  const long = `${short}\nBook the hotel by Friday and ask whether breakfast is included in the price.`;
+  for (const paste of [short, long, `Hello,\n${long}`]) pastedText.rememberInlinePaste?.(paste);
+  for (const paste of [long, long.replace("Friday", "Monday"), `Hello,\n${long}`]) {
+    const { requests, text } = await enhance(`shorten\n${paste}\nand be kind`, ["Shorten:\n[pasted text 1]\nBe kind."]);
+    assert.deepEqual([requests[0].draft, text], ["shorten\n[pasted text 1]\nand be kind", `Shorten:\n${paste}\nBe kind.`]);
+  }
+});
+
+test("pasted code keeps the indentation of its first line", async () => {
+  const code = "    for order in orders:\n        if order.paid:\n            ship(order)\n    return len(orders), len(paid)";
+  pastedText.rememberInlinePaste?.(`\r\n${code}\n`);
+  for (const paste of [code, code.replace("ship", "send"), code.trimStart()]) {
+    const { requests, text } = await enhance(`explain\n${paste}\nin short`, ["Explain:\n[pasted text 1]\nBriefly."]);
+    assert.deepEqual([requests[0].draft, text], ["explain\n[pasted text 1]\nin short", `Explain:\n${paste}\nBriefly.`]);
+  }
+});
+
 test("a request typed beside a pasted-text chip is rewritten alone and the chip stays", async () => {
   const chip = "Meeting notes. ".repeat(300);
   const { requests, text, chips } = await enhance("make a email of this", ["Make an email out of this."], { chips: [chip] });

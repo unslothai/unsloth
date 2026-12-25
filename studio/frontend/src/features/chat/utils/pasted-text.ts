@@ -214,8 +214,8 @@ const inlinePastes: string[] = [];
 
 /** Below the chip size a paste lands in the message text, where only this list tells it from typing. */
 export function rememberInlinePaste(text: string): void {
-  const paste = text.replace(/\r\n?/g, "\n").trim();
-  if (paste.length < MIN_INLINE_PASTE_CHARS) return;
+  const paste = text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
+  if (paste.trimStart().length < MIN_INLINE_PASTE_CHARS) return;
   inlinePastes.push(paste);
   if (inlinePastes.length > MAX_INLINE_PASTES) inlinePastes.shift();
 }
@@ -226,36 +226,53 @@ export function isTypedPart({ text, pasted }: DraftPart): boolean {
   return !pasted && /\p{L}/u.test(text);
 }
 
+function occurrences(text: string, part: string, from = 0): number[] {
+  const found: number[] = [];
+  for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) found.push(at);
+  return found;
+}
+
 /** The draft cut where typing meets pasting. A paste edited since is found by its two ends. */
 export function splitInlinePastes(text: string): DraftPart[] {
   const found: { start: number; end: number }[] = [];
   for (const paste of new Set(inlinePastes)) {
-    const head = paste.slice(0, INLINE_PASTE_EDGE_CHARS);
-    const tail = paste.slice(-INLINE_PASTE_EDGE_CHARS);
-    for (let start = text.indexOf(head), end = 0; start >= 0; start = text.indexOf(head, end)) {
-      if (text.startsWith(paste, start)) {
-        end = start + paste.length;
+    const body = paste.trimStart();
+    const head = body.slice(0, INLINE_PASTE_EDGE_CHARS);
+    const tail = body.slice(-INLINE_PASTE_EDGE_CHARS);
+    const [copies, heads, tails] = [body, head, tail].map((part) => occurrences(text, part));
+    // Either end can repeat inside the paste: an edited one reaches over as many as it had, not into the next paste.
+    const headCount = occurrences(body, head).length;
+    const tailCount = occurrences(body, tail, head.length).length;
+    let end = 0;
+    for (const [index, at] of heads.entries()) {
+      if (at < end) continue;
+      if (text.startsWith(body, at)) {
+        end = at + body.length;
       } else {
-        // The ending can repeat inside the paste, so pass as many of them as the paste has.
-        const copy = text.indexOf(paste, start + head.length);
-        let last = -1;
-        for (let at = paste.indexOf(tail, head.length); at >= 0; at = paste.indexOf(tail, at + 1)) {
-          const next = text.indexOf(tail, last < 0 ? start + head.length : last + 1);
-          if (next < 0 || (last >= 0 && copy >= 0 && next > copy)) break;
-          last = next;
-        }
-        if (last < 0) break;
+        const next = Math.min(heads[index + headCount] ?? text.length, copies.find((copy) => copy > at) ?? text.length);
+        const last = tails
+          .filter((tailAt) => tailAt >= at + head.length && tailAt < next)
+          .slice(0, tailCount)
+          .at(-1);
+        if (last === undefined) continue;
         end = last + tail.length;
       }
+      let start = at;
+      while (at - start < paste.length - body.length && /[^\S\n]/.test(text.charAt(start - 1))) start--;
       found.push({ start, end });
     }
   }
+  const merged: typeof found = [];
+  for (const range of found.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && range.start < previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push(range);
+  }
   const parts: DraftPart[] = [];
   let at = 0;
-  for (const { start, end } of found.sort((a, b) => a.start - b.start)) {
-    if (end <= at) continue;
+  for (const { start, end } of merged) {
     if (start > at) parts.push({ text: text.slice(at, start), pasted: false });
-    parts.push({ text: text.slice(Math.max(start, at), end), pasted: true });
+    parts.push({ text: text.slice(start, end), pasted: true });
     at = end;
   }
   if (at < text.length) parts.push({ text: text.slice(at), pasted: false });
