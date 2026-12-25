@@ -59,7 +59,7 @@ def _install_torch(vendor: str) -> None:
         # installed. Without it every run downloads the wheel again.
         marker = Path(sys.prefix) / _MARKER
         try:
-            stack._PASS_EVIDENCE = dict(json.loads(marker.read_text()))
+            stack._PASS_EVIDENCE = dict(json.loads(marker.read_text(encoding = "utf-8")))
         except (OSError, ValueError, TypeError):
             stack._PASS_EVIDENCE = {}
         stack._ensure_rocm_torch()
@@ -67,7 +67,7 @@ def _install_torch(vendor: str) -> None:
             "bnb_rocm": stack._BNB_ROCM_PASS_PROVENANCE,
             "bnb_rocm_asset": stack._BNB_ROCM_PASS_ASSET,
         }
-        marker.write_text(json.dumps(record))
+        marker.write_text(json.dumps(record), encoding = "utf-8")
         return
     if not stack._has_usable_nvidia_gpu():
         return
