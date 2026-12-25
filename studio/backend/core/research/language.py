@@ -16,7 +16,8 @@ _WORD = re.compile(r"[^\W\d_]+")
 _OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u02ff\u0370-\u03ff\u1e00-\u1eff]+|[\u0370-\u03ff]{3,}")
 _LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _SENTENCE_END = re.compile(r"[.!?:\n\"]+")
-_QUOTE = re.compile('"[^"]*"|“[^”]*”|„[^“”]*[“”]|«[^»]*»')
+# No opening mark inside, so unmatched ones do not make it quadratic.
+_QUOTE = re.compile(r'"[^"]*"|“[^“”]*”|„[^„“”]*[“”]|«[^«»]*»')
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
     "with would you your".split()

@@ -452,3 +452,15 @@ def test_a_short_reply_takes_its_language_from_the_chat(first, reply, expected):
         {"role": "assistant", "content": "Do you rent the flat?"},
     ]
     assert own_words(reply, HANDED_OVER, earlier) == expected
+
+
+@pytest.mark.parametrize("piece", ["“", "„", "«", "“a "])
+def test_unmatched_quotes_do_not_stall_the_server(piece):
+    from time import perf_counter
+
+    from core.research.language import own_words
+
+    start = perf_counter()
+    own_words("Compare the costs " + piece * 300_000, HANDED_OVER, [])
+    # Rescanning from every mark takes over a minute.
+    assert perf_counter() - start < 10
