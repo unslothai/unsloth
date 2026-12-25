@@ -51,7 +51,6 @@ export async function showRunResult({
 }: RunResult & ResultGallery): Promise<void> {
   warnIgnoredOptions(response.ignored_options, response.model);
   // An edit whose output was not saved returns only its source clip: play the inline audio.
-  // Other runs name their clips by role (variation, edit, a stem): the first one is the result.
   const clip =
     response.clips.find((item) => item.role === "output") ??
     (workflow === "edit" ? undefined : response.clips[0]);
@@ -63,7 +62,6 @@ export async function showRunResult({
       selectClip(listed.id);
       return;
     }
-    // Saved, but this refresh missed it: play the saved file until a later refresh lists it.
     try {
       const blob = await fetchAudioBlob(clip.url);
       setFallbackClip({
@@ -92,18 +90,14 @@ export async function showRunResult({
 }
 
 export interface GenerationJob {
-  /** The press was accepted; runs before any wait. */
   onStart?: () => void;
-  /** Checks to make once Transcribe's model is out of the way; false sends nothing. */
   ready?: () => boolean;
   requiredOptions?: {
     specs: readonly AudioOptionSpec[];
     values: AudioOptionValues;
     before: "generating" | "converting";
   };
-  /** "switching" when the run first restarts audio.cpp under another task. */
   phase?: "generating" | "switching";
-  /** Calls `finishing` once the audio is made, then shows it. */
   run: (tools: {
     signal: AbortSignal;
     finishing: () => void;
@@ -111,18 +105,15 @@ export interface GenerationJob {
   }) => Promise<void>;
   /** When to read the model status again although nothing failed: the run may restart audio.cpp. */
   refreshAfter?: readonly ("success" | "stop")[];
-  /** Shown when the failure carries no message of its own. */
   failed: string;
   /** For an upload the server no longer has: marks its card and returns the message, else null. */
   expired?: (error: unknown) => string | null;
-  /** Kept under Generate so the reason outlives the toast. */
   setError: (message: string) => void;
   onEnd?: () => void;
 }
 
 export type RunGeneration = (job: GenerationJob) => Promise<void>;
 
-/** One Generate press for every Audio page, so the busy claim, Stop, phases and errors behave the same. */
 export function useGenerationRun({
   busyRef,
   setBusy,

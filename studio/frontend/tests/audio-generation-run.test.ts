@@ -10,7 +10,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Press = Omit<GenerationJob, "failed" | "setError">;
 
-/** The page's one runner with every host call written down in order. */
 async function page({ released, showing = "speak" }: { released?: boolean; showing?: string } = {}) {
   const calls: string[] = [];
   const call = (name: string) => (value?: unknown) => void calls.push(value === undefined ? name : `${name} ${value}`);

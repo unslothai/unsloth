@@ -31,10 +31,7 @@ export type ContainmentFlag = {
   ) => boolean;
 };
 
-/**
- * `resolve` takes the runtime global (string, boolean console form or absent) and the build flag
- * (`""` when never set). Unset is the ship default; an unrecognised value deliberately is "off".
- */
+/** Unset is the ship default; an unrecognised value deliberately is "off". */
 export function defineContainmentFlag({
   attribute,
   global,
@@ -93,7 +90,7 @@ export function defineContainmentFlag({
   };
 }
 
-/** The document half. `readBuildFlag` must name its VITE_ variable literally: Vite substitutes the text. */
+/** `readBuildFlag` must name its VITE_ variable literally: Vite substitutes the text. */
 export function bindContainmentFlag(
   flag: ContainmentFlag,
   readBuildFlag: () => string | undefined,

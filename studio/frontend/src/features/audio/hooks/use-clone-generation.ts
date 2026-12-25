@@ -54,7 +54,6 @@ export function useCloneGeneration({
   sttRepo: string | null;
   /** The STT model is on disk, so transcribing never starts a download. */
   sttReady: boolean;
-  /** Audio is the visible tab and Clone its page: auto-transcribe runs only then. */
   onClonePage: boolean;
 }) {
   const reference = useAudioCloneStore((state) => state.reference);
@@ -291,7 +290,6 @@ export function useCloneGeneration({
         finishing();
         await show({ response, text: draftText, workflow: "clone" });
       },
-      // The run can restart audio.cpp under another task (Chatterbox: clon after vc), also when stopped.
       refreshAfter: ["success", "stop"],
       failed: "Voice cloning failed.",
       expired: (error) => {

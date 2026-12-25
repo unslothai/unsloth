@@ -10,7 +10,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 type Feed = { results: { id: string }[]; isLoading: boolean };
 type Options = { accessToken?: string; online: boolean; enabled: boolean; deviceType: string | null };
 
-/** The hook as hub-page.tsx mounts it, with the Hub answering from `replies` (an Error rejects). */
 function feedView(options: Options, replies: (unknown[] | Error)[], cached?: { results: unknown[]; fresh: boolean }) {
   const requests: { accessToken?: string; signal: AbortSignal; pageSize: number }[] = [];
   const store = zustandCreate((set, get) => ({

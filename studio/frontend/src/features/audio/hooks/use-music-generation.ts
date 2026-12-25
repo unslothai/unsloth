@@ -192,7 +192,6 @@ export function useMusicGeneration({
           signal,
           run: (take) => runAudio(take, signal),
           onStatus: setRunStatus,
-          // Each take is shown as it arrives, so the run stays "generating" until the last one.
           onTake: (response) =>
             show({
               response,

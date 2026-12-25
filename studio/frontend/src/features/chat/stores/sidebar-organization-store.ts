@@ -186,7 +186,6 @@ function touchSections(
   return sections.map((section) => (ids.has(section.id) ? { ...section, modifiedAt: now } : section));
 }
 
-/** Files the ids into the section, or out of any section with `sectionId` null. */
 function fileInSection(
   state: SidebarOrganizationState,
   key: "sectionByChatId" | "sectionByProjectId" | "sectionByPageId",

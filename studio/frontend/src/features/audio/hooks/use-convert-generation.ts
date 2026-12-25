@@ -353,7 +353,6 @@ export function useConvertGeneration({
           workflow: "convert",
         });
       },
-      // Stopped while switching: the server may or may not run the new task now.
       refreshAfter: switchNotice ? ["success", "stop"] : [],
       failed: "Voice conversion failed.",
       expired: (error) => {

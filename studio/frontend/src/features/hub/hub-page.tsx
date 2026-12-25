@@ -774,7 +774,6 @@ export function ModelsPage() {
   const [linkedAudioTask, setLinkedAudioTask] = useState<
     PipelineType[] | null
   >(null);
-  /** Every filter of the Discover popover, back to its default. */
   const resetDiscoverFilters = useCallback(() => {
     setCapabilityFilters([]);
     setDatasetModalities([]);
@@ -782,7 +781,6 @@ export function ModelsPage() {
     setUploaderPick(null);
     setFirstPickArmed(true);
   }, []);
-  /** The format and sort a channel lists with. */
   const applyChannel = useCallback((id: ChannelId) => {
     const preset = findChannel(id);
     if (!preset) return;

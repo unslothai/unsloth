@@ -38,7 +38,6 @@ function withoutGgufTag(
   return kept?.length ? kept : undefined;
 }
 
-/** The Hub feed's trending models: the cached page at once, refreshed when it is no longer fresh. */
 export function useHubFeed(opts: {
   accessToken: string | undefined;
   online: boolean;
@@ -68,7 +67,6 @@ export function useHubFeed(opts: {
     const preset = findChannel(FEED_CHANNEL);
     if (!preset) return;
 
-    // Going offline, a new token or leaving the feed ends the run through this controller.
     const controller = new AbortController();
     let retry: ReturnType<typeof setTimeout> | undefined;
 

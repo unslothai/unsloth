@@ -2109,7 +2109,6 @@ function usesBrowserChrome(entry: Extract<BrowserEntry, { kind: "file" }>): bool
 
 type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
 
-/** What both file toolbars show and do for the tab's file. */
 function useFileToolbar(tab: BrowserTab) {
   const t = useT();
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
@@ -2159,7 +2158,6 @@ function RequestEditsButton({
     <IconButton
       label={t("browser.file.requestEdits")}
       pressed={canAnnotate ? annotating : undefined}
-      // Without a chat to send marks to, stages a prompt naming the file.
       onClick={() =>
         canAnnotate
           ? useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)
