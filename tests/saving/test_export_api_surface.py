@@ -111,7 +111,14 @@ def test_export_subprocesses_are_shell_safe():
     # Argv lists led by sys.executable, never shell=True, so a crafted save path cannot inject commands.
     for fn in ("_unsloth_save_compressed_tensors", "_unsloth_save_lora_gguf"):
         node = _func(SAVE_TREE, fn)
-        calls = _subprocess_calls(node)
+        # The compressed export starts its process through this helper, checked below.
+        calls = _subprocess_calls(node) + [
+            c
+            for c in ast.walk(node)
+            if isinstance(c, ast.Call)
+            and isinstance(c.func, ast.Name)
+            and c.func.id == "_run_compressed_quantize"
+        ]
         assert calls, f"{fn} should invoke a subprocess for the export"
         checked_argv = False
         for call in calls:
@@ -139,6 +146,24 @@ def test_export_subprocesses_are_shell_safe():
             ), f"{fn}: subprocess argv[0] must be sys.executable, not a shell string"
             checked_argv = True
         assert checked_argv, f"{fn}: could not verify an argv-list subprocess invocation"
+
+    # The helper hands on the list it was given, with nothing but fixed flags behind it.
+    helper = _func(SAVE_TREE, "_run_compressed_quantize")
+    calls = _subprocess_calls(helper)
+    assert calls and helper.args.args[0].arg == "cmd"
+    for call in calls:
+        assert [kw.arg for kw in call.keywords] == ["env"]
+        (argv,) = call.args
+        if isinstance(argv, ast.List):
+            first, *flags = argv.elts
+            assert isinstance(first, ast.Starred)
+            assert all(isinstance(x, ast.Constant) and x.value.startswith("--") for x in flags)
+            argv = first.value
+        assert isinstance(argv, ast.Name) and argv.id == "cmd"
+    assert not any(
+        isinstance(x, ast.Name) and x.id == "cmd" and isinstance(x.ctx, ast.Store)
+        for x in ast.walk(helper)
+    )
 
 
 def test_compressed_export_propagates_variant():

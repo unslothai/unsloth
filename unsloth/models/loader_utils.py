@@ -1389,6 +1389,23 @@ def auto_plan_expert_lora_rank():
     return _LAST_AUTO_PLAN["expert_lora_rank"]
 
 
+def planner_takes_config():
+    """Whether this unsloth_zoo's single GPU offload planner can size a model from a config instead of the repo."""
+    try:
+        from unsloth_zoo.device_map_planner import build_meta_model
+        return "config" in inspect.signature(build_meta_model).parameters
+    except Exception:
+        return False
+
+
+def planner_text_config(config, model_name):
+    """A copy of a text_only decoder's config for the planner, which may write to it. A nested config has no repo name, and the planner needs one to find a decoder class in the repo's code."""
+    config = copy.deepcopy(config)
+    if not getattr(config, "_name_or_path", None):
+        config._name_or_path = model_name
+    return config
+
+
 def auto_block_swap_last_plan():
     return _LAST_AUTO_PLAN.get("plan")
 
@@ -6697,7 +6714,7 @@ def _get_fp8_mode_and_check_settings(
     load_in_8bit: bool = False,
     load_in_16bit: bool = False,
 ) -> str:
-    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either H100+ with torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
+    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either an NVIDIA GPU with FP8 cores (compute capability 8.9, or 9.0 with fast_inference) and torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
     assert load_in_fp8 is not False
     if load_in_fp8 is True:
         fp8_mode = "row"  # default
@@ -6720,14 +6737,21 @@ def _get_fp8_mode_and_check_settings(
                 "Unsloth: On the fly `load_in_fp8` on Intel XPU needs `fast_inference = False`."
             )
         min_torchao = "0.18.0"
-    elif not (
-        torch.cuda.is_available()
-        and torch.version.cuda
-        and torch.cuda.get_device_capability() >= (9, 0)
-    ):
-        raise ValueError(
-            "Unsloth: On the fly `load_in_fp8` requires H100 GPUs or after. Try `unsloth/Qwen3-8B` instead."
-        )
+    else:
+        capability = (0, 0)
+        if torch.cuda.is_available() and torch.version.cuda:
+            capability = tuple(torch.cuda.get_device_capability())
+        if capability < (8, 9):
+            raise ValueError(
+                "Unsloth: this GPU cannot multiply in FP8, so `load_in_fp8` cannot convert a model here. "
+                "Use `load_in_4bit = True`, or 16 bit with `load_in_4bit = False`."
+            )
+        if capability < (9, 0) and fast_inference:
+            raise ValueError(
+                "Unsloth: `load_in_fp8` with `fast_inference = True` cannot convert a model on this GPU. "
+                "Set `fast_inference = False`, load a model that has an FP8 repository, or use "
+                "`load_in_4bit = True`."
+            )
 
     if Version(torch.__version__) < Version("2.9.0"):
         raise ValueError(
