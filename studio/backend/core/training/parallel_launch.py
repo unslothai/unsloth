@@ -106,10 +106,11 @@ def data_parallel_size() -> int:
     return max(1, world // model_ranks)
 
 
-def pipeline_parallel_size() -> int:
+def layout_size(axis: str) -> int:
+    """Ranks along "tp", "pp" or "cp" in this run's layout."""
     for part in str(os.environ.get("UNSLOTH_PARALLEL", "")).replace(";", ",").split(","):
         key, _, value = (x.strip().lower() for x in part.partition("="))
-        if key in ("pp", "pp_size"):
+        if key in (axis, f"{axis}_size"):
             try:
                 return max(1, int(value))
             except ValueError:

@@ -111,7 +111,7 @@ def _studio_main_rank() -> bool:
 
 
 def _attach_activation_capture(config: dict, trainer, event_queue: Any) -> None:
-    from core.training.parallel_launch import pipeline_parallel_size
+    from core.training.parallel_launch import layout_size
 
     # Every rank of a multi-process run shares the run id; only rank 0 writes its rows.
     if not config.get("enable_activation_capture", False) or not _studio_main_rank():
@@ -119,9 +119,12 @@ def _attach_activation_capture(config: dict, trainer, event_queue: Any) -> None:
     reason = None
     if trainer.is_audio or trainer.is_audio_vlm:
         reason = "is not available for audio models"
-    elif pipeline_parallel_size() > 1:
+    elif layout_size("pp") > 1:
         # Rank 0 holds only the first stage's layers.
         reason = "is not available for pipeline-parallel runs"
+    elif layout_size("cp") > 1:
+        # Rank 0 holds only the first part of every sequence.
+        reason = "is not available for context-parallel runs"
     else:
         from storage.studio_db import insert_activation_snapshot
         def save(step, snapshot):

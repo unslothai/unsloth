@@ -97,7 +97,7 @@ def _attach(
     return len(trainer.extra_hf_callbacks), [e["message"] for e in events.queue]
 
 
-@pytest.mark.parametrize("spec", ["", "dp=2", "tp=2"])
+@pytest.mark.parametrize("spec", ["", "dp=2", "tp=2", "tp=2,cp=1"])
 def test_the_main_rank_captures(monkeypatch, spec):
     monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
     assert _attach() == (1, [])
@@ -109,11 +109,21 @@ def test_other_ranks_and_runs_without_the_setting_stay_silent():
     assert _attach(enable_activation_capture = False) == (0, [])
 
 
-@pytest.mark.parametrize("spec", ["pp=2", "dp=2,pp=2"])
-def test_a_pipeline_parallel_run_is_told_it_records_nothing(monkeypatch, spec):
+@pytest.mark.parametrize(
+    "spec, layout",
+    [
+        ("pp=2", "pipeline-parallel"),
+        ("dp=2,pp=2", "pipeline-parallel"),
+        ("cp=2", "context-parallel"),
+        ("fsdp=1,cp_size=2", "context-parallel"),
+    ],
+)
+def test_a_run_whose_main_rank_sees_only_part_of_the_model_or_text_records_nothing(
+    monkeypatch, spec, layout
+):
     monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
     attached, (message,) = _attach()
-    assert attached == 0 and "pipeline-parallel" in message
+    assert attached == 0 and layout in message
 
 
 def test_an_audio_model_or_one_without_decoder_layers_is_told_too():
