@@ -7,9 +7,10 @@ import { create } from "zustand";
 
 import { sandboxSessionIdFor } from "../src/components/assistant-ui/sandbox-files.ts";
 import * as draftFiles from "../src/features/chat/utils/draft-files.ts";
-import { projectPlaceOf, withProjectPlace } from "../src/features/chat/utils/project-files.ts";
+import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
+const { projectPlaceOf, withProjectPlace } = projectFiles;
 const anyStub: unknown = new Proxy(() => anyStub, { get: (_, key) => (key === Symbol.toPrimitive ? () => "" : anyStub) });
 const stubs = (own: Record<string, unknown>) =>
   new Proxy(own, { has: () => true, get: (target, name: string) => target[name] ?? anyStub });
@@ -52,7 +53,14 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switc
       },
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
       "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop" }) },
+      "../api/chat-api": {
+        listProjectFiles: async (id: string, dir: string) => {
+          assert.deepEqual([id, dir], ["shop-fix", "letters"]);
+          return { entries: [{ kind: "file", name: "offer.md" }] };
+        },
+      },
       "../utils/draft-files": draftFiles,
+      "../utils/project-files": projectFiles,
       "./chat-summary": summary,
       "./folder-chooser": {
         chatOnScreen: () => ({ onScreen: () => !switchedChat }),
@@ -77,7 +85,7 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switc
   return { open, unmount: () => cleanups.forEach((run) => run()), summary };
 }
 
-const picked = () => withProjectPlace(new File(["x"], "offer.md"), { sessionId: "project-shop", file: "letters/offer.md" });
+const picked = (name = "offer.md") => withProjectPlace(new File(["x"], name), { sessionId: "project-shop", file: `letters/${name}` });
 
 test("a new worktree opens from the browser overlay, and an unsent chat's project files follow", async () => {
   const file = picked();
@@ -98,4 +106,11 @@ test("files of a chat opened while the worktree was being made stay in their pro
   const file = picked();
   await worktreeMenu([{ file }], [], true).open();
   assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
+});
+
+test("a file the new worktree does not have keeps its copy", async () => {
+  const tracked = picked();
+  const untracked = picked("data.parquet");
+  await worktreeMenu([{ file: untracked }, { file: tracked }], []).open();
+  assert.deepEqual([untracked, tracked].map((file) => projectPlaceOf(file)?.sessionId), ["project-shop", "project-shop-fix"]);
 });
