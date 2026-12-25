@@ -12323,8 +12323,8 @@ def resolve_backends_payload(
     }
 
 
-# The fork's x64 CUDA bundles ship no cudart/cublas; full installs borrow torch's, chat-only installs
-# have none and llama-server silently runs on the CPU. NVIDIA's pip wheels fill the gap, once per CUDA line.
+# The fork's CUDA bundles ship no cudart/cublas, except on Windows ARM64; full installs borrow torch's, chat-only
+# installs have none and llama-server silently runs on the CPU. NVIDIA's pip wheels fill the gap, once per CUDA line.
 _CUDA_RUNTIME_WHEELS = {
     ("windows-cuda", 12): ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10"),
     ("windows-cuda", 13): ("nvidia-cuda-runtime", "nvidia-cublas"),
@@ -12333,9 +12333,9 @@ _CUDA_RUNTIME_WHEELS = {
 }
 
 
-def _x64_cuda_install_kind(asset: str) -> str | None:
-    """Maps an x64 CUDA asset to windows-cuda or linux-cuda; the marker has no install kind."""
-    if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]", asset):
+def _bare_cuda_install_kind(asset: str) -> str | None:
+    """Maps a CUDA asset without a CUDA runtime to windows-cuda or linux-cuda; the marker has no install kind."""
+    if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]|-linux-arm64[-.]", asset):
         return None
     if re.search(r"-win(dows)?-", asset):
         return "windows-cuda"
@@ -12346,7 +12346,7 @@ def _missing_cuda_runtime_wheels(install_dir: Path) -> tuple[str, ...]:
     """The wheels to install when this CUDA install lacks cudart or cublas of its major, else ()."""
     asset = str((load_prebuilt_metadata(install_dir) or {}).get("asset") or "")
     match = re.search(r"cuda-?(\d+)", asset)
-    kind = _x64_cuda_install_kind(asset)
+    kind = _bare_cuda_install_kind(asset)
     wheels = _CUDA_RUNTIME_WHEELS.get((kind, int(match.group(1)) if match else 0))
     if not wheels:
         return ()
@@ -12415,11 +12415,39 @@ def _install_cuda_runtime_wheels(wheels: tuple[str, ...]) -> bool:
     return result.returncode == 0
 
 
-def _linux_cuda_runtime_wheels_to_supply(host: HostInfo) -> tuple[str, ...]:
+def _published_arm64_cuda_lines(
+    host: HostInfo, published_repo: str, published_release_tag: str
+) -> set[str]:
+    """CUDA lines with a Linux ARM64 bundle for this GPU; x64 has one for every line and GPU."""
+    if _tegra_blocks_arm64_cuda(host):
+        return set()
+    host_sms = normalize_compute_caps(host.compute_caps)
+    release = next(
+        iter(iter_resolved_published_releases("latest", published_repo, published_release_tag)),
+        None,
+    )
+    return {
+        artifact.runtime_line
+        for artifact in (release.bundle.artifacts if release else ())
+        if artifact.install_kind == "linux-arm64-cuda"
+        and artifact.runtime_line
+        and (
+            _artifact_covers_sms(artifact, host_sms)
+            if host_sms
+            else artifact.coverage_class == "portable"
+        )
+    }
+
+
+def _linux_cuda_runtime_wheels_to_supply(
+    host: HostInfo,
+    published_repo: str = "",
+    published_release_tag: str = "",
+) -> tuple[str, ...]:
     """Wheels a Linux NVIDIA host needs before selection, else (); selection takes only a CUDA
     bundle whose runtime line is on disk, else a source build; the line is the newest the driver
     runs; CUDA 13 drops pre-Turing GPUs, which take CUDA 12."""
-    if not (host.is_linux and host.is_x86_64 and host.has_usable_nvidia):
+    if not (host.is_linux and (host.is_x86_64 or host.is_arm64) and host.has_usable_nvidia):
         return ()
     pre_turing = any(int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps))
     # A CUDA 13 runtime cannot serve a pre-Turing GPU, so it does not count as present.
@@ -12428,7 +12456,12 @@ def _linux_cuda_runtime_wheels_to_supply(host: HostInfo) -> tuple[str, ...]:
         for line in compatible_linux_runtime_lines(host)
         if not (pre_turing and int(line.removeprefix("cuda")) >= 13)
     ]
-    if any(line in driver_lines for line in detected_linux_runtime_lines()[0]):
+    detected = detected_linux_runtime_lines()[0]
+    if host.is_arm64 and driver_lines and driver_lines[0] not in detected:
+        # Not every line has a bundle: torch's CUDA 12 runtime helps no ARM64 host, and wheels nobody uses are 500 MB.
+        published = _published_arm64_cuda_lines(host, published_repo, published_release_tag)
+        driver_lines = [line for line in driver_lines if line in published]
+    if any(line in driver_lines for line in detected):
         return ()
     for line in driver_lines:
         major = int(line.removeprefix("cuda"))
@@ -12443,7 +12476,9 @@ def ensure_linux_cuda_runtime_before_selection(route: BackendRoute) -> None:
     try:
         if route.backend not in (None, "auto", "cuda"):
             return
-        wheels = _linux_cuda_runtime_wheels_to_supply(route.host)
+        wheels = _linux_cuda_runtime_wheels_to_supply(
+            route.host, route.published_repo, route.published_release_tag
+        )
         if wheels:
             _install_cuda_runtime_wheels(wheels)
     except Exception as exc:

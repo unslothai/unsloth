@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A CUDA install with no cudart anywhere gets NVIDIA's runtime wheels; anything else gets none.
-On Linux the wheels go in before selection, which only takes a CUDA bundle whose runtime is on disk."""
+On Linux the wheels go in before selection, which only takes a CUDA bundle whose runtime is on disk;
+on Linux ARM64 only when the release has such a bundle for the GPU."""
 
 from __future__ import annotations
 
@@ -78,7 +79,19 @@ def _no_host_runtime(monkeypatch, tmp_path_factory):
             "linux-cuda",
             ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12"),
         ),
+        (
+            "llama-b1-bin-win-cuda-12.4-x64.zip",
+            "windows-cuda",
+            ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10"),
+        ),
         ("app-b1-windows-x64-cpu.zip", "windows-cpu", ()),
+        (
+            "app-b1-linux-arm64-cuda13-portable.tar.gz",
+            "linux-arm64-cuda",
+            ("nvidia-cuda-runtime", "nvidia-cublas"),
+        ),
+        ("app-b1-linux-arm64-cpu.tar.gz", "linux-arm64", ()),
+        # This one ships the runtime.
         ("app-b1-windows-arm64-cuda13-portable.zip", "windows-arm64-cuda", ()),
     ],
 )
@@ -176,13 +189,96 @@ def test_linux_runtime_selection_can_see_needs_nothing(tmp_path, monkeypatch):
         ),
         (_host(driver = (13, 0), caps = ("61",)), ["cuda13", "cuda12"], ()),
         (_host(nvidia = False), [], ()),
-        (_host(machine = "aarch64"), [], ()),
         (_host(system = "Windows"), [], ()),
     ],
 )
 def test_wheels_a_linux_host_needs_before_selection(monkeypatch, host, detected, wheels):
     monkeypatch.setattr(ip, "detected_linux_runtime_lines", lambda: (list(detected), {}))
+    # x64 has a bundle for every line; only ARM64 asks the release.
+    monkeypatch.setattr(ip, "iter_resolved_published_releases", lambda *a: pytest.fail("no lookup"))
     assert ip._linux_cuda_runtime_wheels_to_supply(host) == wheels
+
+
+def _arm64_release(*lines):
+    """The newest release with the ARM64 CUDA bundle of these lines, as published since b13656."""
+    sms = ["90", "100", "103", "120", "121"]
+    artifacts = [
+        ip.PublishedLlamaArtifact(
+            f"app-b1-linux-arm64-{line}-portable.tar.gz",
+            "linux-arm64-cuda",
+            line,
+            "portable",
+            sms,
+            90,
+            121,
+            f"{line}-portable",
+            60,
+        )
+        for line in lines
+    ]
+    # A line that only x64 has must not count.
+    artifacts.append(
+        ip.PublishedLlamaArtifact(
+            "app-b1-linux-x64-cuda12-newer.tar.gz",
+            "linux-cuda",
+            "cuda12",
+            "newer",
+            [*sms, "80", "101"],
+            80,
+            121,
+            "cuda12-newer",
+            40,
+        )
+    )
+    bundle = ip.PublishedReleaseBundle("unslothai/llama.cpp", "b1", "b1", artifacts = artifacts)
+    return ip.ResolvedPublishedRelease(bundle = bundle, checksums = None)
+
+
+CUDA13 = ("nvidia-cuda-runtime", "nvidia-cublas")
+CUDA12 = ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12")
+
+
+@pytest.mark.parametrize(
+    "driver, caps, detected, lines, wheels",
+    [
+        ((13, 5), ("121",), [], ["cuda13"], CUDA13),  # DGX Spark, RTX Spark in WSL2
+        ((13, 0), ("90",), [], ["cuda13"], CUDA13),  # GH200
+        ((13, 0), (), [], ["cuda13"], CUDA13),  # unknown GPU: the portable bundle takes it
+        # PyTorch 2.11.0+cu128 on an RTX Spark: its CUDA 12 runtime fits no ARM64 bundle.
+        ((13, 5), ("121",), ["cuda12"], ["cuda13"], CUDA13),
+        ((13, 5), ("121",), ["cuda12"], ["cuda13", "cuda12"], ()),
+        ((13, 5), ("121",), ["cuda13"], ["cuda13"], ()),
+        # No bundle for what this driver runs: 550 MB that nothing would use.
+        ((12, 8), ("90",), [], ["cuda13"], ()),
+        ((12, 8), ("90",), [], ["cuda13", "cuda12"], CUDA12),
+        ((13, 0), ("80",), [], ["cuda13"], ()),  # A100 in an ARM server
+        ((13, 0), ("101",), [], ["cuda13"], ()),  # Jetson Thor
+        ((13, 5), ("121",), [], [], ()),
+    ],
+)
+def test_arm64_gets_the_runtime_of_a_bundle_published_for_its_gpu(
+    monkeypatch, driver, caps, detected, lines, wheels
+):
+    monkeypatch.setattr(ip, "_is_tegra", lambda: False)
+    monkeypatch.setattr(ip, "detected_linux_runtime_lines", lambda: (list(detected), {}))
+    monkeypatch.setattr(
+        ip, "iter_resolved_published_releases", lambda *a: iter([_arm64_release(*lines)])
+    )
+    host = _host(machine = "aarch64", driver = driver, caps = caps)
+    assert ip._linux_cuda_runtime_wheels_to_supply(host) == wheels
+
+
+@pytest.mark.parametrize(
+    "host, tegra",
+    [
+        (_host(machine = "aarch64", nvidia = False), False),
+        (_host(machine = "aarch64", driver = (12, 6), caps = ("87",)), True),  # Jetson Orin
+    ],
+)
+def test_arm64_hosts_without_a_use_for_it_do_not_even_look(monkeypatch, host, tegra):
+    monkeypatch.setattr(ip, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(ip, "iter_resolved_published_releases", lambda *a: pytest.fail("no lookup"))
+    assert ip._linux_cuda_runtime_wheels_to_supply(host) == ()
 
 
 @pytest.mark.parametrize(
@@ -341,3 +437,95 @@ def test_a_runtime_still_missing_after_its_install_is_reported(
     monkeypatch.setattr(ip, "log", logged.append)
     ip.ensure_cuda_runtime_wheels(tmp_path)
     assert any("llama.cpp will run on the CPU" in line for line in logged) is says_cpu
+
+
+@pytest.fixture
+def arm64_cpu_install(tmp_path, monkeypatch):
+    """A chat-only DGX Spark that got the CPU build, as every one did before; real install runs on top."""
+    import test_install_llama_prebuilt_logic as logic
+
+    L = logic.INSTALL_LLAMA_PREBUILT
+    resolve = L.resolve_simple_install_release_plans
+    install_dir, *_ = logic._backend_switch_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(L, "resolve_simple_install_release_plans", resolve)
+    state = type("State", (), {})()
+    state.runtime, state.pip, state.pip_works, state.torch_line = [], [], True, None
+    host = logic.linux_host(
+        machine = "aarch64",
+        is_x86_64 = False,
+        is_arm64 = True,
+        nvidia_smi = "nvidia-smi",
+        driver_cuda_version = (13, 5),
+        compute_caps = ["121"],
+        has_physical_nvidia = True,
+        has_usable_nvidia = True,
+    )
+    cpu = logic.asset_choice(name = "app-b1-linux-arm64-cpu.tar.gz", install_kind = "linux-arm64")
+    release = _arm64_release("cuda13")
+    cuda = release.bundle.artifacts[0].asset_name
+    checksums = logic.release_checksums(
+        (cpu.name, "a" * 64, logic.PREBUILT), (cuda, "d" * 64, logic.PREBUILT), upstream_tag = "b1"
+    )
+    bundle = L.PublishedReleaseBundle(
+        "unslothai/llama.cpp",
+        "release-1",
+        "b1",
+        assets = {cuda: f"https://example.com/{cuda}", cpu.name: cpu.url},
+        artifacts = release.bundle.artifacts,
+    )
+
+    def pip(wheels):
+        state.pip.append(wheels)
+        if state.pip_works:
+            state.runtime.append("cuda13")
+        return state.pip_works
+
+    monkeypatch.setattr(L, "detect_host", lambda: host)
+    monkeypatch.setattr(L, "_is_tegra", lambda: False)
+    monkeypatch.setattr(L, "detected_linux_runtime_lines", lambda: (list(state.runtime), {}))
+    monkeypatch.setattr(L, "_install_cuda_runtime_wheels", pip)
+    monkeypatch.setattr(
+        L,
+        "detect_torch_cuda_runtime_preference",
+        lambda host: L.CudaRuntimePreference(state.torch_line, []),
+    )
+    monkeypatch.setattr(
+        L,
+        "iter_resolved_published_releases",
+        lambda *a, **k: iter([L.ResolvedPublishedRelease(bundle = bundle, checksums = checksums)]),
+    )
+    logic.write_metadata(install_dir, cpu, checksums, llama_tag = "b1")
+    state.asset = lambda: L.load_prebuilt_metadata(install_dir)["asset"]
+    state.update = lambda: L.install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    state.names = cpu.name, cuda
+    return state
+
+
+def test_an_arm64_runtime_for_the_newest_line_needs_no_lookup(monkeypatch):
+    # Every normal install: PyTorch brought CUDA 13.
+    monkeypatch.setattr(ip, "detected_linux_runtime_lines", lambda: (["cuda13"], {}))
+    monkeypatch.setattr(ip, "iter_resolved_published_releases", lambda *a: pytest.fail("no lookup"))
+    host = _host(machine = "aarch64", driver = (13, 5), caps = ("121",))
+    assert ip._linux_cuda_runtime_wheels_to_supply(host) == ()
+
+
+@pytest.mark.parametrize("torch_line", [None, "cuda12"])
+def test_the_next_update_moves_an_arm64_cpu_install_to_cuda_and_then_rests(
+    arm64_cpu_install, torch_line
+):
+    """Without PyTorch, and with a PyTorch for CUDA 12 whose runtime is already on disk."""
+    arm64_cpu_install.torch_line = torch_line
+    arm64_cpu_install.runtime.extend([torch_line] if torch_line else [])
+    cpu, cuda = arm64_cpu_install.names
+    assert arm64_cpu_install.asset() == cpu
+    arm64_cpu_install.update()
+    assert arm64_cpu_install.asset() == cuda
+    arm64_cpu_install.update()
+    assert arm64_cpu_install.asset() == cuda
+    assert arm64_cpu_install.pip == [CUDA13]
+
+
+def test_an_arm64_wheel_that_does_not_install_leaves_the_cpu_install(arm64_cpu_install):
+    arm64_cpu_install.pip_works = False
+    arm64_cpu_install.update()
+    assert arm64_cpu_install.asset() == arm64_cpu_install.names[0]
