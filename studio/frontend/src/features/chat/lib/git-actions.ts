@@ -3,6 +3,7 @@
 
 import "../../../i18n/en/surfaces.ts";
 import type { TranslationKey, useT } from "@/i18n";
+import type { ProjectChangeScope, ProjectChanges } from "../api/chat-api";
 import type { GitState } from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
@@ -26,6 +27,28 @@ export function syncStep(state: GitState): SyncStep | null {
   if (behind && (follows || !ahead)) return "pull";
   if (!published) return "publish";
   return ahead ? "push" : null;
+}
+
+export type FolderRead = {
+  projectId: string;
+  scope: ProjectChangeScope;
+  /** Unset after a failed read, whose empty list must not count as fresh. */
+  refresh?: string;
+  data: ProjectChanges;
+  failed?: boolean;
+};
+
+/** A repository stays one after a failed read, so another list can be picked. */
+export function afterFailedRead(
+  last: FolderRead | null,
+  projectId: string,
+  scope: ProjectChangeScope,
+): FolderRead {
+  const known = last?.projectId === projectId ? last : null;
+  if (known?.scope === scope) return known;
+  const { repo = false, branch = null, base } = known?.data ?? {};
+  const data = { repo, branch, base, changes: [], truncated: false };
+  return { projectId, scope, data, failed: true };
 }
 
 const GITHUB =

@@ -1242,6 +1242,12 @@ class _BucketCollator:
 
     def __call__(self, features, *args, **kwargs):
         batch = self.inner(features, *args, **kwargs)
+        prefetch = sys.modules.get("unsloth.models._batch_prefetch")
+        if prefetch is not None and prefetch.finished_by_trainer(self):
+            return batch  # padded when the trainer takes it (_unsloth_finish_batch), by the state of that moment
+        return self._unsloth_finish_batch(batch)
+
+    def _unsloth_finish_batch(self, batch):
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch

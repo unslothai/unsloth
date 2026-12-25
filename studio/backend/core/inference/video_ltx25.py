@@ -2756,7 +2756,7 @@ def _release_rows(t: Any, like: Any) -> int:
         return 0
 
 
-# "0" runs the streamed text connectors for every clip again, also when the prompt did not change.
+# "0" runs the streamed text connectors for every clip again, also when the prompt did not change. LTX-2.0 / 2.3 too.
 CONNECTOR_CACHE_ENV = "UNSLOTH_LTX25_CONNECTOR_CACHE"
 _CONNECTOR_TOKEN_ATTR = "_unsloth_connector_cache_token"
 
@@ -2809,14 +2809,14 @@ class _ConnectorOutputs:
         try:
             found = self.cache.get(name, device)
         except Exception as exc:  # noqa: BLE001 -- the connectors run instead
-            logger.warning("video.ltx25: cached text connector outputs not used: %s", exc)
+            logger.warning("video.ltx: cached text connector outputs not used: %s", exc)
             return None
         if found is None:
             return None
         out, peak = found
         carry_skipped_peak(self.pipe, peak)
         CONDITIONING_STATS["connector_cache_hits"] += 1
-        logger.info("video.ltx25: same prompt, text connector outputs taken from the prompt cache")
+        logger.info("video.ltx: same prompt, text connector outputs taken from the prompt cache")
         return out
 
     def put(self, name: str, out: Any) -> None:
@@ -2825,7 +2825,15 @@ class _ConnectorOutputs:
             if isinstance(out, tuple):
                 self.cache.put(name, (out, peak_so_far_mib(self.pipe)), spare = True)
         except Exception as exc:  # noqa: BLE001 -- a failed store only skips reuse
-            logger.warning("video.ltx25: text connector outputs not kept: %s", exc)
+            logger.warning("video.ltx: text connector outputs not kept: %s", exc)
+
+
+def _offload_previous_module(module: Any) -> None:
+    """Whole-module offload takes the text encoder off the card in the connectors' own hook, which a skipped run never
+    reaches: without this it stays beside the denoiser."""
+    prev = getattr(getattr(module, "_hf_hook", None), "prev_module_hook", None)
+    if prev is not None and any(p.device.type != "cpu" for p in prev.model.parameters()):
+        prev.offload()
 
 
 def _same_rows(a: Any, b: Any) -> bool:
@@ -2944,6 +2952,8 @@ def reuse_connector_outputs(
         guided.clear()
         if name is not None:
             out = store.get(name, args[0].device)
+            if out is not None:
+                _offload_previous_module(connectors)
         if out is None:
             out = wrapped["inner"](*args, **kwargs)
             CONDITIONING_STATS["connector_runs"] += 1

@@ -32,8 +32,11 @@ import calendar
 import logging
 import os
 import re
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable
+from functools import cache
+from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
 
 from core.inference.context_window import (
@@ -775,6 +778,38 @@ def _with_turns(
     return out
 
 
+def _first_fit(
+    count: Callable[[int], int], first: int, opening: int, sizes: list[int], total: int, line: int
+) -> int:
+    """The first release past ``first`` whose prompt is within ``line``, else the last one. ``first`` takes ``opening``,
+    over the line, and counts only fall, so guess the crossing (``sizes``: estimates of what each later release takes
+    from ``total``) and check the one before."""
+    low, high = first, first + len(sizes)
+    low_tokens = opening
+    freed = [0, *accumulate(sizes)]
+    rate = opening / max(1, total)
+    high_tokens = attempt = 0
+    while high - low > 1:
+        middle = (low + high) // 2
+        if attempt < 4 and rate > 0:
+            need = freed[low - first] + (low_tokens - line) / rate
+            middle = min(max(first + bisect_left(freed, need), low + 1), high - 1)
+        attempt += 1
+        try:
+            tokens = count(middle)
+        except Exception:  # noqa: BLE001 -- counting in order may stop before this one
+            return low + 1
+        if not high_tokens <= tokens <= low_tokens:
+            # A template that renders more for fewer exchanges: the first fit can be anywhere.
+            return first
+        rate = (opening - tokens) / max(1, freed[middle - first])
+        if tokens <= line:
+            high, high_tokens = middle, tokens
+        else:
+            low, low_tokens = middle, tokens
+    return high
+
+
 def _with_block(
     messages: list[dict],
     kept: list[dict],
@@ -939,9 +974,10 @@ def fit_checkpoint_context(
         restate: bool,
         with_block: bool = True,
         exchanges: Optional[int] = None,
+        known: Optional[int] = None,
     ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
-        tokens = count_tokens(projected)
+        tokens = count_tokens(projected) if known is None else known
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         if recovering_thought and force_reset and not restate:
             users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
@@ -1122,22 +1158,51 @@ def fit_checkpoint_context(
             if not any(id(message) in recalled for message in group)
         ]
         fallback = None
-        for released in range(len(live) + 1):
+        counted: dict[int, int] = {}
+
+        @cache
+        def _release(released: int) -> tuple[list[dict], int]:
             held = {id(message) for group in live[released:] for message in group}
-            candidate, reset_dropped = truncate_oldest_messages(
+            return truncate_oldest_messages(
                 messages,
                 0.0,
                 protected_message_ids = anchored | held,
                 estimate_message = estimate_message,
             )
-            if not reset_dropped:
-                continue
-            fitted = candidate
-            dropped = reset_dropped
+
+        def _count_release(released: int) -> int:
+            counted[released] = count_tokens(_project(_release(released)[0])[0])
+            return counted[released]
+
+        @cache
+        def _line(released: int) -> int:
+            kept = _release(released)[0]
+            return hold_target - (draft.reserve(kept, prompt_target) if draft else 0)
+
+        first = next((n for n in range(len(live) + 1) if _release(n)[1]), len(live) + 1)
+        if first < len(live) and not (recovering_thought and force_reset):
+            opening, slack = _release(first)[0], 0
+            if restate:
+                # A recap turn can take its own words and a filler back out: bytes bound their tokens.
+                quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
+                slack = len(quoted.encode("utf-8", "surrogatepass"))
+            tokens = _count_release(first)
+            if tokens > _line(first) + slack:
+                first = _first_fit(
+                    _count_release,
+                    first,
+                    tokens,
+                    [sum(map(estimate_message, group)) for group in live[first:]],
+                    sum(map(estimate_message, opening)),
+                    # The reserve only grows, so no later release has a higher line than the next one.
+                    _line(first + 1) + slack,
+                )
+        for released in range(first, len(live) + 1):
+            fitted, dropped = _release(released)
             is_new_epoch = True
-            line = hold_target - (draft.reserve(fitted, prompt_target) if draft else 0)
+            line = _line(released)
             projected, block, current_tokens, turns, retained = _settle(
-                fitted, line, restate = restate
+                fitted, line, restate = restate, known = counted.get(released)
             )
             measured = projected
             if current_tokens <= (line if released < len(live) else hold_target):
