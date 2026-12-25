@@ -8564,6 +8564,8 @@ def _patch_dataloaders_table_read_ahead(Trainer):
 
 
 def _read_tables_ahead(loader, model):
+    import sys
+
     try:
         from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
     except ImportError:  # an older unsloth_zoo
@@ -8579,12 +8581,20 @@ def _read_tables_ahead(loader, model):
     if hint is None:
         return False
 
-    @functools.wraps(collate, updated = ())
-    def collate_and_read_ahead(features):
-        batch = collate(features)
+    def read_ahead(batch):
         hint(batch)
         return batch
 
+    @functools.wraps(collate, updated = ())
+    def collate_and_read_ahead(features):
+        batch = collate(features)
+        # The prefetch thread leaves the hint to the trainer: a step early, its rows would evict the current step's.
+        prefetch = sys.modules.get("unsloth.models._batch_prefetch")
+        if prefetch is not None and prefetch.finished_by_trainer(collate_and_read_ahead):
+            return batch
+        return read_ahead(batch)
+
+    collate_and_read_ahead._unsloth_finish_batch = read_ahead
     loader.collate_fn = collate_and_read_ahead
     return True
 
