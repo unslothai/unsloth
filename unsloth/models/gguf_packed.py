@@ -801,13 +801,18 @@ class UnslothGGUFLinear(nn.Linear):
     def _inverse_permutation(self):
         return self.input_inverse
 
-    def dequantize_weight(self, dtype = None):
+    def dequantize_weight(
+        self,
+        dtype = None,
+        ops = None,
+    ):
         return _effective_weight(
             _resident_packed(self),
             self.ggml_type,
             self.shape,
             dtype or self.compute_dtype,
             self._inverse_permutation(),
+            ops,
         )
 
     @property
@@ -1041,6 +1046,11 @@ class GgufPackedState:
     def shape(self):
         return self.module.shape
 
+    def _decode(self, dtype):
+        # dX is eager even under block compile: gguf_ops() (torch < 2.14: the unfused torch reference) is slow there.
+        eager = not (_compiling() or torch.is_inference_mode_enabled())
+        return self.module.dequantize_weight(dtype, gguf_eager_ops() if eager else None)
+
     def dequantize(
         self,
         W = None,
@@ -1056,10 +1066,10 @@ class GgufPackedState:
                 return kept.t()
             if shared is not None:
                 return _shared_dequantize(shared, dtype).t()
-            return self.module.dequantize_weight(dtype).t()
+            return self._decode(dtype).t()
         if shared is not None:
             return _shared_dequantize(shared, dtype)
-        return self.module.dequantize_weight(dtype)
+        return self._decode(dtype)
 
     def matmul(
         self,
@@ -2822,6 +2832,9 @@ _GGUF_METADATA_HOOKED = []
 @contextlib.contextmanager
 def _gguf_metadata_memo():
     _install_gguf_metadata_memo()
+    if _GGUF_METADATA_MEMO.get() is not None:
+        yield  # inside another load: what it parsed is still right
+        return
     token = _GGUF_METADATA_MEMO.set({})
     try:
         yield
@@ -3291,11 +3304,12 @@ def _read_gguf_rope_freqs(path):
 @functools.lru_cache(maxsize = 8)
 def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
+    # Its stock array parsing takes seconds on a large vocabulary that nobody reads here.
     import numpy as np
-    from gguf import GGUFReader
+    from .gguf_fast_metadata import _open_reader
 
     for shard, _, _ in key:
-        for tensor in GGUFReader(shard).tensors:
+        for tensor in _open_reader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
     return None

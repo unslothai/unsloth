@@ -540,6 +540,13 @@ def installed_metadata_conflicts(
     return found
 
 
+def _in_linked_folder(target, rel: str) -> bool:
+    """Our Docker image links folders: a file missing under one is not damage; a dangling link is."""
+    folder = Path(target).parent
+    folders = [folder, *folder.parents][: rel.count("/")]
+    return folder.is_dir() and any(path.is_symlink() for path in folders)
+
+
 def damaged_installed_files(limit: int = 8) -> List[str]:
     """Installed files that are gone, or shorter than pip recorded.
 
@@ -599,8 +606,8 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
                 # A trailing slash is a directory entry, which has nothing to check.
                 if not rel or rel.endswith("/"):
                     continue
-                # Installer-owned metadata drifts from its recorded size; .pyc is regenerated.
-                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith(".pyc"):
+                # Installer metadata drifts from its recorded size; .pyc is regenerated; nothing loads .a.
+                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith((".pyc", ".a")):
                     continue
                 try:
                     target = dist.locate_file(rel)
@@ -625,6 +632,8 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
         try:
             info = target.stat()
         except OSError:
+            if _in_linked_folder(target, rel):
+                continue
             # Shared paths too: shared ownership makes sizes ambiguous, not a missing file.
             found.append(f"{name}: {rel} is missing")
         else:

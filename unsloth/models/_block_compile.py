@@ -5699,6 +5699,12 @@ _MASK_SPEC = "_unsloth_block_mask_spec"
 _PADDING_KWARG = "conv_mask"
 _PADDING_SPEC = "_unsloth_block_padding_spec"
 _PADDING_REPLAY = "_unsloth_block_padding_replay"
+# How transformers' create_recurrent_attention_mask hands it out: a view of the batch's int64 mask.
+_PADDING_DEFAULT = (2, torch.int64, None, (), True)
+# unsloth_zoo sets it on every layer of a Qwen4 batch without padding; only the indexed attention reads it.
+_DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
+# Qwen4's n-gram layers read the token ids: the batch's own tensor without padding, a new one with it.
+_NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
@@ -5820,8 +5826,27 @@ def _seen_by_forward(layer, hidden_states, name):
     return layer.__dict__.get(name, False)
 
 
+def _same_keywords(layer, kwargs):
+    """What Dynamo guards on beyond the values, alike for batches with and without padding: the keywords themselves
+    (linear attention layers do not read the dense causal flag) and whether the token ids are a view."""
+    if (
+        _DENSE_CAUSAL_KWARG in kwargs
+        and getattr(getattr(layer, "self_attn", None), "indexer", None) is None
+    ):
+        kwargs = {k: v for k, v in kwargs.items() if k != _DENSE_CAUSAL_KWARG}
+    ids = kwargs.get(_NGRAM_IDS_KWARG)
+    if (
+        isinstance(ids, torch.Tensor)
+        and ids._base is None
+        and getattr(layer, "ple", None) is not None
+    ):
+        kwargs = {**kwargs, _NGRAM_IDS_KWARG: ids.view(ids.shape)}
+    return kwargs
+
+
 def _normalise_padding(layer, hidden_states, kwargs):
-    """_normalise_mask for a layer's second, 2D padding mask: once a batch had one, all ones stand in for None."""
+    """_normalise_mask for a layer's second, 2D padding mask: all ones stand in for None, from the first batch on
+    where rows can be padded (two or more), so batches with and without padding share their graphs."""
     if _PADDING_KWARG not in kwargs or hidden_states.dim() != 3:
         return kwargs
     mask = kwargs[_PADDING_KWARG]
@@ -5829,7 +5854,8 @@ def _normalise_padding(layer, hidden_states, kwargs):
         if not getattr(mask, _MATERIALISED_ATTR, False):
             layer.__dict__[_PADDING_SPEC] = _mask_layout(mask, hidden_states.shape[1])
         return kwargs
-    layout = layer.__dict__.get(_PADDING_SPEC)
+    default = _PADDING_DEFAULT if hidden_states.shape[0] > 1 else None
+    layout = layer.__dict__.get(_PADDING_SPEC, default)
     # A recompute follows its forward, whatever batch came in between.
     if torch._C._current_graph_task_id() != -1:
         layout = _forward_record(layer, hidden_states).get(_PADDING_REPLAY, (layout,))[0]
@@ -6961,6 +6987,7 @@ def _wrap(
         trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
+            kwargs = _same_keywords(self, kwargs)
             kwargs = _normalise_padding(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)

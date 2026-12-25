@@ -5040,10 +5040,18 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
             folder = _offloaded_hub_snapshot(model, name_or_path)
         if folder is None or _vocab_resized_since_load(model, folder):
             return None
+        from unsloth.models.loader_utils import checkpoint_folder_quant_method
         from unsloth.models.quantized_base_export import quantized_base_format
 
-        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 weights: those are written as 16-bit first.
-        if quantized_base_format(model) in ("nvfp4-pack-quantized", "mixed-precision"):
+        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 or bitsandbytes files: those are written as 16-bit first.
+        if (
+            quantized_base_format(model)
+            in (
+                "nvfp4-pack-quantized",
+                "mixed-precision",
+            )
+            or checkpoint_folder_quant_method(folder) == "bitsandbytes"
+        ):
             return None
         return folder
     except Exception:
@@ -5688,6 +5696,10 @@ def _preflight_gguf_disk(
 def _offloaded_parameter_hint(model):
     """Sentence to append when a save failed on offloaded (meta) parameters. Accelerate leaves offloaded parameters on the meta device, so saving dies inside accelerate with "'NoneType' object is not subscriptable" or "Cannot copy out of meta tensor", neither of which names the offload. Returns "" when no meta parameter is present, so unrelated failures are not mislabelled."""
     try:
+        from .models.fsdp2_save import fsdp2_gather_active
+
+        if fsdp2_gather_active():
+            return ""  # weights a merge leaves on their cards, not offloaded ones
         meta = []
         for name, tensor in model.named_parameters():
             if getattr(tensor, "device", None) is not None and tensor.device.type == "meta":
@@ -5805,6 +5817,8 @@ def _fsdp2_export_on_rank0(
                 fsdp2_gather_active,
                 fsdp2_export_on_writer,
                 merged_save_gather_options,
+                needs_the_whole_base,
+                weights_read_from_the_checkpoint,
             )
 
             if fsdp2_gather_active() or not fsdp2_units(self):
@@ -5823,16 +5837,29 @@ def _fsdp2_export_on_rank0(
             elif isinstance(self, PeftModel):
                 # The 16-bit merge every one of these exports starts from (save_pretrained_merged's).
                 options = merged_save_gather_options(self, "merged_16bit")
+                options["skip"] = weights_read_from_the_checkpoint(self)
             else:
                 # A full model is written as it is, packed 4-bit bytes included (save_pretrained's).
                 options = dict(offload_to_cpu = True, offload_4bit = True)
-            return fsdp2_export_on_writer(
-                self,
-                lambda: fn(self, *args, **kwargs),
-                method,
-                trainable_only = only,
-                **options,
-            )
+
+            def export(**options):
+                return fsdp2_export_on_writer(
+                    self,
+                    lambda: fn(self, *args, **kwargs),
+                    method,
+                    trainable_only = only,
+                    **options,
+                )
+
+            if options.get("skip"):
+                try:
+                    return export(**options)
+                except Exception as error:
+                    if not needs_the_whole_base(error):
+                        raise
+                    _say_the_whole_base_is_gathered()
+                options["skip"] = None
+            return export(**options)
 
         return wrapper
 
@@ -6119,12 +6146,14 @@ def unsloth_save_pretrained_gguf(
             from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
             from unsloth.models.quantized_base_export import (
                 dense_state_dict,
+                has_bnb_weights,
                 quantized_base_format,
                 saved_as_dense,
                 write_base_checkpoint_16bit,
             )
 
             quantized_format = quantized_base_format(self)
+            bnb_weights = state_dict is None and has_bnb_weights(self)
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
                 # (and any merged) weights instead.
@@ -6174,11 +6203,11 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    if quantized_format is not None:
+                    if quantized_format is not None or bnb_weights:
                         state_dict = dense_state_dict(self, state_dict)
                     _dense = (
                         saved_as_dense(self, state_dict, save_directory)
-                        if quantized_format is not None
+                        if quantized_format is not None or bnb_weights
                         else nullcontext()
                     )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
@@ -8121,10 +8150,13 @@ def _unsloth_save_lora_gguf(
     try:
         save_lora_to_custom_dir(model, tokenizer, lora_dir)
 
-        # Written without llama.cpp's converter, which needs the base's packed experts (lora_gguf.py).
+        # Written without llama.cpp's converter: DeepSeek-V4.1's needs the base's packed experts (lora_gguf.py),
+        # NemoChonk's the release's Mistral format base (gguf_adapter.py).
         config = getattr(model, "config", None)
+        is_nemochonk = getattr(config, "model_type", None) == "nemochonk"
         config = getattr(config, "text_config", None) or config
-        direct = str(getattr(config, "model_type", "")).startswith("deepseek_v41")
+        is_deepseek = str(getattr(config, "model_type", "")).startswith("deepseek_v41")
+        direct = is_deepseek or is_nemochonk
         converter = None
         if not direct or importlib.util.find_spec("gguf") is None:
             # Ensure a full llama.cpp checkout, which ships convert_lora_to_gguf.py: a prebuilt install or a reused CWD copy carries binaries but not the script.
@@ -8147,7 +8179,6 @@ def _unsloth_save_lora_gguf(
         partial_gguf = _partial_gguf_path(out_gguf)
         scratch_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
         inkling2 = is_inkling2_config(getattr(model, "config", None))
-        is_nemochonk = getattr(getattr(model, "config", None), "model_type", None) == "nemochonk"
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
@@ -8182,21 +8213,19 @@ def _unsloth_save_lora_gguf(
                 if converter is None
                 else use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py"))
             )
-            from .models.deepseek_v41.lora_gguf import write_deepseek_v41_lora_gguf
-
-            with local_gguf:
-                pairs = write_deepseek_v41_lora_gguf(
-                    converter_input, model.config, partial_gguf, outtype, name = model_name
-                )
-            print(f"Unsloth: {pairs} LoRA pairs written.")
-        elif is_nemochonk:
-            # llama.cpp's LoRA converter needs the release's Mistral format base; the mapping is written directly.
-            print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
-            from .models.nemochonk.gguf_adapter import adapter_to_gguf
-            with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
-                adapter_to_gguf(
-                    converter_input, partial_gguf, model.config, model = model, outtype = outtype
-                )
+            if is_nemochonk:
+                from .models.nemochonk.gguf_adapter import adapter_to_gguf
+                with local_gguf:
+                    adapter_to_gguf(
+                        converter_input, partial_gguf, model.config, model = model, outtype = outtype
+                    )
+            else:
+                from .models.deepseek_v41.lora_gguf import write_deepseek_v41_lora_gguf
+                with local_gguf:
+                    pairs = write_deepseek_v41_lora_gguf(
+                        converter_input, model.config, partial_gguf, outtype, name = model_name
+                    )
+                print(f"Unsloth: {pairs} LoRA pairs written.")
         else:
             cmd = [
                 sys.executable,
@@ -9324,14 +9353,16 @@ def unsloth_generic_save(
 
         from unsloth.models.quantized_base_export import (
             dense_state_dict,
+            has_bnb_weights,
             quantized_base_format,
             saved_as_dense,
             write_base_checkpoint_16bit,
         )
 
         _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
+        _bnb_weights = "16bit" in save_method and state_dict is None and has_bnb_weights(model)
         if (
-            _dense_base
+            (_dense_base or _bnb_weights)
             and state_dict is None
             and variant is None
             and safe_serialization is not False
@@ -9361,7 +9392,7 @@ def unsloth_generic_save(
                 "`safe_serialization = False` was not applied and the export is not a pickle."
             )
         is_qwen3_5_vlm = _is_qwen3_5_vlm(model)
-        if _dense_base:
+        if _dense_base or _bnb_weights:
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
@@ -9720,6 +9751,18 @@ def _fsdp2_collective_save(
             options = dict(offload_to_cpu = offload, offload_4bit = offload_4bit)
             if gather_options is not None and not only:
                 options.update(gather_options(self, args, kwargs))
+            from .models.fsdp2_save import needs_the_whole_base
+
+            skip = options.pop("skip", None)
+            if skip:
+                # The weights the merge reads from the checkpoint stay on their cards.
+                try:
+                    with fsdp2_gathered(self, skip = skip, **options) as writer:
+                        return None if writer is False else fn(self, *args, **kwargs)
+                except Exception as error:
+                    if not needs_the_whole_base(error):
+                        raise
+                    _say_the_whole_base_is_gathered()
             with fsdp2_gathered(
                 self,
                 trainable_only = only,
@@ -9803,6 +9846,11 @@ def _fsdp2_rank():
     return dist.get_rank() if dist.is_available() and dist.is_initialized() else 0
 
 
+def _say_the_whole_base_is_gathered():
+    if _fsdp2_rank() == 0:
+        print("Unsloth: this model's merge needs the whole base: gathering all of it.")
+
+
 def _merged_save_method(args, kwargs):
     # (save_directory, tokenizer, save_method, ...); canonical, as unsloth_generic_save sees it.
     method = (
@@ -9827,8 +9875,13 @@ def _fsdp2_merged_offload(model, args, kwargs):
 
 
 def _fsdp2_merged_gather_options(model, args, kwargs):
-    from .models.fsdp2_save import merged_save_gather_options
-    return merged_save_gather_options(model, _merged_save_method(args, kwargs))
+    from .models.fsdp2_save import merged_save_gather_options, weights_read_from_the_checkpoint
+
+    method = _merged_save_method(args, kwargs)
+    options = merged_save_gather_options(model, method)
+    if method == "merged_16bit" and isinstance(model, PeftModel):
+        options["skip"] = weights_read_from_the_checkpoint(model)
+    return options
 
 
 @_model_parallel_refuses_save("save_pretrained_merged")

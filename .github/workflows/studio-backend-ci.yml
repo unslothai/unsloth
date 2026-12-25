@@ -72,6 +72,7 @@ on:
       - 'studio/frontend/src/hooks/use-tauri-update.ts'
       - 'studio/frontend/src/lib/translation-models.ts'
       - 'studio/frontend/tests/fixtures/audio-edit-requests.json'
+      - 'studio/frontend/tests/fixtures/character-prompts.json'
       - 'studio/scripts/unsloth_freeze_report.py'
       - 'studio/src-tauri/src/commands.rs'
       - 'studio/src-tauri/src/desktop_auth.rs'
