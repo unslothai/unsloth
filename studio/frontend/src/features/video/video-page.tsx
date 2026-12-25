@@ -246,6 +246,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
+import { modelPathIdentity } from "@/lib/model-path-identity";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
@@ -465,7 +466,7 @@ const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> 
 
 function defaultsFor(repoId: string, family?: string): { steps: number; guidance: number } {
   const fold = (text: string) => `${text.toLowerCase().replace(/[-_.\s]+/g, "-")}-`;
-  const id = fold(repoId);
+  const id = fold(modelPathIdentity(repoId));
   // The Wan and FusionX rows count only in the model / file name, as on the backend.
   const name = fold(repoId.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "");
   // LTX-2.5 (and pre-release 2.4) is read from the file and repo last path segments as the backend

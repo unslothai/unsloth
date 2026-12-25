@@ -258,6 +258,15 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
+        monkeypatch.setattr(module, "_UNREACHABLE", False, raising = False)
+
+
+@pytest.fixture(autouse = True)
+def _no_preview_owner_left_by_another_test(monkeypatch):
+    """A model switch marks the slot preview-owned for the whole process; later chat requests are then checked early."""
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_preview_resident_ident"):
+        monkeypatch.setattr(module, "_preview_resident_ident", None)
 
 
 @pytest.fixture(autouse = True)

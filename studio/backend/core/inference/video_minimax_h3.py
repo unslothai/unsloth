@@ -10,6 +10,7 @@ import functools
 import math
 import os
 import platform
+import re
 import tempfile
 import weakref
 from dataclasses import dataclass, field
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
+
+from .video_frames import decoded_frames, frame_threads_first
 
 # Must equal the minimax-h3 family gguf_repo, or the family test passes while downloads come from a community repack (pinned in test_video_backend.py).
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
@@ -95,6 +98,7 @@ def estimate_h3_diffusers_vram_gb(
     height: int,
     num_frames: int,
     *,
+    reference_volume: float = 0.0,
     text_encoder_gb: Optional[float] = None,
     transformer_gb: Optional[float] = None,
     transformer_pinned: bool = False,
@@ -116,6 +120,7 @@ def estimate_h3_diffusers_vram_gb(
                 width,
                 height,
                 num_frames,
+                reference_volume = reference_volume,
                 te_streamed_gb = H3_TE_STREAMED_GB,
                 fragmentation = False,
                 top_gb = H3_TOP_LEVEL_GB,
@@ -382,13 +387,16 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
-def _h3_gguf_maps_from_disk() -> bool:
+def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
 
-        from .sd_cpp_args import gpu_offload_maps_weights
+        from .sd_cpp_args import _runs_on_apple_metal, gpu_offload_maps_weights, metal_maps_weights
         from .sd_cpp_engine import find_sd_cpp_binary
 
+        if _runs_on_apple_metal():
+            enough = room_bytes is None or room_bytes >= H3_NATIVE_METAL_MIN_RAM_BYTES
+            return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
         if not (torch.version.cuda and torch.cuda.is_available()):
             return False
         return gpu_offload_maps_weights(find_sd_cpp_binary(), to_install = True)
@@ -403,7 +411,7 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     if room_bytes is None or auto_need <= room_bytes:
         return " Load the GGUF artifact instead."
     if room_bytes >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
-        _h3_gguf_maps_from_disk() if maps_from_disk is None else maps_from_disk
+        _h3_gguf_maps_from_disk(room_bytes) if maps_from_disk is None else maps_from_disk
     ):
         return " Load the GGUF artifact instead: it reads the weights that RAM cannot hold from disk as needed."
     if q2_need <= room_bytes:
@@ -444,6 +452,13 @@ def h3_diffusers_min_host_ram_gb() -> float:
         for dit_streamed in (False, True)
         for te_streamed in (False, True)
     )
+
+
+def h3_shared_memory_host_floor_gb() -> float:
+    """The RAM floor the load applies when a shared-memory GPU holds every component. Windows keeps the offload floor,
+    see ``_h3_unified_pool_holds_whole_set``."""
+    whole_set = None if platform.system() == "Windows" else h3_whole_set_host_ram_gb()
+    return h3_diffusers_min_host_ram_gb() if whole_set is None else whole_set
 
 
 def h3_host_total_bytes() -> int:
@@ -1197,6 +1212,7 @@ def _check_reference_start() -> None:
         check()
 
 
+@frame_threads_first
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1345,7 +1361,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
@@ -1469,7 +1485,7 @@ def _read_h3_video_timestamps(
             )
             frames.extend([image] * (wanted - len(frames)))
 
-        for decoded_count, frame in enumerate(container.decode(video = track), 1):
+        for decoded_count, frame in enumerate(decoded_frames(container, stream), 1):
             _check_reference_start()
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
@@ -1559,7 +1575,7 @@ def _decode_h3_video_trim_by_ordinal(
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if source_index < start_source_frame:
@@ -2053,6 +2069,50 @@ def h3_diffusers_references(references: MiniMaxH3References) -> list:
     return built
 
 
+# "0" plans a reference clip's VRAM as if it had no references, as before.
+H3_REFERENCE_PRICE_ENV = "UNSLOTH_H3_REFERENCE_VRAM_PRICE"
+# Qwen3-VL's pixel limit per picture, in 32 px cells (video_minimax_h3_sampling).
+_H3_VISION_MAX_CELLS = 12_845_056 // H3_CANVAS_MULTIPLE**2
+
+
+def h3_reference_rows(references: Any, num_frames: int) -> int:
+    """Rows ``references`` add to the denoiser's packed sequence: their latents, the text rows Qwen3-VL makes of the
+    same pictures (one block per second of video), and their sound. Labels and timestamps are left out."""
+    rows = 0
+    for image in references.images:
+        cells = (image.size[0] // H3_CANVAS_MULTIPLE) * (image.size[1] // H3_CANVAS_MULTIPLE)
+        rows += cells + min(cells, _H3_VISION_MAX_CELLS)
+    for frames, _audio, _rate in references.videos:
+        count = min(len(frames), int(num_frames))
+        if count < 5:
+            continue
+        # 17 frames make 5 latent frames, the first 5 make 2; the conditioner sees 2 frames per second, in pairs.
+        latents = (count - 5) // 17 * 5 + 2
+        blocks = math.ceil(math.ceil(count / (H3_FPS / 2)) / 2)
+        width, height = frames[0].size
+        cells = (width // H3_CANVAS_MULTIPLE) * (height // H3_CANVAS_MULTIPLE)
+        rows += cells * (latents + blocks)
+    for waveform, rate in [(a, r) for _f, a, r in references.videos] + list(references.audios):
+        if waveform is not None and rate:
+            samples = waveform.shape[0] * H3_AUDIO_SAMPLE_RATE / float(rate)
+            rows += H3_AUDIO_CHANNELS * math.ceil(samples / H3_AUDIO_HOP)
+    return rows
+
+
+def h3_reference_mpixel_frames(references: Any, num_frames: int) -> float:
+    """``references`` as generated million pixel-frames, the unit the denoise is priced in; every packed row costs the
+    denoiser the same memory. 0.0 without references."""
+    if not references or os.environ.get(H3_REFERENCE_PRICE_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0.0
+    rows_per_mpixel_frame = 1e6 / H3_CANVAS_MULTIPLE**2 * 5 / 17
+    return h3_reference_rows(references, num_frames) / rows_per_mpixel_frame
+
+
 def h3_conditioning_mode(
     *,
     has_first: bool = False,
@@ -2216,6 +2276,9 @@ def h3_native_render_flags(
 H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
 # sd-cli's own host use beyond the weights (CPU compute buffers, decoded frames, audio), and Studio itself.
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
+# Apple Silicon, weights from disk: the GPU's working copy is RAM too. The floor covers the overhead above, a 2 GiB
+# --max-vram reserve, and 5 GiB for the denoiser's activations (4.2 GiB measured at 864x480x124) plus a few layers.
+H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
 # Published sizes of the smallest pair (minimax_h3_fl2va_pruned-Q2_K + its Q2_K_M encoder), for the refusal text.
 H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
@@ -2367,6 +2430,22 @@ class H3NativeFit:
     notice: Optional[str] = None
 
 
+def h3_mac_speed_notice() -> Optional[str]:
+    """Only the M5 Max is measured; the listed chips are scaled by llama.cpp's published prompt speeds."""
+    from .diffusion_probe_cache import _mac_read
+    from .sd_cpp_args import _runs_on_apple_metal
+
+    if not _runs_on_apple_metal():
+        return None
+    chip = _mac_read(["sysctl", "-n", "machdep.cpu.brand_string"])
+    if not re.fullmatch(r"Apple M(?:[12](?: Pro| Max)?|[34](?: Pro)?|5)", chip):
+        return None
+    return (
+        f"One MiniMax-H3 video may take an hour or more on this Mac ({chip}). This is an estimate, not a measurement "
+        f"on this chip: an M5 Max needs about 15 minutes for a 5 second video at 864x480."
+    )
+
+
 def h3_native_with_max_vram(
     flags: "tuple[str, ...] | list[str]", value: Optional[str]
 ) -> list[str]:
@@ -2408,19 +2487,24 @@ def h3_native_memory_fit(
     build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
     the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
     encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
-    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal."""
+    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal; "metal" maps by itself, so its flags stay."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
     if "--offload-to-cpu" not in flags:
         return H3NativeFit(flags)
+    from .sd_cpp_args import metal_text_encoder_flags
+
     mode = memory_mode or "auto"
     vae_on_cpu = "--vae-on-cpu" in flags
-    te_given = "--clip-on-cpu" in flags
+    metal = (accelerator or "").strip().lower() == "metal"
+    te_forced = metal and "--clip-on-cpu" in metal_text_encoder_flags()
+    te_given = te_forced or "--clip-on-cpu" in flags
     total = dit_bytes + te_bytes + vae_bytes
     overhead = H3_NATIVE_HOST_OVERHEAD_BYTES
     swap = max(int(host_swap_bytes or 0), 0)
     vulkan_gtt = (accelerator or "").strip().lower() == "vulkan" and pinned_free_bytes is not None
+    mapped_need = H3_NATIVE_METAL_MIN_RAM_BYTES if metal else overhead
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
     # Weights in pageable RAM: GTT holds only the device copy of the module that is running (a UMA device's VRAM is
@@ -2448,6 +2532,10 @@ def h3_native_memory_fit(
     def host_problem(te_on_cpu: bool) -> Optional[str]:
         if host_ram_bytes is None:
             return None
+        if metal:
+            # Mapped weights never swap, so only RAM counts; a user-set CPU encoder is loaded, not mapped.
+            room = host_ram_bytes if mappable and not te_given else host_ram_bytes + swap
+            return "total" if total + overhead > room else None
         if pinned(te_on_cpu) + overhead > host_ram_bytes:
             return "pinned"
         # Pageable weights sit in RAM beside the GPU's own copy (on UMA that copy is RAM too).
@@ -2484,7 +2572,7 @@ def h3_native_memory_fit(
     def from_disk() -> Optional[H3NativeFit]:
         # Only what the CPU runs still needs RAM of its own: its weights are repacked, so sd.cpp loads them.
         loaded = (te_bytes if te_given else 0) + (vae_bytes if vae_on_cpu else 0)
-        if not mappable or vulkan_gtt or loaded + overhead > (host_ram_bytes or 0):
+        if not mappable or vulkan_gtt or loaded + mapped_need > (host_ram_bytes or 0):
             return None
         note = (
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
@@ -2496,7 +2584,9 @@ def h3_native_memory_fit(
             f"Closing other applications or a smaller quant helps."
         )
         return H3NativeFit(
-            flags if "--mmap" in flags else flags + ("--mmap",), note = note, notice = notice
+            flags if metal or "--mmap" in flags else flags + ("--mmap",),
+            note = note,
+            notice = notice,
         )
 
     limit = _gib(int(pinned_free_bytes)) if vulkan_gtt else None
@@ -2552,9 +2642,22 @@ def h3_native_memory_fit(
     problem = host_problem(True)
     from_disk_hint = (
         " Or set Memory mode to Auto, which reads the weights from disk as needed."
-        if te_given and mappable and not vulkan_gtt and overhead <= (host_ram_bytes or 0)
+        if te_given
+        and not te_forced
+        and mappable
+        and not vulkan_gtt
+        and mapped_need <= (host_ram_bytes or 0)
         else ""
     )
+    if metal and mappable and not from_disk_hint:
+        need = mapped_need + (te_bytes if te_forced else 0)
+        return H3NativeFit(
+            flags,
+            refusal = (
+                f"MiniMax-H3 GGUF needs about {_gib(need)} of free memory on a Mac even when it reads its "
+                f"weights from disk, and {ram} is available. Close other applications and try again."
+            ),
+        )
     if problem == "total":
         smaller = (
             f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
