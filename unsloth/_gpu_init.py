@@ -993,6 +993,10 @@ from .import_fixes import patch_bitsandbytes_optimizer_step_sync
 
 patch_bitsandbytes_optimizer_step_sync()
 del patch_bitsandbytes_optimizer_step_sync
+from .optimizers.bnb_module_overrides import hold_module_overrides_weakly
+
+hold_module_overrides_weakly()
+del hold_module_overrides_weakly
 try:
     from .optimizers.own_8bit import patch_bitsandbytes_optimizers
     patch_bitsandbytes_optimizers()
