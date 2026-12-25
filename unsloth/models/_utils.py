@@ -8008,10 +8008,12 @@ def eval_rows_kept(trainer):
     ):
         return None
     rank = torch.distributed.get_rank()
-    ranks = accelerator.gather(torch.tensor([rank], device = accelerator.device)).tolist()
-    # Not args.eval_batch_size: split_batches shares one such batch between the ranks.
-    rows = state.active_dataloader.total_batch_size // len(ranks)
-    return min(max(state.remainder - ranks.index(rank) * rows, 0), rows), rows
+    loader = state.active_dataloader
+    # Not args.eval_batch_size: split_batches shares one such batch between the ranks. The sampler counts data ranks only.
+    ranks = getattr(loader.batch_sampler, "num_processes", accelerator.num_processes)
+    rows = loader.total_batch_size // ranks
+    mine = torch.full((rows,), rank, device = accelerator.device)
+    return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
 
 
 def score_kept_eval_rows(inputs, kept, rows):
