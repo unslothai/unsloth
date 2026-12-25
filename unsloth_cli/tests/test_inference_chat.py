@@ -1794,7 +1794,6 @@ def test_missing_model_folder_is_a_short_error(tmp_path, capsys):
     with pytest.raises(typer.Exit):
         resolve_model_config(missing, hf_token = None)
     assert "Error: Model folder 'my_run' was not found" in capsys.readouterr().err
-    # A server in WSL or a container may see the folder, so it answers first.
     deferred = resolve_model_config(missing, hf_token = None, defer_hub_errors = True)
     assert deferred.unresolved and deferred.path == missing and not deferred.is_gguf
 

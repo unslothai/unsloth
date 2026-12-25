@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local model that was moved or deleted is refused before the running model is unloaded."""
-
 import asyncio
 import json
 import os
@@ -102,7 +100,6 @@ def test_adapter_whose_base_folder_was_deleted(tmp_path):
     detail = _refusal(_validate, adapter)
     assert "needs its base model 'my_base', which was not found" in detail
     assert str(tmp_path) not in detail
-    # Listing and training pages still learn that the folder is an adapter.
     config = ModelConfig.from_identifier(str(adapter))
     assert config.is_lora and config.base_model == str(base)
 
@@ -117,7 +114,6 @@ def test_load_keeps_the_running_model(tmp_path, running_model, deleted):
 
 
 def test_only_a_certain_answer_refuses(tmp_path, monkeypatch):
-    """No permission or a stalled network share says nothing about the folder."""
     real_stat = os.stat
     folder = tmp_path / "share" / "model"
 

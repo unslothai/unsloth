@@ -233,7 +233,6 @@ def is_local_path(path: str) -> bool:
     except Exception:
         pass
 
-    # "C:/model" has one slash like a repo id, but no repo id holds a drive.
     if (
         path.count("/") == 1
         and not path.startswith(("/", ".", "~"))
@@ -245,10 +244,9 @@ def is_local_path(path: str) -> bool:
 
 
 def local_path_is_missing(path: str) -> bool:
-    """Whether nothing exists at this local path. False unless certain: no permission, a stalled network share, or an id with a colon (``llama3:8b``, ``lemonade:...``) that names no path."""
+    """True only when certain: a name:tag id, no permission or a stalled network share answers False."""
     if not (path.startswith(("/", ".", "~")) or "\\" in path or _looks_windows_shaped(path)):
         return False
-    # A POSIX folder name may hold a backslash, so the given spelling counts too.
     for spelling in dict.fromkeys((path, normalize_path(path))):
         try:
             os.stat(Path(spelling).expanduser())

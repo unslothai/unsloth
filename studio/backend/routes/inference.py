@@ -22803,7 +22803,6 @@ def _require_resolved_base_access(config) -> None:
 
 
 def _refuse_missing_adapter_base(config) -> None:
-    """An adapter opens the base folder its config names, so refuse before the running model is unloaded."""
     from utils.models.model_config import local_model_label
     from utils.paths import local_path_is_missing
 

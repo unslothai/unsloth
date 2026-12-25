@@ -3666,18 +3666,16 @@ def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> 
 
 
 class LocalModelMissingError(ValueError):
-    """A local model path with nothing behind it. Raised while resolving, so the running model stays."""
+    """Raised while resolving, so the running model stays."""
 
 
 def local_model_label(path: str) -> str:
-    """A name for error text: the repo of a Hub cache path, else the folder or file name. Never the whole host path."""
     from core.inference.model_ids import hf_cache_repo_id
 
     repo_id = hf_cache_repo_id(path)
     if repo_id:
         return repo_id
     parts = [part for part in path.replace("\\", "/").split("/") if part]
-    # Every run has a checkpoint-60, so the run's name says which one.
     keep = 2 if parts and re.fullmatch(r"checkpoint-\d+", parts[-1]) else 1
     return "/".join(parts[-keep:]) or path
 

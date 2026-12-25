@@ -41,12 +41,11 @@ def local_ocr_configured() -> bool:
     try:
         import pymupdf
         return os.path.isdir(pymupdf.get_tessdata())
-    except Exception:  # noqa: BLE001 - also asked while an OCR error is being reported
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _warn_ocr_failed(what: str, exc: Exception) -> None:
-    """A traceback only when Tesseract is set up: without it the reader already gets a clear message."""
     logger.warning("%s: %s", what, exc, exc_info = local_ocr_configured())
 
 
