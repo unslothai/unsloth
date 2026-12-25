@@ -156,19 +156,31 @@ DEV_ROOT="${UNSLOTH_DEV_ROOT:-}"
 BUILD_INFO="${UNSLOTH_ROCM_BUILD_INFO:-/etc/unsloth-rocm-build}"
 IMAGE_ROCM=""
 IMAGE_GFX=""
+IMAGE_TORCH_SPEC=""
 if [[ -r "$BUILD_INFO" ]]; then
     IMAGE_ROCM="$(sed -n 's/^ROCM_VERSION=//p' "$BUILD_INFO")"
     IMAGE_GFX="$(sed -n 's/^ROCM_GFX=//p' "$BUILD_INFO")"
+    IMAGE_TORCH_SPEC="$(sed -n 's/^TORCH_SPEC=//p' "$BUILD_INFO")"
 fi
 # A per-arch image has native kernels; a leftover HSA_OVERRIDE_GFX_VERSION would present
-# an arch the image lacks.
-case "$IMAGE_GFX" in
-    gfx1150|gfx1151|gfx1152|gfx1200|gfx1201)
-        if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
-            warn "ignoring HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}: this image carries native ${IMAGE_GFX} kernels"
-            unset HSA_OVERRIDE_GFX_VERSION
-        fi ;;
-esac
+# an arch the image lacks. Outside Strix/RDNA4 (ROCm 10.1 only) an override that names the
+# image's own arch stays: it runs a sibling card on these kernels.
+if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
+    case "$IMAGE_GFX" in
+        ""|gfx906) _drop_override=0 ;;
+        gfx1150|gfx1151|gfx1152|gfx1200|gfx1201) _drop_override=1 ;;
+        *)
+            _drop_override=1
+            if [[ "$HSA_OVERRIDE_GFX_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] &&
+                [[ "$(printf 'gfx%d%d%x' "${BASH_REMATCH[@]:1}")" == "$IMAGE_GFX" ]]; then
+                _drop_override=0
+            fi ;;
+    esac
+    if [[ $_drop_override -eq 1 ]]; then
+        warn "ignoring HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}: this image carries native ${IMAGE_GFX} kernels"
+        unset HSA_OVERRIDE_GFX_VERSION
+    fi
+fi
 
 # The skip flag bypasses diagnostics only; the override cleanup above still applies.
 if [[ "${UNSLOTH_SKIP_GPU_CHECK:-0}" == "1" ]]; then
@@ -305,11 +317,17 @@ if [[ -z "$IMAGE_GFX" && -z "${HSA_OVERRIDE_GFX_VERSION:-}" && "$UNSLOTH_ROCM_DE
         _gfx103x=("${_gfx_igpu[@]}")
     fi
     if [[ ${#_gfx103x[@]} -gt 0 ]]; then
-        _wheel_archs=" $(python - 2>/dev/null <<'PY' || true
+        if [[ "$IMAGE_TORCH_SPEC" == *device-gfx* ]]; then
+            # AMD's ROCm 10 torch lists every arch it can take kernels for, installed or not.
+            _wheel_archs="${IMAGE_TORCH_SPEC%%]*}"
+            _wheel_archs="${_wheel_archs//[,-]/ } "
+        else
+            _wheel_archs=" $(python - 2>/dev/null <<'PY' || true
 import torch
 print(" ".join(torch.cuda.get_arch_list()))
 PY
 ) "
+        fi
         _missing=()
         for _gfx in "${_gfx103x[@]}"; do
             [[ "$_wheel_archs" == *" $_gfx "* ]] || _missing+=("$_gfx")
@@ -329,8 +347,9 @@ fi
 
 # Check 3: torch.cuda.is_available() on a HIP build; check torch.version.hip first.
 # Checks 3 and 4 share one interpreter: each `python -` re-imports torch (seconds per start).
-IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" python - >&2 <<'PY' || exit 1
+IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" IMAGE_TORCH_SPEC="$IMAGE_TORCH_SPEC" python - >&2 <<'PY' || exit 1
 import os
+import re
 import sys
 
 import torch
@@ -406,6 +425,11 @@ def rocm_tuple(v):
 
 
 here = rocm_tuple(image_rocm)
+# A ROCm 10 image carries AMD's device kernels for the arches named by its torch extras.
+rocm10_devices = set(re.findall(r"device-(gfx[0-9a-z]+)", os.environ.get("IMAGE_TORCH_SPEC", "")))
+# Every arch whl-next publishes a device extra for (Dockerfile.rocm's 10.1.0 check).
+ROCM10_ARCHES = {"gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1200", "gfx1201", "gfx1250"}
+ROCM10_ARCHES |= {f"gfx103{i}" for i in range(7)} | {f"gfx110{i}" for i in range(4)} | {f"gfx115{i}" for i in range(4)}
 
 # gfx -> (family, note). Families only: the marketing-name tables live in
 # install.sh and studio/, and are kept in parity by their own test.
@@ -487,7 +511,21 @@ for i in range(torch.cuda.device_count()):
         print("       with UNSLOTH_ALLOW_CPU=1) or llama.cpp over Vulkan for inference.")
         print("       UNSLOTH_SKIP_GPU_CHECK=1 bypasses this check; the results stay wrong.")
         sys.exit(1)
-    if image_gfx:
+    if here >= (10, 0):
+        if arch in rocm10_devices:
+            print(f"  -> {fam or arch}: AMD device kernels for {arch} on ROCm {image_rocm}")
+        elif arch not in ROCM10_ARCHES:
+            print(f"  NOTE: AMD's ROCm 10 wheels have no device kernels for {arch}, so this image cannot run on it.")
+            if arch == "gfx906":
+                print("        Use the gfx906 image: ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906")
+            else:
+                # every arch the ROCm 7 wheels carry is in ROCM10_ARCHES, so none of them has an image either
+                print(f"        No prebuilt ROCm 7 wheels carry {arch} either; HSA_OVERRIDE_GFX_VERSION to the")
+                print("        nearest built arch on the ROCm 7 image is the only route, and it may not work.")
+        else:
+            print(f"  NOTE: this ROCm {image_rocm} image carries device kernels for {' '.join(sorted(rocm10_devices))},")
+            print(f"        not {arch}. Rebuild: ROCM_VERSION={image_rocm} ROCM_GFX={arch} bash docker/build.sh --rocm")
+    elif image_gfx:
         if arch == image_gfx or (arch in RDNA4 and image_gfx in RDNA4):
             print(f"  -> {fam}: this image was built for {image_gfx}")
             if image_gfx == "gfx906":
