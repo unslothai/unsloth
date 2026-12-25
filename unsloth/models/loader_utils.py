@@ -6395,6 +6395,10 @@ def check_and_disable_bitsandbytes_loading(
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 
+    if str(quant_method).lower() == "modelopt_mixed":
+        from .modelopt_nvfp4 import use_one_modelopt_name
+        quant_method = use_one_modelopt_name(model_config)
+
     if str(quant_method).lower() in ("compressed-tensors", "compressed_tensors", "sparseml"):
         from .mxfp4_compressed_linear import install_compressed_tensors_keep_packed
 
@@ -6432,6 +6436,10 @@ def check_and_disable_bitsandbytes_loading(
         from .modelopt_fp8 import arm_modelopt_fp8_loading
         if arm_modelopt_fp8_loading(model_config, verbose = verbose) is not None:
             quant_method = "fp8"
+
+    if str(quant_method).lower() == "fp8":
+        from .nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+        install_nvfp4_experts_as_mxfp4()
 
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
     if allow_fp8_to_nf4 and str(quant_method).lower() == "fp8":

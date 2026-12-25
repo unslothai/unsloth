@@ -238,3 +238,44 @@ def test_blocks_after_the_first_get_16bit_input_with_4bit_dora(kind, dora, cast)
     assert out.dtype is (torch.bfloat16 if cast else torch.float32)
     out.sum().backward()
     assert hidden.grad is not None and hidden.grad.dtype is torch.float32
+
+
+def test_a_dora_adapter_added_later_on_another_layer_is_seen():
+    peft = pytest.importorskip("peft")
+    layer = _Layer(torch.nn.Linear(8, 8, bias = False))
+    layer.mlp.up_proj = torch.nn.Linear(8, 8, bias = False)
+    for linear in (layer.mlp.down_proj, layer.mlp.up_proj):
+        _pack(linear, "int8")
+    model = peft.get_peft_model(layer, peft.LoraConfig(target_modules = ["down_proj"], r = 2))
+    block = model.base_model.model
+    assert not bc._graphs_unsafe_dora(block)
+    model.add_adapter("dora", peft.LoraConfig(target_modules = ["up_proj"], r = 2, use_dora = True))
+    model.set_adapter("dora")
+    assert bc._graphs_unsafe_dora(block)
+
+
+def test_a_chain_of_lora_blocks_keeps_graphs_on_every_layer(monkeypatch):
+    ran = []
+
+    def fake_compile(fn, **kwargs):
+        tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
+        return lambda *args, **kw: (ran.append(tag), fn(*args, **kw))[1]
+
+    class ChainDecoderLayer(_Layer):
+        def forward(self, hidden_states, **kwargs):
+            return hidden_states + 1
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    bc._wrap(ChainDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+    bases = ["bnb-4bit", "gguf", "nvfp4", "fp8", "int8", "16-bit"]
+    blocks = [
+        ChainDecoderLayer(_lora_layer(base, False).base_model.model.mlp.down_proj) for base in bases
+    ]
+    for _ in range(3):
+        hidden = torch.zeros(1, 4, 8)
+        with torch.no_grad():
+            for block in blocks:
+                hidden = block(hidden)
+        assert hidden.eq(len(blocks)).all()
+    assert len(ran) >= 3 * len(blocks) and set(ran) == {"graphs"}
