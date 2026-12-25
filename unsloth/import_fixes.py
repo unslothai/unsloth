@@ -2045,13 +2045,16 @@ def _template_misreads_string_arguments(chat_template, render):
 
 
 def _without_null_keys(schema, names = False):
-    """Keeps a null default or const the author may have written. names: keys are parameter names."""
+    """Keeps literal values, whose nulls the author may have written. names: keys are parameter names."""
     if isinstance(schema, dict):
-        return {
-            key: _without_null_keys(value, not names and key == "properties")
-            for key, value in schema.items()
-            if value is not None or not names and key in ("default", "const")
-        }
+        cleaned = {}
+        for key, value in schema.items():
+            if not names and key in ("default", "const", "enum", "examples"):
+                if value is not None or key in ("default", "const"):
+                    cleaned[key] = value
+            elif value is not None:
+                cleaned[key] = _without_null_keys(value, not names and key == "properties")
+        return cleaned
     return [_without_null_keys(item) for item in schema] if isinstance(schema, list) else schema
 
 

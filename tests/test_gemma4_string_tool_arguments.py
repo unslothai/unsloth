@@ -335,6 +335,14 @@ def test_calls_of_a_tool_without_parameters_lose_every_null(fixed, parameters):
     assert render(_calling("lights_off", {"city": None})) == render(_calling("lights_off", {}))
 
 
+def test_literal_values_in_a_definition_stay(fixed):
+    literal = {"timezone": None}
+    when = {"type": "object", "default": literal, "enum": [literal, None], "examples": [literal]}
+    tool = _tool("plan", [], when = when, default = {"type": "string", "enum": None}, city = None)
+    _, (cleaned,) = fixed._without_dataset_nulls([[]], [tool])
+    assert cleaned == _tool("plan", [], when = when, default = _TEXT)
+
+
 def test_nothing_is_rebuilt_without_nulls(fixed, monkeypatch):
     def rebuilt(*_):
         raise AssertionError("rebuilt")
