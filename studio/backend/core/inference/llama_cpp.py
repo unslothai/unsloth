@@ -18669,7 +18669,7 @@ def _hybrid_keep_budget(
     return (need, left) if left >= _HYBRID_KEEP_MIN_CHECKPOINTS else None
 
 
-# Windows, an NVIDIA card that holds the whole model: keep the host-RAM prompt cache, sized as everywhere else; "off" is
+# Windows, a card that holds the whole model: keep the host-RAM prompt cache, sized as everywhere else; "off" is
 # --cache-ram 0. #5749 turned the cache off together with the checkpoints for a CPU load that its thread limits fixed.
 # RTX 5090, Windows: back to a 29K chat 3.76 -> 0.25 s, less CPU time, the cache commits what it holds and nothing more.
 _WIN_FULL_PROMPT_CACHE_ENV = "UNSLOTH_WINDOWS_PROMPT_CACHE"
@@ -55277,13 +55277,14 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm attention reads the cells of every chat on the card. With a sized cache the server parks an idle
-                    # chat in RAM, as on Linux: beside idle 8K / 40K chats an R9700 wrote Gemma 4 1.27x / 1.47x faster.
+                    # ROCm attention reads every chat's cells, so idle chats go to RAM, as on Linux: beside 8K / 40K idle
+                    # tokens an R9700 wrote Gemma 4 1.27x / 1.47x faster.
                     _win_radeon_parks = (
                         sys.platform == "win32"
                         and not is_vulkan_backend
                         and gpu_indices is not None
                         and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                        and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
                         and self._llama_server_runs_on_rocm(binary)
                         and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
                     )
@@ -55435,6 +55436,15 @@ class LlamaCppBackend:
                                 _planned_cache_ram,
                                 max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
+                        # The server drops a parked chat its cache cannot take: short of RAM, idle chats stay on the card.
+                        if (
+                            _win_radeon_parks
+                            and _size_win_full_cache
+                            and _planned_cache_ram is not None
+                            and _planned_cache_ram * 1024**2
+                            < min(_saved_state, _LLAMA_CACHE_RAM_DEFAULT_MIB * 1024**2)
+                        ):
+                            _planned_cache_ram = 0
                         if (
                             _planned_cache_ram is not None
                             and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB

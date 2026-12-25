@@ -23,7 +23,12 @@ from test_llama_cpp_placement import (  # noqa: E402,F401
     _moe_cache_host,
     _pinned_host_ram,
 )
-from test_prompt_cache_sized_to_context import SINGLE_SLOT_MIB, cache_ram_flags, launch  # noqa: E402,F401
+from test_prompt_cache_sized_to_context import (  # noqa: E402,F401
+    KV_BYTES_PER_TOKEN,
+    SINGLE_SLOT_MIB,
+    cache_ram_flags,
+    launch,
+)
 
 SWITCH = "UNSLOTH_WINDOWS_PROMPT_CACHE"
 IDLE = "--no-cache-idle-slots"
@@ -163,6 +168,26 @@ def test_a_windows_radeon_parks_idle_chats_in_ram(launch, radeon):
     cmd = win(launch, n_parallel = 2)
     assert last(cmd, "--cache-ram") == last(launch(n_parallel = 2), "--cache-ram")
     assert IDLE not in cmd  # the server frees the cells of an idle chat only without this flag
+
+
+@pytest.mark.parametrize("avail_mib", [9 * 1024, 6 * 1024, 2048])
+def test_a_radeon_pc_short_of_ram_keeps_idle_chats_on_the_card(launch, radeon, avail_mib):
+    # A chat larger than a lowered cache would be gone from the card and from RAM.
+    assert cache_ram_flags(win(launch, n_parallel = 2, avail_mib = avail_mib)) == ["0"]
+
+
+def test_a_lowered_cache_that_holds_every_chat_still_parks(launch, radeon):
+    small = win(launch, n_parallel = 2, n_ctx = 8192, avail_mib = 9 * 1024)
+    assert 8192 * KV_BYTES_PER_TOKEN <= int(last(small, "--cache-ram")) * MIB < 8192 * MIB
+
+
+def test_an_nvidia_build_beside_a_rocm_torch_keeps_idle_chats_on_the_card(
+    launch, radeon, monkeypatch
+):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a, **k: True)
+    )
+    assert IDLE in win(launch, n_parallel = 2)
 
 
 def test_a_windows_radeon_with_one_chat_keeps_the_zero(launch, radeon):
