@@ -22,9 +22,13 @@ if str(_BACKEND) not in sys.path:
 
 from peft import LoraConfig, inject_adapter_in_model  # noqa: E402
 
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 from core.training import diffusion_lora_fast as fl  # noqa: E402
 from core.training.diffusion_frozen_fp8 import FrozenFp8Linear, convert_frozen_fp8  # noqa: E402
 from core.training.diffusion_frozen_int8 import FrozenInt8Linear, convert_frozen_int8  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 BF16 = torch.bfloat16
 

@@ -577,6 +577,12 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+# A server that can leave out the prompt passes of small checkpoints.
+PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
+PROFILES["gfx1151_torch_span_off"] = {
+    **PROFILES["gfx1151_torch_span"],
+    "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -1066,6 +1072,16 @@ def cells(full = None):
         add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
         add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for model in (
+        "inkling2_mini_q4kxl",
+        "qwen35_9b_q4kxl",
+        "qwen38_27b_q4kxl",
+        "qwen4_35b_a3b_q4kxl",
+        "gemma4_26b_a4b_q4kxl",
+    ):
+        add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
+    add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
+    add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -2300,6 +2316,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
             or _hs_reads(d, g, name, *a, **k)
         )
+    if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory
+        B._gpu_oom_headroom_mib = lambda *x, **k: prof["oom_headroom_mib"]
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -2386,6 +2404,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "GGML_HIP_HC_PROMPT_FUSE",
             "GGML_CUDA_MOE_REDUCE_COL_GRID",
         ) or _hc_reads(d, g, name, *a, **k)
+    if prof.get("ckpt_span_lib"):
+        _span_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_SERVER_CKPT_MIN_SPAN" or _span_reads(d, g, name, *a, **k)
+        )
     if prof.get("prompt_kernel_lib") and hasattr(L, "_HIP_QWEN4_PROMPT_KERNELS"):
         _pk_reads = L._lib_reads_env
         _pk_names = frozenset(
@@ -2395,6 +2418,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
                 "GGML_HIP_FA_512_GROUP",
+                "LLAMA_SWA_KV_MAX",
                 L._QSA_BIT_MASK_ENV,
                 L._QSA_COMPACT_ALLFIT_ENV,
             }

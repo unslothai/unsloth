@@ -78,6 +78,7 @@ function openStudio(folders: Record<string, Folder>) {
       "@/components/assistant-ui/message-jump": named,
       "@/components/diff-view": named,
       "@/components/ui/alert-dialog": named,
+      "@/components/ui/button": named,
       "@/components/ui/checkbox": named,
       "@/components/ui/dropdown-menu": named,
       "@/components/ui/spinner": named,
