@@ -73,7 +73,6 @@ def _expected(run):
 
 
 def test_run_text_matches_python_docx_for_every_text_child():
-    """Without checkbox fields or symbols, only page and column breaks differ from python-docx's Run.text."""
     kinds = len(_children())
     for i, j in itertools.product(range(kinds), repeat = 2):
         fresh = _children()

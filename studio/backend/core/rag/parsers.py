@@ -1474,7 +1474,6 @@ def _docx_outside(element, wanted, tags):
 
 
 def _docx_keep_written_prompts(body) -> None:
-    """Make the prompt of an empty field ordinary text where a template's author wrote it ("[Your Name]")."""
     for props in list(body.iter(_W + "sdtPr")):
         flag = props.find(_W + "showingPlcHdr")
         part = props.find(f"{_W}placeholder/{_W}docPart")
@@ -1485,7 +1484,6 @@ def _docx_keep_written_prompts(body) -> None:
 
 
 def _docx_write_checkboxes(body) -> None:
-    """A checkbox control's state, in place of the glyph and symbol font its author chose to show it with."""
     from docx.oxml import OxmlElement
     for box in list(body.iter(_W14 + "checkbox")):
         props = box.getparent()
@@ -1748,7 +1746,6 @@ def _docx_int(value) -> int:
 
 
 def _docx_related(document, reltype):
-    """Root element of the part the document links to as *reltype*, or None."""
     from docx.oxml import parse_xml
 
     part = next(
@@ -1978,8 +1975,7 @@ def _docx_row_grid_elements(tr):
 
 
 def _docx_clamp_grid(tbl) -> None:
-    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row and
-    python-docx does not refuse the file over an unreadable one."""
+    """Clamp grid widths in place: a few bytes of XML must not become a giant row; python-docx will not stop it."""
     # Rows of nested tables are clamped when their own table is read.
     for tr in tbl.tr_lst:
         budget = _DOCX_GRID_MAX
@@ -2040,7 +2036,6 @@ def _docx_table_rows(table, budget) -> list[str]:
 
 
 def _docx_flat_text(element, document, budget) -> str:
-    """A note or comment on one line."""
     from docx.table import Table
 
     texts: list[str] = []
@@ -2067,8 +2062,7 @@ _STRICT_WORD_NS = re.compile(
 
 
 def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
-    """The parts the reader follows, repacked for python-docx: by itself it unpacks every part, pictures too,
-    to any size, and refuses ISO Strict files and links to missing or damaged parts."""
+    """Repack followed parts: python-docx unpacks every part, pictures too, and refuses ISO Strict or broken links."""
     from xml.sax.saxutils import quoteattr
 
     from docx.opc.oxml import parse_xml, serialize_part_xml
@@ -2171,7 +2165,6 @@ _MAX_COMMENTED_CHARS = 200
 
 
 def word_comments(path: str) -> list[Page]:
-    """Reviewers' comments in a Word file, each with its author and the words it is on."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
 
     from .office_formats import _Budget
@@ -2584,8 +2577,7 @@ def parse(path: str, *, want_images: bool = False):
 
 
 def parse_for_chat(path: str) -> list[Page]:
-    """parse(), and in a Word file also the reviewers' comments and the prompts its author wrote. An index or
-    a translation holds only the document's own text."""
+    """parse(), plus a Word file's comments and author-written prompts, which only chat should see."""
     if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
         return parse(path)
     return _docx(path, written_prompts = True) + word_comments(path)

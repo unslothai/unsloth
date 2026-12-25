@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Word packages and tables python-docx refuses, reviewers' comments, and Word's list numbering rules."""
-
 import io
 import zipfile
 
@@ -50,7 +48,6 @@ def _word(
     rewrite = lambda text: text,
     **parts,
 ):
-    """A Word file holding *body*; each of *parts* (numbering=, comments=, ...) is linked by its name."""
     files = {
         "[Content_Types].xml": (
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -304,7 +301,7 @@ def _table(tmp_path, *rows):
             ],
             ["a |  | b", "c | d | e"],
         ),
-        ([_row(_cell("a", _MERGED), _cell("b"))], ["a | b"]),  # no row above
+        ([_row(_cell("a", _MERGED), _cell("b"))], ["a | b"]),
         ([_row(_cell("a")), _row(_cell("b"), _cell("c", _MERGED))], ["a", "b | c"]),  # past its end
     ],
 )

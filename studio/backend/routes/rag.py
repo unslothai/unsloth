@@ -1289,7 +1289,6 @@ def extract_text(
     boxes: Annotated[bool, Form()] = False,
     # Chat asks about pages by number; Translate must not get headings the document never had.
     page_numbers: Annotated[bool, Form()] = False,
-    # A reviewer's comments are part of the document in chat, not of its translation.
     comments: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:

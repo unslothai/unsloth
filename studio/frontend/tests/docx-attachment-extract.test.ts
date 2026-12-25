@@ -15,7 +15,6 @@ const { extractDocxAttachmentText, readAttachmentText } = await import(
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-/** Answers extract-text with `body` and returns the form of each upload. */
 function serve(body: unknown, status = 200): FormData[] {
   const uploads: FormData[] = [];
   setAuthFetchHandler((input, init) => {
