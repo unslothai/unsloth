@@ -229,7 +229,7 @@ test("a formula with a tag-like body still ends where it was closed once sent", 
   for (const formula of ["$$\n<p> = 0\n$$", "\\[\n<p> = 0\n\\]", "> $$\n> <p> = 0\n> $$"]) {
     const html = SURFACES.sentMessage(`${formula}\n\nExplain <b>this</b> for $5.`);
     assert.match(html, /class="katex/, formula);
-    assert.doesNotMatch(html, /typed-html|katex-error/, formula);
+    assert.doesNotMatch(html, /typedhtml|katex-error/, formula);
     const prose = html.slice(html.lastIndexOf("<p"));
     assert.match(prose, /Explain &lt;b&gt;this&lt;\/b&gt; for \$5\./, formula);
   }
@@ -259,7 +259,16 @@ test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
   assert.match(mixed, /&lt;u&gt;Note&lt;\/u&gt;/);
   const formula = SURFACES.sentMessage("Let $a <b> c$ hold.");
   assert.match(formula, /class="katex"/);
-  assert.doesNotMatch(formula, /typed-html/);
+  assert.doesNotMatch(formula, /typedhtml/);
+});
+
+test("HTML between a price and a formula does not join them once sent", () => {
+  for (const tag of ["span", "b", 'a title="x_1"']) {
+    const html = SURFACES.sentMessage(`Price $5 for <${tag}>coffee</${tag[0]}>, where $x$ is unknown.`);
+    assert.equal(html.match(/class="katex"/g)?.length, 1, tag);
+    assert.match(html, /Price \$5 for &lt;/, tag);
+    assert.match(html, /<annotation encoding="application\/x-tex">x<\/annotation>/, tag);
+  }
 });
 
 test("markdown previews keep blocking data: images", () => {

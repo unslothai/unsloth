@@ -34,12 +34,21 @@ export function remarkTypedLineBreaks() {
 
 const FLOW_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
 
-const HELD_HTML = /<typed-html v="([^"]*)">|<!--typed-html ([^>]*)-->/g;
+const HELD_HTML = /<typedhtml([a-p]*)>|<!--typedhtml([a-p]*)-->/g;
 
+// One long word of letters: the LaTeX pass tells prices from formulas by the digits, spaces, lone
+// letters and signs after a `$`, and must not find any that were not typed.
 const encode = (html: string): string =>
-  html.replace(/[^A-Za-z0-9]/g, (unit) => `_${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  Array.from({ length: html.length }, (_, at) =>
+    html.charCodeAt(at).toString(16).padStart(4, "0")
+      .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))),
+  ).join("");
 const decode = (held: string): string =>
-  held.replace(/_([0-9a-f]{4})/g, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16)));
+  held.replace(/[a-p]{4}/g, (unit) =>
+    String.fromCharCode(
+      Number.parseInt(unit.replace(/./g, (letter) => (letter.charCodeAt(0) - 97).toString(16)), 16),
+    ),
+  );
 const release = (value: string): string =>
   value.replace(HELD_HTML, (_, inline?: string, flow?: string) => decode(inline ?? flow ?? ""));
 
@@ -85,7 +94,7 @@ export function holdTypedHtml(markdown: string): string {
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
     const held = encode(node.value.replaceAll(COVERED, "<"));
-    parts.push(markdown.slice(last, start), flow ? `<!--typed-html ${held}-->` : `<typed-html v="${held}">`);
+    parts.push(markdown.slice(last, start), flow ? `<!--typedhtml${held}-->` : `<typedhtml${held}>`);
     last = end;
   }
   parts.push(markdown.slice(last));
