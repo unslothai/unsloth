@@ -7800,6 +7800,14 @@ def pin_compile_on_one_rank():
         pass  # older torch: no such option
 
 
+def _in_distributed_session(state, layers):
+    """Whether these layers already train under DDP / FSDP2 / DeepSpeed; a re-patch then keeps the earlier vote."""
+    session = state["auto"]["ddp"]
+    off = state["off"] is not None or state["auto"]["phase"] == "off"
+    owner = session["owner"]() if session and not off else None
+    return owner is not None and any(layer in session["members"] for layer in layers)
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7968,6 +7976,7 @@ def patch_block_compile(model):
     if _CUDAGRAPH_MODE == "auto":
         # New model decides; launch-bound first must not enable graphs; shape churn stays off.
         state = _CUDAGRAPH_STATE
+        same_run = _in_distributed_session(state, compiled_layers)
         if state["off"] == "ddp":
             # DDP veto (voting 0) ends with its run; once its pool frees, a new model decides.
             _release_graph_pool()
@@ -7977,8 +7986,11 @@ def patch_block_compile(model):
                 state["ours"].clear()
                 state["notes"].difference_update({"off", "auto", "released"})
         moe = any(map(_moe_layer, compiled_layers))
-        state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
-        state["plan"] = _new_shape_plan()
+        if same_run:
+            state["auto"].update(moe = moe, blocks = len(compiled_layers))
+        else:
+            state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
+            state["plan"] = _new_shape_plan()
         # Blocks of an already wrapped class may reuse compiled code: the earlier model's seconds stay the estimate.
         earlier = max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
         _GRAPH_COSTS.update(compile = 0.0, earlier = 0.0 if wrapped else earlier)
