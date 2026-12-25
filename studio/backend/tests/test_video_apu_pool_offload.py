@@ -226,6 +226,26 @@ def test_a_reserve_that_shrinks_with_free_ram_is_no_refusal(monkeypatch, sizes):
     assert _early(**pick) is None
 
 
+@pytest.mark.parametrize("held_gib, second_run", [(40, False), (0, True)])
+def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
+    monkeypatch, sizes, held_gib, second_run
+):
+    """96 GB, 40 GiB in use: LTX-2.5 fits the GPU's half again once its own last load is gone, not beside another
+    program."""
+    import utils.hardware as hardware
+
+    _pc(monkeypatch, ram_gib = 96, ram_free_gib = 53)
+    monkeypatch.setattr(
+        hardware, "trusted_mem_get_info", lambda *_a: ((8 * GIB) << 20, (48 * GIB) << 20)
+    )
+    _target(monkeypatch)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: held_gib * GIB)
+    ask = dm.replans_on_apu_pool(
+        lambda: (_early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 19.0), dm.apu_pool_is_card())
+    )
+    assert ask() == (None, second_run)
+
+
 def _mac(monkeypatch, gib):
     _target(monkeypatch, device = "mps", backend = "mps", vendor = "apple")
     memory = DeviceMemory("mps", "mps", "unified_memory", (gib - 2) * GIB, gib * GIB)

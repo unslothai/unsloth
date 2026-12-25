@@ -10657,6 +10657,8 @@ class VideoBackend:
             forget_exception_frames(exc)
             with contextlib.suppress(Exception):
                 clear_gpu_cache()
+            if self._load_token != token:
+                return
             raise
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             # A failed load never commits state; roll back speed globals here, token-scoped to this load.
@@ -13385,6 +13387,7 @@ class VideoBackend:
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                 hf_token = hf_token,
                 ltx25_dev = ltx25_dev,
+                before_eviction = True,
             )
             if shortfall is not None:
                 result["incompatible_reason"] = shortfall
@@ -13405,6 +13408,7 @@ class VideoBackend:
         gpu_ordinal: Optional[int],
         hf_token: Optional[str],
         ltx25_dev: bool,
+        before_eviction: bool = False,
     ) -> Optional[str]:
         """The unified-memory refusal the load would end with, before its files are fetched: the load's own price,
         against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
@@ -13452,8 +13456,16 @@ class VideoBackend:
                 plan = _plan(capacity)
                 if plan is None or unified_memory_shortfall_message(plan) is None:
                     return None
-                # On Linux the reserve is smaller while the RAM beside the GPU's half is free: what fits now loads.
-                if unified_memory_shortfall_message(_plan(now)) is None:
+                # On Linux the reserve is smaller while the RAM beside the GPU's half is free: what fits now loads. A
+                # model this load replaces makes room; as free memory it would count against that RAM.
+                current = _plan(now)
+                left = current.estimates["model_dense_mib"] - self._outgoing_device_mib(
+                    target, before_eviction
+                )
+                current = dataclasses.replace(
+                    current, estimates = {**current.estimates, "model_dense_mib": left}
+                )
+                if unified_memory_shortfall_message(current) is None:
                     return None
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
