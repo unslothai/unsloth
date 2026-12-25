@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from itertools import count
+
 import pytest
 
 from core.rag import chunking, store, tool
@@ -18,6 +20,8 @@ def passage_with(rag_conn, monkeypatch):
     monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[1.0] for _ in texts])
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 1)
 
+    knowledge_bases = count(1)
+
     def ask(
         row,
         query,
@@ -26,14 +30,15 @@ def passage_with(rag_conn, monkeypatch):
         find = tool.search_knowledge_base_with_sources,
         **options,
     ):
-        scope = store.kb_scope("k")
+        kb = f"k{next(knowledge_bases)}"
+        scope = store.kb_scope(kb)
         chunks = chunking.chunk_pages(
             [Page(text = text)], max_tokens = 200, overlap = 20, count = lambda t: len(t) // 4
         )
-        store.create_document(rag_conn, scope = scope, filename = filename, sha256 = "h", document_id = "d")
-        store.add_chunks(rag_conn, scope, "d", chunks, [[1.0] for _ in chunks])
-        store.set_document_status(rag_conn, "d", "completed", num_chunks = len(chunks))
-        rendered, sources = find(query = query, scope_kb_id = "k", top_k = 5, mode = "lexical", **options)
+        store.create_document(rag_conn, scope = scope, filename = filename, sha256 = "h", document_id = kb)
+        store.add_chunks(rag_conn, scope, kb, chunks, [[1.0] for _ in chunks])
+        store.set_document_status(rag_conn, kb, "completed", num_chunks = len(chunks))
+        rendered, sources = find(query = query, scope_kb_id = kb, top_k = 5, mode = "lexical", **options)
         assert all(source["text"] in rendered for source in sources)
         return next(source["text"] for source in sources if row in source["text"])
 
@@ -183,3 +188,60 @@ def test_a_row_of_several_lines_is_sent_as_it_is(passage_with):
     rows = [f'{i},shop{i},"first line\nsecond line of shop{i}, end",{i}' for i in range(150)]
     text = "\n".join(["id,name,note,orders", *rows])
     assert rows[120] in passage_with("shop120", "shop120", "notes.csv", text)
+
+
+def test_a_line_of_a_longer_csv_row_is_not_a_row(passage_with):
+    fill = "\n".join(f"shop{i},ok,{i}" for i in range(60))
+    broken = 'Blue Garage,"Moved from\nRed Garage, last month",10'
+    text = f"Shop,Note,Orders\n{fill}\n{broken}\nRed Garage,open,7\n{fill}"
+    passage = passage_with("Red Garage", "Orders of Red Garage?", "shops.csv", text)
+    assert broken in passage
+    assert "Shop: Red Garage; Note: open; Orders: 7" in passage
+
+
+def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
+    fill = "\n".join(f"shop{i},ok,{i}" for i in range(12000))
+    text = f'Shop,Note,Orders\nRed Garage,open,7\nBlue Garage,"new,8\n{fill}'
+    assert "\nshop9000,ok,9000" in passage_with("shop9000", "shop9000", "shops.csv", text)
+
+
+def test_a_line_break_in_a_cell_does_not_shift_the_names(passage_with):
+    fill = "\n".join(f"shop{i} | fine | {i} | {i + 1} | {i + 2}" for i in range(100))
+    broken = "Blue Garage | Moved from\nRed Garage, last month | 7 | 8 | 9"
+    text = f"Sheet: Week\nShop | Note | Mon | Tue | Wed\n{fill}\n{broken}"
+    assert broken in passage_with("Red Garage", "Red Garage on Monday?", "week.xlsx", text)
+
+
+def test_a_table_further_down_uses_its_own_column_names(passage_with):
+    rows = [f"shop{i} | {i} | {i * 2}" for i in range(150)]
+    later = [row.replace("shop", "store") for row in rows]
+    text = "\n".join(
+        ["Sheet: Shops", "Shop | Orders | Returns", *rows, "Shop | Revenue | Costs", *later]
+    )
+    passage = passage_with("store140", "Revenue of store140?", "shops.xlsx", text)
+    assert passage.startswith("Shop | Revenue | Costs\n...\n")
+    assert "Shop: store140; Revenue: 140; Costs: 280" in passage
+    # This passage starts above the second heading and repeats the end of the first table.
+    passage = passage_with("shop149", "Orders of shop149?", "shops.xlsx", text)
+    assert "Shop: shop149; Orders: 149; Returns: 298" in passage
+
+
+@pytest.mark.parametrize(
+    "heading", ["Employee | Salary | Bonus", "Staff\nName | Town | Age", "Name | 2025 | 2026"]
+)
+def test_rows_below_an_unrelated_heading_are_not_given_the_first_names(passage_with, heading):
+    rows = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | {i + 900} | {i}" for i in range(150))
+    text = f"Sheet: Shops\nShop | Orders | Returns\n{rows}\n{heading}\n{staff}"
+    assert passage_with("Ann140", "Salary of Ann140?", "shops.xlsx", text) in text
+
+
+@pytest.mark.parametrize(
+    "remark", ["n/a | n/a", "closed | n/a", "#N/A | #REF!", "closed | closed", "2039 | 2071"]
+)
+def test_a_row_without_numbers_does_not_end_the_table(passage_with, remark):
+    rows = [f"shop{i} | {i} | {i * 2}" for i in range(200)]
+    rows[50] = f"shop50 | {remark}"
+    text = "\n".join(["Sheet: Shops", "Shop | Orders | Returns", *rows])
+    passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
+    assert "Shop: shop150; Orders: 150; Returns: 300" in passage
