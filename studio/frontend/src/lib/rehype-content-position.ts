@@ -39,11 +39,7 @@ function mixChildren(hash: number, children: RootContent[]): number {
   return mixed;
 }
 
-/**
- * Streamdown's memoised elements re-render only when their source position changes; two without one
- * (the footnotes section) count as equal. Folding the content into the position makes the comparison
- * see content that changes in place. Runs last: the position is no longer real.
- */
+/** Streamdown's memo keys on source position, so fold content into positions to catch in-place edits. Must run last: positions are not real afterwards. */
 export const rehypeContentPosition: Plugin<[], Root> =
   function rehypeContentPosition() {
     return (tree) => {

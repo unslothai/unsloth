@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The few DOM calls React needs to mount and update a tree without a browser. Import before react-dom/client. */
+/** Import before react-dom/client. */
 export class SmallNode {
   childNodes: SmallNode[] = [];
   parentNode: SmallNode | null = null;
