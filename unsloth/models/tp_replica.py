@@ -415,6 +415,21 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
+    if select == "all":
+        from .layout_offload import bring_back
+        bring_back(root, group, what)
+    replica = _Replica(select, None)
+    try:
+        return _gather(root, replica, group, tp, keep, what, allow_cpu)
+    except BaseException:
+        # No room for the replica: the shards return, and offload_layers takes its layers off the GPU again.
+        root.__dict__[_REPLICA] = replica
+        release_replica(root)
+        raise
+
+
+def _gather(root, replica, group, tp, keep, what, allow_cpu):
+    select = replica.select
     # generate / for_inference: the LoRA shards go through the coalesced gather too.
     generation_lora = []
     if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
@@ -423,7 +438,7 @@ def gather_replica(
         ]
     items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora)
     layouts = tpn._param_layouts(root)
-    replica = _Replica(select, device) if keep else None
+    replica.device = device
     with torch.no_grad():
         pre = {}
         if coalesce:  # one all_gather per bucket instead of one per tensor
@@ -514,6 +529,7 @@ def release_replica(model):
     root = tp_root(model)
     replica = root.__dict__.pop(_REPLICA, None)
     if replica is None:
+        _put_back(root)
         return False
     for owner, name, param in reversed(replica.swaps):
         owner._parameters[name] = param
@@ -532,7 +548,15 @@ def release_replica(model):
         if backend is not None and backend.is_available():
             backend.empty_cache()
             break
+    _put_back(root)
     return True
+
+
+def _put_back(root):
+    """offload_layers again, on the shards (a rank that kept no replica too)."""
+    if "_unsloth_offload_layers_back" in root.__dict__:
+        from .layout_offload import put_back
+        put_back(root)
 
 
 def tp_for_inference(model):
@@ -759,6 +783,8 @@ def tp_collective(
     finally:
         if gathered:
             release_replica(root)
+        elif root.__dict__.get(_REPLICA) is None:
+            _put_back(root)
 
 
 def mark_world_save(obj):

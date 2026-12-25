@@ -5917,10 +5917,12 @@ class _MoeEdgePlan(Exception):
         self,
         today: Optional[_one_card.Plan] = None,
         off: bool = True,
+        ubatch: int = 0,
     ):
         super().__init__(today)
         self.today = today
         self.off = off
+        self.ubatch = ubatch
 
     @property
     def slots(self) -> int:
@@ -5931,15 +5933,18 @@ class _MoeEdgePlan(Exception):
         plan: _one_card.Plan,
         uncached_spill: bool = False,
         max_ctx: Optional[int] = None,
+        ubatch: int = 0,
     ) -> None:
+        """``ubatch``: the micro-batch where a smaller one gives today's plan back, else 0."""
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
-            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX))
+            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX), ubatch = ubatch)
         if not self.off and not (
             not uncached_spill
             and plan.ctx >= self.today.ctx
             and plan.slots >= self.today.slots
             and plan.drafter >= self.today.drafter
+            and ubatch >= self.ubatch
         ):
             raise _MoeEdgePlan(self.today)
 
@@ -8732,6 +8737,10 @@ def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
 # 7900 XTX, 9060 XT, W6800; Linux and Windows) follow that; the mask alone was under the ROCm buffer in 71 of them.
 _INKLING2_ROCM_DENSE_ENV = "LLAMA_INKLING_ROCM_DENSE_NMIN"
 _INKLING2_ROCM_DENSE_MIN = 33
+# With a quantized cache ROCm has no banded kernel for 9 to 32 tokens: llama.cpp copies K and V to f16 and keeps the copies as
+# scratch that no plan counts. The dense attention avoids that.
+_INKLING2_ROCM_DENSE_SHORT = 9
+_INKLING2_ROCM_SHORT_SWITCH_ENV = "UNSLOTH_INKLING_ROCM_SHORT_BATCHES"
 _INKLING2_ROCM_DENSE_PRICE_ENV = "UNSLOTH_INKLING_ROCM_DENSE_PRICE"
 
 
@@ -16529,7 +16538,7 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return (
         _x86_64_linux()
         and "ud-q4_k_xl" in os.path.basename(model).lower()
-        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) == "1536"
+        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) in ("1536", "1120")
         and _last_flag_value(cmd, frozenset(_PARALLEL_FLAGS)) == "1"
         and fit_is_effectively_on(cmd, env)
         and int(env.get("LLAMA_KV_LEND") or 0) > 0
@@ -42919,8 +42928,13 @@ class LlamaCppBackend:
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         rows = _PIN_OPT_INS
-        if margin is not None and margin < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB:
+        if (
+            margin is not None
+            and (_single_device_fit_margin(cmd, _env) or 0)
+            < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
+        ):
             # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
+            # Judged by what the card gets: Studio's own flag wins over the variable, and a list is per card.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         _set = _pin_opt_in_env(
             cmd,
@@ -47369,7 +47383,9 @@ class LlamaCppBackend:
                     _moe_edge_gpu = (
                         self._mtp_draft_gpu_backend(binary) if gpus and len(gpus) == 1 else None
                     )
-                    _moe_edge_qwen4 = _moe_edge_gpu == "rocm" and self._is_qwen4_model(model_path)
+                    _moe_edge_qwen4 = _moe_edge_gpu in ("rocm", "cuda") and self._is_qwen4_model(
+                        model_path
+                    )
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
                         and not (_moe_edge_plan and _moe_edge_plan.off)
@@ -56431,6 +56447,10 @@ class LlamaCppBackend:
                                 and not _moe_cache_on_mmap
                             ),
                             max_ctx = _moe_edge_max_ctx,
+                            # On an RTX 5060 Ti the longer context cost prompts 4 to 6%, with a smaller micro-batch 23%.
+                            ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                            if _moe_edge_qwen4 and _moe_edge_gpu == "cuda"
+                            else 0,
                         )
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
@@ -60135,6 +60155,29 @@ class LlamaCppBackend:
                                 "Qwen4: the draft context shares the target's compute buffers and reads the "
                                 "draft head in place (%s=0 turns it off).",
                                 _QWEN4_WIDE_PROMPT_ENV,
+                            )
+                        if (
+                            getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                            and _INKLING2_ROCM_DENSE_ENV not in _attempt_env
+                            and self._inkling2_banded().rocm_dense_min == _INKLING2_ROCM_DENSE_MIN
+                            and any(
+                                kind not in self._NON_QUANTIZED_KV_TYPES
+                                for kind in _effective_main_cache_types(run_cmd, _attempt_env)
+                            )
+                            and _moe_switch(_INKLING2_ROCM_SHORT_SWITCH_ENV) != "off"
+                        ):
+                            _attempt_env = {
+                                **_attempt_env,
+                                _INKLING2_ROCM_DENSE_ENV: str(_INKLING2_ROCM_DENSE_SHORT),
+                            }
+                            logger.info(
+                                "Inkling 2 on ROCm: batches from %d tokens on take the dense attention, without an "
+                                "f16 copy of the K/V cache (%s=%d; %s=off keeps %d).",
+                                _INKLING2_ROCM_DENSE_SHORT,
+                                _INKLING2_ROCM_DENSE_ENV,
+                                _INKLING2_ROCM_DENSE_SHORT,
+                                _INKLING2_ROCM_SHORT_SWITCH_ENV,
+                                _INKLING2_ROCM_DENSE_MIN,
                             )
                         if (
                             getattr(self, "_architecture", None) in _INKLING2_ARCHS
@@ -69821,6 +69864,10 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
+                if not chain and _answer_is_call_only(answer):
+                    return None
+            if at_end and _answer_is_call_only(answer):
+                return cleaned[: len(cleaned) - len(answer)]
             # Inside the first container after ordinary scalars no call key is possible
             # yet. The closing chunk, later fields, chains and final flush use the full strip.
             if (
@@ -69853,14 +69900,14 @@ class LlamaCppBackend:
             if not has_tool_signal(lead) and not (
                 gate
                 and (
-                    strip_leading_bare_json_call(lead, gate) != lead
+                    strip_leading_bare_json_call(lead, gate, blocked_too = True) != lead
                     or leading_bare_gemma_call_is_promotable(lead, gate)
                 )
             ):
                 return False
             kept = _LEAD_RAW_THINK_RE.sub("", _strip_tool_markup(answer, final = True), count = 1)
             if gate:
-                kept = strip_leading_bare_json_call(kept.lstrip(), gate)
+                kept = strip_leading_bare_json_call(kept.lstrip(), gate, blocked_too = True)
             return not kept.strip()
 
         def _strip_tool_markup_streaming(text: str, *, force: bool = False) -> str:

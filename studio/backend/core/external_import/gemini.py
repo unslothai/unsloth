@@ -15,6 +15,7 @@ from core.external_import import (
     SourceProject,
     Transcript,
     clean_text,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -244,5 +245,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     locate = _locate,
 )
