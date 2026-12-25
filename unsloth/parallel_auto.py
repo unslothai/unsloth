@@ -17,7 +17,8 @@ when block swap can stream it: at most half of the weights over the GPU budget, 
 UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
 12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, which swaps whole layers.
 
-A MoE that does not fit DDP and that DDP cannot stream takes expert parallel instead of FSDP2, with offload_layers = N if memory is short (_ep_offload_plan).
+A MoE that does not fit DDP and that DDP cannot stream takes expert parallel instead of FSDP2, with
+offload_layers = N if memory is short (_ep_offload_plan).
 """
 
 from __future__ import annotations
@@ -63,8 +64,9 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
 _ACTIVATION_SHARE = 0.2
-# Qwen4-35B in 4-bit under ep=2 on a 24 GB card: weights + state + _ACTIVATION_SHARE gives 20.7 GiB, but 48 steps reserved 22.2 GiB.
+# Qwen4-35B in 4-bit on a 24 GB card reserved 22.2 GiB over 48 steps; _ACTIVATION_SHARE would allow only 20.7.
 _EP_ACTIVATION_SHARE = 0.27
+# Layers' worth of slots that offload_layers = N keeps on the GPU.
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3

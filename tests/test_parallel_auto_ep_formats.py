@@ -351,7 +351,7 @@ def test_expert_parallel_streams_layers_when_the_card_has_less_free(clean, free,
     assert got == "ep" and f"with offload_layers = {layers} fits" in reason, reason
     assert os.environ["UNSLOTH_FSDP2"] == "0" and os.environ["UNSLOTH_EP_SIZE"] == "2"
     assert auto._STATE["offload"] == layers
-    environ ={k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "WORLD_SIZE",
+    environ = {k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE", "WORLD_SIZE",
                "UNSLOTH_PARALLEL_AUTO_RESOLVED", "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED")}  # fmt: skip
     auto._STATE.update(choice = None, reason = None, offload = False)
     env.apply_parallel_env(environ)

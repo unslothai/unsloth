@@ -131,7 +131,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(6.0), None),  # fits every GPU: DDP
         (_host(ep = False), _moe(20.0, shard = 11.0), None),  # no expert parallel in Core
         (_host(transformers = (4, 57)), _moe(20.0, shard = 11.0), None),  # per-expert modules
-        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),
+        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),  # no parity run
         (_host(), _moe(20.0, shard = 11.0, mode = "full"), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = None), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = 4.0), None),  # 18 GB per rank does not fit
