@@ -3,7 +3,7 @@
 
 // Layout that plain text cannot show: x² would read as x2.
 const SHAPED =
-  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable";
+  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom, menclose";
 
 function formulaText(formula: Element): string {
   for (const power of formula.querySelectorAll("msup")) {
