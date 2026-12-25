@@ -385,11 +385,7 @@ def _is_active_hf_cache_destination(destination: Path) -> bool:
 
 
 def _gguf_manifest_survives_hf_cache_move(
-    manifest_dir: Path,
-    adapter,
-    *,
-    src_repo: Path,
-    destination_is_active_hf_cache: bool,
+    manifest_dir: Path, adapter, *, src_repo: Path, destination_is_active_hf_cache: bool
 ) -> bool:
     if not destination_is_active_hf_cache or not src_repo.name.startswith("models--"):
         return False
@@ -399,6 +395,7 @@ def _gguf_manifest_survives_hf_cache_move(
         _size_matches,
         read_gguf_lora_keys,
     )
+
     try:
         data = json.loads((manifest_dir / GGUF_LORA_MANIFEST).read_text(encoding = "utf-8-sig"))
     except (OSError, ValueError):
