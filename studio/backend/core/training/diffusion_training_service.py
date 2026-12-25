@@ -92,9 +92,12 @@ def _run_diffusion_child(
     # Fresh spawned interpreter: re-apply network injections inside the secret scrub and before the trainer imports diffusers.
     from utils.native_tls import activate_native_tls
     from utils.happy_eyeballs import activate_happy_eyeballs
+    from utils.subprocess_compat import survive_refused_windows_libraries
 
     activate_native_tls()
     activate_happy_eyeballs()
+    # The trainer never imports unsloth, which does this: Triton takes its signed helper with Smart App Control on.
+    survive_refused_windows_libraries()
 
     # Restore only Unsloth's own quiet default before Hub caches it at import.
     try:
