@@ -715,6 +715,13 @@ def relayout_groups(
     return [sorted(g) for g in groups]
 
 
+def report_relayout(model, lengths, groups):
+    """Tell the gradient checkpointing planner how many padded tokens this forward's document groups hold."""
+    hook = getattr(model, "_unsloth_on_relayout", None)
+    if hook is not None:
+        hook(sum(len(group) * max(lengths[k] for k in group) for group in groups))
+
+
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     modules = getattr(model, "modules", None)
     instance = callable(modules) and not isinstance(model, str)

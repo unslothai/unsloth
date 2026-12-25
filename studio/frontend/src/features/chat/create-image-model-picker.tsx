@@ -307,8 +307,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     );
     return [
       ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
-      ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+      ...imageModelChoices(
+        IMAGE_CATALOG,
+        offerable,
+        (id) => curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+        host,
       ),
     ];
   }, [host, denseQuantSchemes, slowRows, deviceModels]);

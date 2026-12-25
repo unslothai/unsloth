@@ -2187,6 +2187,116 @@ def _reasoning_under_template_names(conversations, fields):
     return result if changed else conversations
 
 
+def _without_null_tool_fields(conversations):
+    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
+
+    def clean(message):
+        nulls = isinstance(message, dict) and [
+            key for key in ("tool_calls", "tool_call_id") if key in message and message[key] is None
+        ]
+        return {k: v for k, v in message.items() if k not in nulls} if nulls else message
+
+    return [
+        [clean(message) for message in conversation]
+        if isinstance(conversation, (list, tuple))
+        else conversation
+        for conversation in conversations
+    ]
+
+
+def _one_call_per_turn(conversations):
+    result = []
+    for conversation in conversations:
+        if not isinstance(conversation, (list, tuple)):
+            result.append(conversation)
+            continue
+        turns, i = [], 0
+        while i < len(conversation):
+            message = conversation[i]
+            i += 1
+            calls = message.get("tool_calls") if isinstance(message, dict) else None
+            if not isinstance(calls, list) or len(calls) < 2:
+                turns.append(message)
+                continue
+            answers = []
+            while i < len(conversation) and conversation[i].get("role") == "tool":
+                answers.append(conversation[i])
+                i += 1
+            by_id = {answer.get("tool_call_id"): answer for answer in answers}
+            ids = [call.get("id") for call in calls]
+            paired = len(answers) == len(calls)
+            if paired and set(ids) == set(by_id) and len(by_id) == len(calls):
+                answers = [by_id[id] for id in ids]
+            for j, call in enumerate(calls):
+                before = message if j == 0 else {"role": message.get("role"), "content": ""}
+                turns.append({**before, "tool_calls": [call]})
+                if paired:
+                    turns.append(answers[j])
+            if not paired:
+                turns.extend(answers)
+        result.append(turns)
+    return result
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_needs_one_call_per_turn(chat_template, render):
+    """gpt-oss renders only the first of several calls, Llama 3 refuses them."""
+    calls, answers = [], []
+    for i in "12":
+        function = {"name": f"unslothname{i}", "arguments": {"key": f"unslothvalue{i}"}}
+        calls.append({"id": f"call0000{i}", "type": "function", "function": function})
+        answers.append(
+            {"role": "tool", "tool_call_id": f"call0000{i}", "content": f"unslothresult{i}"}
+        )
+    markers = [f"unsloth{kind}{i}" for kind in ("name", "value", "result") for i in "12"]
+
+    def shows_all(split, encode):
+        turn = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "arguments": encode(call["function"]["arguments"]),
+                    },
+                }
+                for call in calls
+            ],
+        }
+        conversations = [[{"role": "user", "content": "a"}, turn, *answers]]
+        try:
+            text = render(
+                _one_call_per_turn(conversations) if split else conversations,
+                chat_template = chat_template,
+                bos_token = "",
+                eos_token = "",
+                pad_token = "",
+                unk_token = "",
+            )
+        except Exception:
+            return False
+        text = (text[0] if isinstance(text, tuple) else text)[0]
+        return all(marker in text for marker in markers)
+
+    forms = (dict, json.dumps)
+    return not any(shows_all(False, form) for form in forms) and any(
+        shows_all(True, form) for form in forms
+    )
+
+
+def _has_several_calls(conversations):
+    return any(
+        isinstance(message, dict)
+        and isinstance(message.get("tool_calls"), list)
+        and len(message["tool_calls"]) > 1
+        for conversation in conversations
+        if isinstance(conversation, (list, tuple))
+        for message in conversation
+    )
+
+
 def _wrapped_tool(tool):
     """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
     chat templates read. None when it is no function definition."""
@@ -2201,8 +2311,13 @@ def _wrapped_tool(tool):
 
 
 def _decode_tool_schemas(tools):
-    """Decodes a dataset's tools that are each their own JSON string. A list with
-    anything unreadable is returned as is, for the error transformers raises."""
+    """Decodes JSON-string tools; anything unreadable is returned as is so transformers raises its own error."""
+    if isinstance(tools, str):
+        try:
+            decoded = [_wrapped_tool(tool) for tool in json.loads(tools)]
+        except (TypeError, ValueError, RecursionError):
+            return tools
+        return tools if None in decoded else decoded
     if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
         return tools
     decoded = []
@@ -2238,6 +2353,18 @@ def fix_gemma4_string_tool_arguments():
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         conversations = args[0] if args else kwargs.get("conversations")
+        if isinstance(conversations, (list, tuple)):
+            conversations = _without_null_tool_fields(conversations)
+            if (
+                isinstance(chat_template, str)
+                and _has_several_calls(conversations)
+                and _template_needs_one_call_per_turn(chat_template, original)
+            ):
+                conversations = _one_call_per_turn(conversations)
+            if args:
+                args = (conversations,) + args[1:]
+            else:
+                kwargs["conversations"] = conversations
         if isinstance(tools, list) and conversations is not None:
             tools = [
                 chat_template_utils.get_json_schema(tool)
