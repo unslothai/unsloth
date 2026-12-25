@@ -2575,6 +2575,7 @@ export const id = {
       levelHigh: "Tinggi",
       levelLow: "Rendah",
       levelHighShort: "Menambahkan isolasi OS ke Python dan Terminal",
+      levelHighFolderShort: "Nonaktif di folder proyek ini. Aktifkan di pengaturan proyek",
       editorMcpWarning: "{name} MCP menjalankan kode dengan izin aplikasi di luar sandbox Unsloth, meski tingkat sandbox Tinggi aktif. Kode itu dapat mengakses berkas di luar proyek Anda.",
       levelLowShort:
         "Hanya perangkat lunak. Kode berisiko meminta izin terlebih dahulu",
@@ -10241,7 +10242,7 @@ export const id = {
       instructionsHint: "Dikirim bersama setiap obrolan di proyek ini, sebelum percakapan.",
       instructionsPlaceholder: "Bagaimana model harus menjawab di proyek ini?",
       sandboxLabel: "Tetap aktifkan sandbox di folder ini",
-      sandboxHint: "Saat Sandbox diatur ke Tinggi, Python dan Terminal hanya dapat mengubah file di folder ini dan tidak dapat membaca file Anda yang lain. Build yang memerlukan folder di luarnya mungkin gagal.",
+      sandboxHint: "Saat Sandbox diatur ke Tinggi, Python dan Terminal hanya dapat mengubah file di folder ini dan tidak dapat membaca file Anda yang lain. Build yang memerlukan folder di luarnya mungkin gagal. Jika ini nonaktif, keduanya berjalan di luar sandbox OS, hanya dengan perlindungan perangkat lunak.",
       mcpLoadFailed: "Tidak dapat memuat server MCP.",
       saveFailed: "Gagal menyimpan proyek",
     },
