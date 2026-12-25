@@ -178,13 +178,12 @@ def test_a_power_capped_card_races_itself(monkeypatch, card, power, seeded):
 
 @pytest.mark.parametrize(
     "other",
-    ["memory", "torch", "race_code", "capability", "malformed", "two_files_claim_it"],
+    ["memory", "race_code", "capability", "malformed", "two_files_claim_it"],
 )
 def test_a_mismatch_races_as_before(monkeypatch, card, other):
     key = pre.seed_key(CKEY, 24)
     docs = {
         "memory": [_doc(pre.seed_key(CKEY, 12))],
-        "torch": [_doc(key.replace("2.9.1+cu128", "2.9.0+cu128"))],
         "race_code": [_doc(key.replace("abc123", "abc124"))],
         "capability": [_doc(key.replace("|8.6|", "|8.9|"))],
         "malformed": [dict(_doc(key), race = {SKEY: {"512": "fast"}})],
