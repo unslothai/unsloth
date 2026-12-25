@@ -2460,6 +2460,42 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+def _packed_base(module):
+    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
+    MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
+    base = module._modules.get("base_layer")
+    weight = getattr(base, "_parameters", {}).get("weight")
+    return (
+        weight is None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+        or getattr(weight, "quant_state", None) is not None
+        or "_unsloth_fp8_lora" in base.__dict__
+    )
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
+    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
+    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
+    modules = layer.__dict__.get("_unsloth_block_lora_modules")
+    if modules is None:
+        modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
+        if modules:  # none yet: adapters may still come
+            layer.__dict__["_unsloth_block_lora_modules"] = modules
+    dora = any(
+        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+        and _packed_base(m)
+        for m in modules
+    )
+    if dora and note:
+        _rank0_note(
+            "dora",
+            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
+        )
+    return dora
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -3671,6 +3707,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_dora(layer, note = False):
+        return "DoRA on packed weights"
     if _graphs_unsafe_tensor_parallel(layer, note = False):
         return "tensor parallel"
     if (
@@ -6847,6 +6885,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_dora(self)
                     or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
@@ -7869,6 +7908,7 @@ def patch_block_compile(model):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
             continue
+        layer.__dict__.pop("_unsloth_block_lora_modules", None)
         compiled_layers.append(layer)
     classes = []
     for layer in compiled_layers:
