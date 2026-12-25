@@ -1,16 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A hipBLASLt folder set for PyTorch must not reach the ggml engines, which bring their own hipBLASLt."""
+"""A hipBLASLt folder set for PyTorch must not reach the engines that bring their own hipBLASLt.
+
+The DiffusionGemma launch is covered in test_gpu_memory_mode.py."""
+
+import os
 
 import pytest
 
-from utils.rocm_blas_env import HIPBLASLT_LIBPATH_ENV, strip_torch_blas_env
+HIPBLASLT = "HIPBLASLT_TENSILE_LIBPATH"
 
 
 def _chat(binary):
     from core.inference.llama_cpp import LlamaCppBackend
     return LlamaCppBackend._llama_server_env_for_binary(binary)
+
+
+def _embeddings(binary):
+    from core.rag.embed_llama_server import LlamaServerBackend
+    return LlamaServerBackend()._build_env(binary, use_gpu = False)
 
 
 def _dictation(binary):
@@ -23,18 +32,56 @@ def _images(binary):
     return sd_cpp_engine.runtime_env(binary)
 
 
-@pytest.mark.parametrize("child_env", [_chat, _dictation, _images])
-def test_engine_env_has_no_torch_hipblaslt_folder(child_env, tmp_path, monkeypatch):
+def _audio(binary):
+    from core.inference import audio_cpp_server
+    return audio_cpp_server.child_env(binary)
+
+
+@pytest.fixture(autouse = True)
+def torch_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(HIPBLASLT, "/torch/hipblaslt/library")
+    # The user's choice of GEMM backend and rocBLAS kernels is theirs in every engine.
+    monkeypatch.setenv("ROCBLAS_USE_HIPBLASLT", "1")
+    monkeypatch.setenv("ROCBLAS_TENSILE_LIBPATH", "/my/rocblas/library")
+
+
+def _kept(env):
+    return (
+        env["ROCBLAS_USE_HIPBLASLT"] == "1"
+        and env["ROCBLAS_TENSILE_LIBPATH"] == "/my/rocblas/library"
+    )
+
+
+@pytest.mark.parametrize("child_env", [_chat, _embeddings, _dictation, _images, _audio])
+def test_engine_env_has_no_torch_hipblaslt_folder(child_env, tmp_path):
     binary = tmp_path / "engine"
     binary.write_text("")
-    monkeypatch.setenv(HIPBLASLT_LIBPATH_ENV, "/torch/hipblaslt/library")
-    monkeypatch.setenv("ROCM_UNRELATED_SETTING", "kept")
     env = child_env(str(binary))
-    assert HIPBLASLT_LIBPATH_ENV not in env
-    assert env["ROCM_UNRELATED_SETTING"] == "kept"
+    assert HIPBLASLT not in env
+    assert _kept(env)
+    assert os.environ[HIPBLASLT] == "/torch/hipblaslt/library"
 
 
-def test_strip_reports_whether_it_removed_something():
-    env = {HIPBLASLT_LIBPATH_ENV: "/x", "A": "1"}
-    assert strip_torch_blas_env(env) and env == {"A": "1"}
-    assert not strip_torch_blas_env(env)
+@pytest.mark.parametrize(("engine", "kept"), [("strata", False), ("tabbyapi", True)])
+def test_server_engine_keeps_the_folder_only_when_it_runs_on_torch(
+    engine, kept, tmp_path, monkeypatch
+):
+    from core.inference import engine_install, managed_engine
+    from core.inference.engine_specs import SERVER_ENGINES, Command
+
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda *_: [0])
+    monkeypatch.setattr(SERVER_ENGINES[engine], "command", lambda _launch: Command(["engine"]))
+    _argv, env, _cwd = managed_engine.ManagedEngine(engine)._server_command(
+        {"path": str(tmp_path), "platform": "rocm"},
+        dict(os.environ),
+        [0],
+        {},
+        "org/model",
+        str(tmp_path / "model.gguf"),
+        1234,
+        None,
+    )
+    assert (HIPBLASLT in env) is kept
+    assert _kept(env)
