@@ -111,6 +111,11 @@ def _kernels(index: int) -> dict:
     return found
 
 
+def _is_oom(exc: BaseException) -> bool:
+    from .diffusion_fp8_unit_scale import _is_oom as is_oom
+    return bool(is_oom(exc))
+
+
 def _aligned(t: Any) -> bool:
     return t.is_contiguous() and int(t.data_ptr()) % 16 == 0
 
@@ -178,9 +183,9 @@ def _run(x: Any, w: Any, scale: Any, bias: Optional[Any]) -> Any:
             out = _launch(flat, w, scale, bias)
             _STATE["calls"] += 1
             return out.view(*x.shape[:-1], w.shape[0])
-        except torch.OutOfMemoryError:
-            raise
         except Exception as exc:  # noqa: BLE001 - this card keeps the bf16 product
+            if _is_oom(exc):
+                raise
             _STATE["failed"][x.device.index] = f"{type(exc).__name__}: {exc}"[:500]
     return F.linear(x, unpacked(w, scale), bias)
 
@@ -285,8 +290,12 @@ def _scale_in_place(w: Any, exponents: Any) -> tuple:
     scale, down = torch.ldexp(one, exponents), torch.ldexp(one, -exponents)
     w16 = w.view(torch.float16)
     rows = max(1, _CHUNK // w.shape[1])
+    # allocated before the first write: running out of memory half way would leave a weight half scaled
+    wide = torch.empty((min(rows, w.shape[0]), w.shape[1]), dtype = torch.float32, device = w.device)
     for part, part16, factor in zip(w.split(rows), w16.split(rows), down.split(rows)):
-        part16.copy_(part.to(torch.float32).mul_(factor[:, None]).to(torch.float16))
+        buffer = wide[: part.shape[0]]
+        torch.mul(buffer.copy_(part), factor[:, None], out = buffer)
+        part16.copy_(buffer)
     return w16, scale
 
 
@@ -751,9 +760,9 @@ def verify(index: int) -> Optional[dict]:
                     info["gain"] = round(sorted(gains)[len(gains) // 2], 3)
                     info["ok"] = info["gain"] >= _MIN_GAIN and min(gains) >= 1.0
                 x = w = None
-        except torch.OutOfMemoryError:
-            return None
         except Exception as exc:  # noqa: BLE001 - no kernel on this card
+            if _is_oom(exc):
+                return None
             info["ok"], info["why"] = False, f"{type(exc).__name__}: {exc}"[:500]
         _STATE["verdict"][index] = info
         if "why" not in info:
