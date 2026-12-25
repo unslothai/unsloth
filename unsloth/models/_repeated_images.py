@@ -209,7 +209,7 @@ def _wrap(cls, name, holder):
 
 
 def install_repeated_images(trainer_cls):
-    """GRPO / RLOO: a rollout batch from the prompts to the scores. DPO: its image collator (TRL >= 0.24), which hands
+    """GRPO / RLOO: a rollout batch from the prompts to the scores. DPO: its image collator (if TRL has one), which hands
     each image to the processor for chosen and for rejected."""
     if hasattr(trainer_cls, "_generate_and_score_completions"):
         _wrap(trainer_cls, "_generate_and_score_completions", "processing_class")
