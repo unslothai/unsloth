@@ -6,9 +6,9 @@
 PEFT's ``Linear.forward`` runs ``result + lora_B(lora_A(x)) * scaling``: the full-width B output, a scaled copy and
 the sum are three [rows, out] passes per adapted layer. When the adapters stay unfolded (GGUF, a group-offloaded
 pipe, the first render after a change) that is every step. Here the sum and the scale ride in the B GEMM's epilogue
-(fp32, one rounding), in the base output's own memory where nothing else can read it (``_addmm``), else in a copy. L4, FLUX.2 klein 4B
-at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0 GGUF +20.9% -> +10.4%, bf16 resident
-(group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
+(fp32, one rounding). L4, FLUX.2 klein 4B at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0
+GGUF +20.9% -> +10.4%, bf16 resident (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
+On Radeon the sum also runs in the base output's own memory where nothing else can read it (``_addmm``).
 
 A stack, or a 0-d tensor scale (baked LoRAs pin theirs so a weight change keeps the compiled graphs), runs as one
 adapter of the summed rank: scales applied in fp32 on the [rows, rank] intermediate, one ``addmm`` with ``B_cat``.
@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 from typing import Any
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .rocm_bf16 import is_rocm_torch
 
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
@@ -31,7 +32,7 @@ CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
 _ENABLED = [True]
 
 _ALLOCATING = ("GGUFLinear", "NativeWeightOnlyLinear")
-_OP: list = [None]  # the mutating op of compiled blocks; None (torch without custom ops): addmm
+_OP: list = [None]  # the mutating op of compiled blocks, registered on ROCm builds only
 
 
 def _register_op() -> Any:
@@ -162,6 +163,12 @@ def _owns_output(base: Any) -> bool:
     return known and "forward" not in base.__dict__ and not _hooked(base)
 
 
+def _in_place(out: Any) -> bool:
+    """Radeon only: its addmm spends most of its time on the copy (gfx1151). An RTX 4080 Super gains nothing in compiled
+    layers and loses 8% in eager ones, so NVIDIA, CPU and MPS keep ``torch.addmm``."""
+    return _OP[0] is not None and out.device.type == "cuda"
+
+
 def _addmm(
     out: Any,
     h: Any,
@@ -170,16 +177,15 @@ def _addmm(
     alpha: float = 1,
 ) -> Any:
     """``out + alpha * h @ up^T`` with ``torch.addmm``'s bits. Out of place, addmm first copies ``out`` (its GEMM reads
-    and writes the result), so where nothing else can read ``out`` the GEMM runs on it directly. Eager: only with
-    ``own``. Compiled: the copy is written down and Inductor drops it when it can prove that."""
+    and writes the result), so on Radeon the GEMM runs on ``out`` directly where nothing else can read it. Eager: only
+    with ``own``. Compiled: the copy is written down and Inductor drops it when it can prove that."""
     import torch
 
-    if not _thread_compiling():
-        return (
-            out.addmm_(h, up.t(), alpha = alpha) if own else torch.addmm(out, h, up.t(), alpha = alpha)
-        )
-    if _OP[0] is None:
+    compiling = _thread_compiling()
+    if not _in_place(out) or not (own or compiling):
         return torch.addmm(out, h, up.t(), alpha = alpha)
+    if not compiling:
+        return out.addmm_(h, up.t(), alpha = alpha)
     out = out.clone()
     _OP[0](out, h, up, alpha)
     return out
@@ -275,12 +281,15 @@ def install() -> bool:
         from peft.tuners.lora import layer as lora_layer
     except Exception:  # noqa: BLE001 -- no PEFT, no adapters
         return False
+    import torch
+
     linear = getattr(lora_layer, "Linear", None)
     original = getattr(linear, "forward", None) if linear is not None else None
     if original is None:
         return False
     enabled()  # refresh the flag traced forwards read
-    _OP[0] = _OP[0] or _register_op()
+    if _OP[0] is None and is_rocm_torch(torch):
+        _OP[0] = _register_op()
     if getattr(original, _PATCHED, False):
         return True
     linear.forward = _forward(original)

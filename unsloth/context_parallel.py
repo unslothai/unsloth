@@ -1049,6 +1049,9 @@ class ContextParallelManager:
         fsdp2: bool = False,
         layout = None,
     ):
+        if backend == "ulysses":
+            from .models._block_compile import pin_compile_on_one_rank
+            pin_compile_on_one_rank()
         self.size = size
         self.backend = backend
         self.rotate_method = rotate_method

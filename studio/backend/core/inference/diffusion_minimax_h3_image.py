@@ -43,6 +43,7 @@ from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_fast_load import mapped_upload
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -5208,9 +5209,11 @@ def explicit_scheme_refusal(
     has_lora: bool = False,
 ) -> Optional[str]:
     """Why an explicit ``scheme`` cannot run as asked (resolve_dit_scheme would silently downgrade), or None.
-    ``repo_id`` / ``has_lora``: the RDNA route reads only the hosted file, never a local folder or a LoRA load."""
+    ``repo_id`` / ``has_lora``: the RDNA route reads only the hosted file, never a local folder, and merges a LoRA only
+    while ``UNSLOTH_DIFFUSION_HOSTED_INT8_LORA`` is on."""
     import torch
 
+    from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
     from .diffusion_precision import torchao_quantize_importable
 
     if scheme not in QUANT_SCHEMES:
@@ -5220,7 +5223,7 @@ def explicit_scheme_refusal(
     dev = torch.device(device)
     if not torchao_quantize_importable() and not (
         scheme == "int8"
-        and not has_lora
+        and (not has_lora or hosted_int8_loras_enabled())
         and not (repo_id and os.path.isdir(str(repo_id)))
         and _rdna_reason(dev, probe = False) is not None
     ):
@@ -6211,14 +6214,12 @@ def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
 
 
 def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = None) -> bool:
-    from core._torchao_stub import torch_is_rocm
-
     from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
     from .diffusion_lora import lora_file_keys
 
     if not sources:
         return True
-    if not hosted_int8_loras_enabled() or torch_is_rocm():
+    if not hosted_int8_loras_enabled():
         return False
     for source in sources:
         try:
@@ -7833,7 +7834,8 @@ def _place_text_encoder(
     if stager is not None and plan.placement in (PLACE_RESIDENT, PLACE_SEQUENTIAL):
         stager.move(encoder)
     if plan.placement == PLACE_RESIDENT:
-        encoder.to(device)
+        with mapped_upload([encoder], device, logger = logger):
+            encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
         layers = encoder.model.language_model.layers
         # the parked pieces make room on the first card only
@@ -8117,6 +8119,8 @@ def stage_minimax_h3_image_downloads(
             dit_entries.append((dit_repo, dit_file))
     base_patterns = list(H3_IMAGE_BASE_PATTERNS)
     if include_dit and not dit_entries:
+        if loras and scheme in QUANT_SCHEMES and not torchao_quantize_importable():
+            return None  # the load refuses this LoRA here: do not fetch 66 GB first
         _announce(on_dit_source, None)
         base_patterns.extend(H3_IMAGE_DENSE_DIT_PATTERNS)
 
@@ -8516,9 +8520,17 @@ def load_minimax_h3_image_pipeline(
                 local_files_only = local_files_only,
                 keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
                 cancel_event = cancel_event,
+                lora_deltas = lora_deltas,
                 logger = logger,
             )
             if transformer is not None:
+                merged = int(getattr(transformer, "_unsloth_lora_merged_layers", 0))
+                if merged:
+                    logger.info(
+                        "diffusion.minimax_h3_image: %d LoRA(s) merged into %d int8 Linears of the hosted DiT",
+                        len(loras),
+                        merged,
+                    )
                 follow_compute_dtype(transformer, dtype)
                 if rdna_reason not in scheme_reason:
                     scheme_reason = f"{scheme_reason}; {rdna_reason}"
@@ -8526,6 +8538,7 @@ def load_minimax_h3_image_pipeline(
                     "layout": "hosted_native_w8a8_rdna",
                     "quantized_linears": 0,
                     "bytes_read": 0,
+                    "lora_merged_layers": merged,
                 }
             elif scheme_reason == _rdna_auto_reason_text():
                 # Auto's int8 was for the native read only: keep the fit pick, not the torchao build (24.5 s/step).
@@ -8613,6 +8626,11 @@ def load_minimax_h3_image_pipeline(
                     f"MiniMax-H3-Image: the RDNA int8 kernels need a resident DiT, and this load streams it "
                     f"(placement {plan.placement}); this install has no torchao to quantize the release with. "
                     "Load it as bf16 instead."
+                )
+            if loras and not hosted_reachable:
+                raise RuntimeError(
+                    "MiniMax-H3-Image: this LoRA trains layers that the int8 model file does not hold as int8, and "
+                    "this install has no torchao to quantize the release with. Load it as bf16 instead."
                 )
             raise RuntimeError(
                 "MiniMax-H3-Image: the hosted int8 DiT could not be read for the RDNA int8 kernels, and this "
@@ -8786,7 +8804,8 @@ def load_minimax_h3_image_pipeline(
         )
     _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     if plan.placement != PLACE_SEQUENTIAL:
-        vae.to(device)
+        with mapped_upload([vae], device, logger = logger):
+            vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         transformer.to(device)
     elif plan.placement == PLACE_SEQUENTIAL:

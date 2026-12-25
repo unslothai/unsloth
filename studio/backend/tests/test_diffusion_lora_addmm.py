@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import types
 
 import pytest
 
@@ -55,6 +56,7 @@ def _installed(monkeypatch):
     from peft.tuners.lora import layer as lora_layer
 
     monkeypatch.delenv(la.LORA_ADDMM_ENV, raising = False)
+    torch._dynamo.reset()  # past the recompile limit a compiled test silently runs eager
     # install() patches the PEFT class for the process; undo it so later files in this worker get PEFT's forward.
     monkeypatch.setattr(lora_layer.Linear, "forward", lora_layer.Linear.forward)
     assert la.install()
@@ -306,7 +308,6 @@ def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(torch, "addmm", counting)
-    monkeypatch.setattr(torch.Tensor, "addmm_", lambda out, *a, **k: counting(out, *a, **k))
     with torch.no_grad():
         out = m(x)
     assert la.CALLS == [1, 0] and out.dtype == torch.bfloat16
@@ -363,6 +364,15 @@ def test_meta_tensors_run_peft_not_an_autocast_error():
 _BACKEND = "aot_eager" if os.name == "nt" else "inductor"
 
 
+def _radeon(monkeypatch):
+    """The in-place sum as on Radeon, on this machine's CPU."""
+    monkeypatch.setattr(la, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(la, "_OP", [None])
+    assert la.install() and la._OP[0] is not None
+    assert not la._in_place(torch.zeros(1))  # CPU layers of a ROCm build keep addmm
+    monkeypatch.setattr(la, "_in_place", lambda out: True)
+
+
 def _keeps(base, kind):
     """Make ``base`` hand out a tensor something else still reads; what it reads."""
     kept = []
@@ -395,11 +405,9 @@ def test_the_sum_runs_in_the_base_outputs_memory_with_the_same_bits(
     if pinned:
         _pin(m)
     x = torch.randn(6, 64, dtype = dtype)
-    monkeypatch.setattr(la, "_owns_output", lambda base: False)
     with torch.no_grad():
         want = m(x)
-    monkeypatch.undo()
-    assert la.install()
+    _radeon(monkeypatch)
     if compiled:
         writes = []
         real = torch.Tensor.addmm_
@@ -423,7 +431,8 @@ def test_the_sum_runs_in_the_base_outputs_memory_with_the_same_bits(
 
 
 @pytest.mark.parametrize("kind", ["hook", "own forward", "subclass"])
-def test_a_base_output_with_another_reader_is_not_written(kind):
+def test_a_base_output_with_another_reader_is_not_written(monkeypatch, kind):
+    _radeon(monkeypatch)
     m = _model()
     x = torch.randn(6, 64)
     want_kept = _keeps(m[0].base_layer, kind)
@@ -434,7 +443,9 @@ def test_a_base_output_with_another_reader_is_not_written(kind):
     assert torch.equal(want_kept[0], before) and not torch.equal(before[:6], first)
 
 
-def test_a_compiled_sum_copies_a_base_output_that_is_read_again_or_is_a_view():
+def test_a_compiled_sum_copies_a_base_output_that_is_read_again_or_is_a_view(monkeypatch):
+    _radeon(monkeypatch)
+
     class Reads(torch.nn.Module):
         def __init__(self, view):
             super().__init__()
@@ -454,3 +465,37 @@ def test_a_compiled_sum_copies_a_base_output_that_is_read_again_or_is_a_view():
             got = torch.compile(mod, backend = _BACKEND)(x)
         assert all(torch.allclose(a, b, atol = 1e-5) for a, b in zip(got, want))
         assert torch.equal(mod.buf, buf)
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+def test_only_a_radeon_card_adds_in_place(monkeypatch, rocm):
+    monkeypatch.setattr(la, "is_rocm_torch", lambda _torch: rocm)
+    monkeypatch.setattr(la, "_OP", [None])
+    assert la.install()
+    on = lambda device: la._in_place(types.SimpleNamespace(device = torch.device(device)))  # noqa: E731
+    assert [on(d) for d in ("cuda", "cpu", "mps")] == [rocm, False, False]
+
+
+@pytest.mark.parametrize("adapters", [("a",), ("a", "b")])
+@pytest.mark.parametrize("compiled", [False, True])
+def test_an_nvidia_or_cpu_layer_keeps_the_addmm(monkeypatch, adapters, compiled):
+    monkeypatch.setattr(la, "is_rocm_torch", lambda _torch: False)
+    monkeypatch.setattr(la, "_OP", [None])
+    assert la.install()
+    m, x, nodes, sums = _model(adapters = adapters), torch.randn(6, 64), [], []
+
+    def graph(gm, _inputs):
+        nodes.extend(str(n.target) for n in gm.graph.nodes)
+        return gm
+
+    real = torch.addmm
+    monkeypatch.setattr(torch.Tensor, "addmm_", lambda *a, **k: pytest.fail("written in place"))
+    if not compiled:
+        monkeypatch.setattr(torch, "addmm", lambda *a, **k: sums.append(1) or real(*a, **k))
+    with torch.no_grad():
+        (torch.compile(m, backend = graph) if compiled else m)(x)
+    if compiled:
+        assert sum("addmm" in n for n in nodes) == 1, nodes
+        assert not any("clone" in n or "lora_addmm_" in n for n in nodes)
+    else:
+        assert sums == [1]
