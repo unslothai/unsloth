@@ -1889,6 +1889,8 @@ def _loaded_base_kind(model):
             or getattr(weight, "quant_state", None) is not None
         ):
             return "quantized"
+        if _is_float8_tensor(weight):
+            return "quantized"
         if weight.dtype in (torch.bfloat16, torch.float16):
             seen_16bit = True
         elif weight.dtype == torch.float32:
@@ -1900,11 +1902,18 @@ def _loaded_base_kind(model):
     return "float32" if seen_fp32 else None
 
 
+def _is_float8_tensor(weight) -> bool:
+    """A torchao Float8Tensor (load_in_fp8 converted the 16-bit weights): its dtype reads as the 16-bit one."""
+    return any(c.__name__ == "Float8Tensor" for c in type(weight).__mro__)
+
+
 def _fp8_block_linear(module) -> bool:
     # A grouped FP8 linear runs n_groups block-diagonal matmuls; as a dense nn.Linear it would mix the groups.
     if not isinstance(module, torch.nn.Linear) or getattr(module, "n_groups", None) is not None:
         return False
     weight = getattr(module, "weight", None)
+    if _is_float8_tensor(weight):
+        return type(module) is torch.nn.Linear and weight.dim() == 2
     scale = getattr(module, "weight_scale_inv", None)
     return (
         isinstance(weight, torch.Tensor)
@@ -1919,7 +1928,8 @@ def _fp8_block_linear(module) -> bool:
 
 def _owns_fp8_tensor(module) -> bool:
     return any(
-        tensor is not None and tensor.dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+        tensor is not None
+        and (_is_float8_tensor(tensor) or tensor.dtype in (torch.float8_e4m3fn, torch.float8_e5m2))
         for tensor in (*module._parameters.values(), *module._buffers.values())
     )
 
@@ -1943,6 +1953,7 @@ def _fp8_base_convertible(model) -> bool:
             continue
         if (
             type(weight).__name__ in ("Params4bit", "Int8Params")
+            or _is_float8_tensor(weight)
             or getattr(weight, "quant_state", None) is not None
             or weight.dtype not in (torch.bfloat16, torch.float16, torch.float32)
         ):
@@ -1970,7 +1981,12 @@ def _fp8_linear_to_16bit(module, dtype):
     with torch.inference_mode(False), torch.no_grad():
         # weight_dequant assumes 128x128 unless a forward tagged the scale; FP8Linear keeps its own block_size.
         block = getattr(module, "block_size", None)
-        if block is not None:
+        if _is_float8_tensor(module.weight):
+            dense = module.weight.dequantize().to(dtype)
+            forward = module.__dict__.get("forward")
+            if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
+                del module.__dict__["forward"]
+        elif block is not None:
             dense = _blockwise_weight_dequant_any_shape(
                 module.weight, module.weight_scale_inv, [int(block[0]), int(block[1])], dtype
             )
@@ -3224,7 +3240,7 @@ def _int8_fp8_bases(model, kernels, is_hp, tower_skips):
     if set(bases) != fp8:
         if _model_attr(model, "_unsloth_fp8_kept_for_int8", bool) is not True:
             print(
-                "Unsloth: not every FP8 layer of this checkpoint is a LoRA base the int8 kernels take; "
+                "Unsloth: not every FP8 layer of this model is a LoRA base the int8 kernels take; "
                 "the base stays in FP8."
             )
         return None
@@ -3416,11 +3432,12 @@ def _enable_fp8_lora(
         else _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers")
     )
     if not engaged:
+        kept_in = "FP8" if any(_fp8_block_linear(m) for m in model.modules()) else "16 bit"
         print(
             ("Unsloth: the int8 LoRA base" if int8 else "Unsloth: float8_training with LoRA")
             + " found no eligible base layers"
             + (f" ({next(iter(skipped.values()))})" if skipped else "")
-            + "; training stays in 16 bit."
+            + f"; training stays in {kept_in}."
         )
     else:
         print(f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on {len(converted)} Linear layers.")
