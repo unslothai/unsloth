@@ -29,14 +29,26 @@ if triton is not None:
 
     @triton.jit
     def _decode_attention_kernel(
-        q_ptr, kv_ptr, keep_ptr, slot_ptr, part_ptr, scale, row_stride, v_offset, keep_stride,
-        GROUPS: tl.constexpr, PAD: tl.constexpr, KV_HEADS: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr,
-        PARTS: tl.constexpr,
-    ):  # fmt: skip
+        q_ptr,
+        kv_ptr,
+        keep_ptr,
+        slot_ptr,
+        part_ptr,
+        scale,
+        row_stride,
+        v_offset,
+        keep_stride,
+        GROUPS: tl.constexpr,  # query heads that share one K / V head
+        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        KV_HEADS: tl.constexpr,  # K / V heads of the model
+        D: tl.constexpr,  # head dimension
+        BLOCK: tl.constexpr,  # cache rows per step
+        PARTS: tl.constexpr,  # programs that share the rows of one K / V head
+    ):
         """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
-        # The query heads that share this K / V head: [PAD, D], PAD = GROUPS rounded up to a power of two.
+        # The query heads that share this K / V head: [PAD, D].
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
         # Q * scale before the product: it overflows later than (Q K^T) * scale.
         q = tl.load(q_at, mask = heads[:, None] < GROUPS, other = 0).to(tl.float32) * scale
@@ -69,8 +81,13 @@ if triton is not None:
 
     @triton.jit
     def _decode_attention_join_kernel(
-        part_ptr, out_ptr, GROUPS: tl.constexpr, PAD: tl.constexpr, D: tl.constexpr, PARTS: tl.constexpr,
-    ):  # fmt: skip
+        part_ptr,
+        out_ptr,
+        GROUPS: tl.constexpr,  # query heads that share one K / V head
+        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        D: tl.constexpr,  # head dimension
+        PARTS: tl.constexpr,  # programs that share the rows of one K / V head
+    ):
         """One query head: its parts on the scale of the largest score, divided once."""
         head, group = tl.program_id(0) // GROUPS, tl.program_id(0) % GROUPS
         dims, parts = tl.arange(0, D), tl.arange(0, PARTS)
@@ -103,8 +120,9 @@ def decode_attention(Q, cache, keep, slot, scale):
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
         GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, num_warps = 2,
+        enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
-        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = PARTS, num_warps = 1,
+        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = PARTS, num_warps = 1, enable_fp_fusion = True,
     )  # fmt: skip
     return out.view(bsz, n_heads, 1, head_dim)
