@@ -81,7 +81,7 @@ from unsloth.utils.packing import (
     set_relayout_min_rows,
     splits_rows_per_document,
 )
-from unsloth.utils.token_budget import install_token_budget
+from unsloth.utils.token_budget import install_token_budget, patch_length_grouped_samplers
 from unsloth_zoo.training_utils import (
     unsloth_train as _unsloth_train,
 )
@@ -104,6 +104,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+patch_length_grouped_samplers()
 
 
 class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
