@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
-from utils.host_memory import CGROUP_ROOT, PROC_SELF_CGROUP
+from utils.host_memory import CGROUP_ROOT, PROC_SELF_CGROUP, cgroup_path_in_mount
 
 _V2_KEYS = ("oom_kill", "oom_group_kill")
 _V1_KEYS = ("oom_kill",)
@@ -77,6 +77,7 @@ def _cgroup_lines(proc_self_cgroup: str) -> list[str]:
 
 def _own_dir(root: str, relative: str) -> Optional[str]:
     root = os.path.abspath(root)
+    relative = cgroup_path_in_mount(root, relative)
     current = os.path.normpath(os.path.join(root, relative.lstrip("/")))
     try:
         if os.path.commonpath((root, current)) != root:

@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 _GUARDED = (
     "unsloth/bnb_shim/__init__.py",
     "unsloth/bnb_shim/bitsandbytes/_quantize.py",
+    "unsloth/bnb_shim/bitsandbytes/autograd/_functions.py",
     "unsloth/bnb_shim/bitsandbytes/cextension.py",
     "unsloth/bnb_shim/bitsandbytes/optim/optimizer.py",
     "unsloth/kernels/adam8bit_blockwise.py",

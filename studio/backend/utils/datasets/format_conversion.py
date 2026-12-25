@@ -13,6 +13,7 @@ from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
+from .vision_rows import PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
     fetch_opted_in_image_bytes,
     fetch_untrusted_image_bytes,
@@ -364,7 +365,8 @@ def name_vision_turns(rows, system_column = None):
         return {column: _with_system_column(turns, row.get(system_column))}
 
     if isinstance(rows, list):
-        return [{**row, **_named(row)} for row in rows]
+        stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
+        return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
         return rows.map(_named, features = getattr(rows, "features", None))
     # Renamed as rows are read: a list would hold every image, and map would encode them again.
@@ -748,7 +750,8 @@ def convert_to_vlm_format(
     seed = 3407,
     system_column = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first."""
+    """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first.
+    Embedded and local pictures stay decoded up to a share of the free RAM (vision_rows.py)."""
     from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
@@ -783,7 +786,11 @@ def convert_to_vlm_format(
         instruction_column = None
         uses_dynamic = False
 
+    _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
+
     def _fetch_repo_image(name):
+        if name in _repo_files:
+            return Image.open(_repo_files[name]).convert("RGB")
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -794,6 +801,7 @@ def convert_to_vlm_format(
             revision = dataset_revision,
             cache_dir = active_hf_hub_cache(),
         )
+        _repo_files[name] = local_path
         return Image.open(local_path).convert("RGB")
 
     def _load_image(image_data, fetched = None):
@@ -823,6 +831,9 @@ def convert_to_vlm_format(
                 raise ValueError("Row has no image")
         else:
             images = [_load_image(image_data, fetched)]
+        if not has_urls:
+            for k, image in enumerate(images):
+                _reader.mark(image, index, k, image_data)
 
         text_data = sample[text_column]
         if isinstance(text_data, list) and len(text_data) > 0:
@@ -982,7 +993,8 @@ def convert_to_vlm_format(
     from tqdm import tqdm
 
     logger.info(f"🔄 Converting {total} samples to VLM format...")
-    converted_list = []
+    converted_list = [] if has_urls else PictureKeeper()
+    _reader = None if has_urls else cell_reader(dataset, image_column, _load_image)
     failed_count = 0
     first_failure = ""
 
@@ -1046,7 +1058,7 @@ def convert_to_vlm_format(
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
-                converted_list.append(_convert_single_sample(sample, index, fetched))
+                converted_list.add(_convert_single_sample(sample, index, fetched))
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
@@ -1132,7 +1144,7 @@ def convert_to_vlm_format(
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} images successfully")
 
-    return converted_list
+    return converted_list if has_urls else converted_list.finish()
 
 
 # A real video container never starts like this. A playlist / manifest saved as clip.mp4 would make
@@ -1393,7 +1405,7 @@ def require_own_message_images(rows, videos_checked = False) -> None:
     account = current_account()
     if account.is_owner or is_streaming_dataset(rows):
         return
-    for row in rows:
+    for row in rows.as_stored() if isinstance(rows, VisionRows) else rows:
         if not isinstance(row, dict):
             continue
         values = [(key, row.get(key)) for key in ("images", "image", "audio")]
@@ -1611,6 +1623,8 @@ def convert_sharegpt_with_images_to_vlm_format(
         dataset, image_column, first_image, dataset_name, dataset_revision, _notify
     )
 
+    _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
+
     def _resolve_image(image_data):
         """Resolve image data to a PIL Image."""
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
@@ -1624,13 +1638,14 @@ def convert_sharegpt_with_images_to_vlm_format(
                 from huggingface_hub import hf_hub_download
                 from utils.hf_cache_settings import active_hf_hub_cache
 
-                local_path = hf_hub_download(
+                local_path = _repo_files.get(image_data) or hf_hub_download(
                     dataset_name,
                     _image_lookup[image_data],
                     repo_type = "dataset",
                     revision = dataset_revision,
                     cache_dir = active_hf_hub_cache(),
                 )
+                _repo_files[image_data] = local_path
                 return Image.open(local_path).convert("RGB")
             else:
                 return Image.open(_own_image_path(image_data, account)).convert("RGB")
@@ -1642,7 +1657,9 @@ def convert_sharegpt_with_images_to_vlm_format(
                 return Image.open(_own_image_path(image_data["path"], account)).convert("RGB")
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
-    def _convert_single_sample(sample):
+    _reader = cell_reader(dataset, image_column, _resolve_image)
+
+    def _convert_single_sample(index, sample):
         """Convert one ShareGPT+image sample to standard VLM format."""
         image_data = [] if first_image is None else sample[image_column]
         conversation = _chat_turns(sample[messages_column])
@@ -1658,6 +1675,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             pil_images = [_resolve_image(image) for image in image_data]
         else:
             pil_images = [_resolve_image(image_data)]
+        for k, image in enumerate(pil_images):
+            _reader.mark(image, index, k, image_data)
 
         new_messages = []
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
@@ -1708,15 +1727,15 @@ def convert_sharegpt_with_images_to_vlm_format(
         }
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
-    converted_list = []
+    converted_list = PictureKeeper()
     failed_count = 0
     first_failure = ""
 
-    def _record(sample, future):
+    def _record(row, future):
         nonlocal failed_count, first_failure
         try:
-            converted_list.append(
-                future.result() if future is not None else _convert_single_sample(sample)
+            converted_list.add(
+                future.result() if future is not None else _convert_single_sample(*row)
             )
         except Exception as e:
             failed_count += 1
@@ -1741,8 +1760,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     )
     try:
         _settle_in_order(
-            pbar,
-            lambda sample: functools.partial(_convert_single_sample, sample),
+            enumerate(pbar),
+            lambda row: functools.partial(_convert_single_sample, *row),
             _record,
             num_workers,
         )
@@ -1760,7 +1779,7 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} samples successfully")
-    return converted_list
+    return converted_list.finish()
 
 
 def convert_llava_to_vlm_format(dataset, system_column = None):
@@ -1778,7 +1797,12 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
             f"🔄 Converting {len(dataset)} samples from Llava format to standard VLM format..."
         )
 
-    def _convert_single_sample(sample):
+    def _own_picture(image):
+        if isinstance(image, str):
+            return Image.open(_own_image_path(image, account)).convert("RGB")
+        return image
+
+    def _convert_single_sample(sample, index = None):
         """Convert one llava sample to standard VLM format."""
         messages = sample["messages"]
         images = sample.get("images", [])
@@ -1825,15 +1849,15 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
                             f"{len(images)} images"
                         )
 
-                    pil_image = images[img_idx]
-                    if isinstance(pil_image, str):
-                        pil_image = Image.open(_own_image_path(pil_image, account)).convert("RGB")
-                    elif not isinstance(pil_image, Image.Image):
+                    pil_image = _own_picture(images[img_idx])
+                    if not isinstance(pil_image, Image.Image):
                         raise ValueError(
                             f"Unsupported Llava image value at index {img_idx}: "
                             f"{type(pil_image).__name__}"
                         )
 
+                    if index is not None:
+                        reader.mark(pil_image, index, img_idx, images)
                     new_content.append({"type": "image", "image": pil_image})
 
                 elif item["type"] == "text":
@@ -1856,6 +1880,9 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
         logger.info("✅ Configured streaming Llava conversion")
         return converted_dataset
 
-    converted_list = [_convert_single_sample(sample) for sample in dataset]
-    logger.info(f"✅ Converted {len(converted_list)} samples")
-    return converted_list
+    keeper = PictureKeeper()
+    reader = cell_reader(dataset, "images", _own_picture)
+    for index, sample in enumerate(dataset):
+        keeper.add(_convert_single_sample(sample, index))
+    logger.info(f"✅ Converted {len(keeper)} samples")
+    return keeper.finish()
