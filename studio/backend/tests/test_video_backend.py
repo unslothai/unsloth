@@ -15814,6 +15814,8 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
         started.append(kwargs.get("name") or kwargs.get("target"))
         return types.SimpleNamespace(start = lambda: None)
 
+    # Every begin_load ends with this; it starts a thread when an earlier test still owes an idle collection.
+    monkeypatch.setattr(video_module.diffusion_gc_settle, "schedule_settle", lambda: None)
     monkeypatch.setattr(threading, "Thread", thread)
     with pytest.raises(ValueError, match = "Unsupported attention_backend"):
         VideoBackend().begin_load(

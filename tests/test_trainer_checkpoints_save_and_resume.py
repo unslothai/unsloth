@@ -45,60 +45,64 @@ if "before" in way:
 _TRAIN = (
     _CLASSES
     + r"""
-import unsloth
-if "before" not in way:
-    Config, Trainer = take()
-import torch, transformers
-from datasets import Dataset
-from tokenizers import Tokenizer, models, pre_tokenizers
+import importlib.util
 
-letters = {c: i for i, c in enumerate(["<pad>", "<eos>", "<unk>", *"abcdefghijklmnopqrstuvwxyz ."])}
-raw = Tokenizer(models.WordLevel(letters, unk_token = "<unk>"))
-raw.pre_tokenizer = pre_tokenizers.Split("", "isolated")
-tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object = raw, pad_token = "<pad>", eos_token = "<eos>", unk_token = "<unk>",
-    model_input_names = ["input_ids", "attention_mask"])
-config = transformers.LlamaConfig(vocab_size = len(letters), hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2,
-    num_attention_heads = 4, num_key_value_heads = 2, pad_token_id = 0, eos_token_id = 1, bos_token_id = 1, num_labels = 1)
-prompts = ["the sky is", "water is", "one and one is", "a cat is"] * 4
-pairs = dict(chosen = [" good."] * 16, rejected = [" bad."] * 16)
-rows = dict(
-    sft = dict(text = [p + " good." for p in prompts]),
-    dpo = dict(prompt = prompts, **pairs), orpo = dict(prompt = prompts, **pairs),
-    kto = dict(prompt = prompts, completion = [" good.", " bad."] * 8, label = [True, False] * 8),
-    reward = dict(chosen = [p + " good." for p in prompts], rejected = [p + " bad." for p in prompts]),
-    grpo = dict(prompt = prompts), rloo = dict(prompt = prompts),
-)[kind]
-settings = dict(output_dir = out, save_steps = 1, per_device_train_batch_size = 2, report_to = "none", use_cpu = True,
-    bf16 = False, fp16 = False, dataloader_num_workers = 2 if "workers" in way else 0)
-extra = {}
-if kind in ("grpo", "rloo"):
-    settings.update(num_generations = 2, max_completion_length = 4)
-    extra = dict(reward_funcs = lambda completions, **_: [float(len(c)) for c in completions])
-if kind == "sft":
-    settings.update(dataset_text_field = "text")
+if __name__ == "__main__":  # data loader workers load this file again where a process cannot be forked
+    import unsloth
+    if "before" not in way:
+        Config, Trainer = take()
+    import torch, transformers
+    from datasets import Dataset
+    from tokenizers import Tokenizer, models, pre_tokenizers
 
-def trainer(steps):
-    head = transformers.LlamaForSequenceClassification if kind == "reward" else transformers.LlamaForCausalLM
-    if not os.path.exists("model"):  # the trainers look the model up by its folder
-        torch.manual_seed(0)
-        head(config).save_pretrained("model")
-        tokenizer.save_pretrained("model")
-    return Trainer(model = head.from_pretrained("model"), args = Config(max_steps = steps, **settings), processing_class = tokenizer,
-        train_dataset = Dataset.from_dict(rows), **extra)
+    letters = {c: i for i, c in enumerate(["<pad>", "<eos>", "<unk>", *"abcdefghijklmnopqrstuvwxyz ."])}
+    raw = Tokenizer(models.WordLevel(letters, unk_token = "<unk>"))
+    raw.pre_tokenizer = pre_tokenizers.Split("", "isolated")
+    tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object = raw, pad_token = "<pad>", eos_token = "<eos>", unk_token = "<unk>",
+        model_input_names = ["input_ids", "attention_mask"])
+    config = transformers.LlamaConfig(vocab_size = len(letters), hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2,
+        num_attention_heads = 4, num_key_value_heads = 2, pad_token_id = 0, eos_token_id = 1, bos_token_id = 1, num_labels = 1)
+    prompts = ["the sky is", "water is", "one and one is", "a cat is"] * 4
+    pairs = dict(chosen = [" good."] * 16, rejected = [" bad."] * 16)
+    rows = dict(
+        sft = dict(text = [p + " good." for p in prompts]),
+        dpo = dict(prompt = prompts, **pairs), orpo = dict(prompt = prompts, **pairs),
+        kto = dict(prompt = prompts, completion = [" good.", " bad."] * 8, label = [True, False] * 8),
+        reward = dict(chosen = [p + " good." for p in prompts], rejected = [p + " bad." for p in prompts]),
+        grpo = dict(prompt = prompts), rloo = dict(prompt = prompts),
+    )[kind]
+    settings = dict(output_dir = out, save_steps = 1, per_device_train_batch_size = 2, report_to = "none", use_cpu = True,
+        bf16 = False, fp16 = False, dataloader_num_workers = 2 if "workers" in way else 0)
+    extra = {}
+    if kind in ("grpo", "rloo"):
+        settings.update(num_generations = 2, max_completion_length = 4)
+        extra = dict(reward_funcs = lambda completions, **_: [float(len(c)) for c in completions])
+    if kind == "sft":
+        settings.update(dataset_text_field = "text")
 
-first = trainer(2)
-first.train()
-assert "unsloth.models.rl" not in sys.modules, "this was not the CPU backend"
-import unsloth.save
-assert "unsloth.models.rl" in sys.modules
-first.save_model(out + "/final")
-for folder in ("checkpoint-1", "checkpoint-2", "final"):
-    saved = torch.load(f"{out}/{folder}/training_args.bin", weights_only = False)
-    assert saved.max_steps == 2 and type(saved).__name__ == name + "Config", (folder, type(saved))
-second = trainer(3)
-second.train(resume_from_checkpoint = out + "/checkpoint-2")
-assert second.state.global_step == 3 and os.path.exists(out + "/checkpoint-3/training_args.bin")
-print("RESULT trained, saved and resumed")
+    def trainer(steps):
+        head = transformers.LlamaForSequenceClassification if kind == "reward" else transformers.LlamaForCausalLM
+        if not os.path.exists("model"):  # the trainers look the model up by its folder
+            torch.manual_seed(0)
+            head(config).save_pretrained("model")
+            tokenizer.save_pretrained("model")
+        return Trainer(model = head.from_pretrained("model"), args = Config(max_steps = steps, **settings), processing_class = tokenizer,
+            train_dataset = Dataset.from_dict(rows), **extra)
+
+    first = trainer(2)
+    first.train()
+    assert "unsloth.models.rl" not in sys.modules, "this was not the CPU backend"
+    if sys.platform == "linux" or importlib.util.find_spec("triton"):  # without triton this part of Unsloth cannot load
+        import unsloth.save
+        assert "unsloth.models.rl" in sys.modules
+    first.save_model(out + "/final")
+    for folder in ("checkpoint-1", "checkpoint-2", "final"):
+        saved = torch.load(f"{out}/{folder}/training_args.bin", weights_only = False)
+        assert saved.max_steps == 2 and type(saved).__name__ == name + "Config", (folder, type(saved))
+    second = trainer(3)
+    second.train(resume_from_checkpoint = out + "/checkpoint-2")
+    assert second.state.global_step == 3 and os.path.exists(out + "/checkpoint-3/training_args.bin")
+    print("RESULT trained, saved and resumed")
 """
 )
 
