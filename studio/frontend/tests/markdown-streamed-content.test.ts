@@ -4,9 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createContainer } from "./helpers/small-dom.ts";
-import { act, createElement } from "react";
+import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { Streamdown, type StreamdownProps } from "streamdown";
+import * as jsxRuntime from "react/jsx-runtime";
+import * as streamdown from "streamdown";
+import type { StreamdownProps } from "streamdown";
+import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts";
+import * as codeThemes from "../src/components/assistant-ui/code-themes.ts";
 import { rehypeAutoDirection } from "../src/components/assistant-ui/rehype-auto-direction.ts";
 import {
   IncrementalMarkdownCache,
@@ -17,7 +21,13 @@ import {
   withDataImageSupport,
   withLiteralUnknownTags,
 } from "../src/lib/markdown-data-images.ts";
+import * as rehypeContentPosition from "../src/lib/rehype-content-position.ts";
+import * as utils from "../src/lib/utils.ts";
+import type * as CodeSourceViewModule from "../src/components/code-source-view.tsx";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
+const { act, createElement } = React;
+const { Streamdown } = streamdown;
 const REPLY_PLUGINS = withDataImageSupport({}, [rehypeAutoDirection]);
 const PREVIEW_PLUGINS = withLiteralUnknownTags();
 
@@ -62,6 +72,7 @@ const REPLIES: Record<string, string> = {
   "a footnote in the middle": "One[^a].\n\n[^a]: The note text is long.\n\nMore text, and the note again[^a] at the end.\n",
   "a footnote written first": "[^a]: The note comes first.\n\nThen the claim[^a].\n",
   "a list that turns loose": "- [ ] first item\n\n- [x] second item\n\n  with a second paragraph\n",
+  "a table with aligned columns": "| Item | Price |\n|:---:|---:|\n| one | 10 |\n| two | 200 |\n",
   "an HTML table on one line": "<table><tr><td>one cell</td></tr><tr><td>two cells</td></tr></table>\n\nText after it.\n",
 };
 
@@ -104,4 +115,30 @@ test("a preview shows an edit that keeps the length", () => {
   preview("The cat sat.\n\n- **one** item\n");
   preview("The dog sat.\n\n- **two** item\n");
   assert.match(container.textContent, /The dog sat\.\s*two item/);
+});
+
+test("an open code file shows an edit that keeps its length", async () => {
+  const { CodeSourceView } = loadWithStubs<typeof CodeSourceViewModule>(
+    new URL("../src/components/code-source-view.tsx", import.meta.url),
+    {
+      react: React,
+      "react/jsx-runtime": jsxRuntime,
+      streamdown,
+      "@/components/assistant-ui/code-plugin": { createCodePlugin },
+      "@/components/assistant-ui/code-themes": codeThemes,
+      "@/lib/rehype-content-position": rehypeContentPosition,
+      "@/lib/utils": utils,
+    },
+  );
+  const lines = Array.from({ length: 2000 }, (_, index) => `value_${index} = ${index}\n`).join("");
+  const container = createContainer();
+  const root = createRoot(container as unknown as Element);
+  for (const port of ["8000", "9000"]) {
+    const code = `${lines}port = ${port}`;
+    await act(async () => root.render(createElement(CodeSourceView, { code, language: "text" })));
+    for (let tries = 0; tries < 100 && !container.textContent.includes(`port = ${port}`); tries += 1) {
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    }
+    assert.ok(container.textContent.includes(`port = ${port}`), `shows port ${port}`);
+  }
 });

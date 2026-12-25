@@ -4,8 +4,8 @@
 import type { Element, Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
-// Longer strings (code, inline images) are sampled, so a render stays cheap.
-const MAX_HASHED_CHARACTERS = 4096;
+// Above every highlighted code length; longer strings (inline images) are sampled.
+const MAX_HASHED_CHARACTERS = 1 << 18;
 
 function mixText(hash: number, text: string): number {
   let mixed = Math.imul(hash ^ text.length, 16777619);
@@ -17,18 +17,17 @@ function mixText(hash: number, text: string): number {
 }
 
 function mixElement(hash: number, element: Element): number {
-  let mixed = mixText(hash, element.tagName);
+  const { start, end } = element.position ?? {};
+  let mixed = mixText(end?.column ?? 0, element.tagName);
   for (const name in element.properties) {
     mixed = mixText(mixText(mixed, name), String(element.properties[name]));
   }
-  // The parent's hash includes every child's, so a change below reaches the top.
-  const { start, end } = element.position ?? {};
-  const content = mixChildren(end?.column ?? 0, element.children);
+  mixed = mixChildren(mixed, element.children);
   element.position = {
     start: start ?? { line: 0, column: 0 },
-    end: { line: end?.line ?? 0, column: content },
+    end: { line: end?.line ?? 0, column: mixed },
   };
-  return Math.imul(mixed ^ content, 16777619);
+  return Math.imul(hash ^ mixed, 16777619);
 }
 
 function mixChildren(hash: number, children: RootContent[]): number {
@@ -41,10 +40,9 @@ function mixChildren(hash: number, children: RootContent[]): number {
 }
 
 /**
- * Streamdown's memoised elements re-render only when their source position changes, and two elements
- * without a position count as equal. Generated ones (the footnotes section) then keep the text they
- * mounted with, as do elements whose content changes in place (a list turning loose). Folding the
- * content into the position makes the comparison see both. Runs last: the position is no longer real.
+ * Streamdown's memoised elements re-render only when their source position changes; two without one
+ * (the footnotes section) count as equal. Folding the content into the position makes the comparison
+ * see content that changes in place. Runs last: the position is no longer real.
  */
 export const rehypeContentPosition: Plugin<[], Root> =
   function rehypeContentPosition() {

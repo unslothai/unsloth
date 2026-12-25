@@ -7,7 +7,7 @@ export class SmallNode {
   parentNode: SmallNode | null = null;
   ownerDocument: SmallNode | null = null;
   namespaceURI = "http://www.w3.org/1999/xhtml";
-  style = { setProperty() {} };
+  style: Record<string, unknown> = { setProperty() {} };
   nodeValue = "";
   private readonly attributes = new Map<string, string>();
   readonly nodeType: number;
@@ -40,7 +40,8 @@ export class SmallNode {
   }
   get html(): string {
     if (this.nodeType === 3) return this.nodeValue;
-    const attributes = [...this.attributes].sort().map(([name, value]) => ` ${name}="${value}"`);
+    const style = Object.entries(this.style).filter(([name]) => name !== "setProperty");
+    const attributes = [...this.attributes, ...style].sort().map(([name, value]) => ` ${name}="${value}"`);
     const inner = this.childNodes.map((child) => child.html).join("");
     return `<${this.nodeName}${attributes.join("")}>${inner}</${this.nodeName}>`;
   }
