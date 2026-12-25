@@ -175,10 +175,12 @@ def test_the_script_names_python_in_ascii():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "starts Windows programs")
-@pytest.mark.parametrize("folder", ["with a space", "J\u00fcrgen M\u00fcller", "long " + "x" * 110])
+@pytest.mark.parametrize("folder", ["with a space", "J\u00fcrgen M\u00fcller", "long "])
 def test_real_launcher_starts_pip(tmp_path, folder):
     setuptools = Path(pytest.importorskip("setuptools").__file__).parent
     prefix = tmp_path / folder
+    if folder == "long ":  # the launcher has room for 255 characters, its script's name included
+        prefix = tmp_path / folder.ljust(198 - len(str(tmp_path)), "x")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(prefix)], check = True)
     site = prefix / "Lib" / "site-packages"
     (site / "setuptools").mkdir()
