@@ -3,12 +3,16 @@
 
 """A template that keeps every earlier thought gets it on every route."""
 
+import asyncio
+
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from core.inference.chat_template_helpers import render_template_probe
 from core.inference.llama_cpp import detect_reasoning_flags
+from models.inference import AnthropicMessagesRequest
 from routes import inference as inf
 from studio.backend.tests.test_anthropic_messages import _mock_backend
 
@@ -101,3 +105,129 @@ def test_messages_take_any_signature_and_a_reply_cut_in_its_thought(monkeypatch,
     messages = [_USER[0], {"role": "assistant", "content": answer}, _USER[1]]
     prompt = _prompt(monkeypatch, "/v1/messages", {"max_tokens": 16, "messages": messages})
     assert THOUGHT in prompt and "opaque" not in prompt
+
+
+def _run(steps, reminder_at = ()):
+    """An answered question with a thought, then a task with ``steps`` tool calls."""
+    messages = [
+        {"role": "user", "content": "first question"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "earlier " * 60, "signature": ""},
+                {"type": "text", "text": "a1"},
+            ],
+        },
+        {"role": "user", "content": "the task"},
+    ]
+    for n in range(steps):
+        call = {"type": "tool_use", "id": f"c{n}", "name": "run", "input": {"n": n}}
+        result = {"type": "tool_result", "tool_use_id": f"c{n}", "content": f"result {n}"}
+        note = [{"type": "text", "text": "reminder"}] if n in reminder_at else []
+        messages += [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": f"step{n} " * 20, "signature": ""},
+                    call,
+                ],
+            },
+            {"role": "user", "content": [result, *note]},
+        ]
+    return messages
+
+
+def _tokens(prompt):
+    return len(prompt) // 3
+
+
+def _count(messages, *args, **kwargs):
+    return _tokens(render_template_probe(TEMPLATE, messages = messages, enable_thinking = True))
+
+
+@pytest.fixture
+def agent(monkeypatch):
+    """Sends a coding agent's request and gives the prompt that would reach llama-server."""
+    sent = []
+
+    async def passthrough(llama_backend, openai_messages, *args, **kwargs):
+        sent.append(render_template_probe(TEMPLATE, messages = openai_messages, enable_thinking = True))
+        return JSONResponse({"content": [], "usage": {}})
+
+    async def switch(*args, **kwargs):
+        return None
+
+    backend = _mock_backend(monkeypatch, count_chat_tokens = _count, supports_reasoning = True)
+    monkeypatch.setattr(inf, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inf, "_anthropic_passthrough_non_streaming", passthrough)
+    app = FastAPI()
+    app.include_router(inf.router, prefix = "/v1")
+    app.dependency_overrides[inf.get_current_subject] = lambda: "test"
+    tools = [{"name": "run", "description": "Run.", "input_schema": {"type": "object"}}]
+    with TestClient(app) as client:
+
+        def send(
+            messages,
+            window,
+            max_tokens = 100,
+            **fields,
+        ):
+            backend.context_length = window
+            body = {"model": "m", "max_tokens": max_tokens, "messages": messages, "tools": tools}
+            response = client.post("/v1/messages", json = {**body, **fields})
+            assert response.status_code == 200, response.text
+            count = client.post("/v1/messages/count_tokens", json = {**body, **fields})
+            assert count.json()["input_tokens"] == _tokens(sent[-1])
+            return sent[-1]
+
+        yield send
+
+
+def test_earlier_thoughts_stay_only_while_the_whole_reply_fits_beside_them(agent):
+    messages = _run(2)
+    kept = agent(messages, 100_000)
+    assert "earlier" in kept
+    assert agent(messages, _tokens(kept) + 100) == kept
+    left = agent(messages, _tokens(kept) + 99)
+    assert "earlier" not in left and "step0" in left and "step1" in left
+    assert left == agent(messages, 100_000, preserve_thinking = False)
+
+
+def test_requests_past_the_line_start_the_same(agent):
+    window = _tokens(agent(_run(2), 100_000)) + 99
+    prompts = [agent(_run(steps), window) for steps in (2, 3, 4)]
+    assert all("earlier" not in prompt for prompt in prompts)
+    for before, after in zip(prompts, prompts[1:]):
+        assert after.startswith(before.removesuffix("<think>"))
+
+
+def test_a_reminder_takes_nothing_from_the_task_while_it_fits(agent):
+    prompt = agent(_run(3, reminder_at = (1,)), 100_000)
+    assert "earlier" in prompt and all(f"step{n}" in prompt for n in range(3))
+
+
+def test_an_asked_for_preserve_thinking_stays(agent):
+    assert "earlier" in agent(_run(2), 200, preserve_thinking = True)
+
+
+def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(monkeypatch):
+    counted = []
+
+    def count(*args, **kwargs):
+        counted.append(1)
+        raise RuntimeError("busy")
+
+    backend = _mock_backend(monkeypatch, count_chat_tokens = count, context_length = 100_000)
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+    kept = [{"role": "user", "content": "kept"}]
+
+    async def without(preserve_thinking):
+        assert preserve_thinking is False
+        return "without"
+
+    def fit():
+        return asyncio.run(inf._anthropic_messages_that_fit(backend, payload, kept, None, without))
+
+    assert fit() is kept and not counted
+    backend.context_length = 101
+    assert fit() == "without" and counted

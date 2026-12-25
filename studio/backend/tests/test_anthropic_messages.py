@@ -6838,10 +6838,10 @@ def test_the_anthropic_count_refuses_a_promoted_image_rather_than_undercount():
     )
     assert "Cannot count tokens for messages containing images." in count
     assert (
-        "llama_backend.is_vision\n"
-        "        and _messages_mention_mcp_images(openai_messages)\n"
-        "        and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
-    ) in count, (
+        "llama_backend.is_vision "
+        "and _messages_mention_mcp_images(openai_messages) "
+        "and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
+    ) in " ".join(count.split()), (
         "a text-only model has the envelope stripped and sends no pixels, so it "
         "must still be counted rather than refused"
     )
