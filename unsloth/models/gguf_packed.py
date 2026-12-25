@@ -1699,6 +1699,7 @@ def prepare_gguf_int8(model):
         ):
             continue
         base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+        base.__dict__.pop(_GGUF_INT8_TIGHT, None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
         if ok and fused is not None and id(base) not in fused:
@@ -1756,7 +1757,8 @@ def prepare_gguf_int8(model):
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         needed = nbytes + peak[device] + margin
-        # A second set of trainable gradients, filled while a step accumulates (_set_grads_aside), must fit too.
+        # The packed blocks leave for host RAM once every layer has its codes. A second set of trainable gradients,
+        # filled while a step accumulates (_set_grads_aside), must fit too.
         tight = max(
             nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
             nbytes - leaving.get(device, 0) + margin + _trainable_bytes(model, device),

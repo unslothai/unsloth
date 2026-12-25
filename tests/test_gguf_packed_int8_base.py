@@ -1944,6 +1944,33 @@ def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepar
     assert _first_step(_trainer(model)) == prepared
 
 
+@pytest.mark.parametrize("trainer", ["SFTTrainer", "GRPOTrainer"])
+def test_memory_freed_before_training_keeps_every_layer_on_int8(monkeypatch, fake, trainer, capsys):
+    """Tight when the LoRA was added, then generate() and room to spare: the first step must not prepare again."""
+    model, first = _tight(monkeypatch)
+    bases = [first, _packed_linear(prepared = False), _packed_linear(prepared = False)]
+    model.extend([_Lora(b) for b in bases[1:]])
+    codes = sum(b.shape[0] * (b.shape[1] + 4) for b in bases)
+    blocks = sum(b._parameters["weight_packed"].numel() for b in bases)
+    _auto(monkeypatch, (12, 0), codes - blocks + (8 << 30), total = 32 << 30)
+    assert gp.prepare_gguf_int8(model) == 0
+    gp.drop_gguf_int8_codes(model)
+    _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+    assert gp.prepare_gguf_int8(model) == 3
+    held = [b.__dict__["_unsloth_gguf_int8_codes"] for b in bases]
+    # What prepare_gguf_int8 sees on a card once the blocks are in host RAM.
+    monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: "weight not on a CUDA device")
+    capsys.readouterr()
+    _first_step(_trainer(model, trainer))
+    assert "stays as is" not in capsys.readouterr().out
+    assert all(b.__dict__["_unsloth_gguf_int8_codes"] is h for b, h in zip(bases, held))
+    x = torch.randn(8, 256)
+    fake.calls.clear()
+    for b in bases:
+        b.mxfp4_quant_state().matmul(x, b.weight_packed)
+    assert fake.calls == ["fwd"] * 3
+
+
 def test_blocks_that_stay_on_the_card_are_counted(monkeypatch, fake):
     monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "0")
     model, _ = _tight(monkeypatch)
