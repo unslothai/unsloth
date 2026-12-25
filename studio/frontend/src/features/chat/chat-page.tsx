@@ -254,6 +254,7 @@ import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
+  type ExternalProviderConfig,
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
@@ -830,7 +831,8 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const browserOverlaid = useContext(BrowserOverlaidContext);
+  const compareTabsShown = useBrowserStore((state) => state.chat.startsWith("compare:"));
+  const browserOverlaid = useContext(BrowserOverlaidContext) && compareTabsShown;
   const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
@@ -838,6 +840,9 @@ const SingleContent = memo(function SingleContent({
   const browserFloating =
     useBrowserStore((state) => state.floating) && showBrowserPanel && !browserFullView;
   const browserDocked = showBrowserPanel && !browserFloating;
+  const holdsTypedPages = useBrowserStore((state) =>
+    state.tabs.some((tab) => tab.typedAt !== undefined && tab.chat !== state.chat),
+  );
   const chatDock = useBrowserStore((state) => state.chatDock);
   const chatOnRight =
     useBrowserPrefsStore((state) => state.chatSide === "right") &&
@@ -1192,13 +1197,14 @@ const SingleContent = memo(function SingleContent({
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
+              holdsTypedPages && !showBrowserPanel && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
             style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel ? (
+            {showBrowserPanel || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -3137,6 +3143,25 @@ const ContextPanel = lazy(() =>
 );
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
+/** The switch of a connected model: the user's answer, else what the server's template does by itself. */
+function connectionPreserveThinking(
+  provider: ExternalProviderConfig | null | undefined,
+  modelId: string | null | undefined,
+) {
+  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  return {
+    supportsPreserveThinking: supported,
+    preserveThinking: resolvePreserveThinkingOnLoad({
+      supports_preserve_thinking: supported,
+      preserve_thinking_default: resolveModelCatalogEntry(
+        provider?.providerType,
+        modelId,
+        provider ?? undefined,
+      )?.preserveThinking,
+    }),
+  };
+}
+
 export function ChatPage({
   search,
   active,
@@ -3779,10 +3804,7 @@ export function ChatPage({
             : adoptedThinking
           : true
         : adoptedThinking,
-      supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
-      }),
+      ...connectionPreserveThinking(provider, selection.modelId),
       supportsTools: supportsStudioToolsHere,
       deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
         .deepResearchEnabled,
@@ -3910,6 +3932,7 @@ export function ChatPage({
         reasoningEffortSaved(),
       ),
     );
+    useChatRuntimeStore.setState(connectionPreserveThinking(provider, selection.modelId));
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
       checkpoint: inferenceCheckpoint,
@@ -4068,7 +4091,10 @@ export function ChatPage({
     }
   }, [view, incognito, setIncognito]);
 
-  const browserOpen = useBrowserStore((state) => state.open);
+  // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
+  const browserOpen = useBrowserStore(
+    (state) => state.open && (view.mode !== "compare" || state.chat === `compare:${view.pairId}`),
+  );
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;
@@ -4887,10 +4913,7 @@ export function ChatPage({
                 : adoptedThinking
               : true
             : adoptedThinking,
-          supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          }),
+          ...connectionPreserveThinking(selectedProvider, selectedExternal?.modelId),
           supportsTools: supportsStudioToolsHere,
           supportsBuiltinWebSearch,
           supportsBuiltinCodeExecution,
@@ -6198,7 +6221,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} />
+        <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (

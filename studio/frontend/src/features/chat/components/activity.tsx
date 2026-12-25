@@ -241,7 +241,7 @@ function RowText({ text, state, open }: { text: string; state: ActivityState; op
         className={cn(
           "min-w-0 truncate text-left text-ui-14",
           state === "failed" && "text-destructive",
-          state === "stopped" && "text-muted-foreground",
+          (state === "stopped" || state === "denied") && "text-muted-foreground",
         )}
       >
         {text}

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from core.inference.generation_ticket import GenerationTicket, generation_ticket
+from core.inference.temporary_media import temporary_chat
 from loggers import get_logger
 from studio_mcp.surface import without_nulls
 
@@ -300,6 +301,7 @@ def call(
             hf_token = None,
             profile = CHAT,
             may_load = account.load_policy != "never",
+            temporary_chat = temporary_chat.get(),
         )
         # Empty context: another request's fastmcp HTTP request on this thread would outrank the bound caller.
         ticket = GenerationTicket()
