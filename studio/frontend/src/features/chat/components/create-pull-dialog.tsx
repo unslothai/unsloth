@@ -128,7 +128,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
       ) : null}
       {kind === "manual" ? null : (
         <Field label={t("chatExtras.git.pullBody")}>
-          <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} className="max-h-60 min-h-24" />
+          <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} className="scroll-rounded max-h-60 min-h-24" />
         </Field>
       )}
       {state?.mainBranch ? (
