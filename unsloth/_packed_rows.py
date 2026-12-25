@@ -5,6 +5,7 @@
 several processes run this check too."""
 
 import logging
+import os
 
 from .utils.packing import _stateful_mixer_kind, splits_rows_per_document
 
@@ -109,6 +110,7 @@ def _packed_rows_verdict(
     model,
     model_config,
     packed_lengths = True,
+    autocast = True,
 ):
     """Whether packed rows keep documents apart: None (cannot be checked), "as_is", "text_prepended" or "mixes"."""
     import torch
@@ -162,6 +164,7 @@ def _packed_rows_verdict(
                     position_transform,
                     packed_lengths = packed_lengths,
                     compiled_blocks = not known,
+                    **({} if autocast else {"autocast": False}),
                 )
             except Exception:
                 if index == len(probes) - 1:
@@ -180,24 +183,62 @@ def _packed_rows_verdict(
     return verdict
 
 
-def _unchecked_packed_rows(model, model_config, error):
-    """The packed-row check could not run, which says nothing about mixing. None: pack all the same, as these text
-    classes did before they were checked. Else why the rows are refused (mRoPE and unknown classes)."""
-    why = f"{type(error).__name__}: {error}"
+# Set to 1 to pack a model whose packed-row check cannot run, on your own responsibility.
+_PACK_UNCHECKED_ENV = "UNSLOTH_PACK_UNCHECKED_ROWS"
+
+# TODO list
+_MEASURED_PACKED_ROW_CLASSES = frozenset({"LlamaForCausalLM"})
+
+
+def _measured_to_keep_rows_apart(model):
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     module = type(target).__module__
     # Unsloth's compiler puts its copies of transformers' classes in unsloth_compiled_module_*.
-    known = module.split(".")[0] in _KNOWN_MODEL_PACKAGES or module.startswith("unsloth_compiled_")
-    model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
-    if known and (
-        model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
-        or not _uses_multimodal_rope(model_config)
-    ):
-        logger.warning(
-            f"Unsloth: {type(target).__name__} could not be checked for packed rows ({why}); they stay on."
-        )
-        return None
-    return f"could not be checked for packed rows ({why})"
+    if module.split(".")[0] != "transformers" and not module.startswith("unsloth_compiled_"):
+        return False
+    config = getattr(target, "config", None)
+    text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    # A flash attention that ignores the document borders leaks on every class.
+    return type(target).__name__ in _MEASURED_PACKED_ROW_CLASSES and getattr(
+        text_config, "_attn_implementation", None
+    ) in ("sdpa", "eager")
+
+
+def _checked_packed_rows(
+    model,
+    model_config,
+    packed_lengths = True,
+    asked = False,
+):
+    """(verdict, reason) of _packed_rows_verdict; reason is None where rows may be packed. A check that stops with an error
+    runs once more without autocast. If that fails too, only classes measured to keep rows apart are packed, or any
+    class when the user asked for packed rows and set UNSLOTH_PACK_UNCHECKED_ROWS=1."""
+    try:
+        verdict = _packed_rows_verdict(model, model_config, packed_lengths = packed_lengths)
+    except Exception as error:
+        try:
+            verdict = _packed_rows_verdict(
+                model, model_config, packed_lengths = packed_lengths, autocast = False
+            )
+        except Exception:
+            why = f"could not be checked for packed rows ({type(error).__name__}: {error})"
+            name = type(
+                model.get_base_model()
+                if callable(getattr(model, "get_base_model", None))
+                else model
+            ).__name__
+            if _measured_to_keep_rows_apart(model):
+                logger.warning(
+                    f"Unsloth: {name} {why}; they stay on, since this class keeps packed documents apart."
+                )
+                return None, None
+            if asked and os.environ.get(_PACK_UNCHECKED_ENV, "0") == "1":
+                logger.warning(
+                    f"Unsloth: {name} {why}; packed all the same ({_PACK_UNCHECKED_ENV}=1)."
+                )
+                return None, None
+            return "unchecked", f"{why}; {_PACK_UNCHECKED_ENV}=1 packs them unchecked"
+    return verdict, "mixes tokens across packed documents" if verdict == "mixes" else None
 
 
 def _dpo_padding_free_allowed(model):
@@ -205,14 +246,13 @@ def _dpo_padding_free_allowed(model):
     if model is None or isinstance(model, str):
         return True
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    try:
-        # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
-        mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
-            model, getattr(base, "config", None), packed_lengths = False
-        ) in ("mixes", "text_prepended")
-        reason = "mixes tokens across packed documents" if mixes else None
-    except Exception as error:
-        reason = _unchecked_packed_rows(model, getattr(base, "config", None), error)
+    reason = "mixes tokens across packed documents"
+    # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
+    if not _is_hybrid_linear_attention_model(base):
+        verdict, why = _checked_packed_rows(
+            model, getattr(base, "config", None), packed_lengths = False, asked = True
+        )
+        reason = why if verdict != "text_prepended" else reason
     if reason is not None:
         logger.warning(f"Unsloth: padding_free=True ignored ({type(base).__name__} {reason}).")
     return reason is None

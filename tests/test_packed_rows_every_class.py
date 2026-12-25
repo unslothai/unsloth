@@ -285,17 +285,79 @@ def test_float32_weights_are_checked_in_float16_on_a_card_without_bfloat16(monke
         assert asked.pop() == ("cuda", dtype)
 
 
-def _check_raises(monkeypatch):
+def test_an_offloaded_embedding_is_checked_on_the_decoders_card(monkeypatch):
+    import inspect
+
     import unsloth.models.rl as rl
+
+    asked = []
+
+    class Stop(Exception):
+        pass
+
+    class Backbone:
+        config = SimpleNamespace(vocab_size = VOCAB, torch_dtype = torch.bfloat16)
+        places = ("cpu", "cuda", "cuda")
+
+        def parameters(self):
+            places = (SimpleNamespace(type = place) for place in self.places)
+            return iter([SimpleNamespace(dtype = torch.bfloat16, device = d) for d in places])
+
+        def modules(self):
+            return iter(())
+
+        def train(self):
+            pass
+
+    def autocast(
+        device_type,
+        dtype = None,
+        enabled = True,
+    ):
+        asked.append((device_type, enabled))
+        raise Stop
+
+    monkeypatch.setattr(torch, "autocast", autocast)
+    monkeypatch.setattr(torch.Tensor, "to", lambda self, *args, **kwargs: self)
+    real_arange, real_tensor = torch.arange, torch.tensor
+    drop = lambda kwargs: {k: v for k, v in kwargs.items() if k != "device"}
+    monkeypatch.setattr(torch, "arange", lambda *a, **k: real_arange(*a, **drop(k)))
+    monkeypatch.setattr(torch, "tensor", lambda *a, **k: real_tensor(*a, **drop(k)))
+    for places, want in ((("cpu", "cuda"), ("cuda", True)), (("cpu", "cpu"), ("cpu", False))):
+        Backbone.places = places
+        with pytest.raises(Stop):
+            inspect.unwrap(rl._packing_honored)(Backbone(), packed_lengths = True)
+        assert asked.pop() == want
+
+
+def _check_raises(monkeypatch, times = None):
+    import unsloth.models.rl as rl
+
+    calls, real = [], rl._packing_honored
+
     def raises(*args, **kwargs):
+        calls.append(kwargs.get("autocast", True))
+        if times is not None and kwargs.get("autocast") is False:
+            return real(*args, **kwargs)
         raise RuntimeError("Expected all tensors to be on the same device")
 
     monkeypatch.setattr(rl, "_packing_honored", raises)
+    monkeypatch.setattr(trainer_module.logger, "propagate", True)
+    return calls
+
+
+def _unlisted(model, module = "transformers.models.tiny"):
+    cls = type(model)
+    model.__class__ = type("TinyForCausalLM", (cls,), {"__module__": module})
+    return model
+
+
+ASKED = [{"packing": True}, {"padding_free": True}, {}]
 
 
 @pytest.mark.parametrize("compiled", [False, True])
-@pytest.mark.parametrize("asked", [{"packing": True}, {"padding_free": True}, {}])
-def test_a_check_that_cannot_run_keeps_known_text_models_packed(
+@pytest.mark.parametrize("asked", ASKED)
+def test_a_measured_class_stays_packed_when_the_check_cannot_run(
     monkeypatch, caplog, asked, compiled
 ):
     _check_raises(monkeypatch)
@@ -305,33 +367,71 @@ def test_a_check_that_cannot_run_keeps_known_text_models_packed(
         model.__class__ = type(
             cls.__name__, (cls,), {"__module__": "unsloth_compiled_module_llama"}
         )
-    monkeypatch.setattr(trainer_module.logger, "propagate", True)
     with caplog.at_level("WARNING", logger = trainer_module.logger.name):
         args = _trainer(model, **asked).args
     assert all(getattr(args, name) is True for name in asked)
     assert args.padding_free is not False
     assert "mixes" not in caplog.text
     assert "could not be checked" in caplog.text and "same device" in caplog.text
-
-
-def test_a_check_that_cannot_run_keeps_dpo_padding_free(monkeypatch):
-    _check_raises(monkeypatch)
     assert trainer_module._dpo_padding_free_allowed(_llama())
 
 
-def test_an_unknown_class_that_cannot_be_checked_is_refused_with_the_error(monkeypatch, caplog):
+@pytest.mark.parametrize("asked", ASKED)
+def test_a_class_that_leaks_is_not_packed_when_the_check_cannot_run(monkeypatch, caplog, asked):
+    # Llama is on the measured list, but this flash attention ignores the document borders.
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    model = _use_flash(_llama())
+    assert _second_document_moves(model) > 1e-3
     _check_raises(monkeypatch)
-    model = _llama()
-    cls = type(model)
-    model.__class__ = type(
-        cls.__name__, (cls,), {"__module__": "transformers_modules.tiny.modeling"}
-    )
-    monkeypatch.setattr(trainer_module.logger, "propagate", True)
     with caplog.at_level("WARNING", logger = trainer_module.logger.name):
-        args = _trainer(model, packing = True).args
-    assert args.packing is False
-    assert "mixes" not in caplog.text
+        args = _trainer(model, **asked).args
+        assert not trainer_module._dpo_padding_free_allowed(model)
+    assert not args.packing and not args.padding_free
     assert "could not be checked" in caplog.text and "same device" in caplog.text
+    assert "UNSLOTH_PACK_UNCHECKED_ROWS=1" in caplog.text
+
+
+@pytest.mark.parametrize("module", ["transformers.models.tiny", "transformers_modules.tiny"])
+@pytest.mark.parametrize("asked", ASKED)
+def test_an_unmeasured_class_is_packed_unchecked_only_when_the_user_forces_it(
+    monkeypatch, asked, module
+):
+    _check_raises(monkeypatch)
+    args = _trainer(_unlisted(_llama(), module), **asked).args
+    assert not args.packing and not args.padding_free
+    monkeypatch.setenv("UNSLOTH_PACK_UNCHECKED_ROWS", "1")
+    args = _trainer(_unlisted(_llama(), module), **asked).args
+    assert bool(args.packing or args.padding_free) is bool(asked)
+
+
+@pytest.mark.parametrize("leaks", [False, True])
+def test_a_check_that_fails_runs_again_without_autocast_and_that_answer_counts(monkeypatch, leaks):
+    monkeypatch.setitem(
+        ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash if leaks else _varlen_flash
+    )
+    calls = _check_raises(monkeypatch, times = 1)
+    args = _trainer(_unlisted(_use_flash(_llama())), packing = True).args
+    assert bool(args.packing) is not leaks
+    assert calls[-1] is False
+
+
+def test_the_vision_collator_pads_when_the_check_cannot_run(monkeypatch):
+    monkeypatch.setattr(trainer_module, "_collator_packing_conflict", lambda *args: None)
+    monkeypatch.setattr(trainer_module, "_unpacked_for_evaluation", lambda *args: None)
+    collator = object.__new__(trainer_module.UnslothVisionDataCollator)
+    collator._padding_free = True
+    _check_raises(monkeypatch)
+    _trainer(_llama(), data_collator = collator)
+    assert collator.padding_free
+    _trainer(_unlisted(_llama()), data_collator = collator)
+    assert not collator.padding_free
+
+
+def test_a_model_given_by_name_is_not_trained_on_unchecked_packed_rows(monkeypatch):
+    monkeypatch.setattr(trainer_module, "_resolve_string_model_config", lambda *a: _llama().config)
+    _check_raises(monkeypatch)
+    with pytest.raises(ValueError, match = "could not be checked for packed rows"):
+        _trainer("tiny/model", loaded = _unlisted(_llama()), packing = True)
 
 
 def test_weights_that_are_not_here_are_not_probed():
