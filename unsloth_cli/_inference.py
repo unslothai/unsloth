@@ -451,8 +451,9 @@ class _LatestMarkdown:
         self._forget_printed()
 
     def _forget_printed(self):
-        # text[:_mark] is on the screen for good. Its last block or list item begins at _start and is
-        # parsed again with the rest, which gives the right space between blocks.
+        # text[:_mark] is on the screen for good. Its last block begins at _start and is parsed again
+        # with the rest, which gives the right space between blocks. Items of a list need no space:
+        # _start is _mark there.
         self._printed = ""
         self._start = self._mark = 0
         self._in_fence = False
@@ -504,10 +505,13 @@ class _LatestMarkdown:
         if not text.startswith(self._printed):
             self._forget_printed()
         rows = self._render(console, text[self._start :])
-        if self._skip[0] != width:
-            printed = self._render(console, text[self._start : self._mark], self._in_fence)
-            self._skip = (width, len(printed))
-        skip = self._skip[1]
+        if self._start < self._mark:
+            if self._skip[0] != width:
+                printed = self._render(console, text[self._start : self._mark], self._in_fence)
+                self._skip = (width, len(printed))
+            skip = self._skip[1]
+        else:  # Rich begins a list with a blank row.
+            skip = int(self._mark > 0 and _plain(rows[:1]) == [""])
         done = []
         if not final:
             cut = self._cut(text, height, len(rows) - skip > height)
@@ -515,11 +519,11 @@ class _LatestMarkdown:
                 start, mark, in_fence, refs = cut
                 previous_refs, self._refs = self._refs, refs
                 above = self._render(console, text[self._start : mark], in_fence)
-                if skip < len(above) and _same_text(above, rows):
+                if skip < len(above) and _plain(above) == _plain(rows[: len(above)]):
                     done = rows[skip : len(above)]
                     self._start, self._mark, self._in_fence = start, mark, in_fence
                     self._printed = text[:mark]
-                    self._skip = (width, len(self._render(console, text[start:mark], in_fence)))
+                    self._skip = (None, 0)
                     skip = len(above)
                 else:
                     self._refs = previous_refs
@@ -564,26 +568,25 @@ class _LatestMarkdown:
             if line_in_code > last.map[0] + 1:
                 start, line, in_fence = last.map[0], line_in_code, True
         elif too_tall and len(items) > 1:
-            number = int(last.attrs.get("start", 1)) + len(items) - 2
-            if last.type == "bullet_list_open":
-                start, line = items[-2:]
+            first = int(last.attrs.get("start", 1))
+            number = first + len(items) - 1
+            item = tail[ends[items[-1]] :].lstrip(" ")
             # The tenth item widens the number column of the ones above it.
-            elif number >= 8:
-                # Rich counts up from the first number, whatever the items say ("1." for each).
-                item = tail[ends[items[-2]] :].lstrip(" ")
-                same = item.startswith((f"{number}.", f"{number})"))
-                start, line = items[-2] if same else last.map[0], items[-1]
+            if last.type == "bullet_list_open" or (
+                number >= 9 and item.startswith((f"{number}.", f"{number})"))
+            ):
+                start = line = items[-1]
+            # Rich counts up from the first number, whatever the items say ("1." for each).
+            elif first < 10 <= number + 1:
+                start, line = last.map[0], items[-1]
         mark = self._start + ends[line]
         if mark <= self._mark:
             return None
         return self._start + ends[start], mark, in_fence, env["references"]
 
 
-def _same_text(above, rows):
-    def plain(row):
-        return "".join(segment.text for segment in row)
-
-    return len(above) <= len(rows) and all(plain(a) == plain(b) for a, b in zip(above, rows))
+def _plain(rows):
+    return ["".join(segment.text for segment in row).rstrip() for row in rows]
 
 
 def _literal_html_markdown(text, env = None):
