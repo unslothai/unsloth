@@ -1543,7 +1543,7 @@ def _dense_state_dict(
 
 def _install_save_hook(PreTrainedModel):
     original = PreTrainedModel.save_pretrained
-    if getattr(original, "_unsloth_onthefly_fp4_save", False):
+    if getattr(original, "_unsloth_onthefly_fp4_save", None) is _SAVING:
         return
 
     @functools.wraps(original)
@@ -1564,7 +1564,7 @@ def _install_save_hook(PreTrainedModel):
         finally:
             _SAVING.reset(token)
 
-    save_pretrained._unsloth_onthefly_fp4_save = True
+    save_pretrained._unsloth_onthefly_fp4_save = _SAVING
     PreTrainedModel.save_pretrained = save_pretrained
 
 
