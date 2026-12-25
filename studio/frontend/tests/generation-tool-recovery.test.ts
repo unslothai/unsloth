@@ -872,6 +872,29 @@ test("a followed reply publishes text once per frame, and never leaves text behi
   assert.equal(final, `${all}tail done`);
 });
 
+test("streamed tool arguments and output do not redraw a followed reply per event", async (t) => {
+  for (const type of ["tool_args", "tool_output"]) {
+    const { kinds, final } = await followLive(
+      t,
+      async function* ({ text, send }) {
+        yield text("before ");
+        yield send({ _toolEvent: start() });
+        for (let index = 0; index < 200; index += 1) {
+          yield send({
+            _toolEvent: { type, tool_call_id: "call", tool_name: "python", text: "x" },
+          });
+        }
+        yield send({ _toolEvent: end() });
+        yield text("done");
+        yield send({ choices: [{ delta: {}, finish_reason: "stop" }] }, "completed");
+      },
+      205,
+    );
+    assert.ok(kinds.length <= 6, `${type}: published ${kinds.length} times`);
+    assert.equal(final, "before done");
+  }
+});
+
 test("a hidden tab still shows a followed reply in steps of bounded size", async (t) => {
   const { texts } = await followLive(
     t,

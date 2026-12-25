@@ -1637,7 +1637,7 @@ function scheduleGenerationRecovery(
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     let pendingHandoff = false;
-    // Text alone is paced as on the live stream: one publish per frame, then a trailing one.
+    // Paced as on the live stream: one publish per frame, then a trailing one.
     const canPublish = createStreamPublishGate();
     let heldRun: ChatGenerationRun | null = null;
     const publish = async (run: ChatGenerationRun) => {
@@ -1777,7 +1777,6 @@ function scheduleGenerationRecovery(
             typeof toolRecovery.apply
           >;
           const handedOff = researchQuestion !== null;
-          const receivedChars = raw.length;
           if (update.event?.type === "chunk") {
             recoveredProviderCompaction = toolRecovery.apply(
               update.event.payload,
@@ -1947,10 +1946,14 @@ function scheduleGenerationRecovery(
                 cursor,
                 update.run.lastEventSeq,
               ));
-          // Only a text delta grows `raw`; anything else publishes at once, held text included.
+          const toolEvent = (
+            update.event?.payload as { _toolEvent?: { type?: unknown } } | undefined
+          )?._toolEvent?.type;
+          // A tool card, a status change and the end publish at once, held text included.
           if (
             shouldPublish &&
-            raw.length > receivedChars &&
+            toolEvent !== "tool_start" &&
+            toolEvent !== "tool_end" &&
             update.run.status === lastPublishedStatus &&
             !isTerminalChatGenerationRun(update.run) &&
             !canPublish(raw.length)
