@@ -23,7 +23,7 @@ def _src(name: str) -> str:
 
 def _exec_reader(namespace: dict) -> None:
     for name in ("_media_stack_ready", "_quantised_streaming"):
-        exec(_src(name), namespace)  # noqa: S102 -- the real bodies
+        exec(_src(name), namespace)  # noqa: S102
 
 
 def test_the_bit_is_published_on_the_system_route():
@@ -46,7 +46,6 @@ def test_the_bit_defaults_to_unknown_until_resolved():
     ],
 )
 def test_a_default_is_marked_until_the_probe_has_answered(dense, streaming, failed, pending):
-    """The picker read "not looked yet" as "no" and called a model that runs on the card too large."""
     assert '"media_capabilities_pending": _media_capabilities_pending()' in _src("get_system_info")
     namespace: dict = {
         "_dense_quant_capability": dense,

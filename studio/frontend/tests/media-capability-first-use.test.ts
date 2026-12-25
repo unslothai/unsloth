@@ -72,14 +72,12 @@ test("the picker keeps asking until the backend has looked, and stops once close
     return requests[count - 1];
   };
   const answered = system.probeMediaCapabilities(new AbortController().signal, 1);
-  // The first probe imports torch and diffusers, which can outlast the request.
   (await next(1)).resolve(new Response(null, { status: 504 }));
   (await next(2)).resolve(Response.json({ media_capabilities_pending: true }));
   (await next(3)).resolve(Response.json({ media_capabilities_pending: false, quantised_streaming: true }));
   await answered;
   assert.equal(requests.length, 3);
 
-  // An older backend reports no such key and has answered.
   const older = system.probeMediaCapabilities(new AbortController().signal, 1);
   (await next(4)).resolve(Response.json({ quantised_streaming: false }));
   await older;
@@ -94,7 +92,6 @@ test("the picker keeps asking until the backend has looked, and stops once close
   last.resolve(Response.json({ media_capabilities_pending: true }));
   await stopped;
   assert.equal(requests.length, 10);
-  // Two probes in a row would hold up the system monitor long enough to call its reading out of date.
   assert.deepEqual(
     requests.map(({ url }) => url.includes("probe_media=true")),
     [true, false, false, true, true, false, false, false, true, false],

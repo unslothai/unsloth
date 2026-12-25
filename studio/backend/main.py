@@ -3335,7 +3335,6 @@ def _probe_quantised_streaming(supported: Any) -> bool:
 
 
 def _media_stack_ready(*more: str) -> bool:
-    """A load has imported diffusers and is done with it, so a probe has nothing left to race."""
     return all(
         (module := sys.modules.get(name)) is not None
         and not getattr(getattr(module, "__spec__", None), "_initializing", False)
@@ -3350,23 +3349,19 @@ def _media_stack_ready(*more: str) -> bool:
 
 
 def _quantised_streaming() -> bool:
-    """The streaming bit for ``/api/system``. Resolved here only once a load has already loaded every
-    module it reads, since a cold warm (UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1) never resolves it.
-    Needs each module initialised (probing mid-load races the load), not core.inference.video (image loads skip it)."""
+    """Waits for the media stack to finish initialising. Does not need core.inference.video."""
     if _quantised_streaming_capability is None and _media_stack_ready("torchao"):
         try:
             return _refresh_quantised_streaming_capability()
-        except Exception:  # noqa: BLE001 -- the picker then keeps the tier hidden
+        except Exception:  # noqa: BLE001
             return False
     return bool(_quantised_streaming_capability)
 
 
-# Set where a probe could not run at all, so that a broken install still gets a verdict.
 _media_probe_failed = False
 
 
 def _media_capabilities_pending() -> bool:
-    """The dense quant and streaming entries still hold their defaults, so the picker gives no verdict from them."""
     return not _media_probe_failed and (
         _dense_quant_capability is None or _quantised_streaming_capability is None
     )
@@ -3561,7 +3556,6 @@ def get_system_info(
         install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
-            # A load closes the window for good, and without torchao no poll resolves the entries after it.
             if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
@@ -3696,7 +3690,6 @@ def get_system_info(
         "slow_media_rows": dict(_slow_media_rows),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
-        # Until then the entries above say "no" for "not known yet". Additive key.
         "media_capabilities_pending": _media_capabilities_pending(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),

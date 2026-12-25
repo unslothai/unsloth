@@ -253,8 +253,6 @@ def test_a_probe_that_cannot_run_is_an_answer_for_the_picker(cold, monkeypatch):
 
 @pytest.mark.parametrize("importing", [True, False])
 def test_the_picker_is_answered_after_a_load_took_the_imports(cold, monkeypatch, importing):
-    """Without torchao no poll answers after a load, so the picker asked forever and marked no row."""
-
     class HardwareSnapshotReached(Exception):
         pass
 

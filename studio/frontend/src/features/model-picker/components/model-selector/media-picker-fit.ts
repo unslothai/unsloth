@@ -32,7 +32,6 @@ export function curatedPickerFit(
     : fit;
 }
 
-/** Listing offloadable media keeps Auto's pick; a host pool is never a second allowance. */
 function settledPickerFit(
   repoId: string,
   catalog: CatalogGroup[],

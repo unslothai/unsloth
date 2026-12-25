@@ -121,17 +121,13 @@ test("no row is called too large before the backend has looked at the card", () 
     const rtx4090 = curatedPickerFit(id, catalog, budget(24564, 250, waiting));
     assert.equal(rtx4090?.status, null, id);
     assert.equal(rtx4090?.fits, true, id);
-    // The answer decides, either way.
     assert.equal(curatedPickerFit(id, catalog, budget(24564, 250))?.status, "offload", id);
     const no = { ...waiting, mediaCapabilitiesPending: false };
     assert.equal(curatedPickerFit(id, catalog, budget(24564, 250, no))?.status, "exceeds", id);
-    // No answer makes these fit, so they say so at once.
     assert.equal(curatedPickerFit(id, catalog, budget(6144, 250, waiting))?.status, "exceeds", id);
     assert.equal(curatedPickerFit(id, catalog, budget(24564, 12, waiting))?.status, "exceeds", id);
   }
-  // Sized by its bf16 files until then, though the INT8 ones it loads fit the card.
   const klein = "black-forest-labs/flux-3-image-klein";
   assert.equal(curatedPickerFit(klein, IMAGE_CATALOG, budget(24564, 4, waiting))?.status, null);
-  // A verdict that does not depend on the answer stays.
   assert.equal(curatedPickerFit("Lightricks/LTX-2.3", VIDEO_CATALOG, budget(24564, 250, waiting))?.status, "offload");
 });
