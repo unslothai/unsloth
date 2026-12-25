@@ -6024,7 +6024,6 @@ def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(c
 
     query = "When do I have to go for the appointment with my teeth"
     assert order(query)[0] == gold
-    # A match on the question's own words still comes first.
     assert order("Is it the 7 of it")[0] != gold
 
     def no_model(*_args, **_kwargs):
