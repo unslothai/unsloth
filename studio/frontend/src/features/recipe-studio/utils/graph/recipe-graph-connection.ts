@@ -491,7 +491,8 @@ export function applyRecipeConnection(
     source.kind !== "seed" &&
     source.kind !== "model_provider" &&
     source.kind !== "model_config" &&
-    source.kind !== "validator"
+    source.kind !== "validator" &&
+    source.kind !== "image"
   ) {
     const ref = `{{ ${source.name} }}`;
     const next = {
@@ -507,7 +508,8 @@ export function applyRecipeConnection(
     source.kind !== "model_provider" &&
     source.kind !== "model_config" &&
     source.kind !== "tool_config" &&
-    source.kind !== "validator"
+    source.kind !== "validator" &&
+    source.kind !== "image"
   ) {
     const ref = `{{ ${source.name} }}`;
     const next = {

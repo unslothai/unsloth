@@ -93,6 +93,66 @@ function collectAdvancedOpenByNode(
   return out;
 }
 
+// The endpoint also reads a number sent as text.
+function readImageNumber(value: unknown): unknown {
+  return typeof value === "string" && value.trim() ? Number(value) : value;
+}
+
+// Studio's /v1/images/generations bounds; a remote image provider keeps its own.
+function validateLocalImageOptions(
+  name: string,
+  built: Record<string, unknown>,
+  errors: string[],
+): void {
+  const params = built.inference_parameters as
+    { extra_body?: Record<string, unknown> } | undefined;
+  const options = params?.extra_body ?? {};
+  // The endpoint reads null as unset, and an empty size as auto.
+  const rawSize = options.size ?? "auto";
+  const size =
+    typeof rawSize === "string" ? rawSize.trim().toLowerCase() : rawSize;
+  const steps = readImageNumber(options.steps) ?? undefined;
+  const guidance = readImageNumber(options.guidance) ?? undefined;
+  if (size !== "" && size !== "auto") {
+    const shape = `Model ${name}: image size must look like 1024x1024.`;
+    const sides =
+      typeof size === "string" && /^\d+\s*x\s*\d+$/.test(size)
+        ? size.split("x").map(Number)
+        : null;
+    if (!sides) {
+      // The size field reports its own shape error; this catches one set in extra_body.
+      if (!errors.includes(shape)) {
+        errors.push(shape);
+      }
+    } else if (
+      sides.some((side) => side < 256 || side > 2048 || side % 16 !== 0)
+    ) {
+      errors.push(
+        `Model ${name}: image size must be 256 to 2048 on each side, in steps of 16.`,
+      );
+    }
+  }
+  if (
+    steps !== undefined &&
+    !(
+      typeof steps === "number" &&
+      Number.isInteger(steps) &&
+      steps >= 1 &&
+      steps <= 100
+    )
+  ) {
+    errors.push(
+      `Model ${name}: image steps must be a whole number from 1 to 100.`,
+    );
+  }
+  if (
+    guidance !== undefined &&
+    !(typeof guidance === "number" && guidance >= 0 && guidance <= 20)
+  ) {
+    errors.push(`Model ${name}: image guidance must be 0 to 20.`);
+  }
+}
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: payload build
 export function buildRecipePayload(
   configs: Record<string, NodeConfig>,
@@ -251,14 +311,39 @@ export function buildRecipePayload(
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
   validateModelAliasKinds(configs, modelConfigConfigs, errors);
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
     modelProviderNames,
     localProviderNames,
     errors,
+    defaultProvider,
   );
-  validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  validateUsedProviders(
+    modelProviderConfigs,
+    modelConfigConfigs,
+    errors,
+    modelAliases,
+  );
+  // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
+  modelConfigConfigs.forEach((config, index) => {
+    if (
+      config.generation === "image" &&
+      localProviderNames.has(config.provider.trim() || defaultProvider)
+    ) {
+      // An unused preset never reaches the endpoint, so only a used one is checked.
+      if (modelAliases.has(config.name)) {
+        validateLocalImageOptions(config.name, modelConfigs[index], errors);
+      }
+      modelConfigs[index] = {
+        ...modelConfigs[index],
+        model: "local",
+        // biome-ignore lint/style/useNamingConvention: api schema
+        gguf_variant: undefined,
+      };
+    }
+  });
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);
