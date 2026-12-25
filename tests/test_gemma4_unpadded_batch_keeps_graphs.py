@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4's window layers mark a mask that is plain causal, to use torch's fastest attention kernel for it. In a run
-with padded rows the first batch without padding brought that mark for the first time, and every kind of layer was
-compiled again (13 to 28 s on a card). A layer that has a graph without the mark now keeps it."""
+"""Gemma 4: the first batch without padding after padded ones compiles no layer again."""
 
 import importlib.util
 import os
@@ -22,7 +20,6 @@ _SPEC.loader.exec_module(M)
 
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
-    # Other test modules set these for the whole process.
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
 
@@ -66,7 +63,7 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Gemma4TextConfig"):
         pytest.skip("this transformers has no Gemma 4")
-    unsloth_zoo = pytest.importorskip("unsloth_zoo")  # noqa: F841 - its attention router sets the mark
+    pytest.importorskip("unsloth_zoo")
     from torch._dynamo.testing import CompileCounter
     from unsloth.models import _block_compile as B
 

@@ -6082,9 +6082,8 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
         return
     if not getattr(mask, _MATERIALISED_ATTR, False):
         flags = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
-        # The first batch without padding would bring a flag, and with it another graph for every layer kind. Flags only
-        # pick a faster kernel, so a layer that has a graph without them keeps it. A recompute decides as its forward did:
-        # nothing is added once the plain set is there.
+        # A layer with a graph without flags keeps it: the first unpadded batch would compile every layer kind again.
+        # A recompute decides as its forward did: nothing is added once the plain set is there.
         seen = layer.__dict__.setdefault(_MASK_FLAGS_SEEN, set())
         plain = tuple(None if flag is None else False for flag in flags)
         if flags not in seen and plain in seen:
