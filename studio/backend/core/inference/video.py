@@ -9593,6 +9593,7 @@ class VideoBackend:
             gpu_ordinal = (
                 resolve_selected_cuda_ordinal(gpu_ids)
                 if resolve_diffusion_device_target().device == "cuda"
+                or video_sd_cpp.takes_gpu_pick()
                 else None
             )
         gpu_ordinals = (

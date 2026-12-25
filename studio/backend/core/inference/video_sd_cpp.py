@@ -137,6 +137,25 @@ def host_device() -> str:
     return accelerator if accelerator in ("cuda", "vulkan", "rocm") else "cpu"
 
 
+def takes_gpu_pick() -> bool:
+    return torch_absent() and host_device() in ("cuda", "rocm")
+
+
+def _pinned_device(binary: str, ordinal: Optional[int]) -> Optional[str]:
+    if ordinal is None:
+        return None
+    from .sd_cpp_backend import (
+        physical_card_name,
+        sd_cpp_device_name_for_ordinal,
+        sd_cpp_device_named,
+    )
+
+    name, position = physical_card_name(ordinal)
+    return sd_cpp_device_name_for_ordinal(binary, ordinal) or sd_cpp_device_named(
+        binary, name, position = position
+    )
+
+
 def host_renders_video() -> bool:
     return torch_absent() and host_device() != "cpu"
 
@@ -158,7 +177,7 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
     picked = local.name if local.is_file() else str(gguf_filename or "")
     checkpoint = [NativeFile("diffusion_model", repo_id, picked)]
     if getattr(fam, "is_moe", False):
-        from .video_moe_pair import moe_expert_pair
+        from .video_moe_pair import moe_expert_pair, moe_partner_filename
 
         pair = moe_expert_pair(picked)
         if pair is None:
@@ -167,12 +186,19 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
             )
         high, low = pair
 
-        def expert(name: str) -> str:
-            return str(local.with_name(name)) if local.is_file() else repo_id
+        def expert(role: str, name: str) -> NativeFile:
+            if not local.is_file():
+                return NativeFile(role, repo_id, name)
+            beside = local.with_name(name)
+            if not beside.is_file():
+                # A downloaded repo keeps them in HighNoise/ and LowNoise/ folders.
+                swapped = Path(moe_partner_filename(str(local)) or beside)
+                beside = swapped if swapped.is_file() else beside
+            return NativeFile(role, str(beside), name)
 
         checkpoint = [
-            NativeFile("diffusion_model", expert(low), low),
-            NativeFile("high_noise_diffusion_model", expert(high), high),
+            expert("diffusion_model", low),
+            expert("high_noise_diffusion_model", high),
         ]
         checkpoint.sort(key = lambda item: item.filename != picked)
     if fam.name.startswith("wan"):
@@ -325,6 +351,7 @@ class NativeVideoRuntime:
     selected_card: Optional[str] = None
     distilled: bool = False
     hires_upscaler: Optional[str] = None
+    device_name: Optional[str] = None
 
 
 def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
@@ -473,6 +500,7 @@ def run_load(
         files = SdCppModelFiles(**paths),
         offload_flags = flags,
         binary_identity = identity,
+        device_name = None if device == "cpu" else _pinned_device(binary, gpu_ordinal),
         selected_card = card,
         distilled = fam.name in ("ltx-2", "ltx-2.5") and _is_distilled(fam, gguf_filename, repo_id),
         hires_upscaler = upscaler,
@@ -724,7 +752,7 @@ def _run_cli(
     restart: Callable[[], None],
     cancel: threading.Event,
 ) -> tuple[Path, tuple[str, ...]]:
-    from .sd_cpp_args import build_sd_cpp_clip_command, metal_te_cpu_rung
+    from .sd_cpp_args import build_sd_cpp_clip_command, device_backend_flags, metal_te_cpu_rung
     from .sd_cpp_backend import _explicit_threads
 
     flags = tuple(runtime.offload_flags)
@@ -735,7 +763,7 @@ def _run_cli(
                     runtime.files,
                     params,
                     output_path = str(output),
-                    offload = list(flags),
+                    offload = [*flags, *device_backend_flags(runtime.device_name, list(flags))],
                     threads = _explicit_threads(),
                     on_log = on_log,
                     cancel_event = cancel,

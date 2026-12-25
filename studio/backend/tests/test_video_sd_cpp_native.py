@@ -123,6 +123,17 @@ def test_the_file_set_of_each_family(pick, companions):
     assert all(name in files[role] for role, name in companions.items()), files
 
 
+@pytest.mark.parametrize("low", [LOW, LOW.replace("LowNoise/", "HighNoise/")])
+def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, low):
+    for name in (WAN_MOE[1], low):
+        (tmp_path / name).parent.mkdir(exist_ok = True)
+        (tmp_path / name).write_bytes(b"x")
+    files = native.native_files(_fam(WAN_MOE), str(tmp_path / WAN_MOE[1]), None)
+    found = {f.role: f.repo for f in files}
+    assert found["diffusion_model"] == str(tmp_path / low)
+    assert found["high_noise_diffusion_model"] == str(tmp_path / WAN_MOE[1])
+
+
 def test_a_local_folder_that_carries_a_companion_is_read_in_place(tmp_path):
     for name in (WAN5B[1], "VAE/Wan2.2_VAE.safetensors"):
         path = tmp_path / name
@@ -403,6 +414,18 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     clip = engine.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
     assert (clip["width"], clip["height"]) == (768, 512)
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
+
+
+def test_the_picked_gpu_renders(engine, monkeypatch):
+    from core.inference import sd_cpp_backend
+
+    monkeypatch.setattr(native, "host_device", lambda: "cuda")
+    monkeypatch.setattr(sd_cpp_backend, "sd_cpp_device_listing", lambda _b: "CUDA0\ta\nCUDA1\tb")
+    monkeypatch.setattr(v, "resolve_selected_cuda_ordinal", lambda ids: ids[0])
+    engine.load(WAN5B, gpu_ids = [1])
+    engine.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 1)
+    sent = engine.argv()[-1]
+    assert sent[sent.index("--backend") + 1] == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
 
 
 def test_an_unsupported_input_is_refused_not_ignored(engine):
