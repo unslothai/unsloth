@@ -453,6 +453,7 @@ fi
 
 # The state must land before the marker, or stale hashes strand notebooks as user edits.
 published=1
+[ "$updated" -eq 0 ] || rm -f "$CLEAN" 2>/dev/null || true
 mv "$TMPSTATE" "$STATE" 2>/dev/null || { rm -f "$TMPSTATE"; published=0; }
 # recording the commit after a failure makes the next boot exit on remote == last
 if [ "$failed" -eq 0 ] && [ "$published" -eq 1 ]; then
@@ -469,7 +470,6 @@ fi
 rm -rf "$TMP"
 echo "[unsloth-nb] notebooks refreshed from GitHub: $updated updated, $kept kept (your edits), $unchanged kept (only header/footer changed upstream), $removed removed upstream"
 if [ "$updated" -gt 0 ] || [ "$removed" -gt 0 ]; then
-    rm -f "$CLEAN" 2>/dev/null || true
     _FINALIZED=0
     finalize
 fi
