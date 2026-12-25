@@ -13,18 +13,21 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from heapq import heapify, heappop, heappush
-from itertools import accumulate, groupby, zip_longest
+from functools import lru_cache
+from heapq import heapify, heappop, heappush, heapreplace
+from itertools import accumulate, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
+    _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
 )
-from core.inference.instruction_pin import _FUNCTION_WORDS
+from core.inference.cut_thought import notes_alone
+from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
 from core.inference.message_content import is_injected
 from core.inference.tool_loop_controller import is_tool_error
 
@@ -43,6 +46,8 @@ _OPENING_SHARE = 0.25
 _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
+# Passages a request remembers. Room for _SCAN_CHARS of short ones: with less, none is found again.
+_PASSAGES = 131072
 _LEAD_CHARS = 4000
 _CHARS_PER_TOKEN = 3.2
 _BRIEF_LINE_CHARS = 40
@@ -66,19 +71,23 @@ _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
-_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
-# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request.
-_TOKEN = re.compile(rf"[{_CJK}]+|\d+(?:[.,:]\d+)+|[^\W_]+(?:['’][^\W_]+)?")
-_CJK_RUN = re.compile(rf"[{_CJK}]+")
-# Next to one of these a word goes on; CJK is written without gaps.
-_WORD_CHAR = rf"[^\W{_CJK}]"
+# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request. A name
+# in Latin letters is one, also where the text around it has no spaces or joins a letter to it.
+_NAME = rf"[{LATIN}][{LATIN}\d]*(?:['’][{LATIN}\d]+)?"
+_TOKEN = re.compile(
+    rf"{_NAME}|[{UNSPACED}]+|\d+(?:[.,:]\d+)+|\d+{_NAME}"
+    rf"|[^\W_{LATIN}{UNSPACED}]+(?:['’][^\W_]+)?"
+)
+_UNSPACED_RUN = re.compile(rf"[{UNSPACED}]+")
+# Next to one of these a word goes on.
+_WORD_CHAR = rf"[^\W{UNSPACED}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
 # From a line's start only: tried at each character, one long run of spaces takes quadratic time.
 _BLOCK = re.compile(r"^(?:[^\n]*\S[^\n]*(?:\n|\Z))+", re.MULTILINE)
-_SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+_SENTENCE = re.compile(r".+?(?:[.!?؟।](?=\s|$)|[。！？]|$)", re.DOTALL)
 _OWN = "You wrote:"
-_SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
-_ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
+_SENTENCES = re.compile(r"[;\n؛；。？！]|[.?!؟।](?=\s|$)")
+_ITEMS = re.compile(r"[,،、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _LABELLED = re.compile(
     r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S|^([^#\d\n][^\d\n]{0,80})\d", re.MULTILINE
 )
@@ -88,7 +97,7 @@ _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
 )
 _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
-_CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
+_CUT_FILE = re.compile(r"(?:[Ff]ull output|\) is) saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _HIT = re.compile(r"^Title: [^\n]*\nURL: \S", re.MULTILINE)
 _IMAGE = re.compile(r"^(?:[^\n]+:\n)?- \[\[img:[^\n]+", re.MULTILINE)
@@ -147,6 +156,13 @@ class _Recent(NamedTuple):
     cut: bool
     # All that the call printed, not only all that the model saw.
     whole: bool = False
+
+
+class _Parts(NamedTuple):
+    quotes: Sequence[_Unit] = ()
+    recent: Sequence[_Recent] = ()
+    overview: Sequence[_Unit] = ()
+    unusual: Sequence[_Unit] = ()
 
 
 class _Line(NamedTuple):
@@ -228,9 +244,15 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
     """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
     found: dict[tuple[str, str], tuple[dict, str, str]] = {}
+    said = ""
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
+            if not message.get("tool_calls"):
+                # The notes of a cut thought, when the model goes on from them to a call.
+                said = notes_alone(note)
+            elif said:
+                note, said = f"{said}\n\n{note}".strip(), ""
             for call in message.get("tool_calls") or ():
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
@@ -305,9 +327,9 @@ def _uncut(body: str) -> tuple[str, str]:
     return body[: notice.start()], said + _saved_in(body[notice.start() :])
 
 
-def _saved_in(notice: str) -> str:
+def _saved_in(notice: str, what: str = "all of it") -> str:
     file = _CUT_FILE.search(notice)
-    return f", all of it is in {file[1]}" if file else ""
+    return f", {what} is in {file[1]}" if file else ""
 
 
 def _status(exchange: _Exchange) -> str:
@@ -315,7 +337,7 @@ def _status(exchange: _Exchange) -> str:
     if exchange.name == "web_search" and not body:
         return "found nothing"
     if not _reply_shows_execution(body):
-        return "did not run"
+        return "did not run" + _saved_in(body[:400], "its text so far")
     if "no context room left" in body[:400].lower():
         return "its result did not fit" + _saved_in(body[:400])
     code = _EXIT.match(body)
@@ -353,11 +375,14 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    shapes = [_shape(line) for line in lines]
-    like_last, like_first = (
-        sum(_same_kind(shape, end) for shape in shapes) for end in (shapes[-1], shapes[0])
+    # One line can be a whole result, so each is read once, and only when enough of them could be alike.
+    shape = lru_cache(None)(_shape)
+    like_last = (line for line in reversed(lines) if _same_kind(shape(line), shape(lines[-1])))
+    alike = (
+        len(lines) >= _ALIKE_RUN
+        and len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN
+        and not any(_same_kind(shape(line), shape(lines[0])) for line in lines[1:])
     )
-    alike = like_last >= _ALIKE_RUN and like_first == 1
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
 
@@ -432,7 +457,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
     words = []
     for match in _TOKEN.finditer(text):
         word = match.group().casefold()
-        if _CJK_RUN.fullmatch(word):
+        if _UNSPACED_RUN.fullmatch(word):
             pairs = [word[i : i + 2] for i in range(len(word) - 1)] or [word]
             words += [(pair, match.start(), match.start()) for pair in pairs]
             continue
@@ -493,6 +518,7 @@ def _units(
     source_of: list[int],
     wanted: frozenset,
     visible: Mapping[str, int] = {},
+    features: Callable = _features,
 ) -> list[_Unit]:
     """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
     rows: list[tuple[int, Optional[int], str, str]] = []
@@ -562,8 +588,8 @@ def _units(
         elif echoes[source] > passages[source] / 2:
             title = re.escape(titles[source])
             said = re.sub(rf"(?<!{_WORD_CHAR}){title}(?!{_WORD_CHAR})", " ", said)
-        features = _features(said, wanted) if _LETTER.search(text) else frozenset()
-        units.append(_Unit(source, len(units), where, text, features, own))
+        found = features(said, wanted) if _LETTER.search(text) else frozenset()
+        units.append(_Unit(source, len(units), where, text, found, own))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
     return [
@@ -672,7 +698,16 @@ def _telling(units: list[_Unit]) -> frozenset:
     return frozenset(telling)
 
 
-def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], int]:
+def _extra_words(text: str, item: frozenset) -> int:
+    best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
+    return sum(type(feature) is str for feature in _features(best) - item)
+
+
+def _ranked(
+    units: list[_Unit],
+    items: list[frozenset],
+    extra_words: Callable = _extra_words,
+) -> tuple[list[_Unit], int]:
     """Most useful first, and how many things the request asks for. Each of those gets its best passage
     in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
     wanted = frozenset().union(*items)
@@ -693,7 +728,7 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], in
         for unit in units:
             value = sum(weight[feature] for feature in item & unit.features)
             if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
-                extra = _extra_words(unit.text, item)
+                extra = extra_words(unit.text, item)
                 scored.append((unit.own, -value, extra, unit.order, unit))
         best = [row[-1] for row in sorted(scored)[:8]]
         told = [weight[f] for unit in best[:1] for f in item & unit.features & telling]
@@ -706,11 +741,6 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], in
     return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64], len(columns)
 
 
-def _extra_words(text: str, item: frozenset) -> int:
-    best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
-    return sum(type(feature) is str for feature in _features(best) - item)
-
-
 def _gives_value(text: str, asked: frozenset) -> bool:
     """A line "<asked>: value" or "<asked> 12" differs from page to page though its label does not."""
     return any(
@@ -718,19 +748,17 @@ def _gives_value(text: str, asked: frozenset) -> bool:
     )
 
 
-def _standing_out(units: list[_Unit]) -> list[_Unit]:
+def _plain_words(text: str) -> str:
+    words = {word for word, *_ in _words(_URL.sub(" ", text))}
+    return " ".join(word for word in words - _FUNCTION_WORDS if word.isalpha())
+
+
+def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> list[_Unit]:
     """What a walk through pages that read alike found, though the request did not name it."""
     results = len({unit.source for unit in units})
     if results < _ALIKE_RESULTS:
         return []
-    words = [
-        {
-            word
-            for word, *_ in _words(_URL.sub(" ", unit.text))
-            if word not in _FUNCTION_WORDS and word.isalpha()
-        }
-        for unit in units
-    ]
+    words = [plain_words(unit.text).split() for unit in units]
     pairs = {(word, unit.source) for unit, own in zip(units, words) for word in own}
     used_in = Counter(word for word, _ in pairs)
     unusual = {
@@ -759,7 +787,6 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
     """What earlier picks did not cover counts most, so each thing asked gets its own passage."""
     covered: set = set()
     by_source: set = set()
-    left = [unit for unit in units if unit.features]
     ranked: list[_Unit] = []
     floor = 0.0
 
@@ -768,50 +795,50 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
             return weight[feature]
         return weight[feature] * (0.1 if (unit.source, feature) in by_source else 0.6)
 
-    def gain(unit: _Unit) -> float:
+    def row(unit: _Unit) -> tuple:
         own = 0.5 if unit.own else 1.0
-        return own * unit.rare * sum(worth(unit, feature) for feature in unit.features)
+        value = own * unit.rare * sum(worth(unit, feature) for feature in unit.features)
+        return -value, len(unit.text), unit.order, unit
 
+    left = [row(unit) for unit in units if unit.features]
+    heapify(left)
     while left and len(ranked) < 64:
-        best = max(left, key = lambda unit: (gain(unit), -len(unit.text), -unit.order))
-        value = gain(best)
+        # A pick only lowers what others are worth: the first is the best once its own worth still holds.
+        now = row(left[0][-1])
+        if now != left[0]:
+            heapreplace(left, now)
+            continue
+        value, best = -now[0], now[-1]
         if not ranked:
             floor = value * 0.35
         if value < floor or value <= 0:
             break
         ranked.append(best)
-        left.remove(best)
+        heappop(left)
         covered.update(best.features)
         by_source.update((best.source, feature) for feature in best.features)
     return ranked
 
 
-def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
-    """The newest calls in full, then older ones by name, as far as their shares of ``chars`` go."""
-    listed: dict[int, str] = {}
-    full, names = chars * _CALLS_SHARE, chars * _NAMES_SHARE
-    for index in range(len(lines) - 1, -1, -1):
-        if lines[index].cost <= full:
-            full -= lines[index].cost
-            listed[index] = lines[index].text
+def _listed(
+    lines: list[_Line],
+    full: float,
+    names: float,
+    listed: Mapping[int, str] = {},
+) -> dict[int, str]:
+    """The newest calls not in ``listed`` as whole lines within ``full``, then older ones by name."""
+    listed = dict(listed)
+    for index in range(min(listed, default = len(lines)) - 1, -1, -1):
+        line = lines[index]
+        if line.cost <= full:
+            full -= line.cost
+            listed[index] = line.text
             continue
-        names, full = names + full, 0
-        names -= lines[index].short_cost
+        names, full = names + full - line.short_cost, 0
         if names < 0:
             break
-        listed[index] = lines[index].short
+        listed[index] = line.short
     return listed
-
-
-def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dict[int, str]:
-    """Older calls by name in room that nothing else took: a call the model does not see, it makes again."""
-    more = dict(listed)
-    for index in range(min(listed, default = len(lines)) - 1, -1, -1):
-        left -= lines[index].short_cost
-        if left < 0:
-            break
-        more[index] = lines[index].short
-    return more
 
 
 def _said_again(text: str, above: str) -> str:
@@ -931,15 +958,8 @@ def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Un
     return chosen
 
 
-def _render(
-    count: int,
-    lines: list[_Line],
-    listed: dict[int, str],
-    units: Sequence[_Unit] = (),
-    recent: Sequence[_Recent] = (),
-    overview: Sequence[_Unit] = (),
-    unusual: Sequence[_Unit] = (),
-) -> str:
+def _render(count: int, lines: list[_Line], listed: dict[int, str], parts: _Parts) -> str:
+    units, recent, overview, unusual = parts
     out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
@@ -988,14 +1008,9 @@ def _render(
     return "\n".join(out)
 
 
-def _own_result(
-    line: _Line,
-    units: list[_Unit],
-    recent: list[_Recent],
-    overview: list[_Unit],
-    unusual: list[_Unit],
-) -> str:
+def _own_result(line: _Line, parts: _Parts) -> str:
     """What is left of the newest removed result, in its place."""
+    units, recent, overview, unusual = parts
     if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
     out = [_CUT + line.state if recent else _REMOVED + line.state + line.printed]
@@ -1048,25 +1063,21 @@ class _Notes:
         self.older = sum(source < self.last for source in self.source_of)
 
     def listed(self, chars: float) -> dict[int, str]:
-        return _listed(self.lines[: self.last], chars)
+        return _listed(self.lines[: self.last], chars * _CALLS_SHARE, chars * _NAMES_SHARE)
 
     def texts(
         self,
         listed: dict[int, str],
-        units: Sequence[_Unit] = (),
-        recent: Sequence[_Recent] = (),
-        overview: Sequence[_Unit] = (),
-        unusual: Sequence[_Unit] = (),
+        parts: _Parts = _Parts(),
     ) -> list[str]:
-        parts = units, recent, overview, unusual
-        older = [[part for part in some if part.source < self.last] for some in parts]
-        own = [[part for part in some if part.source == self.last] for some in parts]
-        text = _own_result(self.lines[self.last], *own)
-        if self.searchable and not (own[1] and own[1][0].whole):
+        older = _Parts(*([part for part in some if part.source < self.last] for some in parts))
+        own = _Parts(*([part for part in some if part.source == self.last] for some in parts))
+        text = _own_result(self.lines[self.last], own)
+        if self.searchable and not (own.recent and own.recent[0].whole):
             text += "\n" + _SEARCHABLE
         if not self.older:
             return [text]
-        return [_render(self.older, self.lines[: self.last], listed, *older), text]
+        return [_render(self.older, self.lines[: self.last], listed, older), text]
 
     def messages(self, texts: list[str]) -> list[dict]:
         return [
@@ -1081,11 +1092,16 @@ class TurnRecord:
         self._branch = branch
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
+        # Each compaction goes through all the removed results again: what a passage says stays.
+        self.once = {
+            work: lru_cache(maxsize = _PASSAGES)(work)
+            for work in (_features, _extra_words, _plain_words)
+        }
 
     def preview(self) -> "TurnRecord":
         """For pricing a reset that does not happen: knows the stand-ins, leaves this one alone."""
         copy = TurnRecord(self._branch)
-        copy._made = dict(self._made)
+        copy._made, copy.once = dict(self._made), self.once
         return copy
 
     def owns(self, message: dict) -> bool:
@@ -1151,8 +1167,10 @@ class _Draft:
             return share
         if self.most is None:
             notes = _Notes(self.exchanges, [], True)
-            ranked, _ = _ranked(_units(self.exchanges, notes.source_of, self.wanted), self.items)
-            chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), ranked))
+            once = self.record.once
+            units = _units(self.exchanges, notes.source_of, self.wanted, {}, once[_features])
+            ranked, _ = _ranked(units, self.items, once[_extra_words])
+            chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), _Parts(ranked)))
             self.most = _FREE_TOKENS // 4 + int(chars / _CHARS_PER_TOKEN)
         return min(share, self.most)
 
@@ -1188,9 +1206,12 @@ class _Draft:
         notes = _Notes(dropped, live, searchable)
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
-        units = _units(dropped, source_of, self.wanted, visible)
-        ranked, leads = _ranked(units, self.items)
-        unusual = _standing_out(units)
+        # What the model said in the messages that stay is in the prompt too. Its notes are counted above.
+        visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
+        once = self.record.once
+        units = _units(dropped, source_of, self.wanted, visible, once[_features])
+        ranked, leads = _ranked(units, self.items, once[_extra_words])
+        unusual = _standing_out(units, once[_plain_words])
         common: list[_Unit] = []
         if unusual:
             telling = _telling(units)
@@ -1256,16 +1277,16 @@ class _Draft:
             rest = [unit for unit in common if id(unit) not in held]
             rest = _fill(rest, left - used - more, left - used - more, 0, lines, named)[0]
             picked = [*picked, *asked, *rest]
-            parts = [picked, recent, [], others]
-            left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
+            parts = _Parts(picked, recent, unusual = others)
+            left = chars - _size(notes.texts(listed, parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:
-                parts[2] = _overview(units, picked, left)
+                parts = parts._replace(overview = _overview(units, picked, left))
             # Not while a quote has no room: names can take more tokens than guessed.
             if not missing:
-                left = chars - _size(notes.texts(listed, *parts))
-                listed = _more_listed(older, listed, left)
+                left = chars - _size(notes.texts(listed, parts))
+                listed = _listed(older, 0, left, listed)
             every = len(listed) == len(older)
-            return notes.texts(listed, *parts), every, len(picked) + len(others), missing
+            return notes.texts(listed, parts), every, len(picked) + len(others), missing
 
         def fit(room: int, brief: bool = False) -> Optional[_Fitted]:
             chars = room * _CHARS_PER_TOKEN
@@ -1308,7 +1329,7 @@ class _Draft:
 
 def fit_without_reset(
     messages: list[dict],
-    record: TurnRecord,
+    turn_record: TurnRecord,
     *,
     context_length: int,
     max_tokens: Optional[int],
@@ -1316,20 +1337,21 @@ def fit_without_reset(
     estimate_message: Callable[[dict], int],
     source: Optional[list[dict]] = None,
     protected_message_ids: Optional[set[int]] = None,
-    sticky_dropped: int = 0,
+    sticky_dropped: Optional[int] = None,
     headroom_ratio: Optional[float] = None,
     searchable: bool = False,
     force: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
+    **_other_fits,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
     """Fit without a reset, for a chat that cannot reset; None without results or when it cannot fit."""
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
-    draft = record.open(messages, source)
+    draft = turn_record.open(messages, source)
     if draft is None:
         return None
-    base = record.originals(messages)
+    base = turn_record.originals(messages)
     # Proves a long history too long from its newest part, without rendering all of it.
     proof = context_window._counted_overflow(
         base, prompt_target, count_tokens, estimate_message, protected_message_ids
@@ -1361,7 +1383,7 @@ def fit_without_reset(
         tokens = count_tokens(kept)
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
-    low, high = max(least_dropped, sticky_dropped), len(base)
+    low, high = max(least_dropped, sticky_dropped or 0), len(base)
     kept, tokens, roomy = cut(high)
     while roomy and low < high:
         middle = (low + high) // 2
@@ -1370,8 +1392,13 @@ def fit_without_reset(
             kept, tokens, high = trial[0], trial[1], middle
         else:
             low = middle + 1
-    if tokens > prompt_target or len(kept) == len(messages):
+    if len(kept) == len(messages):
         return None
+    if tokens > prompt_target:
+        # As at a reset, the older ones go only if that gives the reply a good part more room.
+        room = context_length - before
+        if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
+            return None
     if on_evict is not None:
         on_evict()
     projected, tokens = draft.attach(
@@ -1381,7 +1408,9 @@ def fit_without_reset(
         room = room_for(
             prompt_target,
             tokens = tokens,
-            left = prompt_target - prompt_target // 16 - tokens,
+            left = prompt_target - prompt_target // 16 - tokens
+            if tokens <= prompt_target
+            else min(context_length - tokens, before - tokens) // 4,
             free = hold_target - tokens,
         ),
         most = room_for_every_call(prompt_target, tokens),

@@ -230,6 +230,7 @@ CELLS = {
 
 
 def _plan(tmp_path_factory, cells, env_extra):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
     H.materialize(str(models_dir))

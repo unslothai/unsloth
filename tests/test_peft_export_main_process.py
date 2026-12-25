@@ -331,6 +331,7 @@ def test_staged_hub_save_runs_as_the_writer(monkeypatch):
     with pytest.raises(_Staged):
         unsloth_save._push_merged_to_hub_revision(
             dict(
+                model = None,
                 is_main_process = False,
                 token = "hf_x",
                 save_directory = "user/repo",
