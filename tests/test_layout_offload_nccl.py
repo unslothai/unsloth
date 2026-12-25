@@ -15,6 +15,10 @@ import tempfile
 import pytest
 import torch
 
+# The ranks run this file as a script, where no conftest puts tests/_shared on sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
+from real_accelerator import has_real_cuda  # noqa: E402
+
 LAYOUTS = {
     "dp": "dp=2",
     "cp": "cp=2",
@@ -167,7 +171,7 @@ def _one_card(accumulate):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available()
+    not has_real_cuda()
     or torch.cuda.device_count() < 2
     or not torch.distributed.is_nccl_available(),
     reason = "needs two CUDA GPUs with NCCL",
