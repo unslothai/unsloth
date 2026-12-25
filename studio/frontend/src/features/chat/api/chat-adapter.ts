@@ -413,6 +413,7 @@ import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
 import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
+import { withChatMaxTokens, withCompareSettings } from "../stores/compare-settings-store";
 import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
@@ -2632,7 +2633,7 @@ export async function buildLocalTokenCountExtras(
   rolling = false,
   rawMessages = messages,
 ): Promise<Record<string, unknown>> {
-  const state = useChatRuntimeStore.getState();
+  const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
   const {
     supportsTools,
     toolsEnabled,
@@ -3135,6 +3136,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedEnginePrecision",
   "loadedEngineParallelism",
   "loadedEngineLaunch",
+  "loadedSampling",
   "loadedContextLength",
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
@@ -5739,6 +5741,8 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      if (!queuedRunSettings || options.pairId)
+        runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
       // Before params are read: the speaker's model replaces the chat's for this turn.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,
