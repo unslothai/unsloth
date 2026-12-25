@@ -2313,6 +2313,9 @@ def load_comfy_quant_transformer(
                 warm_rotation_cache(model, device, dtype)
             except Exception:  # noqa: BLE001 -- only saves one recompile
                 pass
+    if built[TQ_INT8]:
+        from .diffusion_int8_text_input import unpack_float_inputs
+        unpack_float_inputs(model, TQ_INT8, family, logger = logger)
     native_schemes = {v[3] for v in native.values()} | {
         schemes[v[0]] for v in block_native.values()
     }

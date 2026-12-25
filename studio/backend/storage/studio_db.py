@@ -575,10 +575,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
         )
+    # Every folder the project has worked in; its files are found by their place in this list.
+    if "working_folders" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folders TEXT")
     if "memory_mode" not in chat_project_cols:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
         )
+    _record_working_folders(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -1068,7 +1072,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             access TEXT NOT NULL DEFAULT 'sandboxed',
             sandbox_level TEXT NOT NULL DEFAULT 'high',
             max_tool_calls INTEGER NOT NULL DEFAULT 50,
-            max_run_minutes INTEGER NOT NULL DEFAULT 30
+            max_run_minutes INTEGER NOT NULL DEFAULT 30,
+            language TEXT
         )
         """
     )
@@ -1101,6 +1106,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "language" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN language TEXT")
     if "tools_json" not in scheduled_task_cols:
         # One unit: the column marks the migration done, so it can't land without the backfill.
         conn.execute("SAVEPOINT scheduled_task_tools")
@@ -1396,6 +1403,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """UPDATE chat_generation_runs SET worker_token=lower(hex(randomblob(16)))
            WHERE worker_token IS NULL"""
+    )
+    # Not a column of the run: every streamed batch updates that row, which rereads all of it.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_generation_requests (
+            run_id TEXT NOT NULL PRIMARY KEY
+                REFERENCES chat_generation_runs(id) ON DELETE CASCADE,
+            request_json TEXT NOT NULL
+        )
+        """
     )
     conn.execute(
         """
@@ -2645,7 +2662,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
     root_path = data.get("root_path")
     identity = data.get("working_folder_identity")
     anchor, _, stable_identity = (data.get("working_folder_stable_identity") or "").partition("|")
-    return {
+    project = {
         "id": data["id"],
         "name": data["name"],
         "instructions": data.get("instructions") or "",
@@ -2663,6 +2680,45 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
     }
+    known = _json_loads(data.get("working_folders"), None) or []
+    folders, folder = _with_folder(known, project)
+    edited = data["updated_at"] != data["created_at"]
+    if folder == len(known) and (known or project["workingFolder"] or edited):
+        # Chosen before this list was kept, or by an older Studio: a reply without a mark can be from any folder.
+        folders, folder = [{"workingFolder": None, "unsure": True}, *known[1:]], 0
+    unmarked = folder if folders[0].get("unsure") else 0
+    return {**project, "folders": folders, "folder": folder, "unmarkedFolder": unmarked}
+
+
+def _record_working_folders(conn: sqlite3.Connection) -> None:
+    for row in conn.execute("SELECT * FROM chat_projects").fetchall():
+        project = _chat_project_from_row(row)
+        folders, folder = _with_folder(project["folders"], project)
+        if row["working_folders"] is None or folder == len(project["folders"]):
+            conn.execute(
+                "UPDATE chat_projects SET working_folders = ? WHERE id = ? AND working_folders IS ?",
+                (json.dumps(folders), row["id"], row["working_folders"]),
+            )
+
+
+_FOLDER_KEYS = ("workingFolder", "workingFolderIdentity", "workingFolderStableIdentity")
+
+
+def _folder_entry(path: Optional[str], identity: Optional[str], stable: Optional[str]) -> dict:
+    stable = (stable or "").partition("|")[2]
+    return dict(zip(_FOLDER_KEYS, (path or None, identity, stable or None)))
+
+
+def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
+    folder = {key: folder.get(key) for key in _FOLDER_KEYS}
+    path, identity, stable = folder.values()
+    for at, known in enumerate(folders):
+        if known.get("unsure") or known["workingFolder"] != path:
+            continue
+        both = known["workingFolderStableIdentity"], stable
+        if known["workingFolderIdentity"] == identity or all(both) and same_working_folder(*both):
+            return [*folders[:at], folder, *folders[at + 1 :]], at
+    return [*folders, folder], len(folders)
 
 
 def _chat_message_from_row(row: sqlite3.Row) -> dict:
@@ -2686,6 +2742,17 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
 
 class ChatThreadDeletedError(RuntimeError):
     """Raised when a stale writer tries to recreate a deleted thread id."""
+
+
+def chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        _raise_if_chat_thread_deleted(conn, thread_id)
+        return False
+    except ChatThreadDeletedError:
+        return True
+    finally:
+        conn.close()
 
 
 def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> None:
@@ -3933,7 +4000,7 @@ _RECLAIM_ACTIVE_WORK_SQL = """
 """
 
 
-def reclaim_free_space() -> None:
+def reclaim_free_space(max_rewrite_bytes: Optional[int] = None) -> None:
     try:
         conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
         try:
@@ -3952,6 +4019,7 @@ def reclaim_free_space() -> None:
                 # A full rewrite holds the writer lock past a live run's busy timeout.
                 if (
                     free * 4 < pages
+                    or (max_rewrite_bytes is not None and live_bytes > max_rewrite_bytes)
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
                     or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
                 ):
@@ -4013,6 +4081,7 @@ def upsert_chat_project(
     # Reimports update database metadata even when the recorded workspace is offline.
     # Callers that need its files validate availability with ensure_chat_project_workspace.
     root_path = root_path or _create_default_project_workspace(project)
+    path = folder_identity = stable_identity = None
     if working_folder is not None:
         path, identity = working_folder
         folder_identity, stable_identity = _working_folder_identities(path, identity)
@@ -4031,8 +4100,8 @@ def upsert_chat_project(
             """
             INSERT INTO chat_projects
                 (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
-                 archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 archived, created_at, updated_at, working_folders)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4053,6 +4122,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                json.dumps([_folder_entry(path, folder_identity, stable_identity)]),
             ),
         )
         if working_folder is not None:
@@ -4127,10 +4197,18 @@ def set_chat_project_working_folder(
     same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
+        folders: list[dict] = []
+        if row is not None:
+            left = _chat_project_from_row(row)
+            folders = left["folders"]
+            for folder in (left, _folder_entry(path, folder_identity, stable_identity)):
+                folders, _ = _with_folder(folders, folder)
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
-            "folder_skills = (folder_skills AND working_folder IS ?) "
+            "folder_skills = (folder_skills AND working_folder IS ?), working_folders = ? "
             "WHERE id = ?",
             (
                 path or None,
@@ -4138,6 +4216,7 @@ def set_chat_project_working_folder(
                 stable_identity,
                 int(time.time() * 1000),
                 same_folder,
+                json.dumps(folders),
                 id,
             ),
         )
@@ -5157,10 +5236,14 @@ def _chat_attachment_inventory_entries(
     return entries
 
 
-def count_chat_message_attachments(
-    attachments_json: Optional[str], content_json: Optional[str]
-) -> int:
-    return len(_chat_attachment_inventory_entries(attachments_json, content_json))
+def chat_attachment_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Attachments per message id, from the inventory: counting them anew hashes every stored picture."""
+    _ensure_chat_attachment_inventory_current(conn)
+    return dict(
+        conn.execute(
+            "SELECT message_id, COUNT(*) FROM chat_attachment_inventory GROUP BY message_id"
+        ).fetchall()
+    )
 
 
 def _replace_chat_attachment_inventory(
@@ -6368,6 +6451,40 @@ def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> b
         conn.close()
 
 
+def chat_message_thread_id(message_id: str) -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT thread_id FROM chat_messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        return row["thread_id"] if row is not None else None
+    finally:
+        conn.close()
+
+
+def chat_attachment_files(session_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """(sha256, name) of the documents held by the chats that use these tool sessions: a chat's own
+    id, or ``project-<id>`` for a project's chats. By default those of every chat."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        rows = conn.execute(
+            """
+            WITH sessions AS (SELECT value FROM json_each(?1))
+            SELECT DISTINCT i.original_sha256, i.name
+            FROM chat_attachment_inventory i
+            JOIN chat_messages m ON m.id = i.message_id
+            JOIN chat_threads t ON t.id = m.thread_id
+            WHERE i.original_sha256 IS NOT NULL
+              AND (?1 IS NULL OR t.id IN sessions OR 'project-' || t.project_id IN sessions)
+            """,
+            (None if session_ids is None else json.dumps(list(session_ids)),),
+        ).fetchall()
+        return {(row[0], row[1]) for row in rows}
+    finally:
+        conn.close()
+
+
 def _blob_part_base64_len(part: dict) -> int:
     image = part.get("image")
     if isinstance(image, str) and image[:5].lower() == "data:":
@@ -6649,96 +6766,263 @@ def _record_chat_attachment_tombstone(
     )
 
 
+def _attachment_hashes(attachments_json: Optional[str]) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    attachments = _json_loads(attachments_json, None)
+    for attachment in attachments if isinstance(attachments, list) else []:
+        if isinstance(attachment, dict):
+            content = json.dumps(attachment.get("content"), sort_keys = True)
+            hashes.setdefault(
+                str(attachment.get("id") or ""), hashlib.sha256(content.encode()).hexdigest()
+            )
+    return hashes
+
+
+_COMPARE_SEND_WINDOW_MS = 2000
+
+
+def _same_question_groups(
+    conn: sqlite3.Connection,
+    rows: list,
+    parents: dict[str, dict[str, str | None]],
+    questions: set[str],
+) -> list[list]:
+    for thread_id in {row["thread_id"] for row in rows} - parents.keys():
+        messages = conn.execute(
+            f"SELECT id, parent_id, role FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
+            (thread_id,),
+        ).fetchall()
+        parents[thread_id] = _displayed_parent_ids(messages)
+        questions.update(message["id"] for message in messages if message["role"] == "user")
+
+    versions: dict[tuple, list] = {}
+    for row in rows:
+        parent = parents[row["thread_id"]][row["id"]] or None
+        versions.setdefault((row["thread_id"], parent), []).append(row)
+    if len({thread_id for thread_id, _ in versions}) == 1:
+        return list(versions.values())
+
+    turn_of: dict[str, int] = {}
+
+    def turn(row) -> int:
+        above: list[str] = []
+        message_id = row["id"]
+        while message_id and message_id not in turn_of:
+            turn_of[message_id] = 0
+            above.append(message_id)
+            message_id = parents[row["thread_id"]].get(message_id)
+        count = turn_of.get(message_id, 0)
+        for message_id in reversed(above):
+            count += message_id in questions
+            turn_of[message_id] = count
+        return count
+
+    def sent_together(a, b) -> bool:
+        apart = abs(a["created_at"] - b["created_at"])
+        return a["thread_id"] != b["thread_id"] and apart <= _COMPARE_SEND_WINDOW_MS
+
+    turns: dict[int, list[list]] = {}
+    for group in versions.values():
+        of_turn = turns.setdefault(turn(group[0]), [])
+        same = [held for held in of_turn if any(sent_together(a, b) for a in group for b in held)]
+        of_turn[:] = [held for held in of_turn if held not in same]
+        of_turn.append([*group, *(row for held in same for row in held)])
+    return [group for of_turn in turns.values() for group in of_turn]
+
+
+def _same_content_groups(
+    conn: sqlite3.Connection, rows: list, hashes: dict[str, dict[str, str]]
+) -> list[list]:
+    groups: dict[Optional[str], list] = {}
+    for row in rows:
+        if row["id"] not in hashes:
+            stored = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE id = ?", (row["id"],)
+            ).fetchone()
+            hashes[row["id"]] = _attachment_hashes(stored["attachments_json"])
+        groups.setdefault(hashes[row["id"]].get(row["attachment_id"]), []).append(row)
+    return list(groups.values())
+
+
+def _chat_attachment_version_groups(
+    conn: sqlite3.Connection, of: Optional[tuple[str, str]] = None
+) -> list[list]:
+    in_chat = """
+        WHERE i.attachment_id = ?1 AND m.thread_id IN (
+            SELECT thread_id FROM chat_messages WHERE id = ?2
+            UNION
+            SELECT side.id FROM chat_messages sent
+            JOIN chat_threads own ON own.id = sent.thread_id
+            JOIN chat_threads side ON side.pair_id = own.pair_id
+            WHERE sent.id = ?2 AND own.pair_id != ''
+        )
+    """
+    held: dict[tuple, list] = {}
+    for row in conn.execute(
+        f"""
+        SELECT i.attachment_id, i.name, m.id, m.thread_id, m.created_at,
+               COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
+        FROM chat_attachment_inventory i
+        JOIN chat_messages m ON m.id = i.message_id
+        LEFT JOIN chat_threads t ON t.id = m.thread_id
+        {in_chat if of else ""}
+        """,
+        of or (),
+    ):
+        held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
+    groups: list[list] = []
+    hashes: dict[str, dict[str, str]] = {}
+    parents: dict[str, dict[str, str | None]] = {}
+    questions: set[str] = set()
+    for (_, held_id), rows in held.items():
+        if len(rows) == 1:
+            groups.append(rows)
+            continue
+        # Chats from early 2026 have the file's name as its id, which another file can share.
+        by_name = any(row["name"] == held_id for row in rows)
+        for same in _same_content_groups(conn, rows, hashes) if by_name else [rows]:
+            groups.extend(_same_question_groups(conn, same, parents, questions))
+    return groups
+
+
+def _chat_attachment_versions(
+    conn: sqlite3.Connection, message_id: str, attachment_id: str
+) -> list[str]:
+    for group in _chat_attachment_version_groups(conn, (attachment_id, message_id)):
+        message_ids = [row["id"] for row in group]
+        if message_id in message_ids:
+            return message_ids
+    return []
+
+
+def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return _chat_attachment_versions(conn, message_id, attachment_id)
+    finally:
+        conn.close()
+
+
+def chat_attachment_version_keys() -> dict[tuple[str, str], int]:
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return {
+            (row["id"], row["attachment_id"]): key
+            for key, group in enumerate(_chat_attachment_version_groups(conn))
+            for row in group
+        }
+    finally:
+        conn.close()
+
+
 def delete_chat_attachment(message_id: str, attachment_id: str) -> bool:
     """Leaves a tombstone while the thread exists, so a recreated message cannot restore the upload;
     an id colliding with a content-blob id deletes both as one managed item"""
+    return bool(_delete_chat_attachment(message_id, attachment_id, versions = False))
+
+
+def delete_chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    return _delete_chat_attachment(message_id, attachment_id, versions = True)
+
+
+def _delete_chat_attachment(message_id: str, attachment_id: str, *, versions: bool) -> list[str]:
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         _ensure_chat_attachment_inventory_current(conn)
-        row = conn.execute(
-            """
-            SELECT thread_id, attachments_json, content_json, metadata_json
-            FROM chat_messages WHERE id = ?
-            """,
-            (message_id,),
-        ).fetchone()
-        if row is None:
-            conn.rollback()
-            return False
-        protected_message_ids = _server_managed_message_ids(
-            conn, str(row["thread_id"])
-        ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
-        if str(message_id) in protected_message_ids:
-            conn.rollback()
-            raise ChatMessageProtectedError(
-                "Research prompts and responses are server-managed and cannot be edited"
-            )
-
-        attachments = _json_loads(row["attachments_json"], None)
-        updated_attachments_json = row["attachments_json"]
-        deleted_attachment = False
-        if isinstance(attachments, list):
-            remaining_attachments = [
-                attachment
-                for attachment in attachments
-                if not (
-                    isinstance(attachment, dict)
-                    and str(attachment.get("id") or "") == attachment_id
-                )
-            ]
-            deleted_attachment = len(remaining_attachments) != len(attachments)
-            if deleted_attachment:
-                updated_attachments_json = json.dumps(remaining_attachments)
-
-        content = _json_loads(row["content_json"], None)
-        updated_content_json = row["content_json"]
-        deleted_content = False
-        if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
-            remaining_content = [
-                part
-                for part in content
-                if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
-            ]
-            deleted_content = len(remaining_content) != len(content)
-            if deleted_content:
-                updated_content_json = json.dumps(remaining_content)
-
-        if not deleted_attachment and not deleted_content:
-            conn.rollback()
-            return False
-        metadata = _json_loads(row["metadata_json"], {})
-        if not isinstance(metadata, dict):
-            metadata = {}
-        metadata["revision"] = _chat_message_revision(metadata) + 1
-        conn.execute(
-            """
-            UPDATE chat_messages
-            SET attachments_json = ?, content_json = ?, metadata_json = ?
-            WHERE id = ?
-            """,
-            (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+        message_ids = (
+            _chat_attachment_versions(conn, message_id, attachment_id) if versions else [message_id]
         )
-        _record_chat_attachment_tombstone(
-            conn,
-            row["thread_id"],
-            message_id,
-            attachment_id,
-        )
-        _replace_chat_attachment_inventory(
-            conn,
-            message_id,
-            updated_attachments_json,
-            updated_content_json,
-        )
-        _mark_chat_attachment_inventory_clean(conn)
+        removed = [
+            held_by
+            for held_by in message_ids
+            if _remove_chat_attachment(conn, held_by, attachment_id)
+        ]
         conn.commit()
-        return True
+        return removed
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def _remove_chat_attachment(conn: sqlite3.Connection, message_id: str, attachment_id: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT thread_id, attachments_json, content_json, metadata_json
+        FROM chat_messages WHERE id = ?
+        """,
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    protected_message_ids = _server_managed_message_ids(
+        conn, str(row["thread_id"])
+    ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
+    if str(message_id) in protected_message_ids:
+        raise ChatMessageProtectedError(
+            "Research prompts and responses are server-managed and cannot be edited"
+        )
+
+    attachments = _json_loads(row["attachments_json"], None)
+    updated_attachments_json = row["attachments_json"]
+    deleted_attachment = False
+    if isinstance(attachments, list):
+        remaining_attachments = [
+            attachment
+            for attachment in attachments
+            if not (
+                isinstance(attachment, dict) and str(attachment.get("id") or "") == attachment_id
+            )
+        ]
+        deleted_attachment = len(remaining_attachments) != len(attachments)
+        if deleted_attachment:
+            updated_attachments_json = json.dumps(remaining_attachments)
+
+    content = _json_loads(row["content_json"], None)
+    updated_content_json = row["content_json"]
+    deleted_content = False
+    if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
+        remaining_content = [
+            part
+            for part in content
+            if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
+        ]
+        deleted_content = len(remaining_content) != len(content)
+        if deleted_content:
+            updated_content_json = json.dumps(remaining_content)
+
+    if not deleted_attachment and not deleted_content:
+        return False
+    metadata = _json_loads(row["metadata_json"], {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata["revision"] = _chat_message_revision(metadata) + 1
+    conn.execute(
+        """
+        UPDATE chat_messages
+        SET attachments_json = ?, content_json = ?, metadata_json = ?
+        WHERE id = ?
+        """,
+        (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+    )
+    _record_chat_attachment_tombstone(
+        conn,
+        row["thread_id"],
+        message_id,
+        attachment_id,
+    )
+    _replace_chat_attachment_inventory(
+        conn,
+        message_id,
+        updated_attachments_json,
+        updated_content_json,
+    )
+    _mark_chat_attachment_inventory_clean(conn)
+    return True
 
 
 def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:
@@ -7599,6 +7883,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
             (source, session_id),
         ).fetchone()
         return None if row is None else (row["turns_imported"], row["revision"])
+    finally:
+        conn.close()
+
+
+def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
+    """Chat revisions and session marks; any write to a chat moves its revision."""
+    conn = get_connection()
+    try:
+        chats = conn.execute(
+            "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+            " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT session_id, turns_imported, revision FROM external_import_sessions"
+            " WHERE source = ?",
+            (source,),
+        ).fetchall()
+        return {row[0]: row[1] for row in chats}, {row[0]: (row[1], row[2]) for row in marks}
     finally:
         conn.close()
 

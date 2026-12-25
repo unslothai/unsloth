@@ -335,6 +335,8 @@ from .loader_utils import (
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
     planner_model_class,
+    planner_takes_config,
+    planner_text_config,
     exclude_no_placement_params,
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
@@ -4928,6 +4930,13 @@ def _patch_large_head_attention(model):
     return patch_large_head_attention(model)
 
 
+def _give_loading_attributes(config_class):
+    """BitsAndBytesConfig lacks a method transformers may ask for. On the class, not on the config: what a config
+    holds is written to config.json, and a function there makes every save of the model fail."""
+    if not hasattr(config_class, "get_loading_attributes"):
+        config_class.get_loading_attributes = lambda self: {}
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -5748,6 +5757,9 @@ class FastBaseModel:
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
             )
 
+        # text_only: the planner sizes the decoder that loads from its resolved config.
+        _plan_text_decoder = text_only_decoder and planner_takes_config()
+
         def _auto_plan_kwargs(hybrid_skip, gguf_kwargs, gguf_skip):
             return dict(
                 max_seq_length = max_seq_length,
@@ -5758,8 +5770,13 @@ class FastBaseModel:
                 or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None and not gguf_kwargs
+                    if _planner_config is not None and not gguf_kwargs and not _plan_text_decoder
                     else None
+                ),
+                **(
+                    {"config": planner_text_config(_planner_config, model_name)}
+                    if _plan_text_decoder and not gguf_kwargs
+                    else {}
                 ),
                 **planner_config_overrides(kwargs),
                 token = token,
@@ -5949,8 +5966,8 @@ class FastBaseModel:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "0"
 
         # Fix AttributeError: 'BitsAndBytesConfig' object has no attribute 'get_loading_attributes'.
-        if bnb_config is not None and not hasattr(bnb_config, "get_loading_attributes"):
-            bnb_config.get_loading_attributes = lambda *args, **kwargs: {}
+        if bnb_config is not None:
+            _give_loading_attributes(type(bnb_config))
 
         # Cannot be None, since HF now checks for the config.
         if load_in_4bit or load_in_8bit:

@@ -153,6 +153,17 @@ class TestSecurityAuditWorkflowStaysInSync:
         """Each known extra must still be named by the workflow, or the scan set loses coverage silently."""
         assert known in _extras_referenced_by_the_audit_workflow()
 
+    def test_the_scan_set_does_not_name_this_project(self, monkeypatch, capsys):
+        """An extra naming unsloth[...] would make the scan read the published unsloth and fail."""
+        monkeypatch.chdir(REPO_ROOT)
+        blocks = [b for b in _inline_python_blocks() if 'extra("huggingfacenotorch")' in b]
+        assert len(blocks) == 2, "one for pip-audit, one for scan_packages"
+        for block in blocks:
+            exec(compile(block, str(SECURITY_AUDIT), "exec"), {})
+            names = {_project_name(line) for line in capsys.readouterr().out.splitlines()}
+            assert {"pyyaml", "transformers", "torchcodec"} <= names
+            assert "unsloth" not in names
+
     def test_every_lookup_is_guarded(self):
         """Each optional-dependencies lookup in the inline Python blocks must be guarded by try/except."""
         bare = []

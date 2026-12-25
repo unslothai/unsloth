@@ -52,6 +52,7 @@ from core.inference.diffusion_families import (
     supported_family_names,
 )
 from core.inference import (
+    diffusion_gc_settle,
     finished_images,
     hub_reachability,
     hub_replay,
@@ -1559,6 +1560,11 @@ class MlxDiffusionBackend:
         # Repos a cancelled load may still be reading until its worker is joined; see draining_repo_ids().
         self._draining_repos: dict[int, tuple[str, ...]] = {}
         self.last_timings: dict[str, Any] = {}
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
+
+    def _gc_settle_busy(self) -> bool:
+        loading = self._loading
+        return self._generate_lock.locked() or (loading is not None and loading.error is None)
 
     def _rt(self) -> Any:
         if self._runtime is None:
@@ -1572,6 +1578,7 @@ class MlxDiffusionBackend:
     # ── Load ─────────────────────────────────────────────────────────────────
 
     @pauses_background_embedding
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -1679,6 +1686,7 @@ class MlxDiffusionBackend:
                 self._loading.fraction = fraction
 
     @_invalidates_gpu_memory("mlx diffusion load")
+    @diffusion_gc_settle.quiet_load
     def _run_load(
         self,
         *,
@@ -1957,6 +1965,7 @@ class MlxDiffusionBackend:
     # ── Generate ─────────────────────────────────────────────────────────────
 
     @holds_inference
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
