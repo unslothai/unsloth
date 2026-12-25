@@ -1849,14 +1849,18 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
+  const blocked = (option: HTMLOptionElement) => option.matches(":disabled");
+  const isOption = (option: HTMLOptionElement, wanted: string) =>
+    clean(option.text, Infinity).toLowerCase() === wanted || option.value.toLowerCase() === wanted;
   const optionsLike = (select: HTMLSelectElement, value: string): HTMLOptionElement[] => {
     const wanted = clean(value, Infinity).toLowerCase();
     // An empty value would match the first option by inclusion.
     if (!wanted) return [];
-    const options = Array.from(select.options).filter((option) => !option.disabled);
+    const options = Array.from(select.options).filter((option) => !blocked(option));
     const text = (option: HTMLOptionElement) => clean(option.text, Infinity).toLowerCase();
-    const exact = options.find((option) => text(option) === wanted || option.value.toLowerCase() === wanted);
+    const exact = options.find((option) => isOption(option, wanted));
     if (exact) return [exact];
+    if (Array.from(select.options).some((option) => isOption(option, wanted))) return [];
     // From the start of a word, so "US" is not Australia; Chinese, Japanese and Thai have no such starts.
     const spaced = !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(wanted);
     const like = options.filter((option) => {
@@ -1883,7 +1887,7 @@ export function installPageAgent(): PageAgent {
       if (!option && optionsLike(el, value).length > 1) {
         return { ok: false, error: `${ref} has several options like that; snapshot it and give one option's whole text.` };
       }
-      if (!option && Array.from(el.options).some((o) => o.disabled && clean(o.text, Infinity).toLowerCase() === clean(value, Infinity).toLowerCase())) {
+      if (!option && value.trim() && Array.from(el.options).some((o) => blocked(o) && isOption(o, clean(value, Infinity).toLowerCase()))) {
         return { ok: false, error: `${ref} has that option, but it can't be chosen now.` };
       }
       if (!option) return { ok: false, error: `${ref} has no such option; snapshot it to see its options.` };

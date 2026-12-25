@@ -276,7 +276,7 @@ def test_dropdowns_show_every_option_and_take_only_the_one_meant(agent):
     page, run, ref = agent(
         "<select aria-label=Country>"
         + "".join(f"<option>{o}</option>" for o in options)
-        + "<option disabled>Atlantis</option></select>"
+        + "<option disabled>Atlantis</option><option>Atlantis Plus</option></select>"
         "<select aria-label=Colours multiple><option selected>red</option><option>blue</option></select>"
         "<select aria-label=Prefecture><option>大阪府</option><option>東京都</option></select>"
     )
@@ -296,6 +296,7 @@ def test_dropdowns_show_every_option_and_take_only_the_one_meant(agent):
     assert run("select", ref = country, value = "land 1")["ok"] and chosen("Country") == ["Land 1"]
     assert "several options" in run("select", ref = country, value = "Lan")["error"]
     assert "can't be chosen now" in run("select", ref = country, value = "atlantis")["error"]
+    assert chosen("Country") == ["Land 1"]
     assert run("select", ref = ref("Colours"), value = "blue")["ok"]
     assert chosen("Colours") == ["red", "blue"]
     assert run("select", ref = ref("Prefecture"), value = "京")["ok"]
