@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan on an AMD APU under Windows maps weights that fit its fixed memory but not the free RAM."""
+"""Vulkan on an AMD APU under Windows reads weights that fit its fixed memory but not the free RAM
+past the file cache."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import pytest
 import core.inference.llama_cpp as llama_cpp_module
 from core.inference.llama_cpp import LlamaCppBackend
 
+from .test_host_oversized_drops_mlock import _vulkan_install
 from .test_llama_cpp_placement import (  # noqa: F401 -- fixtures by name
     _backend,
     _launch,
@@ -28,7 +30,7 @@ RADEON = "AMD Radeon(TM) 8060S Graphics"
 def _clean_env(monkeypatch):
     for name in (
         "UNSLOTH_ALLOW_HOST_OFFLOAD",
-        "UNSLOTH_WINDOWS_APU_MMAP",
+        "UNSLOTH_WINDOWS_APU_DIRECT_IO",
         "LLAMA_ARG_LOAD_MODE",
         "LLAMA_ARG_MMAP",
         "LLAMA_ARG_MLOCK",
@@ -52,6 +54,8 @@ def _start(
     igpu = True,
     name = RADEON,
     vulkan = True,
+    table_gb = 0,
+    launched = None,
     **asked,
 ):
     """The llama-server command. ``held_gb``: what other programs keep in the fixed memory, idle, so
@@ -67,6 +71,7 @@ def _start(
         "_igpu_dedicated_used_bytes": lambda counter = "Dedicated Usage": (
             2 * GIB if counter != "Total Committed" else held_gb and held_gb * GIB
         ),
+        "_lazy_read_host_bytes": lambda *a, **k: table_gb * GIB,
         "_windows_apu_carve_out_free_mib": lambda: free_gb and free_gb * 1024,
         "_run_vulkan_probe": lambda *a, **k: [
             {"index": 0, "name": name, "is_igpu": igpu, "type_known": True}
@@ -74,7 +79,12 @@ def _start(
     }
     with monkeypatch.context() as mp:
         caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
-        caps.update(supports_load_mode = True, supports_load_mode_auto = True)
+        caps.update(
+            supports_load_mode = True,
+            supports_load_mode_auto = True,
+            supports_lazy_mode = True,
+            lazy_mode_flag = "--lazy-mode",
+        )
         mp.setattr(LlamaCppBackend, "probe_server_capabilities", lambda *a, **k: caps)
         for attr, fake in fakes.items():
             mp.setattr(LlamaCppBackend, attr, staticmethod(fake))
@@ -83,26 +93,45 @@ def _start(
         mp.setattr(shutil, "which", lambda *_a, **_kw: None)
         mp.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 64 * 1024)
         mp.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
-        return _launch(backend, gguf, **asked)["cmd"]
+        cmd = _launch(backend, gguf, **asked)["cmd"]
+    if launched is not None:
+        launched.append(backend)
+    return cmd
 
 
-def test_weights_larger_than_the_free_ram_are_mapped(tmp_path, monkeypatch):
+def test_weights_larger_than_the_free_ram_skip_the_file_cache(tmp_path, monkeypatch):
     cmd = _start(tmp_path, monkeypatch)
-    assert _values(cmd, "--load-mode") == ["mmap"], cmd
-    assert _values(cmd, "--fit") == ["off"] and "--fit-target" not in cmd, cmd
+    assert _values(cmd, "--load-mode") == ["dio"], cmd
+    assert _values(cmd, "--fit") == ["off"] and "--lazy-mode" not in cmd, cmd
 
 
-def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, monkeypatch):
-    cmd = _start(tmp_path, monkeypatch, weights_gb = 90, gpu_memory_mode = "manual")
-    assert _values(cmd, "--load-mode") == ["mmap"], cmd
-    # 8 of the 102 GB llama.cpp reads as free are RAM; it keeps 1 GB more.
-    assert _values(cmd, "--fit-target")[-1:] == [str(9 * 1024)], cmd
+def test_a_large_lookup_table_stays_on_the_disk(tmp_path, monkeypatch):
+    cmd = _start(tmp_path, monkeypatch, table_gb = 11)
+    assert _values(cmd, "--load-mode") == ["dio"] and _values(cmd, "--lazy-mode") == ["on"], cmd
+
+
+def test_a_start_without_the_gpu_gives_it_up(tmp_path, monkeypatch):
+    launched = []
+    cmd = _start(tmp_path, monkeypatch, launched = launched)
+    (backend,) = launched
+    # The next message must not reload the model for it.
+    assert backend._memory_direct_io is True and backend._memory_policy_active is False
+    binary = _vulkan_install(tmp_path, monkeypatch)
+    backend._llama_server_env_for_binary = lambda _binary: {"PATH": "/p", "LD_LIBRARY_PATH": "/p"}
+    replay = backend._prepare_cpu_fallback_launch(
+        binary, [binary, *cmd[1:]], {}, {"supports_load_mode": True}, avail_mib = 24 * 1024
+    )
+    try:
+        assert replay is not None and "dio" not in replay[0], replay
+    finally:
+        backend._cleanup_cpu_fallback_runtime()
 
 
 @pytest.mark.parametrize(
     "change",
     [
         {"weights_gb": 17},
+        {"weights_gb": 90, "gpu_memory_mode": "manual"},
         {"avail_gb": 60},
         {"fixed_gb": 0},
         {"weights_gb": 7, "avail_gb": 5, "fixed_gb": 12},
@@ -119,6 +148,7 @@ def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, mon
     ],
     ids = [
         "fits-the-free-ram",
+        "llama-cpp-may-leave-layers-on-the-cpu",
         "more-free-ram",
         "size-unread",
         "small-fixed-memory",
@@ -133,11 +163,11 @@ def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, mon
 )
 def test_other_loads_keep_their_mode(tmp_path, monkeypatch, change):
     cmd = _start(tmp_path, monkeypatch, **change)
-    assert "mmap" not in _values(cmd, "--load-mode"), cmd
+    assert not {"dio", "mmap"} & set(_values(cmd, "--load-mode")), cmd
 
 
 def test_the_switch_turns_it_off(tmp_path, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_WINDOWS_APU_MMAP", "0")
+    monkeypatch.setenv("UNSLOTH_WINDOWS_APU_DIRECT_IO", "0")
     assert "--load-mode" not in _start(tmp_path, monkeypatch)
 
 
