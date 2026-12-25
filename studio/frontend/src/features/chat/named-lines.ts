@@ -213,7 +213,9 @@ function wrappedFile(text: string): TextFile | null {
   };
 }
 
-type Placed = { start: number; end: number };
+type Placed = { start: number; end: number; file: TextFile };
+// The attached file right beside a mention, or "other" for a file that is not attached.
+type Beside = { place?: Placed; of?: boolean; other?: boolean };
 
 const IN_FILE =
   /^(?:of|in|inside|from|at|von|aus|im|de|del|della|di|da|do|du|dans|em|en|van|uit|i|av|från|ur|z|ze|w|v|из|в|з|із|у|dari|của|trong|من|في|از|در)$/;
@@ -224,19 +226,19 @@ const isFileName = (text: string) =>
   isTextAttachmentName(trimName(text)) || isTextAttachmentName(trimName(text).replace(/\.\w+$/, ""));
 
 // `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
-function namesAnotherFile(line: string, { start, end }: Placed, attached: Placed[]): boolean {
+function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): Beside {
   const before = line.slice(Math.max(0, start - 200), start);
   const [, gap = "", word = "", quote = "", next = ""] =
     /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)([^\s"'`()<>,;:?!]+)/u.exec(line.slice(end, end + 200)) ?? [];
   const nextStart = end + gap.length + word.length + quote.length;
-  const nextIsAttached = attached.some((file) => file.start < nextStart + next.length && nextStart < file.end);
-  if (IN_FILE.test(word.trim()) && (nextIsAttached || isFileName(next))) return !nextIsAttached;
+  const nextPlace = attached.find((place) => place.start < nextStart + next.length && nextStart < place.end);
+  if (IN_FILE.test(word.trim()) && !/[,:]/.test(gap) && (nextPlace || isFileName(next))) return nextPlace ? { place: nextPlace, of: true } : { other: true };
   const quoted = /$(?<=["']([^"']+)(["'], ?))/.exec(before);
   const [, last, tail] = quoted ?? /$(?<=([^\s"'`()<>]+)(["'`)]*[,:]?(?: (?:on|at))? ?))/.exec(before) ?? ["", "", ""];
   const lastEnd = start - tail.length - last.length + trimName(last).length;
-  if (attached.some((file) => file.start < lastEnd && lastEnd <= file.end)) return false;
-  if (quoted || isFileName(last)) return true;
-  return !nextIsAttached && isFileName(next) && (!word || attached.length === 0);
+  const place = attached.find((file) => file.start < lastEnd && lastEnd <= file.end);
+  if (place) return { place };
+  return { other: Boolean(quoted) || isFileName(last) || (!nextPlace && isFileName(next) && (!word || attached.length === 0)) };
 }
 
 // "my app.py" does not also name app.py, so the longest name wins. app.py and App.py tie and both count.
@@ -258,23 +260,36 @@ function placesOf(text: string, files: TextFile[]) {
 // main.py:90, main.py(90,5), main.py#L12-L40
 const SHORTHAND = new RegExp(`(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?`, "uy");
 
-// "line 3 of a.py with line 4 of b.py": files and mentions that take turns pair up in order, else each mention means every file.
-function filesOf(mentions: Mention[], named: (Placed & { file: TextFile })[], files: TextFile[]): Map<Mention, TextFile[]> {
-  const items: (Placed & { file?: TextFile; mention?: Mention })[] = [
-    ...named,
-    ...mentions.map((mention) => ({ mention, start: mention.start, end: mention.end })),
-  ].sort((a, b) => a.start - b.start);
-  const fileRuns: TextFile[][] = [];
+const filesIn = (places: Placed[]) => [...new Set(places.map(({ file }) => file))];
+
+// "of a.py and b.py", "a.py and b.py line 3"
+function listedWith(line: string, places: Placed[], { place, of }: Beside): Placed[] {
+  let [first, last] = [places.indexOf(place!), places.indexOf(place!)];
+  const joined = (index: number) =>
+    index > 0 && index < places.length && /^["'`)\s,&]*(?:\p{L}+ )?["'`(]*$/u.test(line.slice(places[index - 1].end, places[index].start));
+  if (of) while (joined(last + 1)) last += 1;
+  else while (joined(first)) first -= 1;
+  return places.slice(first, last + 1);
+}
+
+// With an "of", each mention means the file beside it: "line 3 of a.py against b.py line 4". Else files and mentions that
+// take turns pair up in order: "in a.py line 3 and in b.py line 4". Any other mention means every file.
+function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[], files: TextFile[]): Map<Mention, TextFile[]> {
+  if ([...mentions.values()].some(({ of }) => of)) {
+    return new Map([...mentions].map(([mention, beside]) => [mention, beside.place ? filesIn(listedWith(line, places, beside)) : files]));
+  }
+  const fileRuns: Placed[][] = [];
   const mentionRuns: Mention[][] = [];
-  for (const [index, { file, mention }] of items.entries()) {
-    const starts = index === 0 || !items[index - 1].file !== !file;
-    if (starts && file) fileRuns.push([]);
-    if (starts && mention) mentionRuns.push([]);
-    if (file) fileRuns.at(-1)!.push(file);
-    if (mention) mentionRuns.at(-1)!.push(mention);
+  let previous: Placed | Mention | undefined;
+  for (const item of [...places, ...mentions.keys()].sort((a, b) => a.start - b.start)) {
+    const starts = !previous || "file" in previous !== "file" in item;
+    if (starts) ("file" in item ? fileRuns : mentionRuns).push([]);
+    if ("file" in item) fileRuns.at(-1)!.push(item);
+    else mentionRuns.at(-1)!.push(item);
+    previous = item;
   }
   const paired = fileRuns.length === mentionRuns.length;
-  return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? [...new Set(fileRuns[index])] : files] as const)));
+  return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? filesIn(fileRuns[index]) : files] as const)));
 }
 
 // `elsewhere`: the lines of the longest snippet or code block since the file, which an unnamed line may be about.
@@ -296,15 +311,15 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[], elsew
     const [, first, last = first] = matchesAt(SHORTHAND, text, end) ?? [];
     if (first) want([file], [[Number(first), Number(last)]]);
   }
-  const named = [...new Set(places.map(({ file }) => file))];
+  const named = filesIn(places);
   for (const line of text.split("\n")) {
     const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
     if (mentions.length === 0) continue;
     const beside = placesOf(line, named);
-    const own = mentions.filter((mention) => !namesAnotherFile(line, mention, beside));
-    const targets = beside.length > 0 ? [...new Set(beside.map(({ file }) => file))] : named.length > 0 ? named : current;
-    const owners = filesOf(own, beside, targets);
-    for (const mention of own) {
+    const own = new Map(mentions.map((mention) => [mention, fileBeside(line, mention, beside)] as const).filter(([, { other }]) => !other));
+    const targets = beside.length > 0 ? filesIn(beside) : named.length > 0 ? named : current;
+    const owners = filesOf(line, own, beside, targets);
+    for (const mention of own.keys()) {
       want(owners.get(mention)!, named.length > 0 ? mention.ranges : mention.ranges.filter(([, last]) => last > elsewhere));
     }
   }
@@ -387,7 +402,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const count = text.trim().split("\n").length;
     if (count > 1) elsewhere = Math.max(elsewhere, count);
     // "line 91 of the same file" is about the file just named, and about one sent along with that question.
-    const named = placesOf(plainText(text), files).map(({ file }) => file);
+    const named = filesIn(placesOf(plainText(text), files));
     const sent = message.attachments?.length && !current.some((file) => named.includes(file)) ? current : [];
     if (named.length > 0) current = [...new Set([...sent, ...named])];
     return text;

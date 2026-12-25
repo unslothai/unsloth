@@ -215,6 +215,8 @@ test("with several files, the line comes from the file the question names, else 
     "In app.py line 3 and in util.py line 4",
     "Vergleiche Zeile 3 von app.py mit Zeile 4 von util.py",
     "app.pyの3行目とutil.pyの4行目を比べて",
+    "app.py line 3 against line 4 of util.py",
+    "Unlike util.py, line 3 of app.py. And util.py line 4",
     "比较app.py的第3行和util.py的第4行",
     "app.py의 3번째 줄과 util.py의 4번째 줄",
   ]) {
@@ -231,6 +233,10 @@ test("with several files, the line comes from the file the question names, else 
   assert.deepEqual(added(user("line 3 of my app.py vs line 4 of util.py", code, other, mine)), [
     ["my app.py", row(3, "mine")],
     ["util.py", row(4, "util")],
+  ]);
+  assert.deepEqual(added(user("Explain app.py, then line 3 of util.py and line 4.", code, other)), [
+    ["util.py", `${row(3, "util")}\n${row(4, "util")}`],
+    ...lines(row(4)),
   ]);
   const upper = file("App.py", rows("upper", 50));
   assert.deepEqual(added(user("App.py:3", code, upper)), [...lines(row(3)), ["App.py", row(3, "upper")]]);
