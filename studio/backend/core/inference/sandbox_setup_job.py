@@ -184,7 +184,10 @@ def _outcome(job: SetupJob, argv: list[str], code: int | None, lines: list[str])
         and "--prepare-host" not in argv
         and code == _RUNTIME_IN_USE
     ):
-        job.note = "A running Python or Terminal call is using the runtime; try again once it ends."
+        job.note = (
+            "A running Python or Terminal call, or a virus scanner, is using the files; "
+            "try again in a minute."
+        )
     return "failed"
 
 

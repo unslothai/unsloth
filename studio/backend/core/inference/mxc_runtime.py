@@ -20,6 +20,9 @@ MXC_SCHEMA_VERSION = "1.0.0"
 PROFILE_ID = "unsloth-mxc-windows-processcontainer-v3"
 RELEASE_REPOSITORY = "microsoft/mxc"
 _DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
+# The same packages under another host name, for a network where the first one fails or is blocked.
+_SECOND_NPM_REGISTRY = "https://registry.yarnpkg.com/"
+PUBLIC_NPM_REGISTRIES = (_DEFAULT_NPM_REGISTRY, _SECOND_NPM_REGISTRY)
 _NPM_TARBALL_PATH = "@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"
 # Unlike the frontend build, npm's own variable counts: the archive is pinned by size and sha256.
 _NPM_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
@@ -59,7 +62,8 @@ class MxcPin:
     @property
     def urls(self) -> tuple[str, ...]:
         path = _NPM_TARBALL_PATH.format(version = self.version)
-        return tuple(dict.fromkeys((_npm_registry() + path, _DEFAULT_NPM_REGISTRY + path)))
+        registries = (_npm_registry(), *PUBLIC_NPM_REGISTRIES)
+        return tuple(dict.fromkeys(registry + path for registry in registries))
 
     @property
     def has_host_prep(self) -> bool:
@@ -219,6 +223,10 @@ _lock = threading.RLock()
 
 class MxcRuntimeUnavailable(RuntimeError):
     pass
+
+
+class MxcRuntimeBusy(MxcRuntimeUnavailable):
+    """Another program (usually a virus scanner) holds the file right now; it is not known to be bad."""
 
 
 @dataclass(frozen = True)
@@ -415,6 +423,8 @@ def _sha256_file(path: Path) -> str:
             digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(_HASH_CHUNK), b""):
                 digest.update(chunk)
+    except PermissionError as exc:
+        raise MxcRuntimeBusy(f"the managed {path.name} is held by another program") from exc
     except OSError as exc:
         raise MxcRuntimeUnavailable("the managed wxc-exec.exe could not be read") from exc
     return digest.hexdigest()
@@ -880,7 +890,7 @@ def _open_artifact_guard(path: Path) -> object:
     handle = create_file(str(path), 0x80000000, 0x1, None, 3, 0x80, None)
     invalid = ctypes.c_void_p(-1).value
     if handle in (None, invalid):
-        raise MxcRuntimeUnavailable(f"the managed {path.name} could not be locked for launch")
+        raise MxcRuntimeBusy(f"the managed {path.name} could not be locked for launch")
     return _WindowsHandleGuard(int(handle))
 
 
