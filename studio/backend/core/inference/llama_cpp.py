@@ -852,6 +852,44 @@ class GpuMemoryShortError(RuntimeError):
         self.host = host
 
 
+# After 3 idle minutes a server stops asking for its memory to stay resident. macOS then reports none of
+# it as in use and most of it as available RAM, until its next reply takes it back (M5 Max, Gemma 4 26B:
+# 17464 of 17464 MiB). A further model counts it as if it were in use; 0 restores the plain reading.
+_METAL_COUNTS_IDLE_ENV = "UNSLOTH_METAL_COUNTS_IDLE_MODELS"
+# Below this it is the drift between two readings, not a model.
+_METAL_IDLE_MIN_BYTES = 1024**3
+
+
+def _apple_gpu_in_use_bytes() -> Optional[int]:
+    from utils.hardware import is_apple_silicon
+
+    if not is_apple_silicon():
+        return None
+    from utils.hardware.hardware import _read_apple_gpu_stats
+
+    return _read_apple_gpu_stats().get("vram_used_bytes")
+
+
+def _apple_idle_models_bytes(in_use: Optional[int] = None) -> int:
+    """What our own running servers took at their load and macOS no longer reports as in use."""
+    if _env_switch_off(_METAL_COUNTS_IDLE_ENV):
+        return 0
+    held = [
+        backend._apple_load_reading
+        for backend in _serving_backends_snapshot()
+        if getattr(backend, "_apple_load_reading", None)
+        and getattr(getattr(backend, "_process", None), "poll", lambda: 0)() is None
+    ]
+    if not held:
+        return 0
+    if in_use is None:
+        in_use = _apple_gpu_in_use_bytes()
+    if in_use is None:
+        return 0
+    gone = min(before for before, _ in held) + sum(took for _, took in held) - in_use
+    return gone if gone >= _METAL_IDLE_MIN_BYTES else 0
+
+
 def _apple_wired_headroom_bytes() -> Optional[int]:
     """Wired GPU memory a Metal load may still take, system-wide; None if unknown."""
     from utils.hardware import is_apple_silicon
@@ -881,6 +919,7 @@ def _apple_wired_headroom_bytes() -> Optional[int]:
     in_use = _read_apple_gpu_stats().get("vram_used_bytes")
     if in_use is None:
         return None
+    in_use += _apple_idle_models_bytes(in_use)
     return max(0, int((cap_bytes - in_use) * _APPLE_WIRED_CEILING_FRACTION))
 
 
@@ -894,7 +933,7 @@ def _apple_budget_beside_media_mib(held_mib: int, unallocated_mib: int) -> int:
     available = int(psutil.virtual_memory().available)
     left = working_set // mib - held_mib
     if available > 0:
-        left = min(left, available // mib - unallocated_mib)
+        left = min(left, (available - _apple_idle_models_bytes()) // mib - unallocated_mib)
     return max(0, int(left * _APPLE_UNIFIED_MEMORY_FRACTION))
 
 
@@ -20675,6 +20714,9 @@ class LlamaCppBackend:
         self._last_kill_vram_baseline: Optional[dict[int, tuple[int, float]]] = None
         self._planned_vram_mib: dict[int, int] = {}
         self._pending_plan_mib: dict[int, int] = {}
+        # Bytes in use on Apple's GPU right before this server's launch, and with them what its load took.
+        self._apple_in_use_before: Optional[int] = None
+        self._apple_load_reading: Optional[tuple[int, int]] = None
 
         if manages_processes:
             _reaped = self._kill_orphaned_servers()
@@ -28182,7 +28224,8 @@ class LlamaCppBackend:
         except Exception:
             available = 0
         if available > 0 and not ignore_available:
-            rec_bytes = min(rec_bytes, available)
+            # Never 0, which would mean "not Apple Silicon".
+            rec_bytes = min(rec_bytes, max(64 * 1024**2, available - _apple_idle_models_bytes()))
         return int(rec_bytes * _APPLE_UNIFIED_MEMORY_FRACTION)
 
     def _apple_spilled_moe_ctx(
@@ -43478,6 +43521,7 @@ class LlamaCppBackend:
         env = _kv_lend_logits_env(cmd, env) or env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
+        self._apple_in_use_before = _apple_gpu_in_use_bytes()
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
         # The mmproj text-only retry reaches a spawn without passing _spawn_and_wait.
@@ -61057,6 +61101,7 @@ class LlamaCppBackend:
                         _attempt_env = (
                             _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
                         )
+                        self._apple_in_use_before = _apple_gpu_in_use_bytes()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -65200,12 +65245,16 @@ class LlamaCppBackend:
 
     def _publish_healthy(self) -> bool:
         """Publishes _healthy under the spawn lock, so a stale load cannot publish after teardown."""
+        before = getattr(self, "_apple_in_use_before", None)
+        in_use = _apple_gpu_in_use_bytes() if before is not None else None
         with self._spawn_lock:
             if self._spawn_is_stale():
                 logger.info("load no longer belongs to this lifecycle; not publishing it healthy")
                 return False
             self._healthy = True
             self._planned_vram_mib = dict(getattr(self, "_pending_plan_mib", {}))
+            if in_use is not None and in_use > before:
+                self._apple_load_reading = (before, in_use - before)
             return True
 
     def _close_attempt_log(
@@ -65412,6 +65461,7 @@ class LlamaCppBackend:
                     pass
             self._process = None
             self._planned_vram_mib = {}
+            self._apple_load_reading = None
             pc_restart_guard.note_unload(self)
             # Remove the pidfile only once exit is confirmed; with no child handle drop it as before.
             if getattr(self, "_owns_pidfile", True) and (
