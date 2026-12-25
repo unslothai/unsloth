@@ -829,7 +829,6 @@ const SingleContent = memo(function SingleContent({
   const browserFloating =
     useBrowserStore((state) => state.floating) && showBrowserPanel && !browserFullView;
   const browserDocked = showBrowserPanel && !browserFloating;
-  // Closed or covered, the panel still runs other chats' pages with entered text.
   const holdsTypedPages = useBrowserStore((state) =>
     state.tabs.some((tab) => tab.typedAt !== undefined && tab.chat !== state.chat),
   );

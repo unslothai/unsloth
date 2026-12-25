@@ -557,7 +557,6 @@ export function chatTabs(state: Pick<BrowserState, "tabs" | "chat">): BrowserTab
   return state.tabs.filter((tab) => tab.chat === state.chat);
 }
 
-/** A chat that was never saved can't be opened again, so its pages with entered text need not stay running. */
 async function releaseUnsavedChat(chat: string): Promise<void> {
   if (!(await chatIsUnsaved(chat))) return;
   const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
