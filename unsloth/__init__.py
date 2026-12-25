@@ -2473,6 +2473,14 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none

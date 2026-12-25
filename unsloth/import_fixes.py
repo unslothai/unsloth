@@ -16582,6 +16582,46 @@ def fix_transformers_nemochonk_native():
     AutoTokenizer.from_pretrained = classmethod(tokenizer_from_pretrained)
 
 
+def fix_transformers_mistral_tokenizer_choice():
+    """With mistral-common installed (vLLM and the GGUF converter bring it), transformers 5.15+ reads a repo that has
+    tekken.json with MistralCommonBackend: no Jinja chat template, and a chat ending in a reply is an error, so
+    training stops. Keep reading tokenizer.json when the repo has one, as without mistral-common: same token ids."""
+    try:
+        from transformers.models.auto import tokenization_auto
+        from transformers.utils import cached_file
+    except Exception:
+        return
+    original = getattr(tokenization_auto, "_use_mistral_format", None)
+    if original is None or getattr(original, "_unsloth_prefers_tokenizer_json", False):
+        return
+
+    @functools.wraps(original)
+    def _use_mistral_format(
+        pretrained_model_name_or_path,
+        mistral_format = None,
+        **kwargs,
+    ):
+        use = original(pretrained_model_name_or_path, mistral_format = mistral_format, **kwargs)
+        if not use or mistral_format is not None:
+            return use
+        hub_names = ("subfolder", "revision", "token", "cache_dir", "local_files_only")
+        hub_kwargs = {name: kwargs[name] for name in hub_names if kwargs.get(name) is not None}
+        return (
+            cached_file(
+                pretrained_model_name_or_path,
+                "tokenizer.json",
+                _raise_exceptions_for_gated_repo = False,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+                **hub_kwargs,
+            )
+            is None
+        )
+
+    _use_mistral_format._unsloth_prefers_tokenizer_json = True
+    tokenization_auto._use_mistral_format = _use_mistral_format
+
+
 class _BailingHybridLowRankQuery:
     """`q_b_proj(q_a_layernorm(q_a_proj(x)))` standing in for the attention's `q_proj` call. Not a
     module, so the state dict holds the three checkpoint tensors and no `q_proj`."""
