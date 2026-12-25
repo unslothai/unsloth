@@ -716,7 +716,8 @@ def _save_shown_charts(plt):
     import functools
     import weakref
 
-    from matplotlib.backend_bases import FigureCanvasBase, FigureManagerBase
+    from matplotlib.backend_bases import FigureManagerBase
+    from matplotlib.figure import Figure
 
     # HOME is that folder, also after a cd.
     home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
@@ -724,7 +725,7 @@ def _save_shown_charts(plt):
     charts = weakref.WeakKeyDictionary()
     made, last = [], []
     stand_ins = weakref.WeakSet()
-    show, gcf, print_figure = plt.show, plt.gcf, FigureCanvasBase.print_figure
+    show, gcf, savefig = plt.show, plt.gcf, Figure.savefig
 
     def _blank(figure):
         return figure.get_children() == [figure.patch]
@@ -784,19 +785,20 @@ def _save_shown_charts(plt):
             stand_ins.add(figure)
         return figure
 
-    @functools.wraps(print_figure)
-    def _print_figure(self, filename, *args, **kwargs):
+    @functools.wraps(savefig)
+    def _savefig(self, fname, *args, **kwargs):
         # show() closed the chart, so plt.savefig() after it made a new, empty figure.
-        if self.figure in stand_ins and _blank(self.figure):
-            self = last[0].canvas
-        unchanged = not self.figure.stale
-        result = print_figure(self, filename, *args, **kwargs)
-        if isinstance(filename, (str, os.PathLike)):
+        if self in stand_ins and _blank(self):
+            self = last[0]
+        unchanged = not self.stale
+        result = savefig(self, fname, *args, **kwargs)
+        if isinstance(fname, (str, os.PathLike)):
             try:
-                path = os.fspath(filename)
+                path = os.fspath(fname)
                 if not (kwargs.get("format") or os.path.splitext(path)[1].strip(".")):
-                    path = f"{path.rstrip('.')}.{self.get_default_filetype()}"  # as matplotlib does
-                _saved_by_code(self.figure, path, unchanged)
+                    # as matplotlib does
+                    path = f"{path.rstrip('.')}.{self.canvas.get_default_filetype()}"
+                _saved_by_code(self, path, unchanged)
             except Exception:  # noqa: BLE001
                 pass
         return result
@@ -814,7 +816,7 @@ def _save_shown_charts(plt):
         if names:
             print(f"plt.show() saved {', '.join(names)}", file = sys.stderr)
 
-    FigureManagerBase.show, FigureCanvasBase.print_figure = _manager_show, _print_figure
+    FigureManagerBase.show, Figure.savefig = _manager_show, _savefig
     plt.show, plt.gcf = _show, _gcf
     atexit.register(_name_charts)
 

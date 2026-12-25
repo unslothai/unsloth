@@ -846,6 +846,16 @@ def test_a_chart_the_code_saves_and_shows_appears_once(monkeypatch, tmp_path, co
     assert text.startswith("True")
 
 
+def test_a_shown_chart_is_saved_with_the_options_asked_for(monkeypatch, tmp_path):
+    code = (
+        "plt.plot([1, 2]); plt.show(); plt.savefig('x.png', transparent=True)\n"
+        "from PIL import Image; print(Image.open('x.png').getchannel('A').resize((1, 1)).getpixel((0, 0)) < 60)"
+    )
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == ["x.png"]
+    assert text.startswith("True")
+
+
 def test_a_shown_chart_never_replaces_a_file(monkeypatch, tmp_path):
     images, _, folder = _pictures(
         monkeypatch, tmp_path, "plt.plot([1, 2]); plt.show()", files = ["chart-1.png"]
