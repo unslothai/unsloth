@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When every caption is cached, an image LoRA run loads the VAE and leaves the text encoders on disk."""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,8 +23,6 @@ class _Reached(Exception):
 
 
 class _Run:
-    """``_train_dit`` through the conditioning phase with a real caption cache and stand-in weights."""
-
     def __init__(self, monkeypatch, tmp_path):
         self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
         for name, mod in (
@@ -81,7 +77,6 @@ class _Run:
         return [(torch.full((2,), float(len(c))),) for c in captions]
 
     def __call__(self, captions, **cfg):
-        """(text encoder loads, VAE-only loads, captions encoded, latent cache builds)."""
         self.full = self.vae_only = self.built = 0
         self.encoded = []
         self.monkeypatch.setattr(
@@ -196,9 +191,6 @@ def test_a_family_without_a_vae_loader_loads_the_whole_set(run):
     assert run(["a", "a"]) == (1, 0, [], 1)
 
 
-# ---- the real loaders ---------------------------------------------------------------------------------------
-
-
 def _tiny_vae(cls):
     import diffusers
 
@@ -235,7 +227,6 @@ def test_the_vae_alone_is_bit_for_bit_the_conditioners_vae(
         for name, p in inspect.signature(cls.__init__).parameters.items()
         if name != "self" and p.default is inspect.Parameter.empty
     }
-    # The saved folder has no text encoder, so the pipeline load is told to expect none.
     absent = {name: None for name in parts if name not in ("vae", "scheduler", "transformer")}
     monkeypatch.setattr(cls, "from_pretrained", partial(cls.from_pretrained, **absent))
     parts.update(vae = _tiny_vae(vae_cls), scheduler = diffusers.FlowMatchEulerDiscreteScheduler())
@@ -248,7 +239,6 @@ def test_the_vae_alone_is_bit_for_bit_the_conditioners_vae(
     alone = spec.load_vae(cfg)
     assert torch.equal(before, torch.get_rng_state()), "the load must not move the training stream"
     assert type(alone) is type(whole) and alone.training == whole.training
-    # Only the recorded folder may differ (``vae/`` itself against its parent).
     configs = [{**vae.config, "_name_or_path": None} for vae in (alone, whole)]
     assert configs[0] == configs[1]
     got, want = alone.state_dict(), whole.state_dict()

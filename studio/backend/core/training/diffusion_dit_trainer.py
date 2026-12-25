@@ -219,8 +219,7 @@ class _FamilySpec:
     timestep_density: str = "logit_normal"
     # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
     after_adapter: Optional[Callable[..., Any]] = None
-    # cfg -> the VAE ``load_conditioners`` returns, on its own. None: the text encoders load even when every text is cached.
-    # MOSS stays None: loading its encoder draws random numbers, so skipping it would change the run.
+    # MOSS stays None: its encoder load draws random numbers, so skipping it would change the run.
     load_vae: Optional[Callable[..., Any]] = None
 
 
@@ -391,8 +390,6 @@ def _load_vae(
     dtype = "bfloat16",
     live_cache = False,
 ):
-    """The VAE alone, bit for bit the one ``load_conditioners`` returns: read at ``dtype``, then fp32.
-    ``live_cache``: for the families whose loader follows a cache-folder change."""
     import torch
     from diffusers import AutoModel
 
@@ -3907,8 +3904,7 @@ def _load_conditioning(
     pcache,
     reopen = None,
 ):
-    """(pipe, vae, None), or (None, vae, embeddings) when every text is cached: the text encoders, the bulk of the
-    load, then stay on disk. ``reopen``: the cache is re-keyed after the load, so the texts must still be cached."""
+    """``reopen``: the cache is re-keyed after the load, so the texts must still be cached."""
     load_vae = getattr(spec, "load_vae", None)
     if load_vae is not None and pcache is not None:
         embeds = []
@@ -3922,7 +3918,7 @@ def _load_conditioning(
                 vae = load_vae(cfg)
                 if reopen is None or _rekey_conditioning_cache(pcache, reopen) is pcache:
                     return None, vae, embeds
-            except Exception:  # noqa: BLE001 -- the full load below raises its own error if the base is broken
+            except Exception:  # noqa: BLE001 -- the full load below raises the real error if the base is broken
                 pass
             vae = embeds = None
     return (*spec.load_conditioners(cfg, device, weight_dtype), None)
