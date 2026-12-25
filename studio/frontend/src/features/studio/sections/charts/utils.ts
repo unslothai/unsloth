@@ -104,6 +104,39 @@ export function compressSeries<T>(data: T[], maxPoints: number): T[] {
   );
 }
 
+/**
+ * The rows an RL chart draws. Beside the steps the loss charts keep (their synced tooltips look a step up by value),
+ * the visible window and every line get their own reduction, so zooming in and rare points (evaluations) lose nothing.
+ */
+export function compressRlRows(
+  rows: Record<string, number>[],
+  visibleStepDomain: [number, number],
+): Record<string, number>[] {
+  if (rows.length <= MAX_RENDER_POINTS) {
+    return rows;
+  }
+
+  const [start, end] = visibleStepDomain;
+  const rowsByLine = new Map<string, Record<string, number>[]>();
+  for (const row of rows) {
+    for (const key in row) {
+      const line = rowsByLine.get(key);
+      if (line) {
+        line.push(row);
+      } else {
+        rowsByLine.set(key, [row]);
+      }
+    }
+  }
+  const visible = rows.filter((row) => row.step >= start && row.step <= end);
+  const kept = new Set(
+    [visible, ...rowsByLine.values()].flatMap((part) =>
+      compressSeries(part, MAX_RENDER_POINTS),
+    ),
+  );
+  return rows.filter((row) => kept.has(row));
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -143,8 +176,9 @@ export function buildYDomain(
     return [floor ?? 0, (floor ?? 0) + 1];
   }
 
-  const min = Math.min(...finiteValues);
-  const max = Math.max(...finiteValues);
+  // Not Math.min(...finiteValues): a long run has more values than a call takes arguments.
+  const min = finiteValues.reduce((low, value) => Math.min(low, value));
+  const max = finiteValues.reduce((high, value) => Math.max(high, value));
   const atFloor = (low: number): number =>
     floor !== undefined && min >= floor ? Math.max(floor, low) : low;
 
