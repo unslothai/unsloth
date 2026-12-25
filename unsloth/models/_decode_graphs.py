@@ -121,28 +121,27 @@ def _default_ok():
 
 
 def _rocm_default_ok():
-    return _rocm_16bit_ok() or _rocm_nf4_ok()
+    # One card is enough here: a Ryzen's own graphics is often visible beside the Radeon card. default_covers()
+    # then looks at the cards the model is on.
+    return any(_rocm_16bit_ok(i) or _rocm_nf4_ok(i) for i in range(torch.cuda.device_count()))
 
 
-def _rocm_nf4_ok():
+def _rocm_nf4_ok(index):
     try:
         from ..kernels import nf4_lora_rows_hip
+        return nf4_lora_rows_hip.runs_on(index)
     except Exception:
         return False
-    return nf4_lora_rows_hip.on_every_card()
 
 
-def _rocm_16bit_ok():
+def _rocm_16bit_ok(index):
     if os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") == "0":
         return False
-    from ..kernels import rocm_skinny_linear
-
-    if rocm_skinny_linear.triton is None:
+    try:
+        from ..kernels import rocm_skinny_linear
+        return rocm_skinny_linear.skinny_linear_supported(torch.device("cuda", index))
+    except Exception:
         return False
-    # Every visible GPU must be a measured arch (decode may use any), else the eager default.
-    count = torch.cuda.device_count()
-    archs = [torch.cuda.get_device_properties(i).gcnArchName.split(":")[0] for i in range(count)]
-    return count > 0 and all(arch in rocm_skinny_linear._ARCHS for arch in archs)
 
 
 _DEFAULT_OK = _default_ok()
@@ -198,12 +197,25 @@ def default_covers(model):
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
-    kind = d.get(_MEASURED_WEIGHTS)
-    if kind is None:
-        kind = d[_MEASURED_WEIGHTS] = _projection_kind(model)
-    if kind == "nf4":
-        return _rocm_nf4_ok() and hasattr(next(_projections(model)), "base_layer")
-    return kind == "16bit" and _rocm_16bit_ok()
+    first = next(_projections(model), None)
+    kind, cards = d.get(_MEASURED_WEIGHTS) or (None, ())
+    if kind is None or (first is not None and _card(first) not in (None, *cards)):
+        kind, cards = d[_MEASURED_WEIGHTS] = (
+            _projection_kind(model),
+            {_card(m) for m in _projections(model)} - {None},
+        )
+    ok = {"16bit": _rocm_16bit_ok, "nf4": _rocm_nf4_ok}.get(kind)
+    if ok is None or (kind == "nf4" and not hasattr(first, "base_layer")):
+        return False
+    return bool(cards) and all(ok(index) for index in cards)
+
+
+def _card(proj):
+    """Index of the card a projection's weight is on, None for a weight in RAM (it runs on one of the other's cards)."""
+    while hasattr(proj, "base_layer"):
+        proj = proj.base_layer
+    weight = next(proj.parameters(recurse = False), None)  # not .weight: packed layers compute that
+    return weight.device.index if weight is not None and weight.device.type == "cuda" else None
 
 
 def _projections(model):

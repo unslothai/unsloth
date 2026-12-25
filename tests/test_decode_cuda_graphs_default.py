@@ -70,12 +70,13 @@ def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
     from unsloth.kernels import rocm_skinny_linear as S
 
     runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
-    runtime.setattr(G, "_rocm_nf4_ok", lambda: False)  # 4-bit has its own rule
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
     runtime.setattr(torch.cuda, "is_available", lambda: True)
     runtime.setattr(torch.cuda, "current_device", lambda: 0)
     runtime.setattr(torch.cuda, "device_count", lambda: 1)
     runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
     for arch, want in (
         ("gfx1151", True),
         ("gfx1100", False),
@@ -87,11 +88,13 @@ def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
             "get_device_properties",
             lambda i, a = arch: types.SimpleNamespace(gcnArchName = a + ":xnack-"),
         )
+        runtime.setattr(S, "_SUPPORTED", {})
         assert G._default_ok() is want, arch
         runtime.setenv("UNSLOTH_ROCM_SKINNY_LINEAR", "0")
         assert G._default_ok() is False
         runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR")
     runtime.setattr(S, "triton", None)
+    runtime.setattr(S, "_SUPPORTED", {})
     runtime.setattr(
         torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = "gfx1151")
     )
@@ -100,30 +103,33 @@ def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
     assert G._default_ok() is True
 
 
-def test_rl_default_rocm_needs_every_visible_gpu_measured(runtime):
-    """Decode can run on any visible GPU, not only the one current at import: a gfx1151 beside another arch (either
-    order) keeps the ROCm default off, two gfx1151 keep it on."""
+def test_rl_default_rocm_needs_one_measured_gpu(runtime):
+    """One visible card with a measured arch turns the default on, in any order; default_covers() then looks at the cards
+    the model is on (test_the_default_asks_the_cards_the_model_is_on)."""
     import types
 
     from unsloth.kernels import rocm_skinny_linear as S
 
     runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
-    runtime.setattr(G, "_rocm_nf4_ok", lambda: False)  # 4-bit has its own rule
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
     runtime.setattr(torch.cuda, "is_available", lambda: True)
     runtime.setattr(torch.cuda, "current_device", lambda: 0)
     runtime.setattr(torch.cuda, "device_count", lambda: 2)
     runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
     for archs, want in (
         (("gfx1151", "gfx1151"), True),
-        (("gfx1151", "gfx1100"), False),
-        (("gfx1100", "gfx1151"), False),
+        (("gfx1151", "gfx1100"), True),
+        (("gfx1100", "gfx1151"), True),
+        (("gfx1100", "gfx1100"), False),
     ):
         runtime.setattr(
             torch.cuda,
             "get_device_properties",
             lambda i, a = archs: types.SimpleNamespace(gcnArchName = a[i] + ":xnack-"),
         )
+        runtime.setattr(S, "_SUPPORTED", {})
         assert G._default_ok() is want, archs
 
 
@@ -479,9 +485,11 @@ def test_rocm_default_follows_the_one_launch_kernels(runtime):
         return m
 
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(G, "_card", lambda proj: 0)
     for skinny, nf4 in ((True, True), (True, False), (False, True), (False, False)):
-        runtime.setattr(G, "_rocm_16bit_ok", lambda on = skinny: on)
-        runtime.setattr(G, "_rocm_nf4_ok", lambda on = nf4: on)
+        runtime.setattr(G, "_rocm_16bit_ok", lambda index, on = skinny: on)
+        runtime.setattr(G, "_rocm_nf4_ok", lambda index, on = nf4: on)
         assert G._rocm_default_ok() is (skinny or nf4)
         assert G.default_covers(model(None)) is skinny
         assert G.default_covers(model("nf4")) is nf4
@@ -497,29 +505,50 @@ def test_rocm_default_follows_the_one_launch_kernels(runtime):
     assert G.default_covers(model("fp4")) is True
 
 
-def test_nf4_default_needs_the_kernel_on_every_card(runtime):
+def test_the_default_asks_the_cards_the_model_is_on(runtime):
+    """A Ryzen's own graphics beside a Radeon card changes nothing for a model on the Radeon card."""
     from unsloth.kernels import nf4_lora_rows_hip as L
 
+    archs = ("gfx1201", "gfx1036", "gfx1151")
     runtime.setattr(L, "_ENV", "1")
     runtime.setattr(L, "_FAILED", [])
     runtime.setattr(L, "is_rocm_torch", lambda torch: True)
-    for archs, want in (
-        (("gfx1151",), True),
-        (("gfx1201", "gfx1151"), True),
-        (("gfx1201", "gfx1030"), False),
-        ((), False),
+    runtime.setattr(L.H, "arch", lambda index: archs[index])
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_rocm_16bit_ok", lambda index: False)
+    runtime.setattr(G, "_card", lambda proj: proj.card)
+    runtime.setattr(G, "_projection_kind", lambda model: "nf4")
+
+    def model(*cards):
+        m = torch.nn.Module()
+        m.layers = torch.nn.ModuleList(torch.nn.Module() for _ in cards)
+        for layer, card in zip(m.layers, cards):
+            layer.q_proj = torch.nn.Module()
+            layer.q_proj.base_layer, layer.q_proj.card = torch.nn.Module(), card
+        return m
+
+    for visible, want in ((0, False), (1, True), (2, True), (3, True)):
+        runtime.setattr(torch.cuda, "device_count", lambda n = visible: n)
+        assert G._rocm_default_ok() is want, visible
+    runtime.setattr(torch.cuda, "device_count", lambda: 2)
+    for cards, want in (
+        ((0, 0), True),
+        ((0, 2), True),
+        ((1, 1), False),
+        ((0, 1), False),
+        ((None, 0), True),  # one layer kept in RAM
+        ((None, None), False),
     ):
-        runtime.setattr(torch.cuda, "device_count", lambda n = len(archs): n)
-        runtime.setattr(L.H, "arch", lambda i, a = archs: a[i])
-        assert G._rocm_nf4_ok() is want, archs
-    runtime.setattr(torch.cuda, "device_count", lambda: 1)
-    runtime.setattr(L.H, "arch", lambda i: "gfx1201")
-    assert G._rocm_nf4_ok() is True
+        assert G.default_covers(model(*cards)) is want, cards
+    moved = model(0)
+    assert G.default_covers(moved) is True
+    moved.layers[0].q_proj.card = 1
+    assert G.default_covers(moved) is False
     runtime.setattr(L, "_FAILED", ["no compiler"])
-    assert G._rocm_nf4_ok() is False
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
     runtime.setattr(L, "_FAILED", [])
     runtime.setattr(L, "_ENV", "0")
-    assert G._rocm_nf4_ok() is False
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
 
 
 def test_generate_applies_the_rocm_default_coverage_before_planning():
