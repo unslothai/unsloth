@@ -816,14 +816,37 @@ def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[An
     return [t for t in sources if id(t) in wanted]
 
 
+def _windows_commit_holds(modules: Sequence[Any]) -> bool:
+    """Whether Windows can promise the card's copy of these weights beside their mapped files, with 8 GiB to spare: past
+    its limit it grows the page file. The tensor by tensor copy needs less at once."""
+    from .windows_free_pages import _RESERVE_MIB, _memory_status_mib
+
+    tensors = {
+        id(t): t.numel() * t.element_size()
+        for module in modules
+        if hasattr(module, "parameters")
+        for t in (*module.parameters(), *module.buffers())
+        if t.device.type == "cpu"
+    }
+    return _memory_status_mib()[1] - (sum(tensors.values()) >> 20) >= _RESERVE_MIB
+
+
 def mapped_upload(
     modules: Sequence[Any],
     device: Any,
     logger: Any = None,
+    shared_radeon: bool = False,
 ) -> Any:
+    """The ring where it is the better way for a placed module. ``shared_radeon``: also on a Windows Radeon that shares
+    the PC's memory, where it takes all of the card's memory before it reads the files."""
     try:
         import torch
-        wanted = torch.device(device).type == "cuda" and _mapped_only_ring(device)
+        wanted = torch.device(device).type == "cuda" and (
+            _mapped_only_ring(device)
+            or (
+                shared_radeon and _windows_rocm_igpu_ring(device) and _windows_commit_holds(modules)
+            )
+        )
     except Exception:  # noqa: BLE001
         wanted = False
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
