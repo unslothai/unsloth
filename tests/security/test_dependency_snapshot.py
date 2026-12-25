@@ -337,6 +337,11 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
     assert set(triggers["push"]["branches"]) == {"main", "pip"}
     assert document["permissions"] == {"contents": "read"}
+    # Runs of `main`, `pip` and the schedule replace each other's snapshot, so they share one queue.
+    assert document["concurrency"] == {
+        "group": "${{ github.workflow }}",
+        "cancel-in-progress": False,
+    }
     build, submit = document["jobs"]["build"], document["jobs"]["submit"]
     assert "permissions" not in build and submit["permissions"] == {"contents": "write"}
     assert submit["needs"] == "build"

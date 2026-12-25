@@ -24,8 +24,9 @@ on:
     - cron: '27 6 * * *'
   workflow_dispatch:
 
+# One at a time, whatever started it: an older snapshot must not land last.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 permissions:
