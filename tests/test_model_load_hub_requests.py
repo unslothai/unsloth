@@ -168,7 +168,7 @@ def test_an_answer_is_for_one_token_and_ref_and_an_error_is_not_kept(online):
     assert len(api.asked) == count + 2, "outside a load nothing is kept"
 
 
-@pytest.mark.parametrize("count, known", [(0, False), (1000, True), (1001, False)])
+@pytest.mark.parametrize("count, known", [(0, False), (999, True), (1000, False)])
 def test_only_a_whole_file_list_answers(online, count, known):
     api = _Api([f"{i}.txt" for i in range(count)])
     api.asked.append("answer the first question")
