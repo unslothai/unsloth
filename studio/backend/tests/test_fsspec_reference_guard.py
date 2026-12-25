@@ -129,6 +129,8 @@ REFERENCES = [
         "templates": {"u": "file:///x"},
         "refs": {"a": ["{{u}}", 0, 1], "b": ["{{u}}/y"]},
     },
+    # Not a name in Jinja2, so only simple templates can read it.
+    {"version": 1, "templates": {"a-b": "file:///x"}, "refs": {"a": ["{{a-b}}/y", 0, 1]}},
     {
         "version": 1,
         "templates": {"u": "file:///x", "f": "{{c}}.nc"},
@@ -162,17 +164,38 @@ out = []
 for reference in json.loads(sys.argv[2]):
     for simple in (True, False):
         for overrides in (None, {"u": "file:///other"}):
-            fs = ReferenceFileSystem(
-                json.loads(json.dumps(reference)),
-                simple_templates = simple, template_overrides = overrides, target_protocol = "file",
-            )
-            out.append(fs.references)
+            try:
+                fs = ReferenceFileSystem(
+                    json.loads(json.dumps(reference)),
+                    simple_templates = simple, template_overrides = overrides, target_protocol = "file",
+                )
+                out.append(fs.references)
+            except Exception as error:
+                out.append(type(error).__name__)
 print(json.dumps(out, sort_keys = True))
 print(getattr(ReferenceFileSystem, "_unsloth_reference_guard", False), file = sys.stderr)
 """
     before = _python(code, "plain", json.dumps(REFERENCES))
     after = _python(code, "guarded", json.dumps(REFERENCES))
     assert before == after and "gen_key4" in after and "008/B" in after
+    assert '["file:///x/y", 0, 1]' in after and after.count("Error") == 2
+
+
+@needs_the_flaw
+def test_a_url_shared_by_many_entries_is_compiled_once():
+    code = """
+guard = load_guard()
+guard.install()
+from fsspec.implementations.reference import ReferenceFileSystem
+made, sandbox = [], guard._sandbox
+guard._sandbox = lambda: made.append(1) or sandbox()
+refs = {f"k{i}": ["{{u}}/data", i, 1] for i in range(500)}
+fs = ReferenceFileSystem(
+    {"version": 1, "templates": {"u": "x"}, "refs": refs}, simple_templates = False, target_protocol = "file"
+)
+print(len(made), fs.references["k499"])
+"""
+    assert _python(code).strip() == "1 ['x/data', 499, 1]"
 
 
 def test_a_reference_file_is_still_read(tmp_path):
@@ -226,7 +249,14 @@ def test_install_twice_and_after_the_import():
 import fsspec
 early, late = load_guard(), load_guard()
 early.install(); late.install(); early.install()
-print(sum(hasattr(finder, "_unsloth_fsspec_reference") for finder in sys.meta_path))
+def installed():
+    return sum(hasattr(finder, "_unsloth_fsspec_reference") for finder in sys.meta_path)
+class Watch:
+    # Also during the import: another thread may be going through sys.meta_path.
+    def find_spec(self, name, path = None, target = None):
+        assert installed() == 1
+sys.meta_path.insert(1, Watch())
+print(installed())
 from fsspec.implementations.reference import ReferenceFileSystem as F
 first = F._process_gen
 late.install(); early.install()
@@ -275,6 +305,10 @@ print(*map(guard._is_fixed, ("2026.6.0", "2026.10.1", "2027.1.0", "2026.5.9", "2
     [
         "from utils.security.hub_data_files import install; install()",
         "from utils.security.fsspec_reference import install; install()",
+        # A stand-in without a spec, which importlib refuses to look up.
+        "sys.modules['unsloth'] = type(sys)('unsloth')\n"
+        "from utils.security.fsspec_reference import install; install()\n"
+        "del sys.modules['unsloth']",
         "runpy.run_path(sys.argv[1])['_guard_fsspec_references']()",
     ],
 )
@@ -288,6 +322,22 @@ print(sum(hasattr(finder, "_unsloth_fsspec_reference") for finder in sys.meta_pa
 """
     out = _python(code, ROOT / "unsloth" / "_compressed_quantize.py")
     assert out.split() == ["False", "False", "1"]
+
+
+@needs_the_flaw
+@pytest.mark.skipif(sys.platform == "win32", reason = "the marker is opened with POSIX flags")
+def test_the_none_detect_script_is_guarded(tmp_path):
+    card, marker = _dataset(tmp_path, "cycler")
+    script = BACKEND / "utils" / "datasets" / "dataset_none_detect.py"
+    done = subprocess.run(
+        [sys.executable, str(script), str(card)],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        cwd = tmp_path,
+    )
+    assert "Error loading dataset" in done.stderr
+    assert not marker.exists()
 
 
 def test_import_unsloth_installs_it():

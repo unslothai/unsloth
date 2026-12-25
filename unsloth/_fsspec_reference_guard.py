@@ -5,7 +5,7 @@
 file runs code, and a dataset card can name one. This renders them in Jinja2's sandbox, as the fixed fsspec does.
 Stdlib only and loads nothing: Studio and the export runner load this file by path."""
 
-import importlib.util
+import functools
 import itertools
 import json
 import re
@@ -14,7 +14,8 @@ import sys
 MODULE = "fsspec.implementations.reference"
 FIXED = (2026, 6, 0)
 _MARK = "_unsloth_reference_guard"
-_NAME = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+# What str.format takes as a bare name, so also "a-b": no attribute, index, conversion or format.
+_NAME = re.compile(r"\{\{\s*([^{}.\[!:]+?)\s*\}\}")
 
 
 def _is_fixed(version):
@@ -40,11 +41,13 @@ def _process_references1(
 ):
     self.references = {}
     self._process_templates(references.get("templates", {}))
+    # Thousands of entries share a few URLs, and Jinja2 compiles each one it is given.
+    render = functools.lru_cache(1000)(functools.partial(_url, self))
     for key, value in references.get("refs", {}).items():
         if isinstance(value, dict):
             value = json.dumps(value)
         elif not isinstance(value, str) and self.templates and "{{" in value[0]:
-            value = [_url(self, value[0]), *value[1:3]]
+            value = [render(value[0]), *value[1:3]]
         self.references[key] = value
     self.references.update(self._process_gen(references.get("gen", [])))
 
@@ -135,15 +138,12 @@ class _Finder:
         path = None,
         target = None,
     ):
-        if name != MODULE or self not in sys.meta_path:
+        if name != MODULE:
             return None
-        # Back in its place: after a failed import the next one is guarded too.
-        place = sys.meta_path.index(self)
-        sys.meta_path.remove(self)
-        try:
-            spec = importlib.util.find_spec(name)
-        finally:
-            sys.meta_path.insert(place, self)
+        # sys.meta_path stays as it is meanwhile: another thread may be going through it.
+        others = (f for f in tuple(sys.meta_path) if f is not self and hasattr(f, "find_spec"))
+        specs = (finder.find_spec(name, path, target) for finder in others)
+        spec = next((spec for spec in specs if spec is not None), None)
         if spec is not None and hasattr(spec.loader, "exec_module"):
             spec.loader = _Loader(spec.loader)
         return spec
