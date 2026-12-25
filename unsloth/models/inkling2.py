@@ -197,7 +197,7 @@ def _inkling2_lora_deltas(model):
                         out = scratch.get(shape)
                         if out is None:
                             scratch.clear()
-                            out = scratch[shape] = torch.empty(shape)
+                            out = scratch[shape] = A.new_empty(shape)
                     d = torch.bmm(B, A, out = out).mul_(scaling)
                     total = d if total is None else total.add_(d)
                 # Same contraction as peft's ParamWrapper.get_delta_weight, one expert slice at a time.

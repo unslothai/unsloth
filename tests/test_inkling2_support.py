@@ -907,6 +907,13 @@ def test_expert_merge_in_blocks(tmp_path, monkeypatch):
             assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
         assert len(scratch) == 1
     monkeypatch.undo()
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        for key, delta in deltas.items():
+            assert torch.equal(delta(slice(0, 8), scratch = {}), whole[key][:8]), key
+    finally:
+        torch.set_default_dtype(default)
 
     inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     load = AutoModelForImageTextToText.from_pretrained
