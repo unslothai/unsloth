@@ -77,10 +77,9 @@ DROPPED_PACKAGES: Tuple[str, ...] = (
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
     *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer"),
 )
+# Installed with --no-deps, so what these declare does not keep a dropped package.
 NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
-NO_DEPS_PACKAGES = frozenset(
-    {"mflux"}
-)  # installed with --no-deps by install_python_stack.py itself
+NO_DEPS_PACKAGES = frozenset({"mflux"})  # by install_python_stack.py itself
 # The dropped names this installation has settled, so one that comes back later is the user's.
 DROPPED_PACKAGES_RECORD = ".unsloth-dropped-packages"
 
@@ -1167,7 +1166,7 @@ def dropped_packages(
     req_root: Path,
     root: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
-    """(to remove, gone) of DROPPED_PACKAGES, dependents first; a name still required or unremovable is in neither."""
+    """(to remove, dependents first; settled: gone or the user's). One still required or unremovable is in neither."""
     if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
         return [], []
     index = installed_dependency_index()
