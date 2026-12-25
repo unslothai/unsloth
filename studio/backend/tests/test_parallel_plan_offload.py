@@ -159,6 +159,13 @@ def test_auto_offload_is_off_where_fsdp2_shards_fit():
     assert "offload_layers" not in tp, tp
 
 
+@pytest.mark.parametrize("need, off", [(10.0, True), (20.0, False), (None, False)])
+def test_auto_offload_without_a_sharded_estimate_uses_the_whole_model(need, off):
+    model = {**_model(need = need or 10.0), "required_gb": need, "per_gpu_gb": {}}
+    plan = pp.plan({"parallel_mode": "fsdp2", "offload_layers": "auto"}, _host(), model)
+    assert plan.get("offload_layers") == (0 if off else None), plan
+
+
 def test_tensor_parallel_offload_needs_the_zoo_that_keeps_shards(monkeypatch):
     monkeypatch.setattr(pp, "_zoo_keeps_shards", lambda: False)
     with pytest.raises(pp.ParallelPlanError) as err:

@@ -1878,7 +1878,8 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         else None
     )
     # Auto streams only what does not fit, and FSDP2 can shard frozen weights instead of streaming them.
-    shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"])
+    # A GGUF has no sharded estimate, but one that fits whole has nothing to stream either.
+    shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"], need)
     return _result(
         requested,
         gpus,
