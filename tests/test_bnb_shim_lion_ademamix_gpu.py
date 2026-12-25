@@ -595,6 +595,7 @@ KW = {"SGD": {"lr": 0.01, "momentum": 0.9}, "LARS": {"lr": 0.1, "momentum": 0.9}
 mng = bnb.optim.GlobalOptimManager.get_instance()
 def train(name, together, groups = 6, shared = False):
     os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = "1" if together else "0"
+    mng.initialize()  # overrides are kept by id(weight), and ids of freed weights come back
     torch.manual_seed(0)
     new = lambda n, d: torch.nn.Parameter((torch.randn(n, device = "cuda") * 0.1).to(d))
     ps = [new(n, d) for n in (1, 300, 4096, 70_001) for d in (torch.float32, torch.bfloat16, torch.float16)]
