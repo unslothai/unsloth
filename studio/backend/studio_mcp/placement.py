@@ -245,8 +245,23 @@ def pick_variant(listing: Any, variant: Optional[str]) -> Optional[dict]:
     wanted = (variant or opt_text(listing.get("default_variant")) or "").lower()
     for row in rows:
         if str(row.get("quant", "")).lower() == wanted:
-            return row
+            return row if variant else _on_disk_instead(listing, rows, row)
     return None if variant else (rows[0] if rows else None)
+
+
+def _on_disk_instead(listing: dict, rows: list[dict], default: dict) -> dict:
+    """The row a load of the bare repo name takes: a finished file on disk before a default that is not."""
+    from core.inference.video_gguf_default import keep_files_on_disk
+
+    if default.get("downloaded") is True:
+        return default
+    held = {
+        name: row
+        for row in rows
+        if row.get("downloaded") is True and (name := opt_text(row.get("filename")))
+    }
+    repo_id = opt_text(listing.get("repo_id")) or ""
+    return held.get(keep_files_on_disk(repo_id, None, held), default)
 
 
 def _split(model: str, variant: Optional[str]) -> tuple[str, Optional[str]]:

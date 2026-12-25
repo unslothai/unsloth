@@ -200,6 +200,11 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     for module in (parts.embed, parts.lm_head):
         skip.update(id(p) for p in module.parameters() if id(p) not in keep)
     placeholders = []
+    from .layout_offload import stage_host
+
+    swapped = stage_host(
+        parts.layers, owned, lambda: _checkpoint_bytes(name, kwargs), device, model.config
+    )
 
     def read_local(old, reader, key):
         if id(old) not in skip:
@@ -222,6 +227,8 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         label = "pipeline parallel",
         fallback = "a full load, then apply_pipeline_parallel",
         stacked_experts = True,
+        host = swapped.ids() if swapped is not None else (),
+        take_in = swapped.take_in if swapped is not None else None,
     )
     install_placeholder_aware_lora_init()
     guards = [model.register_forward_pre_hook(_refuse_unsplit_forward, with_kwargs = True)]
@@ -592,6 +599,28 @@ def _shard_by_size(state, kwargs, load_bytes):
     return bool(exceeds.item())
 
 
+def _checkpoint_bytes(name, kwargs):
+    import os
+
+    from .tp_native import _checkpoint_index
+    return sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+
+
+def _swapped_prefixes(plan, model, name, kwargs, mesh, gguf):
+    """(StageHost, name prefixes of the layers it keeps in host RAM) of a quantizing stage load; (None, ())."""
+    from .layout_offload import stage_host
+    from .tp_native import _load_device
+
+    parts = plan["parts"]
+    size = _gguf_file_bytes if gguf else _quantized_load_bytes
+    device = _load_device(kwargs.get("device_map"), mesh)
+    host = stage_host(parts.layers, plan["owned"], lambda: size(name, kwargs), device, model.config)
+    if host is None:
+        return None, ()
+    names = _module_names(model)
+    return host, tuple(names[id(parts.layers[i])] + "." for i in host.indices)
+
+
 def _zero_like(t):
     return torch.zeros((), dtype = t.dtype, device = t.device).expand(t.shape)
 
@@ -828,6 +857,16 @@ def _load_quantizing(
             prefixes = tuple(p for p in prefixes if p != "."),
         )
 
+    swapped = {}
+
+    def swapped_part(model, plan):
+        # Planned once per model, at the allocator warm-up or the first weight: both must name the same layers.
+        if swapped.get("model") is not model:
+            swapped.update(
+                model = model, part = _swapped_prefixes(plan, model, name, kwargs, mesh, gguf)
+            )
+        return swapped["part"]
+
     def set_and_drop(model, target_name, param_value, *rest, **more):
         set_param(model, target_name, param_value, *rest, **more)
         if plan.get("model") is not model:
@@ -851,6 +890,9 @@ def _load_quantizing(
                     "keeps; set UNSLOTH_PP_SKIP_OFFSTAGE_READS=0."
                 )
             counts["kept_bytes"] += nbytes
+            host, inside = swapped_part(model, plan)
+            if host is not None and target_name.startswith(inside):
+                host.take_in(p)
             return
         if any(c.__name__ == "Params4bit" for c in type(p).__mro__):
             new = _quantized_placeholder(p, module)
@@ -871,7 +913,8 @@ def _load_quantizing(
         if warm.get("model") is not model:
             warm.clear()
             warm.update(stage_plan(model))
-        return not target_name.startswith(warm["prefixes"])
+        host, inside = swapped_part(model, warm)
+        return not target_name.startswith(warm["prefixes"] + (inside if host is not None else ()))
 
     from .fsdp2_load import sharded_load_memory
 

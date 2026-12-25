@@ -8,6 +8,7 @@ import pytest
 from fastapi.responses import JSONResponse, Response
 
 from models.inference import AudioRunRequest
+from studio_mcp import loading
 
 from .mcp_harness import (
     REMOTE,
@@ -501,6 +502,16 @@ def test_a_shared_whisper_id_runs_on_the_engine_holding_it(monkeypatch, audio):
     assert result["structuredContent"]["model"] == WHISPER
     assert "/v1/audio/transcriptions" not in [c[1] for c in studio.state.calls]
     assert bodies(studio, "/api/inference/audio/transcribe/source")[0]["engine"] == "gguf"
+
+
+def test_a_whisper_id_downloaded_for_whisper_cpp_is_not_downloaded_again():
+    status = {
+        "transformers": stt_state(models = [WHISPER]),
+        "gguf": stt_state(downloaded = [WHISPER], models = [WHISPER], available = True),
+    }
+    assert loading.stt_engine(status, WHISPER) == "gguf"
+    status["gguf"]["available"] = False
+    assert loading.stt_engine(status, WHISPER) == "transformers"
 
 
 CITRINET = "audio-cpp/audio.cpp-gguf/Citrinet-ASR-GGUF"

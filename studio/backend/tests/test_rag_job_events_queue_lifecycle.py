@@ -81,15 +81,25 @@ def test_disconnect_after_cancelled_event_removes_queue(monkeypatch):
         ing._jobs.pop(jid, None)
 
 
-def test_reaper_removes_cancelled_queue(monkeypatch):
-    monkeypatch.setattr(ing, "get_job_status", lambda _jid: {"status": "cancelled"})
-    jid = "job-reap-cancelled"
-    ing._jobs[jid] = queue.Queue()
-    try:
-        ing._reap_finished_jobs()
-        assert jid not in ing._jobs, "a cancelled job must not remain in the queue registry"
-    finally:
-        ing._jobs.pop(jid, None)
+def test_reaper_removes_cancelled_queue(tmp_path, monkeypatch):
+    db_path = tmp_path / "jobs.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE ingestion_jobs(id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+    jobs = {"job-reap-cancelled": "cancelled", "job-reap-1": "running", "job-reap-2": "pending"}
+    conn.executemany("INSERT INTO ingestion_jobs(id, status) VALUES(?, ?)", jobs.items())
+    conn.commit()
+    conn.close()
+    opened = []
+
+    def connect():
+        opened.append(sqlite3.connect(db_path))
+        return opened[-1]
+
+    monkeypatch.setattr(ing.rag_db, "get_connection", connect)
+    monkeypatch.setattr(ing, "_jobs", {jid: queue.Queue() for jid in jobs})
+    ing._reap_finished_jobs()
+    assert list(ing._jobs) == ["job-reap-1", "job-reap-2"]
+    assert len(opened) == 1, "an import holds back hundreds of jobs, and each new one reaps"
 
 
 def test_transient_status_read_failure_does_not_end_stream(monkeypatch):
