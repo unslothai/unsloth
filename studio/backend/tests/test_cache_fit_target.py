@@ -316,6 +316,9 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
         "ft_arg": (card(11278, "--fit-target", "512"), ("512", None, None)),
         "ft_env": (card(11278, LLAMA_ARG_FIT_TARGET = "512"), ("512", None, None)),
         "ft_high": (card(11938, "--fit-target", "896"), on),
+        "ft_env_loses": (card(11278, LLAMA_ARG_FIT_TARGET = "896"), ("512", None, None)),
+        "ft_first_low": (card(11938, "--fit-target", "512,896"), ("512,896", None, None)),
+        "ft_first_high": (card(11938, "--fit-target", "896,512"), ("896,512", "all", "288")),
     }
     cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r32|"
     profiles = {**H.PROFILES, **{p: v[0] for p, v in want.items()}}

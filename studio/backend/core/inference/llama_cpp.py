@@ -42919,8 +42919,13 @@ class LlamaCppBackend:
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         rows = _PIN_OPT_INS
-        if margin is not None and margin < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB:
+        if (
+            margin is not None
+            and (_single_device_fit_margin(cmd, _env) or 0)
+            < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
+        ):
             # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
+            # Judged by what the card gets: Studio's own flag wins over the variable, and a list is per card.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         _set = _pin_opt_in_env(
             cmd,
