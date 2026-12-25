@@ -282,7 +282,8 @@ class MatMul4Bit(torch.autograd.Function):
             ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
-        if out is None and _one_step(A, quant_state):
+        ctx.one_step = out is None and _one_step(A, quant_state)
+        if ctx.one_step:
             tensors, sizes = _operands(quant_state)
             bias = None if bias is None else bias.to(A.dtype)
             output, ctx.W = _nf4_matmul(A, B, *tensors, bias, *sizes)
@@ -307,7 +308,7 @@ class MatMul4Bit(torch.autograd.Function):
             grad_bias = grad_bias.to(ctx.dtype_bias)
         if req_A:
             B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
-            if _one_step(grad_output, ctx.state):
+            if ctx.one_step:
                 tensors, sizes = _operands(ctx.state)
                 grad_A = _nf4_matmul_backward(grad_output, ctx.W, B, *tensors, *sizes)
             else:

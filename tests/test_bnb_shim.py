@@ -856,3 +856,51 @@ def test_decoded_weights_stay_until_the_gpu_gets_full():
         """
     )
     assert out == [[True, True, False, False, False, True], 3]
+
+
+@pytest.mark.parametrize("case", ["kernel", "autocast"])
+def test_the_compiled_backward_follows_the_forward(case):
+    """A 32-bit layer under bf16 autocast has 16-bit gradients, but its forward did not take the one step."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        dtype = torch.bfloat16 if os.environ["CASE"] == "kernel" else torch.float32
+        M._one_step = lambda A, quant_state: torch.compiler.is_compiling() and A.dtype == torch.bfloat16
+        M._decode_twice = lambda A: False
+        layers = []
+        for _ in range(3):
+            l = bnb.nn.Linear4bit(128, 128, bias = True, compute_dtype = dtype, quant_type = "nf4")
+            w = torch.randn(128, 128) * 0.1
+            l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            l.bias = None
+            layers.append(l)
+        class Kernel:
+            calls = 0
+            applies = staticmethod(lambda A, state: True)
+            def nf4_linear(A, B, state, bias):
+                Kernel.calls += 1
+                return A @ M.F._dequantize_4bit_impl(B.reshape(-1, 1), state).T
+        M._radeon_kernels = lambda: Kernel
+        model, graphs = torch.nn.Sequential(*layers), []
+        x = torch.randn(4, 128, dtype = dtype, requires_grad = True)
+        from functorch.compile import make_boxed_func
+        from torch._dynamo.backends.common import aot_autograd
+        keep = lambda graph, _: (graphs.append(str(graph.graph)), make_boxed_func(graph))[1]
+        backend = aot_autograd(fw_compiler = keep, bw_compiler = keep)
+        traced = torch.compile(model, backend = backend, fullgraph = True)
+        grads = []
+        with torch.autocast("cpu", dtype = torch.bfloat16):
+            for step in (model, traced):
+                (grad,) = torch.autograd.grad(step(x).float().sum(), x)
+                grads.append(grad.float())
+        text = "".join(graphs)
+        print("OUT " + json.dumps([
+            Kernel.calls, text.count("shim.nf4_matmul.default"), text.count("shim.nf4_matmul_backward.default"),
+            torch.allclose(*grads, rtol = 0.05, atol = 0.05)]))
+        """,
+        extra_env = {"CASE": case},
+    )
+    # Every layer of the chain takes the kernel, forward and backward.
+    assert out == ([3, 3, 3, True] if case == "kernel" else [0, 0, 0, True])
