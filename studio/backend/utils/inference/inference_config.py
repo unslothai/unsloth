@@ -208,6 +208,7 @@ _QWEN_CARD_THINKING = {
 }
 
 
+@lru_cache(maxsize = 128)
 def qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
     """The Qwen3 family's sampling for one thinking mode, by model card where the card names its own."""
     if model_id.startswith("ollama-manifest:"):
