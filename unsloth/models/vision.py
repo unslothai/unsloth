@@ -4930,6 +4930,13 @@ def _patch_large_head_attention(model):
     return patch_large_head_attention(model)
 
 
+def _give_loading_attributes(config_class):
+    """BitsAndBytesConfig lacks a method transformers may ask for. On the class, not on the config: what a config
+    holds is written to config.json, and a function there makes every save of the model fail."""
+    if not hasattr(config_class, "get_loading_attributes"):
+        config_class.get_loading_attributes = lambda self: {}
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -5959,8 +5966,8 @@ class FastBaseModel:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "0"
 
         # Fix AttributeError: 'BitsAndBytesConfig' object has no attribute 'get_loading_attributes'.
-        if bnb_config is not None and not hasattr(bnb_config, "get_loading_attributes"):
-            bnb_config.get_loading_attributes = lambda *args, **kwargs: {}
+        if bnb_config is not None:
+            _give_loading_attributes(type(bnb_config))
 
         # Cannot be None, since HF now checks for the config.
         if load_in_4bit or load_in_8bit:
