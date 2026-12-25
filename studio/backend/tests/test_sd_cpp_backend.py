@@ -2156,9 +2156,14 @@ def test_server_unload_stops_server(monkeypatch):
 
 
 def test_server_reload_stops_old_server_before_new(monkeypatch):
+    from core.inference import sd_cpp_torch_vae
+
+    released: list = []
+    monkeypatch.setattr(sd_cpp_torch_vae, "release", lambda: released.append(servers[0].stopped))
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
+    assert not released
     b._load_token = 2
     fam = detect_family("z-image")
     b._run_load(
@@ -2171,6 +2176,7 @@ def test_server_reload_stops_old_server_before_new(monkeypatch):
     )
     assert len(servers) == 2
     assert servers[0].stopped is True
+    assert released == [True], "the old model's torch VAE decoder goes with it"
     assert b._state.server is servers[1] and servers[1].stopped is False
 
 

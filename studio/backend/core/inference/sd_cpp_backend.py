@@ -4951,6 +4951,9 @@ class SdCppDiffusionBackend:
                 if old_state is not None and old_state.server is not None:
                     self._stop_reserved(old_state.server)
                 self._stop_closed_replicas(old_replicas)
+                if old_state is not None:
+                    from core.inference import sd_cpp_torch_vae
+                    sd_cpp_torch_vae.release()
                 # Tree is free now, so the deferred install lands; not gated on resolved mode, since a serverless install resolves one-shot because the deferral skipped it.
                 if self._deferred_accelerator_install:
                     self._deferred_accelerator_install = False

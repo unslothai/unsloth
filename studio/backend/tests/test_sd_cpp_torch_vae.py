@@ -20,7 +20,7 @@ diffusers = pytest.importorskip("diffusers")
 pytest.importorskip("safetensors")
 from diffusers import AutoencoderKLFlux2  # noqa: E402
 from PIL import Image  # noqa: E402
-from safetensors.torch import save_file  # noqa: E402
+from safetensors.torch import load_file, save_file  # noqa: E402
 
 from core.inference import sd_cpp_backend as bk  # noqa: E402
 from core.inference import sd_cpp_torch_vae as tv  # noqa: E402
@@ -478,6 +478,40 @@ def test_an_unloadable_decoder_skips_the_latent_request(tmp_path):
     b._generate_server(state, **_kwargs())
     assert server.calls == ["png"]
     assert tv.STATS == {"decoded": 0, "fallback": 1}
+
+
+def _original_layout(state):
+    return {k.replace("mid_block.resnets.0", "mid.block_1"): v for k, v in state.items()}
+
+
+def _decoder_only(state):
+    return {k: v for k, v in state.items() if not k.startswith("encoder.")}
+
+
+def _smaller_decoder(state):
+    small = AutoencoderKLFlux2(**{**_TINY, "block_out_channels": (16, 16)}).state_dict()
+    return {k: small[k] if k.startswith("decoder.") else v for k, v in state.items()}
+
+
+@pytest.mark.parametrize("change", [_original_layout, _decoder_only, _smaller_decoder])
+def test_a_vae_in_another_layout_costs_no_second_render(tmp_path, change):
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    tv.check(state.files.vae)
+    weights = change(load_file(state.files.vae))
+    save_file({k: v.contiguous() for k, v in weights.items()}, state.files.vae)
+    with pytest.raises(RuntimeError):
+        tv._load_decoder(state.files.vae)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["png"] and tv.STATS == {"decoded": 0, "fallback": 1}
+
+
+def test_the_header_check_takes_the_released_vae_layout(tmp_path):
+    with torch.device("meta"):
+        full = AutoencoderKLFlux2().state_dict()
+    path = tmp_path / "vae.safetensors"
+    save_file({k: torch.zeros(v.shape, dtype = torch.uint8) for k, v in full.items()}, str(path))
+    tv.check(str(path))
 
 
 def test_the_decoder_loads_while_the_server_renders(tmp_path, monkeypatch):

@@ -217,7 +217,7 @@ def fits_host_ram(width: int, height: int) -> bool:
 
 
 def release() -> None:
-    """Drop the cached decoder (model unload, or a render without room for it) and give its memory back to the OS:
+    """Drop the cached decoder (model unload or switch, or a render without room for it) and give its memory back to the OS:
     freed fp32 weights would otherwise stay with this process."""
     with _LOCK:
         _EPOCH[0] += 1
@@ -230,15 +230,35 @@ def release() -> None:
 
 
 def check(vae_path: str) -> None:
-    """Raise when ``vae_path`` cannot give a decoder, from its header alone: no torch or diffusers import."""
+    """Raise when ``vae_path`` is not in the layout ``_load_decoder`` takes, from its header alone: no torch or
+    diffusers import."""
     from safetensors import safe_open
 
     if _file_key(vae_path) in _FAILED:
         raise ValueError("this VAE file could not be loaded before")
+    config = _vae_config(vae_path) or {}
+    encoder = config.get("block_out_channels") or (128, 256, 512, 512)
+    decoder = config.get("decoder_block_out_channels") or encoder
+    latent = config.get("latent_channels") or 32
+    # A tensor of each part; the mid-block names tell the diffusers layout from the original FLUX one.
+    expected = {
+        "encoder.conv_in.weight": (0, encoder[0]),
+        "encoder.mid_block.resnets.0.conv1.weight": (0, encoder[-1]),
+        "decoder.conv_in.weight": (1, latent),
+        "decoder.mid_block.resnets.0.conv1.weight": (0, decoder[-1]),
+        "decoder.conv_out.weight": (1, decoder[0]),
+        "bn.running_mean": (0, latent * 4),
+        "bn.running_var": (0, latent * 4),
+    }
     with safe_open(vae_path, framework = "numpy") as f:
-        missing = {"decoder.conv_in.weight", "bn.running_mean", "bn.running_var"} - set(f.keys())
-    if missing:
-        raise ValueError(f"not a FLUX.2 VAE file, missing {sorted(missing)}")
+        names = set(f.keys())
+        wrong = [
+            name
+            for name, (dim, size) in expected.items()
+            if name not in names or f.get_slice(name).get_shape()[dim] != size
+        ]
+    if wrong:
+        raise ValueError(f"not a FLUX.2 VAE file in diffusers' layout: {wrong}")
 
 
 def preload(vae_path: str) -> None:
