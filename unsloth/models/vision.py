@@ -2386,6 +2386,32 @@ class _SdpaGenerate:
         return False
 
 
+def _sdpa_prefill_mask_does_not_fit(model, args, kwargs, input_ids):
+    """Over a static cache SDPA prefills with a dense [rows, 1, prompt, keys] mask, which flash attention never builds."""
+    try:
+        device = model.device
+        if device.type != "cuda":
+            return False
+        rows = _decode_graphs.decode_batch(
+            int(input_ids.shape[0]), kwargs, getattr(model, "generation_config", None)
+        )
+        keys = max(
+            _generic_decode_graphs._plan_len(model, args, kwargs),
+            getattr(model, "_previous_max_cache_length", -1),
+        )
+        # The mask, its construction copies and SDPA's float copy, as fsdp2_native._generate_request_bytes counts them.
+        need = rows * int(input_ids.shape[1]) * keys * (3 * model.dtype.itemsize + 2)
+        # mem_get_info is a slow driver call.
+        if need * 16 <= torch.cuda.get_device_properties(device).total_memory:
+            return False
+        free = torch.cuda.mem_get_info(device)[0]
+        free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        # The static cache may take half.
+        return need > free // 4
+    except Exception:
+        return False
+
+
 def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
@@ -2431,8 +2457,10 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     with _decode_graphs.generate_scope():
         if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
             return None
-    if _needs_bidirectional_multimodal_mask(model, kwargs) or _static_cache_does_not_fit(
-        model, input_ids, kwargs
+    if (
+        _needs_bidirectional_multimodal_mask(model, kwargs)
+        or _sdpa_prefill_mask_does_not_fit(model, args, kwargs, input_ids)
+        or _static_cache_does_not_fit(model, input_ids, kwargs)
     ):
         return None
     scope = _SdpaGenerate(model, configs)

@@ -177,6 +177,28 @@ def test_a_second_thread_waits_for_its_turn(monkeypatch, first):
     assert not vision._FLASH_GENERATE_TURNS
 
 
+@pytest.mark.parametrize(
+    "rows, prompt, free, switches",
+    [(4, 1500, 20, True), (1, 8000, 20, True), (4, 32000, 20, False), (1, 32000, 20, False),
+     (1, 32000, 90, True)],
+)  # fmt: skip
+def test_a_prefill_mask_that_does_not_fit_keeps_flash_attention(
+    graphs, monkeypatch, rows, prompt, free, switches
+):
+    total = types.SimpleNamespace(total_memory = (free + 4) * 1024**3)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: total)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (free * 1024**3, total.total_memory))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d: 0)
+    model = _granite().to(torch.bfloat16)
+    _name(model.config, "flash_attention_2")
+    cuda = property(lambda self: torch.device("cuda"))
+    model.__class__ = type("GraniteForCausalLM", (type(model),), {"device": cuda})
+    ids = IDS[:1, :1].expand(rows, prompt)
+    kwargs = {"input_ids": ids, "max_new_tokens": 128}
+    assert (vision._sdpa_generate_for_graphs(model, (), kwargs, ids) is not None) == switches
+
+
 def test_would_replay_reads_the_call(monkeypatch):
     model = _granite()
     monkeypatch.setattr(GG, "wanted", lambda model: True)
