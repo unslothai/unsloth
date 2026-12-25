@@ -25,16 +25,13 @@ _TRANSFORMERS = {
         "diffusers.models.transformers.transformer_ltx2",
         f"{__package__}.video_ltx25_qk_rope",
     ),
-    "MOSSImageTransformer": (f"{__package__}.diffusion_moss_image",),
     "QwenImageTransformer2DModel": ("diffusers.models.transformers.transformer_qwenimage",),
 }
 # Where these models keep their blocks. What lies outside (embedders, projections, output) stays float32.
 _BLOCK_PATHS = (
     "transformer_blocks",
-    "layers",
     "text_fusion.layerwise_blocks",
     "text_fusion.refiner_blocks",
-    "text_embedder.blocks",
 )
 CALLS = [0]
 _HELD = "_unsloth_fp16_held_weight"

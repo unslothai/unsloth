@@ -30,7 +30,6 @@ from core.inference import (  # noqa: E402
     diffusion_fp16_attention,
     diffusion_gguf_fp16,
     diffusion_int8_attention_dispatch,
-    diffusion_moss_image,
 )
 
 LINEAR = torch.nn.functional.linear
@@ -158,31 +157,6 @@ def _run_krea(pipe: Any) -> torch.Tensor:
         )[0]
 
 
-def _moss_dit(gguf_qtype: Any = gguf.GGMLQuantizationType.Q8_0) -> Any:
-    torch.manual_seed(0)
-    dit = diffusion_moss_image.MOSSImageTransformer(
-        dim = 128,
-        ffn_dim = 256,
-        num_heads = 2,
-        num_layers = 2,
-        text_dim = 64,
-    ).eval()
-    if gguf_qtype is not None:
-        assert _quantize_roots((dit.layers, dit.text_embedder.blocks), gguf_qtype) > 0
-    return types.SimpleNamespace(transformer = dit)
-
-
-def _run_moss(pipe: Any) -> torch.Tensor:
-    g = torch.Generator().manual_seed(1)
-    with torch.inference_mode():
-        return pipe.transformer(
-            torch.randn(1, 128, 4, 4, generator = g),
-            torch.tensor([500.0]),
-            torch.randn(1, 6, 64, generator = g),
-            return_dict = False,
-        )[0]
-
-
 def _distance(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a.float() - b.float()).norm() / b.float().norm())
 
@@ -277,18 +251,14 @@ def test_qwen_image_gguf_multiplies_and_attends_in_float16(turing, matmuls, zero
     )
 
 
-@pytest.mark.parametrize("family", ["krea2", "moss"])
-def test_krea2_and_moss_gguf_blocks_and_text_refiners_multiply_in_float16(turing, matmuls, family):
-    make, run, expected_layers, expected_attn = (
-        (_krea_dit, _run_krea, 32, 4) if family == "krea2" else (_moss_dit, _run_moss, 22, 4)
-    )
-    exact = run(make())
-    pipe = make()
-    assert diffusion_gguf_fp16.install_gguf_fp16(pipe, "cuda:0") == expected_layers
+def test_krea2_gguf_blocks_and_text_refiners_multiply_in_float16(turing, matmuls):
+    exact = _run_krea(_krea_dit())
+    pipe = _krea_dit()
+    assert diffusion_gguf_fp16.install_gguf_fp16(pipe, "cuda:0") == 32
     matmuls.clear()
-    out = run(pipe)
-    assert matmuls.count(torch.float16) == expected_layers
-    assert diffusion_fp16_attention.CALLS[0] == expected_attn
+    out = _run_krea(pipe)
+    assert matmuls.count(torch.float16) == 32
+    assert diffusion_fp16_attention.CALLS[0] == 4
     assert out.dtype == torch.float32 and torch.isfinite(out).all()
     assert _distance(out, exact) < 2e-3
 
