@@ -450,6 +450,35 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
     assert _select(repo, data) == {TWO}
 
 
+@pytest.mark.parametrize(
+    "before, after, lost, tests",
+    [
+        ("used(inner(x))", "used(inner(x + 0))", False, {ONE}),
+        ("used(inner(x))", "used(inner(x + 0))", True, {ONE, TWO}),
+        ("inner(x)", "used(inner(x))", False, {ONE, TWO}),
+    ],
+    ids = ["called it before", "old version not at hand", "calls it now"],
+)
+def test_a_function_merged_after_the_record_that_calls_an_older_one_the_tests_ran(
+    repo, before, after, lost, tests
+):
+    text = A.replace("return inner(x)", f"return {before}").replace(
+        "def used(x):\n", "def used(x):\n    x = deep(x)\n"
+    )
+    text += "\ndef deep(x):\n    return x\n"
+    _commit(repo, {"unsloth/a.py": text})
+    _, data = _record(repo, {ONE: {"ran": ["unsloth/a.py:used", "unsloth/a.py:deep"]}})
+    if lost:
+        data["blobs"]["unsloth/a.py"] = "1" * 40
+    text = text.replace(f"return {before}", f"return {after}")
+    _commit(repo, {"unsloth/a.py": text})
+    _commit(
+        repo,
+        {"unsloth/a.py": text.replace("def deep(x):\n    return x", "def deep(x):\n    return 2")},
+    )
+    assert _select(repo, data) == tests
+
+
 def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
     many = [f"unsloth/f{i}.py" for i in range(plan.SCANS_FROM_FILES)]
     _, data = _record(repo, {TWO: {"reads": many}, THREE: {"reads": many[:3]}})
