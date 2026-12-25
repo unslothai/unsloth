@@ -218,19 +218,25 @@ def test_a_push_never_replaces_a_nightly_or_a_dispatch_on_main():
     )
 
 
+# GitHub reads `a || b && c` as `a || (b && c)`, so in this repo such an `if` is true for every event.
+ALWAYS_HERE = "github.repository == 'unslothai/unsloth' || "
+
+
 def _reads_the_event(document: dict) -> list[str]:
-    """What makes a run's steps depend on its trigger: the event's own ref, commit or name."""
+    """What makes a run's work depend on its trigger: the event's ref, commit, name or payload."""
     found = []
+    parts = [{"env": document.get("env")}]
     for job in document["jobs"].values():
+        always = str(job.get("if", "")).startswith(ALWAYS_HERE)
+        parts.append({key: value for key, value in job.items() if not (key == "if" and always)})
         for step in job["steps"]:
-            text = yaml.safe_dump(step, width = 10_000)
-            found += re.findall(
-                r"github\.(?:event_name|sha|ref|ref_name|head_ref)\b|GITHUB_(?:EVENT_NAME|SHA|REF)\w*",
-                text,
-            )
             if "actions/checkout@" in step.get("uses", "") and not step.get("with", {}).get("ref"):
                 found.append("a checkout without ref")
-    return found
+    return found + re.findall(
+        r"\bgithub\.(?:event(?!\.repository\b)[\w.]*|(?:sha|ref|ref_name|head_ref)\b)"
+        r"|\binputs\.\w+|\bGITHUB_(?:EVENT|SHA|REF)\w*",
+        yaml.safe_dump(parts, width = 10_000),
+    )
 
 
 def test_a_workflow_with_one_slot_does_the_same_work_for_every_event():
