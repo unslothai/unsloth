@@ -51,7 +51,6 @@ def test_sigterm_becomes_a_keyboard_interrupt_once(restore_sigterm):
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
 
-# The second leaves no note of running models behind when the terminal is closed.
 @pytest.mark.parametrize(
     "installer", ["_graceful_shutdown_on_sigterm()", "'_forget_running_models_on_hangup'"]
 )

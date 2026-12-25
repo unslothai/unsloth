@@ -3343,8 +3343,6 @@ def test_a_freshly_started_studio_is_away_only_after_idle_time_of_its_own():
 
 
 class JustStarted:
-    """Studio at login with an overdue task: a clock that only the scheduler's waits move."""
-
     def __init__(self, monkeypatch):
         import time
 
@@ -3394,7 +3392,6 @@ def test_a_task_that_loads_nothing_runs_right_after_login(monkeypatch):
 
 
 def test_a_claim_is_on_the_disk_before_its_run_starts(monkeypatch):
-    # synchronous=NORMAL leaves a commit in the page cache: a power cut would hand the same run out again.
     make_task()
     connect, used, levels = db.get_connection, [], []
 
@@ -3415,7 +3412,6 @@ def test_a_run_cut_off_by_a_power_loss_is_marked_and_not_repeated():
     make_task()
     now = ms("2026-10-14T09:05:00+00:00")
     task, run = db.claim_next(now, "before", next_run_for)
-    # The next login: a new worker, and nobody beat the run's heart in between.
     later = now + scheduler_module._STALE_RUN_MS + 1
     claimed, due = db.poll(later, later - scheduler_module._STALE_RUN_MS, "after", next_run_for)
     assert claimed is None and due == task["nextRunAt"] > later
@@ -3444,7 +3440,6 @@ def test_a_task_leaves_the_model_alone_that_ran_when_the_pc_went_down(monkeypatc
 
 
 def test_a_model_loaded_right_after_start_counts_as_in_use(monkeypatch):
-    # Within one tick of the clock, which is 15.6 ms on Windows.
     now = llama_keepwarm.time.monotonic()
     monkeypatch.setattr(llama_keepwarm.time, "monotonic", lambda: now)
     fresh = _freshly_started_keepwarm()

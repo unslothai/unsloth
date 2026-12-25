@@ -1498,7 +1498,6 @@ def _note_quit_signal():
 
 
 def _forget_running_models() -> None:
-    """Studio ends without the PC going down: the next start may load the same model as before."""
     try:
         guard = sys.modules.get("core.inference.pc_restart_guard")
         if guard is not None:

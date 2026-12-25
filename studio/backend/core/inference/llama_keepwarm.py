@@ -40,8 +40,7 @@ _preview_swap_generation = 0
 # Non-zero while a preview swap loads; catches requests captured after the bump but before release.
 _preview_swap_inflight = 0
 _last_active = time.monotonic()
-# Skips scheduled runs and swaps, else one run looks attended. Starts at the process start, so away
-# always means idle time seen here: right after login nobody was seen, which is not the same.
+# Skips scheduled runs and swaps, else one run looks attended; away means idle time seen since start.
 # Just below the clock, so a use in the same tick (15.6 ms on Windows) still changes the stamp.
 STARTED_AT = math.nextafter(_last_active, float("-inf"))
 _last_attended = STARTED_AT

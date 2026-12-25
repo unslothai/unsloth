@@ -1166,7 +1166,6 @@ async def lifespan(app: FastAPI):
 
     from core.inference import pc_restart_guard
 
-    # Before anything can load a model by itself.
     pc_restart_guard.start()
 
     from core.scheduled_tasks.scheduler import ScheduledTaskScheduler

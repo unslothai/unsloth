@@ -1874,7 +1874,6 @@ class ScheduledTaskScheduler:
             await asyncio.sleep(_YIELD_POLL_SECONDS)
 
     async def _wait_out_start(self, task: dict, cancel_event: threading.Event) -> None:
-        """Studio just started: see real idle time before a run may load its model, or the user come back."""
         from core.inference.llama_keepwarm import (
             STARTED_AT,
             attended_stamp,

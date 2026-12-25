@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model that was running when the PC went down is loaded again only by the user, once with Auto context."""
-
 import asyncio
 import json
 import os
@@ -26,8 +24,6 @@ REAL_WENT_DOWN_HARD = guard._went_down_hard
 
 
 class Pc:
-    """The computer around Studio: which boot it is in, and how the last one ended."""
-
     def __init__(self, monkeypatch, root):
         self.monkeypatch, self.root = monkeypatch, root
         self.boot, self.hard = 1, True
@@ -37,7 +33,6 @@ class Pc:
         self.start_studio()
 
     def start_studio(self):
-        """A new Studio process: nothing in memory, only the file."""
         self.monkeypatch.setattr(guard, "_running", {})
         self.monkeypatch.setattr(guard, "_left_over", None)
         self.monkeypatch.setattr(guard, "_set_aside", {})
@@ -66,7 +61,6 @@ def load(
     path = "/api/inference/load",
     **fields,
 ):
-    """One load through the check of the real load; returns (request it goes on with, notices)."""
     request = LoadRequest(model_path = model, gguf_variant = variant, max_seq_length = context, **fields)
     caller = SimpleNamespace(url = SimpleNamespace(path = path))
     notices = []
@@ -115,7 +109,6 @@ def test_no_load_happens_by_itself_until_the_user_loads_the_model(pc):
             load(by_user = False, path = path)
         assert refused.value.status_code == 409
         assert "does not load it by itself" in json.dumps(refused.value.detail)
-    # Still so after Studio alone was started again.
     pc.start_studio()
     with pytest.raises(HTTPException):
         load(by_user = False)
@@ -129,7 +122,6 @@ def test_another_model_or_quant_is_not_touched(pc):
     pc.restart()
     assert load(model = "unsloth/Qwen3-1.7B-GGUF", by_user = False)[0].max_seq_length == SAVED
     assert load(variant = "Q4_K_M")[0].max_seq_length == SAVED
-    # A scheduled task names its quant in the model.
     assert guard.interrupted_load([f"{REPO}:{QUANT}"])
     assert not guard.interrupted_load([f"{REPO}:Q4_K_M"])
 
@@ -137,7 +129,6 @@ def test_another_model_or_quant_is_not_touched(pc):
 def test_a_cli_chat_beside_a_running_studio_leaves_its_note_alone(pc):
     run(object())
     noted = pc.file.read_text()
-    # Another process, where Studio's server never started.
     pc.monkeypatch.setattr(guard, "_left_over", None)
     pc.monkeypatch.setattr(guard, "_running", {})
     chat = object()
@@ -295,7 +286,6 @@ def test_the_file_is_on_the_disk_before_the_load_goes_on(pc, monkeypatch):
     fsync = os.fsync
     monkeypatch.setattr(guard.os, "fsync", lambda fd: (synced.append(pc.file.exists()), fsync(fd)))
     run(object())
-    # The content before it takes its place, then (not on Windows) the folder that names it.
     assert synced == ([False] if sys.platform == "win32" else [False, True])
 
 
@@ -377,7 +367,6 @@ def test_every_engine_start_is_noted_first():
     from core.inference import llama_cpp, orchestrator
 
     source = inspect.getsource(llama_cpp.LlamaCppBackend)
-    # The diffusion runner, llama-server, and its text-only retry.
     assert source.count("self._note_restart_guard()\n") == source.count("_spawned = ") == 3
     worker = inspect.getsource(orchestrator.InferenceOrchestrator._spawn_subprocess)
     assert worker.index("self._note_restart_guard(config)") < worker.index("_spawned_proc.start()")

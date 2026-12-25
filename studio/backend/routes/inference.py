@@ -21446,7 +21446,6 @@ def _remember_hub_access_warning(
     token_rejections,
     notices = (),
 ) -> None:
-    """Keep a GGUF load's Hub and restart notices for /status, whose warning the client re-shows after a load."""
     if isinstance(response, LoadResponse) and response.is_gguf:
         warnings = [*notices, *_hub_access_warnings(token_rejections)]
         get_llama_cpp_backend().hub_access_warning = " ".join(warnings) or None
@@ -21464,14 +21463,12 @@ _load_warnings_reach_user: contextvars.ContextVar[bool] = contextvars.ContextVar
 )
 
 
-# The notice of the user's load, shown with its other warnings; None in every other load.
 _restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
     "restart_notices", default = None
 )
 
 
 def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
-    """A model that was running when the PC went down: only the user loads it again, first with Auto context."""
     from core.inference import pc_restart_guard
 
     entry = pc_restart_guard.interrupted_load(
@@ -21490,7 +21487,6 @@ def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> L
     from core.inference.llama_server_args import parse_ctx_override, strip_shadowing_flags
 
     from_args = parse_ctx_override(request.llama_extra_args)
-    # A context other than the one from before the restart is the user's new choice.
     notice = pc_restart_guard.auto_context_notice(
         entry, pc_restart_guard.asked_context(request.max_seq_length, from_args)
     )

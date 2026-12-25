@@ -65018,7 +65018,6 @@ class LlamaCppBackend:
         return held, media_unallocated_mib().get(0, 0) + (_mlx_chat_unallocated_mib() or 0)
 
     def _note_restart_guard(self) -> None:
-        """Before a spawn: which model and requested context to be careful with if the PC goes down."""
         intent = getattr(self, "_restart_guard_intent", None)
         if intent is None:
             return

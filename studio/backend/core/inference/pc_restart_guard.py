@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remembers which models run, so one that was running when the PC went down is not loaded the same way again.
-
-The file is written before a load and dropped on unload or exit. An entry from an earlier boot blocks loads
-nobody asked for, and the user's next load of that model runs with Auto context once. Best effort throughout.
-Only Studio's server turns it on: a CLI chat beside it must not drop the entries of a running Studio."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,14 +31,13 @@ _FILETIME_EPOCH_SECONDS = 11_644_473_600
 
 _lock = threading.RLock()
 _running: dict[int, dict] = {}
-# Entries an earlier boot left behind; None while the guard is off.
+# Entries an earlier boot left behind; None while off: a CLI chat must not drop a running Studio's entries.
 _left_over: Optional[list[dict]] = None
 # Context the guard set aside, kept so a second restart does not bring it back.
 _set_aside: dict[str, int] = {}
 
 
 def _split(model: str) -> tuple[str, Optional[str]]:
-    """The Hub repo of a cache path, or repo and quant of a ``repo:quant`` name; any other name as it is."""
     cached = _CACHED_REPO.search(model)
     if cached:
         return f"{cached[1]}/{cached[2]}", None
@@ -59,7 +52,6 @@ def _repo(model: str) -> str:
 
 
 def _boot_id() -> str:
-    """Names this boot exactly on Linux; elsewhere '' and the boot time decides."""
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text(encoding = "ascii").strip()
     except OSError:
@@ -70,7 +62,7 @@ def _boot_time() -> float:
     try:
         import psutil
         return psutil.boot_time()
-    except Exception:  # noqa: BLE001 - unknown reads as "not restarted"
+    except Exception:  # noqa: BLE001
         return 0.0
 
 
@@ -82,7 +74,6 @@ def _restarted_since(entry: dict) -> bool:
 
 
 def _shut_down_since(since: float) -> bool:
-    """The last ordinary Windows shutdown by the registry, for when the event log cannot be read."""
     try:
         import winreg
         path = r"SYSTEM\CurrentControlSet\Control\Windows"
@@ -95,10 +86,8 @@ def _shut_down_since(since: float) -> bool:
 
 @functools.lru_cache(maxsize = 32)
 def _went_down_hard(since: float) -> bool:
-    """False after an ordinary Windows restart, which ends Studio (and WSL) without letting it clean up.
-
-    The first of these events since the load decides, so a crash weeks later is not blamed on it: Kernel-Power 41
-    (power loss, reset, blue screen), or User32 1074 and Kernel-General 13 (a shutdown was asked for, is done)."""
+    """False after an ordinary Windows restart: the oldest power or shutdown event since the load decides.
+    41 is a crash or power loss, 1074 and 13 an ordinary shutdown."""
     windows = sys.platform == "win32"
     if windows:
         tool = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wevtutil.exe")
@@ -156,12 +145,11 @@ def _write() -> None:
 def _save() -> None:
     try:
         _write()
-    except Exception as error:  # noqa: BLE001 - a note must never stop a load
+    except Exception as error:  # noqa: BLE001
         logger.debug("Could not update %s: %s", _FILE_NAME, error)
 
 
 def start() -> None:
-    """Studio's server starts. What only Studio or the engine left behind in this boot is dropped."""
     global _left_over
     with _lock:
         if _left_over is not None:
@@ -202,7 +190,6 @@ def _same_model(entry: dict, names: Iterable[Optional[str]], variant: Optional[s
 def interrupted_load(
     names: Iterable[Optional[str]], variant: Optional[str] = None
 ) -> Optional[dict]:
-    """The entry of a model that was loading or running when the PC went down, until it is loaded again."""
     names = list(names)
     with _lock:
         for entry in list(_left_over or ()):
@@ -244,7 +231,6 @@ def note_unload(owner: object) -> None:
 
 
 def note_exit() -> None:
-    """Studio is ending on purpose or its terminal closed: nothing of this process runs on, so the guard is off."""
     global _left_over
     with _lock:
         if _running:
@@ -265,7 +251,6 @@ def blocked_message(entry: dict) -> str:
 
 
 def auto_context_notice(entry: dict, context: int) -> Optional[str]:
-    """The notice when *context* is the one from before the restart and must give way to Auto, else None."""
     if not context or context != entry["saved"]:
         return None
     _set_aside[_repo(entry["model"]).lower()] = context
