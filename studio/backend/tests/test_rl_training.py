@@ -2658,3 +2658,77 @@ def test_tool_call_ids_fit_templates_that_want_nine_characters(call_id):
 
     out, rendered = render_grpo_prompts(ds.select_columns(["prompt"]), _Jinja(_NINE_CHAR_IDS), None)
     assert rendered and out[0]["prompt"].startswith(row["prompt"])
+
+
+def _update_history(args, reply = "Done"):
+    call = {"type": "function", "function": {"name": "update", "arguments": args}}
+    return [
+        {"role": "user", "content": "Clear my nickname"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "OK"},
+        {"role": "assistant", "content": reply},
+    ]
+
+
+def _update_tools(kind):
+    parameters = {"type": "object", "properties": {"id": {}, "nickname": {"type": kind}}}
+    return json.dumps(
+        [{"type": "function", "function": {"name": "update", "parameters": parameters}}]
+    )
+
+
+def test_a_null_argument_the_schema_allows_is_not_a_shared_turn():
+    row = {
+        "chosen": _update_history({"id": "7", "nickname": None}),
+        "rejected": _update_history({"id": "7"}),
+        "tools": _update_tools(["string", "null"]),
+    }
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "dpo")
+    assert [m["role"] for m in out[0]["prompt"]] == ["user"]
+    assert len(out[0]["chosen"]) == len(out[0]["rejected"]) == 3
+
+
+@pytest.mark.parametrize("tools", [_update_tools("string"), None])
+def test_padded_arguments_still_count_as_a_shared_turn(tools):
+    row = {
+        "chosen": _update_history({"id": "7", "nickname": None}),
+        "rejected": _update_history({"id": "7"}, "No"),
+        "tools": tools,
+    }
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "dpo")
+    assert [m["role"] for m in out[0]["prompt"]] == ["user", "assistant", "tool"]
+    assert out[0]["chosen"][0]["content"] == "Done" and out[0]["rejected"][0]["content"] == "No"
+
+
+@pytest.mark.parametrize(
+    "spec, rows, starts", [("tp=2", 2, True), ("tp=2", 1, False), ("", 2, False)]
+)
+def test_grpo_counts_the_prompts_of_a_step_once_per_shared_rollout(monkeypatch, spec, rows, starts):
+    fake = types.SimpleNamespace(GRPOConfig = _FakeGRPOConfigWithEval, GRPOTrainer = lambda **kw: kw)
+    monkeypatch.setitem(sys.modules, "trl", fake)
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "2")
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+
+    def build():
+        return build_rl_trainer(
+            "grpo",
+            model = None,
+            tokenizer = None,
+            train_dataset = [{"prompt": "x"}] * rows,
+            eval_dataset = None,
+            config_args = {
+                "output_dir": "o",
+                "max_seq_length": 1024,
+                "per_device_train_batch_size": 2,
+                "gradient_accumulation_steps": 4,
+            },
+            settings = {"num_generations": 4},
+            reward_specs = [{"name": "len", "rule": {"type": "length", "max_chars": 9}}],
+        )
+
+    if starts:
+        assert build()["args"].per_device_train_batch_size == 2
+    else:
+        with pytest.raises(ValueError, match = "prompts per step"):
+            build()

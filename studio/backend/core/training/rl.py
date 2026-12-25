@@ -388,11 +388,11 @@ def format_rl_dataset(
                     raise _EmptyPreference(name)
             from utils.datasets.chat_templates import _drop_none_values
 
+            tools = _row_tools(row) if "tools" in extra else None
             shared = 0
-            # Ignore nulls: Arrow pads tool arguments with other calls' keys.
-            while shared < min(len(chosen), len(rejected)) and _drop_none_values(
-                chosen[shared]
-            ) == _drop_none_values(rejected[shared]):
+            while shared < min(len(chosen), len(rejected)) and _comparable_turn(
+                chosen[shared], tools
+            ) == _comparable_turn(rejected[shared], tools):
                 shared += 1
             if shared == min(len(chosen), len(rejected)):
                 shared -= 1
@@ -701,6 +701,31 @@ def _without_padded_arguments(messages: Any, tools: Any) -> Any:
         else m
         for m in messages
     ]
+
+
+def _comparable_turn(message: dict, tools: Any) -> dict:
+    """A turn without the nulls Arrow adds. A null the tool's schema allows is a difference."""
+    from utils.datasets.chat_templates import _drop_none_values
+
+    declared = {
+        (tool.get("function") or tool).get("name")
+        for tool in (tools if isinstance(tools, list) else ())
+        if isinstance(tool, dict)
+    }
+    [message] = _without_padded_arguments([message], tools)
+    out = _drop_none_values({k: v for k, v in message.items() if k != "tool_calls"})
+    calls = message.get("tool_calls")
+    if calls is not None:
+        out["tool_calls"] = [
+            _drop_none_values(
+                call,
+                verbatim = ("arguments",)
+                if isinstance(call, dict) and (call.get("function") or {}).get("name") in declared
+                else (),
+            )
+            for call in calls
+        ]
+    return out
 
 
 def _without_nulls(value: Any) -> Any:
@@ -1183,6 +1208,8 @@ def build_rl_trainer(
             world = 1
         device_batch = int(grpo_base.get("per_device_train_batch_size") or 1)
         accumulation = int(grpo_base.get("gradient_accumulation_steps") or 1)
+        from core.training import parallel_launch
+
         # Ranks that share their completions each need whole groups of their own.
         shared = world > 1 and _ranks_share_completions()
         rows_per_step = device_batch * accumulation * (1 if shared else world)
@@ -1201,6 +1228,8 @@ def build_rl_trainer(
             group = batch * num_generations // math.gcd(batch, num_generations)
             grpo_base["generation_batch_size"] = -(-per_step // group) * group
         prompts = grpo_base.get("generation_batch_size", per_step) // num_generations
+        if shared:
+            prompts //= world // parallel_launch.data_parallel_size()
         try:
             rows = len(train_dataset)
         except TypeError:
