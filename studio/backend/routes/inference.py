@@ -52496,7 +52496,7 @@ def _count_chat_context_tokens(
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
         )
-        if sticky > 0:
+        if sticky > 0 or recap.get("sticky_thoughts"):
             fitted, truncation = _fit_with_instruction_pins(
                 messages,
                 context_length = context_length,
@@ -52506,6 +52506,7 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                thoughts_first = True,
                 thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,

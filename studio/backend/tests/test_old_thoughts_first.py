@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A compaction leaves out the thoughts of earlier turns before it drops the turns themselves."""
+
+import json
+
+import pytest
+
+from core.inference import llama_cpp, prefix_boundary
+from core.inference.context_window import counted_without_thoughts, evicted_messages
+
+SYSTEM = {"role": "system", "content": "Be brief."}
+
+
+def _turn(
+    n,
+    thought = 400,
+    answer = 40,
+):
+    return [
+        {"role": "user", "content": f"question {n} " + "q" * 40},
+        {
+            "role": "assistant",
+            "content": f"answer {n} " + "a" * answer,
+            "reasoning_content": f"thought {n} " + "t" * thought,
+        },
+    ]
+
+
+def _chat(turns, **sizes):
+    rows = [SYSTEM]
+    for n in range(turns):
+        rows += _turn(n, **sizes)
+    return [*rows, {"role": "user", "content": f"question {turns}"}]
+
+
+def _render(messages):
+    """A template that keeps every thought."""
+    return "".join(
+        f"<{m['role']}>{m.get('reasoning_content') or ''}|{m.get('content') or ''}"
+        + (json.dumps(m["tool_calls"]) if m.get("tool_calls") else "")
+        for m in messages
+    )
+
+
+def _render_without(messages):
+    return _render([{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages])
+
+
+def _fit(
+    messages,
+    window,
+    render = _render,
+    **kwargs,
+):
+    kwargs.setdefault("thoughts_first", True)
+    return llama_cpp._fit_context(
+        messages,
+        archive_health = {"degraded": False},
+        context_length = window,
+        max_tokens = None,
+        count_tokens = lambda rows: len(render(rows)),
+        **{"can_reset": True, **kwargs},
+    )
+
+
+def _thoughts(messages):
+    return [m["reasoning_content"].split()[1] for m in messages if m.get("reasoning_content")]
+
+
+def _window(messages, over = 0.95):
+    return int(len(_render(messages)) * over / 0.75)
+
+
+def test_the_oldest_thoughts_go_first_and_no_message_goes():
+    chat = _chat(6)
+    before = json.dumps(chat)
+    fitted, truncation = _fit(chat, _window(chat))
+    kept = _thoughts(fitted)
+    assert kept and kept == [str(n) for n in range(6)][-len(kept) :]
+    assert [m["content"] for m in fitted] == [m["content"] for m in chat]
+    assert truncation["fits"] and truncation["dropped_messages"] == 0
+    assert truncation["checkpoint_started"] is False
+    assert len(_render(fitted)) <= truncation["context_length"] * 0.75 * 0.75 + 1
+    assert evicted_messages(chat, fitted) == []
+    assert json.dumps(chat) == before
+
+
+def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():
+    chat = _chat(6, thought = 200, answer = 400)
+    window = _window(chat, 0.55)
+    fitted, truncation = _fit(chat, window)
+    bare = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in chat]
+    assert truncation["dropped_messages"] > 0 and truncation["kept_turns"] == 1
+    assert _thoughts(fitted) == []
+    assert _render(fitted) == _render(_fit(bare, window)[0])
+    assert _render(_fit(chat, window, **_saved(fitted, chat, truncation))[0]) == _render(fitted)
+
+
+def _render_switch(messages, keeps = True):
+    """Qwen3.6: the switch keeps earlier thoughts and writes empty tags where there is none."""
+    keeps = keeps and not counted_without_thoughts.get()
+    asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    return "".join(
+        f"<{m['role']}>"
+        + (
+            f"(({m.get('reasoning_content') or ''}))"
+            if m["role"] == "assistant" and (keeps or i > asked)
+            else ""
+        )
+        + (m.get("content") or "")
+        + (json.dumps(m["tool_calls"]) if m.get("tool_calls") else "")
+        for i, m in enumerate(messages)
+    )
+
+
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("window", range(1500, 9000, 500))
+def test_keeping_thoughts_never_costs_a_message(window, can_reset):
+    def run(keeps):
+        """Every request of a chat with tool runs, as the messages it holds."""
+        prefix_boundary.clear()
+        chat, state, sent = [SYSTEM], {}, []
+        for n in range(24):
+            question, answer = _turn(n, thought = 150 + 90 * (n % 4), answer = 60 * (n % 5))
+            chat = [*chat, question]
+            rows, first, saved = chat, state, {}
+            for step in range(1 + 2 * (n % 3)):
+                if step:
+                    call = {
+                        "id": f"{n}-{step}",
+                        "type": "function",
+                        "function": {"name": "terminal", "arguments": "{}"},
+                    }
+                    run = [
+                        {**answer, "content": "", "tool_calls": [call]},
+                        {"role": "tool", "tool_call_id": call["id"], "content": f"r{step} " * 40},
+                    ]
+                    rows, chat = [*rows, *run], [*chat, *run]
+                rows, truncation = _fit(
+                    rows,
+                    window,
+                    lambda shown: _render_switch(shown, keeps),
+                    thoughts_first = keeps,
+                    can_reset = can_reset,
+                    **first,
+                )
+                first = {}
+                sent.append([(m["role"], m.get("content")) for m in rows])
+                saved.update(truncation or {})
+                if truncation:
+                    asked = next(i for i, m in enumerate(chat) if m is question)
+                    saved.update(llama_cpp._boundary_metadata(rows, chat[: asked + 1]))
+            state = _sticky(saved) if saved and can_reset else {}
+            chat = [*chat, answer]
+        return sent
+
+    assert run(True) == run(False)
+
+
+def test_a_template_that_keeps_only_the_thoughts_of_calls():
+    call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+
+    def render(messages):
+        return _render(
+            [m if m.get("tool_calls") else {**m, "reasoning_content": ""} for m in messages]
+        )
+
+    chat = _chat(6)
+    chat[2:2] = [
+        {**chat[2], "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    window = int(len(render(chat)) * 0.95 / 0.75)
+    fitted, truncation = _fit(chat, window, render)
+    assert truncation["dropped_messages"] == 0
+    assert len(render(fitted)) < len(render(chat))
+
+
+@pytest.mark.parametrize("over", [0.5, 0.95, 1.2])
+def test_a_template_without_earlier_thoughts_and_a_chat_that_fits_change_nothing(over):
+    chat = _chat(6)
+    window = int(len(_render_without(chat)) * over / 0.75)
+    new = _fit(chat, window, _render_without)
+    old = _fit(chat, window, _render_without, thoughts_first = False)
+    assert new[1] == old[1] and _render_without(new[0]) == _render_without(old[0])
+    if over > 1:
+        assert new == (chat, None) and new[0] is chat
+
+
+def _saved(fitted, chat, truncation):
+    """What the page stores with the reply, as the next request reads it."""
+    return _sticky({**truncation, **llama_cpp._boundary_metadata(fitted, chat)})
+
+
+def _sticky(saved):
+    return dict(
+        sticky_dropped = saved["boundary_messages"],
+        sticky_exchanges = saved.get("boundary_exchanges"),
+        sticky_thoughts = saved["boundary_thoughts"],
+    )
+
+
+def test_between_two_compactions_the_prompt_only_grows_at_its_end():
+    chat = _chat(5)
+    window = _window(chat)
+    state, last, starts = {}, None, 0
+    for n in range(5, 40):
+        fitted, truncation = _fit(chat, window, **state)
+        prompt = _render(fitted)
+        assert len(prompt) <= window * 0.75
+        if last is not None and not prompt.startswith(last):
+            starts += 1
+            # Room again, or no earlier thought left to leave out.
+            assert len(prompt) <= window * 0.75 * 0.75 + 1 or not _thoughts(fitted)
+        if truncation:
+            state = _saved(fitted, chat, truncation)
+        else:
+            state = {}
+        last = prompt
+        chat = [*chat, *_turn(n)[1:], {"role": "user", "content": f"question {n + 1} " + "q" * 40}]
+    assert 0 < starts < 18
+
+
+def test_a_running_tool_turn_and_a_cut_thought_keep_theirs():
+    call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    run = [
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "thought run " + "r" * 300,
+            "tool_calls": [call],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "user", "content": "a notice of Studio's own"},
+    ]
+    chat = _chat(5)
+    cut = {"role": "assistant", "content": "", "reasoning_content": "thought cut " + "c" * 100}
+    chat[2:2] = [cut, {"role": "user", "content": "go on"}]
+    source = list(chat)
+    chat += run
+    fitted, truncation = _fit(chat, _window(chat), checkpoint_source = source)
+    kept = _thoughts(fitted)
+    assert truncation["dropped_messages"] == 0
+    assert "cut" in kept and "run" in kept and "0" not in kept
+
+
+def test_the_saved_cut_is_read_back(monkeypatch):
+    from storage import studio_db
+
+    chat = _chat(6)
+    fitted, truncation = _fit(chat, _window(chat))
+    saved = {**truncation, **llama_cpp._boundary_metadata(fitted, chat)}
+    assert saved["boundary_messages"] == 0
+    assert saved["boundary_thoughts"] == 2 * (6 - len(_thoughts(fitted)))
+    rows = [
+        {"id": str(i), "role": m["role"], "content": [{"type": "text", "text": m["content"]}]}
+        for i, m in enumerate(chat[1:])
+    ]
+    rows[-2]["metadata"] = {"contextTruncation": saved}
+    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda _: True)
+    monkeypatch.setattr(studio_db, "list_chat_messages", lambda _: rows)
+
+    def read(branch):
+        recap = {}
+        state = llama_cpp._sticky_compaction_details("t", branch, recap = recap)
+        return state[0], recap["sticky_thoughts"]
+
+    assert read(chat) == (0, saved["boundary_thoughts"])
+    # A deleted early turn moves the cut with it, never past it.
+    assert read([chat[0], *chat[3:]]) == (0, saved["boundary_thoughts"] - 2)
+
+
+@pytest.mark.parametrize("supports", [True, False])
+def test_the_count_can_leave_the_switch_off(monkeypatch, supports):
+    sent = []
+    backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+    backend._supports_preserve_thinking = supports
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "is_loaded", True)
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "markup_profile", None)
+    monkeypatch.setattr(
+        llama_cpp, "_count_memo_key", lambda *args, **kwargs: sent.append(args) or 1 / 0
+    )
+    for off in (False, True):
+        token = counted_without_thoughts.set(off)
+        with pytest.raises(Exception):
+            backend.count_chat_tokens(
+                [SYSTEM], strict = True, chat_template_kwargs = {"preserve_thinking": True}
+            )
+        counted_without_thoughts.reset(token)
+    switched = ["'preserve_thinking': False" in str(args) for args in sent]
+    assert switched == [False, supports]

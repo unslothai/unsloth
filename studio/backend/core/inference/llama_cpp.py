@@ -86,6 +86,8 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    WithoutThought,
+    counted_without_thoughts,
     source_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
@@ -355,6 +357,13 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 
 def _fit_context(messages, **kwargs):
     """Requests that may not reset silently keep rolling; UNSLOTH_CONTEXT_POLICY=rolling is the escape."""
+    thoughts_first = kwargs.pop("thoughts_first", False)
+    sticky_thoughts = int(kwargs.pop("sticky_thoughts", None) or 0)
+    if thoughts_first and not kwargs.get("recovering_thought"):
+        from core.inference.checkpoint import fit_old_thoughts_first
+        return fit_old_thoughts_first(
+            _fit_context, messages, sticky_thoughts = sticky_thoughts, **kwargs
+        )
     can_reset = bool(kwargs.pop("can_reset", False))
     archive_health = kwargs.pop("archive_health", None)
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
@@ -2276,6 +2285,22 @@ def _boundary_metadata(
         "boundary_messages": _branch_boundary(fitted, before),
         "boundary_anchor": _branch_boundary_anchor(fitted, before),
         "boundary_headroom_ratio": _effective_headroom_ratio(compaction_headroom_ratio),
+        **_thoughts_boundary(fitted, before),
+    }
+
+
+def _thoughts_boundary(fitted: list[dict], branch: Optional[list[dict]]) -> dict:
+    """Up to which message of the branch, not counting system ones, the prompt has no thoughts."""
+    gone = {id(source_of(message)) for message in fitted if isinstance(message, WithoutThought)}
+    messages = _branch_non_system(branch)
+    count = max((at for at, message in enumerate(messages, 1) if id(message) in gone), default = 0)
+    while 0 < count < len(messages) and messages[count].get("role") != "user":
+        count += 1
+    if not 0 < count < len(messages):
+        return {"boundary_thoughts": 0}
+    return {
+        "boundary_thoughts": count,
+        "boundary_thoughts_anchor": _anchor_text(messages[count]),
     }
 
 
@@ -2675,6 +2700,7 @@ def _sticky_compaction_details(
         origins = []
         manual = []
         exchanges = []
+        thoughts = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
@@ -2734,16 +2760,25 @@ def _sticky_compaction_details(
                         return 0, False, False
                 except (TypeError, ValueError):
                     return 0, False, False
+
             # A count only holds for the transcript it was counted on, so re-derive it from the
             # anchor's position on this branch, only ever downward; deleting an evicted turn
             # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
             # text, edited turn) must not deepen the cut.
-            anchor = truncation.get("boundary_anchor")
-            if isinstance(anchor, str) and anchor:
-                for index, branch_message in enumerate(_branch_non_system(branch_wire)):
-                    if _anchor_text(branch_message) == anchor[:_ANCHOR_TEXT_CHARS]:
-                        recorded = min(recorded, index)
-                        break
+            def rebased(count: int, anchor) -> int:
+                if isinstance(anchor, str) and anchor:
+                    for index, branch_message in enumerate(_branch_non_system(branch_wire)):
+                        if _anchor_text(branch_message) == anchor[:_ANCHOR_TEXT_CHARS]:
+                            return min(count, index)
+                return count
+
+            recorded = rebased(recorded, truncation.get("boundary_anchor"))
+            count = truncation.get("boundary_thoughts")
+            thoughts.append(
+                rebased(count, truncation.get("boundary_thoughts_anchor"))
+                if type(count) is int and count > 0
+                else 0
+            )
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
@@ -2753,6 +2788,8 @@ def _sticky_compaction_details(
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
+            if min(thoughts):
+                recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
     except Exception:
         return 0, False, False
@@ -2873,6 +2910,9 @@ def _archive_and_recall(
             for message in evicted_messages(before, fitted)
             if not goes_on_from_notes(message)
         ]
+        if not gone and not force_recall:
+            # Only thoughts went: every message can still be read.
+            return result
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -68608,6 +68648,7 @@ class LlamaCppBackend:
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
+                    thoughts_first = True,
                     continue_final_message = continue_final_message,
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
@@ -69791,6 +69832,7 @@ class LlamaCppBackend:
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
             trims_reply = copy is not None and fit.pop("trims_reply", False)
+            fit["thoughts_first"] = True
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
             kept = any(m.get("tool_call_id") == call_id for m in fitted)
             if copy is None or (kept and (not truncation or truncation.get("fits"))):
@@ -75133,6 +75175,8 @@ class LlamaCppBackend:
     ) -> int:
         """Strict callers raise: the text-only fallback is an approximation, not a count; others get 0.
         ``on_prompt`` receives the rendered prompt the count priced."""
+        if counted_without_thoughts.get() and getattr(self, "_supports_preserve_thinking", False):
+            chat_template_kwargs = {**(chat_template_kwargs or {}), "preserve_thinking": False}
         if not self.is_loaded:
             if strict:
                 raise RuntimeError("llama-server is not loaded")
