@@ -236,6 +236,8 @@ def _one_step(A, quant_state):
         torch.compiler.is_compiling()
         and A.device.type == "cuda"
         and A.dtype in (torch.bfloat16, torch.float16)
+        # The kernel computes in A's dtype, F.linear in autocast's.
+        and not (torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") != A.dtype)
         and quant_state.quant_type == "nf4"
         and quant_state.code is not None
         and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))

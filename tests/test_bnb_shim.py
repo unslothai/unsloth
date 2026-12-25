@@ -858,16 +858,19 @@ def test_decoded_weights_stay_until_the_gpu_gets_full():
     assert out == [[True, True, False, False, False, True], 3]
 
 
-@pytest.mark.parametrize("case", ["kernel", "autocast"])
-def test_the_compiled_backward_follows_the_forward(case):
-    """A 32-bit layer under bf16 autocast has 16-bit gradients, but its forward did not take the one step."""
+@pytest.mark.parametrize(
+    "dtype, autocast", [("bfloat16", 1), ("bfloat16", 0), ("float32", 1), ("float16", 1)]
+)
+def test_a_compiled_chain_takes_the_kernel_unless_autocast_has_another_dtype(dtype, autocast):
+    """In every layer, forward and backward. The kernel computes in the input's dtype, F.linear in autocast's."""
     out = run(
         """
         assert shim.install()
-        import os, torch, bitsandbytes as bnb
+        import inspect, os, torch, bitsandbytes as bnb
         from bitsandbytes.autograd import _functions as M
-        dtype = torch.bfloat16 if os.environ["CASE"] == "kernel" else torch.float32
-        M._one_step = lambda A, quant_state: torch.compiler.is_compiling() and A.dtype == torch.bfloat16
+        dtype = getattr(torch, os.environ["DTYPE"])
+        exec(inspect.getsource(M._one_step).replace('"cuda"', '"cpu"'), M.__dict__)
+        M._compiled_route = lambda index: "one step"
         M._decode_twice = lambda A: False
         layers = []
         for _ in range(3):
@@ -891,7 +894,7 @@ def test_the_compiled_backward_follows_the_forward(case):
         backend = aot_autograd(fw_compiler = keep, bw_compiler = keep)
         traced = torch.compile(model, backend = backend, fullgraph = True)
         grads = []
-        with torch.autocast("cpu", dtype = torch.bfloat16):
+        with torch.autocast("cpu", dtype = torch.bfloat16, enabled = os.environ["AUTOCAST"] == "1"):
             for step in (model, traced):
                 (grad,) = torch.autograd.grad(step(x).float().sum(), x)
                 grads.append(grad.float())
@@ -900,7 +903,6 @@ def test_the_compiled_backward_follows_the_forward(case):
             Kernel.calls, text.count("shim.nf4_matmul.default"), text.count("shim.nf4_matmul_backward.default"),
             torch.allclose(*grads, rtol = 0.05, atol = 0.05)]))
         """,
-        extra_env = {"CASE": case},
+        extra_env = {"DTYPE": dtype, "AUTOCAST": str(autocast)},
     )
-    # Every layer of the chain takes the kernel, forward and backward.
-    assert out == ([3, 3, 3, True] if case == "kernel" else [0, 0, 0, True])
+    assert out == ([3, 3, 3, True] if dtype == "bfloat16" else [0, 0, 0, True])
