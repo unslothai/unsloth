@@ -278,6 +278,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
   normalizeSectionName,
@@ -341,6 +342,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
   loadOptionalBool,
@@ -362,6 +364,14 @@ import {
   refreshContextBreakdown,
 } from "./api/context-breakdown-refresh";
 import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import {
+  adoptCompareSettings,
+  closeCompareSettings,
+  openCompareSettings,
+  refreshCompareSettings,
+  settleCompareSettings,
+  useRunSettingsStore,
+} from "./stores/compare-settings-store";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -384,6 +394,7 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
@@ -397,7 +408,6 @@ import {
   hubAutoLoadStillWanted,
   stepShownDraft,
 } from "./utils/hub-auto-load-chat";
-import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
   createAnnotationsFile,
@@ -1279,9 +1289,16 @@ function useCompareVariant(pairId: string): {
       setRead({ pairId, state });
     };
     listStoredChatThreads({ pairId })
-      .then((threads) =>
-        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount)),
-      )
+      .then(async (threads) => {
+        // The listing leaves the settings out.
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
+        adoptCompareSettings(
+          pairId,
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+        );
+        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
+      })
       .catch((error) => {
         if (!isExpectedBackgroundChatStorageError(error)) {
           console.error("Could not read a comparison's stored threads", error);
@@ -1324,6 +1341,27 @@ function CompareUnreadable({
   );
 }
 
+function useCompareSettings(pairId: string, ready: boolean): void {
+  const loaded = useChatRuntimeStore((s) => s.settingsHydrated) && ready;
+  const active = useChatActive();
+  useEffect(() => {
+    if (!active) return;
+    openCompareSettings(pairId);
+    return closeCompareSettings;
+  }, [active, pairId]);
+  useEffect(() => {
+    if (!loaded || !active) return;
+    settleCompareSettings(pairId);
+    const refresh = () => void refreshCompareSettings(pairId).catch(() => undefined);
+    const follow = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refresh();
+    };
+    refresh();
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [active, pairId, loaded]);
+}
+
 const CompareContent = memo(function CompareContent({
   pairId,
   projectId,
@@ -1353,6 +1391,7 @@ const CompareContent = memo(function CompareContent({
 }): ReactElement {
   const { state: compareRead, retry: retryCompareRead } =
     useCompareVariant(pairId);
+  useCompareSettings(pairId, compareRead.status === "ready");
 
   if (compareRead.status === "unreadable") {
     return <CompareUnreadable onRetry={retryCompareRead} />;
@@ -2238,30 +2277,6 @@ async function saveProjectChatItemAsSource(
   await saveChatItemAsProjectSource(item, projectId);
 }
 
-function extractMessageText(content: MessageRecord["content"]): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) => {
-      if (part.type === "text") {
-        return part.text;
-      }
-      if (part.type === "image") {
-        return translate("chatPage.imageSnippet");
-      }
-      if (part.type === "audio") {
-        return translate("chatPage.audioSnippet");
-      }
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ");
-}
-
 function ProjectLanding({
   projectId,
   projectName,
@@ -2307,9 +2322,6 @@ function ProjectLanding({
     useChatArtifactsStore((state) => state.pendingFixPrompt),
     overviewActive,
   );
-  const [previews, setPreviews] = useState<
-    Record<string, { snippet: string; date: string }>
-  >({});
   const reloadReadySent = useRef(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -2556,61 +2568,19 @@ function ProjectLanding({
   ]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadPreviews(): Promise<void> {
-      const entries = await Promise.all(
-        items.map(async (item) => {
-          if (item.type !== "single") {
-            return [
-              item.id,
-              {
-                snippet: translate("settings.chat.menu.compareChat"),
-                date: formatProjectChatDate(item.createdAt),
-              },
-            ] as const;
-          }
-          const messages = await listStoredChatMessages(item.id).catch(
-            () => [],
-          );
-          const firstUserMessage =
-            messages.find((message) => message.role === "user") ?? messages[0];
-          return [
-            item.id,
-            {
-              snippet: firstUserMessage
-                ? extractMessageText(firstUserMessage.content) ||
-                  attachmentsSample(firstUserMessage.attachments)
-                : "",
-              date: formatProjectChatDate(item.createdAt),
-            },
-          ] as const;
-        }),
-      );
-      if (!cancelled) {
-        setPreviews(Object.fromEntries(entries));
-      }
-    }
-
-    void loadPreviews();
-    return () => {
-      cancelled = true;
-    };
-  }, [items]);
-
-  useEffect(() => {
-    const previewsReady = items.every((item) => previews[item.id] !== undefined);
     if (
       !dataLoaded ||
       !runtimeReady ||
-      !previewsReady ||
       reloadReadySent.current
     ) {
       return;
     }
-    reloadReadySent.current = true;
-    signalReady();
-  }, [dataLoaded, items, previews, runtimeReady, signalReady]);
+    // Else the sidebar's chats pop in after the reload snapshot is gone.
+    return onSidebarRowsDrawn(() => {
+      reloadReadySent.current = true;
+      signalReady();
+    });
+  }, [dataLoaded, runtimeReady, signalReady]);
 
   return (
     <>
@@ -2760,7 +2730,6 @@ function ProjectLanding({
             ) : (
               <div className="mt-8 flex flex-col gap-1">
                 {items.map((item) => {
-                  const preview = previews[item.id];
                   const displayTitle =
                     pendingRename?.id === item.id
                       ? pendingRename.title
@@ -2835,8 +2804,7 @@ function ProjectLanding({
                           </div>
                         </div>
                         <span className="shrink-0 text-ui-14 text-muted-foreground opacity-[var(--row-date-opacity,1)] transition-opacity max-md:opacity-0 pointer-coarse:opacity-0 group-hover:opacity-0">
-                          {preview?.date ??
-                            formatProjectChatDate(item.createdAt)}
+                          {formatProjectChatDate(item.createdAt)}
                         </span>
                       </button>
                       <NonModalDropdownMenu
@@ -3544,7 +3512,7 @@ export function ChatPage({
   const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
     modelAutoCompactPercent(s, s.params.checkpoint),
   );
-  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
+  const chatMaxTokens = useRunSettingsStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -5830,13 +5798,13 @@ export function ChatPage({
           <div
             aria-hidden
             data-side-panel-inset=""
-            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
+            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5844,9 +5812,8 @@ export function ChatPage({
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
-            activityDocked && "bg-transparent",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>

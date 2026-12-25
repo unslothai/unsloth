@@ -5176,6 +5176,7 @@ export const sv = {
       checkpointTooltip:
         "Laya-kontrollpunkten som ska finjusteras. Den flerspråkiga passar de flesta datauppsättningar.",
       methodLabel: "Metod",
+      methodNeedsTextDataset: "Kräver en textdatamängd utan bilder eller ljud",
       methodTooltip:
         "Hur modellen tränas. LoRA och QLoRA uppdaterar små adaptrar i stället för varje vikt.",
       trainAsLabel: "Träna som",
@@ -5896,8 +5897,8 @@ export const sv = {
         grpoGroupSize: "Batchstorlek gånger gradientackumulering måste vara en multipel av GRPO-genereringarna per prompt.",
         grpoPatternRequired: "Varje regex-belöning behöver ett giltigt mönster.",
         grpoCompletionLength: "GRPO:s maximala svarslängd måste vara kortare än kontextlängden.",
-        grpoTextOnly: "GRPO tränar textmodeller på en GPU med en textdatamängd; välj en textmodell (inte på Mac).",
-        preferenceTextOnly: "DPO, ORPO och KTO tränar textmodeller på en GPU från en textdatamängd; välj en textmodell (inte på Mac).",
+        grpoTextOnly: "GRPO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
+        preferenceTextOnly: "DPO, ORPO och KTO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
         preferenceBeta: "Beta måste vara större än 0 och högst 10.",
         preferenceKtoBatchSize: "KTO behöver en batchstorlek på minst 2.",
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
@@ -8601,8 +8602,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",

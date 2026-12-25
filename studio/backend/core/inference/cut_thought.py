@@ -15,6 +15,8 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from core.inference.decode_rate import summed_decode_rate
+
 # Own role, so recall tells it from live-branch turns; the branch filter never sees thoughts.
 THOUGHT_ROLE = "thinking"
 THOUGHT_DOCUMENT = f"earlier turn ({THOUGHT_ROLE})"
@@ -344,7 +346,7 @@ def stream_event(line: str) -> dict:
 def read_on(chunks, reopen: Callable):
     """One reply across its cuts: ``reopen(thought, said, usage)`` gives the next stream and the
     tokens spent on the way to it, or None."""
-    earlier, begins, answering = {}, False, False
+    earlier, passes, begins, answering = {}, [], False, False
     while True:
         thought, said, buffer, finish, usage, own, ending = "", "", "", None, {}, {}, []
         for chunk in chunks:
@@ -374,7 +376,11 @@ def read_on(chunks, reopen: Callable):
                     if last := event.get("usage"):
                         # Only the last part is in the window, whatever the whole reply came to.
                         last["context_tokens"] = (last.get("prompt_tokens") or 0) + spent
-                    for counts in (event.get("usage") or {}, event.get("timings") or {}):
+                    timings = event.get("timings") or {}
+                    if timings and (rate := summed_decode_rate([*passes, timings])):
+                        timings["predicted_per_second"] = rate
+                        timings["predicted_per_token_ms"] = 1000.0 / rate
+                    for counts in (event.get("usage") or {}, timings):
                         for key in earlier.keys() & counts:
                             counts[key] = (counts[key] or 0) + earlier[key]
                     for choice in event.get("choices") or ():
@@ -386,6 +392,7 @@ def read_on(chunks, reopen: Callable):
             if buffer:
                 yield f"{buffer}\n"
             return
+        passes.append(own)
         begins, answering = not said, bool(said)
         chunks, notes = more
         for key, value in {

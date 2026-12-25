@@ -1379,6 +1379,8 @@ def _verify_bundle_starts(
                 " The ROCm build needs the AMD HIP SDK 7.x or 10.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
                 f"under HIP_PATH; install it from {HIP_SDK_URL}."
             )
+        elif _core.LIBGOMP_ABSENT in why:
+            hint = f" {_core.LIBGOMP_INSTALL_HINT}"
         raise UnrunnableBuildError(
             f"{chosen}: {name} cannot start on this host: {why}. Kept the existing install.{hint}",
             accelerator = accelerator,
