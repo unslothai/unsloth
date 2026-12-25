@@ -1816,9 +1816,12 @@ def test_odt_skips_hidden_sections_but_keeps_visible_sections(tmp_path):
         "<text:p>Daily limit: $900</text:p></text:section>"
         '<text:section text:name="Current" text:display="true">'
         "<text:p>Daily limit: $120</text:p></text:section>"
-        "</text:section></office:text>",
+        "</text:section>"
+        '<text:p>Note: <draw:frame text:anchor-type="as-char"><draw:text-box>'
+        '<text:section text:name="Old" text:display="none"><text:p>Draft</text:p></text:section>'
+        "<text:p>Approved</text:p></draw:text-box></draw:frame>.</text:p></office:text>",
     )
-    assert _text(path) == "Travel\nDaily limit: $120"
+    assert _text(path) == "Travel\nDaily limit: $120\nNote: Approved."
 
 
 def test_odt_skips_tracked_deletions_and_reads_nested_tables_once(tmp_path):

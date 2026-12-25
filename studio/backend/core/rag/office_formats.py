@@ -868,6 +868,10 @@ def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> 
     return strings[index]
 
 
+def _odf_hidden_section(node: ET.Element) -> bool:
+    return node.tag == _q("text", "section") and node.get(_q("text", "display")) == "none"
+
+
 def _odf_inline(node: ET.Element, budget: _Budget) -> str:
     parts = [node.text or ""]
     for child in node:
@@ -886,7 +890,7 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             _q("office", "annotation"),
             _q("office", "binary-data"),
             _q("text", "ruby-text"),
-        ):
+        ) or _odf_hidden_section(child):
             pass
         else:
             parts.append(_odf_inline(child, budget))
@@ -1003,9 +1007,7 @@ def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
                 lines.append(text)
         elif child.tag == _q("table", "table"):
             lines += _odf_table(child, budget)
-        elif child.tag == _q("text", "section") and child.get(_q("text", "display")) == "none":
-            continue
-        elif child.tag in _ODF_SKIP:
+        elif child.tag in _ODF_SKIP or _odf_hidden_section(child):
             continue
         else:
             lines += _odf_blocks(child, budget)
