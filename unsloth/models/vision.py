@@ -7856,14 +7856,17 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import block_swap_shaped
+        from ._utils import LORA_CALL, block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
 
         # Before the adapters exist, so it is readable above an out-of-memory error.
         _expert_lora_cost_note = getattr(model, "unsloth_expert_lora_cost_note", None)
-        if callable(_expert_lora_cost_note) and (_note := _expert_lora_cost_note(lora_config)):
-            print(_note)
+        if callable(_expert_lora_cost_note):
+            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None
+            if _note := _expert_lora_cost_note(lora_config, bf16 = _bf16):
+                print(_note)
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         make_room_for_expert_lora(model, lora_config)

@@ -965,7 +965,7 @@ class _DeepseekV41Experts(nn.Module):
             self._register_state_dict_hook(packed_experts_state_dict_hook)
             self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
             return
-        # empty, not zeros: init_empty_weights_no_alloc keeps large empty tensors out of RAM (one stack is 36 GB in float32).
+        # empty, not zeros: init_empty_weights_no_alloc keeps only empty tensors out of RAM (36 GB per layer).
         self.gate_up_proj = nn.Parameter(torch.empty(E, 2 * I, H))
         self.down_proj = nn.Parameter(torch.empty(E, H, I))
 
@@ -2127,9 +2127,13 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     out.append(target)
         return out
 
-    def unsloth_expert_lora_cost_note(self, lora_config):
-        """The line get_peft_model prints before it creates LoRA on the routed experts: how many parameters and how much
-        memory that is, and how to leave them frozen. None when `lora_config` reaches no expert stack."""
+    def unsloth_expert_lora_cost_note(
+        self,
+        lora_config,
+        bf16 = False,
+    ):
+        """What LoRA on the routed experts costs, or None when `lora_config` reaches no expert stack. `bf16`: the
+        caller asked for bfloat16 adapters."""
         from peft.utils.other import get_pattern_key
 
         targets = tuple(map(str, getattr(lora_config, "target_parameters", None) or ()))
@@ -2152,11 +2156,12 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             seen.add(rank)
         if not count:
             return None
-        # float32: the weight and its gradient, then AdamW's two moments (one byte each with adamw_8bit).
+        # The weight, its gradient and AdamW's two moments (one byte each with adamw_8bit).
+        dtype, size = ("bfloat16", 2) if bf16 else ("float32", 4)
         return (
             f"Unsloth: LoRA on {sum(held.values()):,} routed experts at rank {'/'.join(map(str, sorted(seen)))} adds "
-            f"{count:,} parameters: about {count * 16 / 1e9:.1f} GB with gradients and AdamW, "
-            f"{count * 10 / 1e9:.1f} GB with adamw_8bit. Pass target_parameters = [] to leave these experts frozen."
+            f"{count:,} parameters: about {count * size * 4 / 1e9:.1f} GB with gradients and AdamW, "
+            f"{count * (size * 2 + 2) / 1e9:.1f} GB with adamw_8bit ({dtype} LoRA). Pass target_parameters = [] to leave these experts frozen."
         )
 
     def _autobind_tokenizer(

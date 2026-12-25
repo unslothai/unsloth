@@ -213,7 +213,7 @@ def any_peft(request, cpu_peft):
     from unsloth_zoo.cpu import loader
 
     if "unsloth_expert_lora_cost_note" not in open(loader.__file__).read():
-        pytest.skip("this unsloth_zoo prints no expert LoRA cost on the CPU route")
+        pytest.skip(reason = "this unsloth_zoo prints no expert LoRA cost on the CPU route")
     return loader.FastCPUModel
 
 
@@ -243,10 +243,26 @@ def test_expert_lora_cost_line_counts_the_lora_really_created(any_peft, capsys, 
     count = sum(p.numel() for p in created.values())
     assert count and int(line[3].replace(",", "")) == count
     assert line[2] == ranks
-    # The GB figures assume float32 adapters.
     assert {p.dtype for p in created.values()} == {torch.float32}
     layers = {n.split(".layers.")[1].split(".")[0] for n in created}
     assert int(line[1].replace(",", "")) == len(layers) * model.config.n_routed_experts
+
+
+def test_cost_line_follows_lora_dtype(cpu_peft, capsys):
+    from unsloth import FastModel
+
+    model = _tiny_model()
+    model.max_seq_length = 64
+    out = FastModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = None,
+        use_gradient_checkpointing = False,
+        lora_dtype = torch.bfloat16,
+    )
+    dtypes = {p.dtype for n, p in out.named_parameters() if ".mlp.experts." in n and "lora_" in n}
+    assert dtypes == {torch.bfloat16}
+    assert "(bfloat16 LoRA)" in capsys.readouterr().out
 
 
 def test_no_cost_line_when_the_routed_experts_stay_frozen(cpu_peft, capsys):
@@ -257,7 +273,7 @@ def test_no_cost_line_when_the_routed_experts_stay_frozen(cpu_peft, capsys):
 
 @pytest.mark.parametrize("in_host_ram", [False, True])
 def test_expert_lora_cost_of_the_released_model(in_host_ram):
-    # offload_layers leaves one flat element in the module for each stack.
+    # offload_layers leaves one flat element per stack.
     sizes = ((1,), (1,)) if in_host_ram else ((384, 4608, 5120), (384, 5120, 2304))
     model = object.__new__(dsv41.DeepseekV41ForCausalLM)
     torch.nn.Module.__init__(model)
@@ -274,4 +290,6 @@ def test_expert_lora_cost_of_the_released_model(in_host_ram):
     )
     note = model.unsloth_expert_lora_cost_note(config)
     assert "15,360 routed experts at rank 16 adds 4,215,275,520 parameters" in note
-    assert "67.4 GB with gradients and AdamW, 42.2 GB with adamw_8bit" in note
+    assert "67.4 GB with gradients and AdamW, 42.2 GB with adamw_8bit (float32 LoRA)" in note
+    note = model.unsloth_expert_lora_cost_note(config, bf16 = True)
+    assert "33.7 GB with gradients and AdamW, 25.3 GB with adamw_8bit (bfloat16 LoRA)" in note
