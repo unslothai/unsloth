@@ -191,7 +191,10 @@ def _quantize_4bit_underallocates():
     """bitsandbytes <= 0.50 under-allocates float packed storage when ceil(n / 2) bytes do not fill the
     last element. A build without the op (0.45) counts as affected."""
     try:
-        import bitsandbytes  # noqa: F401
+        import bitsandbytes
+
+        if getattr(bitsandbytes, "__unsloth_shim__", False):
+            return False  # Unsloth's stand-in allocates enough
         packed = torch.ops.bitsandbytes.quantize_4bit(
             torch.empty(6, device = "meta", dtype = torch.bfloat16), 64, "nf4", torch.bfloat16
         )[0]

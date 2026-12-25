@@ -47,7 +47,10 @@ def _byte_dequant(bnb):
 def _guarded_case(rank, world_size, guard):
     from transformers import BitsAndBytesConfig
 
-    bnb = harness._bnb(False)
+    import bitsandbytes
+
+    shim = bool(getattr(bitsandbytes, "__unsloth_shim__", False))
+    bnb = harness._bnb(shim)
     q = harness._load("fsdp2_qlora")
     out = {}
     if guard:
@@ -67,7 +70,7 @@ def _guarded_case(rank, world_size, guard):
         )
         for l, ref in zip(model, _byte_dequant(bnb))
     ]
-    out.update(harness._case(rank, world_size, False))
+    out.update(harness._case(rank, world_size, shim))
     return out
 
 
