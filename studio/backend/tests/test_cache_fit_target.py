@@ -260,6 +260,16 @@ def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
 
 
+def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
+    q8 = [*_g16(), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", CARD16)
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve_argv(q8, {FLOOR: "288"}, "gemma4", CARD16) is None
+    # The same launch with f16 K/V (builds that cannot keep the cache while they lend) was not measured.
+    assert L._measured_reserve(_g16(), {}, "gemma4", CARD16) is None
+    assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -274,7 +284,6 @@ def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
         (_g16(), KEEP, "gemma4", CARD16 * 2),
         (_g16(), KEEP, "gemma4", None),
         (_g16(), KEEP, "qwen4exp", CARD16),
-        (_g16(), {}, "gemma4", CARD16),
         (_g16(ft = "1024"), KEEP, "gemma4", CARD16),
         (_g16(ctx = "65536"), KEEP, "gemma4", CARD16),
         (_g16(ubatch = "1536"), KEEP, "gemma4", CARD16),
@@ -366,11 +375,17 @@ def test_a_users_fit_target_gets_no_floor(tmp_path):
     lib = {"pin_oi_lib": True}
     profiles = {
         **H.PROFILES,
+        "less_free": {**lib, "free_mib": 14800},
         "ft_arg": {**lib, "extra_args": ["--fit-target", "512"]},
         "ft_env": {**lib, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
     }
     cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
-    want = {"pin_oi_lib": ("576", "288"), "ft_arg": ("512", None), "ft_env": ("512", None)}
+    want = {
+        "pin_oi_lib": ("576", "288"),
+        "less_free": ("512", "288"),
+        "ft_arg": ("512", None),
+        "ft_env": ("512", None),
+    }
     plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
     rows = {p: plans[cell + p][0] for p in want}
     got = {

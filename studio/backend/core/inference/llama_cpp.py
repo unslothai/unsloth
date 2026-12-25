@@ -16830,6 +16830,7 @@ class _MeasuredReserve(NamedTuple):
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
+    kv: Optional[str] = None  # None: any K/V type
 
 
 _MEASURED_RESERVES = (
@@ -16844,6 +16845,20 @@ _MEASURED_RESERVES = (
         True,
         576,
         288,
+    ),
+    # Less free VRAM plans q8_0 KV that lends nothing. A prompt that fills the context left 140 MiB free on an RTX 4060 Ti
+    # with 14,550 MiB free, 314 with this floor; a floor of 320 read 8K prompts 12% slower.
+    _MeasuredReserve(
+        (15872, 16384),
+        _GEMMA4_ARCHS,
+        "26b-a4b-it-ud-q4_k_xl",
+        (65536, 262144),
+        "2048",
+        True,
+        False,
+        512,
+        288,
+        "q8_0",
     ),
 )
 
@@ -16876,6 +16891,7 @@ def _measured_reserve(
             and row.ctx[0] < ctx <= row.ctx[1]
             and ubatch == row.ubatch
             and lends == row.lends
+            and (row.kv is None or _effective_main_cache_types(cmd, env) == (row.kv, row.kv))
             and _extra_args_requests_mtp(cmd, env) == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
@@ -16898,7 +16914,7 @@ def _measured_reserve_argv(
     out = list(cmd)
     flags = ("--fit-target", "-fitt")
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(row.fit_target)
-    return out
+    return out if out != list(cmd) else None
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
