@@ -1765,7 +1765,7 @@ def test_an_npu_chat_over_the_window_is_compacted_before_fastflowlm(flm, stream)
     assert status == 200
     sent = recorded[-1]["body"]["messages"]
     assert len(sent) < len(_long_chat())
-    assert sent[0]["content"].endswith("Answer briefly.")
+    assert "Answer briefly.\n\n<carried_forward>" in sent[0]["content"]
     assert sent[-1]["content"] == "latest question"
     if stream:
         [truncation] = _truncations(body)

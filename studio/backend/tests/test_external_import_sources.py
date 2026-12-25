@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
+import io
 import json
 import os
 import re
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -463,6 +467,355 @@ def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
         None,
         None,
     )
+
+
+def _png() -> bytes:
+    from PIL import Image
+    Image.new("RGB", (2, 2)).save(out := io.BytesIO(), "PNG")
+    return out.getvalue()
+
+
+def _add_source_assistants(other, monkeypatch):
+    from core.characters import chats, starters
+    from storage import characters_db
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        starters.seed_starters()
+        teacher = next(c for c in characters_db.list_characters() if c["name"] == "Teacher")
+        assistant = {"starters": [], "emoji": "", "webSearch": True, "knowledgeBaseId": "kb-1"}
+        extensions = {"unsloth_assistant": assistant, "unsloth_voice": {"studioVoiceId": "v-1"}}
+        fields = {"name": "Rent Helper", "description": "Be plain.", "extensions": extensions}
+        own = characters_db.create_character(fields, avatar = _png(), avatar_type = "image/png")
+        persona = characters_db.create_persona("Alex", "A tenant.")
+        opened = {}
+        for name, cast in (("own", [own]), ("teacher", [teacher]), ("group", [own, teacher])):
+            opened[name] = chats.create_character_chat(
+                character_ids = [c["id"] for c in cast],
+                persona_id = persona["id"],
+                user_name = "Me",
+                settings = {"scenario": f"{name} scene"},
+            )["threadId"]
+            reply = {"kind": "reply", "speakerId": cast[-1]["id"], "speakerName": cast[-1]["name"]}
+            turn = _msg(opened[name], 9, None, "assistant", _text("ok"))
+            turn |= {"metadata": {"roleplay": reply}, "createdAt": studio_db.now_ms()}
+            studio_db.sync_chat_messages(opened[name], [turn], prune_missing = False)
+    with sqlite3.connect(other / "studio.db") as conn:
+        older = ("An older release's wording.", teacher["id"])
+        conn.execute("UPDATE characters SET description = ? WHERE id = ?", older)
+    return own["id"], teacher["id"], opened
+
+
+def _cast_names(thread_id):
+    from storage import characters_db
+    cast = (characters_db.get_chat_scene(thread_id) or {"cast": []})["cast"]
+    return [characters_db.get_character(member["characterId"])["name"] for member in cast]
+
+
+def test_unsloth_import_keeps_the_assistants_of_its_chats(other, monkeypatch):
+    from core.characters.chats import CHARACTER_CHAT_SETTINGS
+    from storage import characters_db
+
+    own_id, teacher_id, opened = _add_source_assistants(other, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+
+    chats = {name: _thread(unsloth.SOURCE, tid) for name, tid in opened.items()}
+    names = {name: _cast_names(chat["id"]) for name, chat in chats.items()}
+    assert names == {
+        "own": ["Rent Helper"],
+        "teacher": ["Teacher"],
+        "group": ["Rent Helper", "Teacher"],
+    }
+    assert all(chat["settings"] == CHARACTER_CHAT_SETTINGS for chat in chats.values())
+    assert _cast_names(_thread(unsloth.SOURCE, "t1")["id"]) == []
+
+    library = {c["id"]: c for c in characters_db.list_characters()}
+    assert sorted(c["name"] for c in library.values()).count("Teacher") == 1
+    assert teacher_id not in library
+    own = characters_db.get_character(own_id)
+    assert own["extensions"] == {
+        "unsloth_assistant": {"starters": [], "emoji": "", "webSearch": True}
+    }
+    assert characters_db.read_avatar("characters", own_id) == _png()
+    scene = characters_db.get_chat_scene(chats["group"]["id"])
+    assert scene["settings"] == {"scenario": "group scene"}
+    persona = characters_db.get_persona(scene["personaId"])
+    assert (persona["name"], persona["isDefault"]) == ("Alex", True)
+    last = studio_db.list_chat_messages(chats["group"]["id"])[-1]
+    assert last["metadata"]["roleplay"]["speakerId"] == scene["cast"][1]["characterId"]
+
+    characters_db.update_character(own_id, {"description": "Mine now."})
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 0
+    assert characters_db.get_character(own_id)["description"] == "Mine now."
+    assert {c["id"] for c in characters_db.list_characters()} == set(library)
+    assert len(characters_db.list_personas()) == 1
+
+
+def test_unsloth_import_keeps_an_edited_starter_apart_from_the_built_in_one(other, monkeypatch):
+    from storage import characters_db
+
+    _own, teacher_id, opened = _add_source_assistants(other, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        characters_db.update_character(teacher_id, {"description": "Teach in verse."})
+    run_import(unsloth.SOURCE, home = other)
+    scene = characters_db.get_chat_scene(_thread(unsloth.SOURCE, opened["teacher"])["id"])
+    assert characters_db.get_character(scene["cast"][0]["characterId"])["description"] == (
+        "Teach in verse."
+    )
+    names = [c["name"] for c in characters_db.list_characters()]
+    assert names.count("Teacher") == 2
+
+
+def test_unsloth_import_does_not_reuse_a_built_in_assistant_edited_here(other, monkeypatch):
+    from core.characters import starters
+    from storage import characters_db
+
+    _own, _teacher, opened = _add_source_assistants(other, monkeypatch)
+    starters.seed_starters()
+    mine = next(c for c in characters_db.list_characters() if c["name"] == "Teacher")
+    characters_db.update_character(mine["id"], {"description": "Only teach chess."})
+    run_import(unsloth.SOURCE, home = other)
+    scene = characters_db.get_chat_scene(_thread(unsloth.SOURCE, opened["teacher"])["id"])
+    assert characters_db.get_character(scene["cast"][0]["characterId"])["description"] == (
+        "An older release's wording."
+    )
+    assert characters_db.get_character(mine["id"])["description"] == "Only teach chess."
+
+
+def test_unsloth_import_keeps_two_copies_of_one_character_in_a_group(other, monkeypatch):
+    from core.characters import chats
+    from storage import characters_db
+
+    fields = {"name": "Twin", "description": "Same."}
+    here = characters_db.create_character(fields)["id"]
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        first, second = (characters_db.create_character(fields)["id"] for _ in range(2))
+        group = chats.create_character_chat(
+            character_ids = [first, second], persona_id = None, user_name = "Me"
+        )["threadId"]
+
+    def reply(number, speaker):
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+            turn = _msg(group, number, None, "assistant", _text("ok"))
+            turn |= {"metadata": {"roleplay": {"kind": "reply", "speakerId": speaker}}}
+            turn |= {"createdAt": studio_db.now_ms() + number}
+            studio_db.sync_chat_messages(group, [turn], prune_missing = False)
+
+    def speakers():
+        run_import(unsloth.SOURCE, home = other)
+        rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, group)["id"])
+        return [
+            row["metadata"]["roleplay"]["speakerId"]
+            for row in rows
+            if row["content"] == _text("ok")
+        ]
+
+    reply(8, first)
+    reply(9, second)
+    assert speakers() == [here, second]
+    cast = characters_db.get_chat_scene(_thread(unsloth.SOURCE, group)["id"])["cast"]
+    assert [member["characterId"] for member in cast] == [here, second]
+    reply(10, first)
+    assert speakers() == [here, second, here]
+
+
+def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(other, monkeypatch):
+    from storage import characters_db
+
+    own_id, _teacher, _opened = _add_source_assistants(other, monkeypatch)
+    (other / "characters" / f"{own_id}.img").write_bytes(b"<script>alert(1)</script>")
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("UPDATE characters SET avatar_type = 'text/html' WHERE id = ?", (own_id,))
+    run_import(unsloth.SOURCE, home = other)
+    own = characters_db.get_character(own_id)
+    assert (own["hasAvatar"], own["avatarType"]) == (False, None)
+    assert characters_db.read_avatar("characters", own_id) is None
+
+
+def _add_source_documents(other, documents):
+    from core.rag import store
+    from storage import rag_db
+
+    if not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"):
+        pytest.skip("sqlite-vec cannot be loaded by this Python's sqlite3")
+    (uploads := other / "rag" / "uploads").mkdir(parents = True)
+    conn = rag_db.get_connection()
+    for number, (name, text, owner) in enumerate(documents):
+        if text is not None:
+            (uploads / f"{number}.txt").write_text(text, encoding = "utf-8")
+        linked, status = owner.pop("linked_folder_id", None), owner.pop("status", "completed")
+        scope = (
+            store.project_scope(owner["project_id"])
+            if "project_id" in owner
+            else store.thread_scope(owner["thread_id"])
+        )
+        store.create_document(
+            conn,
+            scope = scope,
+            filename = name,
+            sha256 = hashlib.sha256((text or "").encode()).hexdigest(),
+            status = status,
+            stored_path = f"C:\\Users\\me\\.unsloth\\studio\\rag\\uploads\\{number}.txt",
+            document_id = f"old-doc-{number}",
+            linked_folder_id = linked,
+            **owner,
+        )
+    conn.close()
+
+
+def _indexed_documents(scope):
+    from core.rag import store
+    from storage import rag_db
+
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        conn = rag_db.get_connection()
+        found = store.list_documents(conn, scope)
+        passages = dict(conn.execute("SELECT document_id, text FROM chunks").fetchall())
+        conn.close()
+        if all(d["status"] in ("completed", "failed") for d in found):
+            return {d["filename"]: {**d, "text": passages.get(d["id"])} for d in found}
+        time.sleep(0.05)
+    raise AssertionError("indexing did not finish in time")
+
+
+def test_unsloth_import_keeps_project_and_chat_documents(
+    other, monkeypatch, client, stub_embeddings
+):
+    from core.rag import store
+
+    result = [{"documentId": "old-doc-0", "filename": "lease.txt"}]
+    call = {"type": "tool-call", "toolCallId": "c1", "toolName": "search", "args": {}}
+    _add_source_reply(other, monkeypatch, "t1-m2", [{**call, "result": result}])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
+                ("empty.txt", "", {"project_id": "p1"}),
+                ("gone.txt", None, {"project_id": "p1"}),
+                ("synced.txt", "x", {"project_id": "p1", "linked_folder_id": "f1"}),
+                ("hidden.txt", "x", {"project_id": "p1", "status": "failed"}),
+                ("cat.txt", "The cat is called Whisker.", {"thread_id": "t2"}),
+            ],
+        )
+    body = client.post("/api/import/unsloth", json = {"path": str(other)}).json()
+    assert (body["new_chats"], body["warnings"]) == (2, [])
+    assert body["missing_documents"] == ["gone.txt"]
+    assert list(body["indexing_documents"].values()) == ["cat.txt", "lease.txt", "empty.txt"]
+
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    project = _indexed_documents(store.project_scope(t1["projectId"]))
+    assert {name: (d["status"], d["text"]) for name, d in project.items()} == {
+        "lease.txt": ("completed", "Notice is 75 days."),
+        "empty.txt": ("failed", None),
+    }
+    chat = _indexed_documents(store.thread_scope(t2["id"]))
+    assert {name: d["text"] for name, d in chat.items()} == {
+        "cat.txt": "The cat is called Whisker."
+    }
+    cited = studio_db.list_chat_messages(t1["id"])[-1]["content"][0]["result"][0]
+    assert cited["documentId"] == project["lease.txt"]["id"]
+
+    again = client.post("/api/import/unsloth", json = {"path": str(other)}).json()
+    assert (again["new_chats"], again["missing_documents"]) == (0, [])
+    assert _indexed_documents(store.project_scope(t1["projectId"])) == project
+    assert _indexed_documents(store.thread_scope(t2["id"])) == chat
+
+
+def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
+                ("cat.txt", "The cat is called Whisker.", {"thread_id": "t2"}),
+            ],
+        )
+    run_import(unsloth.SOURCE, home = other)
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    scopes = (store.project_scope(t1["projectId"]), store.thread_scope(t2["id"]))
+    lease, cat = copied = [d for s in scopes for d in _indexed_documents(s).values()]
+
+    call = {"type": "tool-call", "toolCallId": "c1", "toolName": "search", "args": {}}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        t3 = {"id": "t3", "title": "Chat t3", "modelType": "base", "modelId": "m"}
+        studio_db.upsert_chat_thread({**t3, "projectId": "p1", "createdAt": 50})
+        for tid, cited in (("t1", "old-doc-0"), ("t2", "old-doc-1"), ("t3", "old-doc-0")):
+            content = [{**call, "result": [{"documentId": cited}]}]
+            reply = _msg(tid, 9, None, "assistant", content)
+            studio_db.sync_chat_messages(tid, [reply], prune_missing = False)
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (summary.new_chats, summary.messages, summary.indexing_documents) == (1, 3, {})
+    for tid, document in (("t1", lease), ("t2", cat), ("t3", lease)):
+        reply = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])[-1]
+        assert reply["content"][0]["result"] == [{"documentId": document["id"]}]
+    assert [d for s in scopes for d in _indexed_documents(s).values()] == copied
+
+
+def test_unsloth_import_indexes_a_few_documents_at_a_time(other, monkeypatch, stub_embeddings):
+    from core.rag import parsers, store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other, [(f"{n}.txt", f"Note number {n}.", {"project_id": "p1"}) for n in range(12)]
+        )
+    lock, running, most = threading.Lock(), [0], [0]
+    parse = parsers.parse
+
+    def slow_parse(path):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return parse(path)
+
+    monkeypatch.setattr(parsers, "parse", slow_parse)
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (len(summary.indexing_documents), summary.missing_documents) == (12, [])
+    project = _thread(unsloth.SOURCE, "t1")["projectId"]
+    done = _indexed_documents(store.project_scope(project))
+    assert [d["status"] for d in done.values()] == ["completed"] * 12
+    assert most[0] <= 2
+
+
+def test_unsloth_import_reads_a_document_store_from_before_linked_folders(other, stub_embeddings):
+    from core.rag import store
+
+    (uploads := other / "rag" / "uploads").mkdir(parents = True)
+    (uploads / "a.txt").write_text("Notice is 75 days.")
+    _sql(
+        other / "rag" / "rag.db",
+        """
+        CREATE TABLE documents (id TEXT PRIMARY KEY, scope TEXT, project_id TEXT, filename TEXT,
+            stored_path TEXT, created_at TEXT);
+        INSERT INTO documents VALUES
+            ('d1', 'project_p1', 'p1', 'lease.txt', '/home/me/rag/uploads/a.txt', '2026');
+        """,
+    )
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    project = _thread(unsloth.SOURCE, "t1")["projectId"]
+    assert list(_indexed_documents(store.project_scope(project))) == ["lease.txt"]
+
+
+def test_unsloth_import_brings_the_chats_when_the_document_store_is_damaged(other):
+    (other / "rag").mkdir()
+    (other / "rag" / "rag.db").write_bytes(b"not a database" * 100)
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (summary.new_chats, summary.missing_documents) == (2, ["rag.db"])
 
 
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):

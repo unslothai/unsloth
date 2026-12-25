@@ -35,6 +35,8 @@ def rocm(monkeypatch):
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS", raising = False)
     monkeypatch.setattr(torch.version, "hip", "7.1.0", raising = False)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda index: True)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda index: True)
     return monkeypatch
 
 
@@ -66,4 +68,7 @@ def test_weight_property_module_is_not_read(rocm):
 
 
 def test_plain_16bit_projections_still_measured(rocm):
-    assert G.default_covers(_model(torch.nn.Linear(8, 8, bias = False).to(torch.float16))) is True
+    model = _model(torch.nn.Linear(8, 8, bias = False).to(torch.float16))
+    assert G._card(model.layers[0].q_proj) is None
+    rocm.setattr(G, "_card", lambda proj: 0)
+    assert G.default_covers(model) is True

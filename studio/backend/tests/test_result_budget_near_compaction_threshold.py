@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 from core.inference import llama_cpp, tools as tools_module  # noqa: E402
 from core.inference.context_window import _reply_floor  # noqa: E402
 from core.inference.turn_record import TurnRecord  # noqa: E402
+from core.rag import conversation_archive  # noqa: E402
 from test_no_progress_tool_results import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -361,13 +362,19 @@ def test_a_long_loop_compacts_and_never_shows_a_placeholder(
 
 
 @pytest.mark.parametrize("headroom", [None, 0.0])
-@pytest.mark.parametrize("ctx", [8192, 65_536])
-def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(monkeypatch, ctx, headroom):
+@pytest.mark.parametrize(
+    "ctx, call_percent", [(8192, 0), (65_536, 0), (8192, 60), (8192, 75), (65_536, 75)]
+)
+def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
+    monkeypatch, ctx, headroom, call_percent
+):
     # Half full with a few large results: dropping only one of them leaves less than a page.
+    # The two large calls give up their own text first.
+    code = "x = 1\n" * (ctx * call_percent * 4 // 100 // 6) or "1"
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
-        [[_call(_PYTHON_TOOL, {"code": "1"}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
+        [[_call(_PYTHON_TOOL, {"code": code}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
         payloads,
     )
     backend._effective_context_length = ctx
@@ -469,10 +476,8 @@ def test_a_call_past_the_reply_floor_waits_for_the_compaction_too(monkeypatch):
     assert _count(sent) <= ctx * 3 // 4
 
 
-@pytest.mark.parametrize("filler, query, probes", [(100, 4, False), (2800, 4400, True)])
-def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is_short(
-    monkeypatch, filler, query, probes
-):
+@pytest.mark.parametrize("filler, query", [(100, 4), (2800, 4400)])
+def test_recall_is_priced_after_the_reset_without_loading_the_embedder(monkeypatch, filler, query):
     tool = "search_conversation"
     backend = _make_backend(
         monkeypatch,
@@ -487,7 +492,7 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
         lambda messages, *_a, **_k: dict(conversation = messages, counts = {}, recalled = False),
     )
     probed: list[bool] = []
-    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: bool(probed.append(True)))
+    monkeypatch.setattr(conversation_archive, "reachable", lambda: bool(probed.append(True)))
     seen: list[tuple] = []
 
     def execute(*_a, **kwargs):
@@ -514,4 +519,4 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
 
     ((room, probed_first),) = seen
     assert room > 600
-    assert probed_first is probes
+    assert not probed_first

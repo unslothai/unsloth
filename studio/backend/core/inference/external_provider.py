@@ -1025,6 +1025,7 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
         "default_effort": "none"
         if off and default == off
         else default or flags["reasoning_effort_default"],
+        "preserve_thinking_default": flags["preserve_thinking_default"],
     }
 
 
@@ -1618,10 +1619,11 @@ def safe_fetch_remote_image_sync(
         _read_capped_body,
         _resolve_with_budget,
         _SNIHTTPSHandler,
+        _user_agent_for,
         _USER_AGENTS,
     )
 
-    # Image hosts refuse requests without a User-Agent (Wikimedia 403s); pick once, as _fetch_url_raw.
+    # Image hosts refuse requests without a User-Agent; pick once, as _fetch_url_raw.
     user_agent = random.choice(_USER_AGENTS)
     if deadline is None:
         deadline = time.monotonic() + _REMOTE_IMAGE_FETCH_DEADLINE_S
@@ -1702,7 +1704,7 @@ def safe_fetch_remote_image_sync(
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(
             pinned_url,
-            headers = {"Host": authority, "User-Agent": user_agent},
+            headers = {"Host": authority, "User-Agent": _user_agent_for(current_host, user_agent)},
             method = "GET",
         )
 
@@ -2167,6 +2169,12 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        # ``ask_ahead``: requests already sent, by URL, what ends as each is answered, and the questions it
+        # could not connect for, whose answer the turn takes once instead of dialling again.
+        self._asking_ahead = False
+        self._sent_ahead: dict[str, asyncio.Task] = {}
+        self._answers_ahead: list[asyncio.Future] = []
+        self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = _STREAM_STALL_TIMEOUT_S)
@@ -6973,6 +6981,23 @@ class ExternalProviderClient:
                         rendered = re.sub(r"^cite\S*", "", rendered)
                         return rendered
 
+                    def _latch_container(*candidates: Any) -> None:
+                        """Keep the first container a shell_call environment or the response names."""
+                        nonlocal latched_container_id
+                        for candidate in candidates:
+                            if isinstance(candidate, dict):
+                                candidate = candidate.get("container_id") or candidate.get("id")
+                            if isinstance(candidate, str) and candidate.startswith("cntr_"):
+                                latched_container_id = latched_container_id or candidate
+
+                    def _flush_held_text() -> str:
+                        """Text still held for citations when the stream ends; unresolved markers drop."""
+                        nonlocal pending_marker_tail
+                        tail, pending_marker_tail = pending_marker_tail, ""
+                        return _flush_pending_marker_tail(tail) + _drain_pending_segments(
+                            force = True
+                        )
+
                     def _emit_tool_event(payload: dict[str, Any]) -> str:
                         _stamp_server_tool_marker(payload)
                         chunk = {
@@ -7141,24 +7166,12 @@ class ExternalProviderClient:
                             if not data_str:
                                 continue
                             if data_str == "[DONE]":
-                                # Flush any held-over partial marker and strip private-use bytes so garbled glyphs do not leak.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain any segment still awaiting an annotation; lingering codepoints drop.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
+                                held_text = _flush_held_text()
+                                if held_text:
                                     if reasoning_open:
                                         yield _chunk_with_text("</think>")
                                         reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
+                                    yield _chunk_with_text(held_text)
                                 if not done_emitted:
                                     yield "data: [DONE]"
                                     done_emitted = True
@@ -7255,15 +7268,7 @@ class ExternalProviderClient:
                                         item_id,
                                         {"commands": [], "output": None},
                                     )
-                                    env = item.get("environment")
-                                    if isinstance(env, dict):
-                                        probe = env.get("container_id") or env.get("id")
-                                        if (
-                                            isinstance(probe, str)
-                                            and probe.startswith("cntr_")
-                                            and latched_container_id is None
-                                        ):
-                                            latched_container_id = probe
+                                    _latch_container(item.get("environment"))
                                 if (
                                     isinstance(item, dict)
                                     and item.get("type") == "image_generation_call"
@@ -7370,6 +7375,7 @@ class ExternalProviderClient:
                                             "tool_end_emitted": False,
                                         },
                                     )
+                                    _latch_container(item.get("environment"))
                                     shell_calls[item_id]["commands"] = (
                                         list(commands) if isinstance(commands, list) else []
                                     )
@@ -7521,45 +7527,28 @@ class ExternalProviderClient:
                                     yield _chunk_with_text(reasoning_delta)
                                     reasoning_emitted = True
 
-                            elif event_type == "response.completed":
-                                completed_usage = (event.get("response") or {}).get("usage")
-                                if isinstance(completed_usage, dict):
-                                    last_usage = completed_usage
-                                # Flush unterminated citation tail once all annotations are recorded; strips private-use bytes.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain segments still awaiting an annotation.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
-                                    if reasoning_open:
-                                        yield _chunk_with_text("</think>")
-                                        reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
+                            elif event_type in ("response.completed", "response.incomplete"):
+                                response_obj = dict(event.get("response") or {})
+                                if event_type == "response.incomplete":
+                                    response_obj["status"] = "incomplete"
+                                if isinstance(response_obj.get("usage"), dict):
+                                    last_usage = response_obj["usage"]
+                                held_text = _flush_held_text()
                                 if reasoning_open:
                                     yield _chunk_with_text("</think>")
                                     reasoning_open = False
-                                # Probe response.container_id and response.container.id, since the docs do not pin the field.
-                                response_obj = event.get("response") or {}
-                                if isinstance(response_obj, dict):
-                                    probe_id = response_obj.get("container_id")
-                                    if not probe_id:
-                                        container_field = response_obj.get("container")
-                                        if isinstance(container_field, dict):
-                                            probe_id = container_field.get("id")
-                                    if (
-                                        isinstance(probe_id, str)
-                                        and probe_id.startswith("cntr_")
-                                        and latched_container_id is None
-                                    ):
-                                        latched_container_id = probe_id
+                                if held_text:
+                                    yield _chunk_with_text(held_text)
+                                # The docs do not pin the field, and an item event may omit the environment.
+                                _latch_container(
+                                    response_obj.get("container_id"),
+                                    response_obj.get("container"),
+                                    *(
+                                        item.get("environment")
+                                        for item in response_obj.get("output") or []
+                                        if isinstance(item, dict)
+                                    ),
+                                )
                                 if (
                                     latched_container_id
                                     and not container_id_emitted
@@ -7617,94 +7606,15 @@ class ExternalProviderClient:
                                         {
                                             "index": 0,
                                             "delta": _terminal_delta,
-                                            "finish_reason": (
-                                                "tool_calls" if saw_function_call else "stop"
+                                            "finish_reason": _openai_response_finish_reason(
+                                                response_obj,
+                                                has_tool_calls = saw_function_call,
                                             ),
                                         }
                                     ],
                                 }
                                 yield f"data: {_json.dumps(chunk)}"
                                 # Emit the include_usage chunk after finish_reason so callers can surface cached_tokens.
-                                usage_line = _build_usage_chunk(
-                                    completion_id,
-                                    "openai",
-                                    last_usage,
-                                )
-                                if usage_line:
-                                    yield usage_line
-
-                            elif event_type == "response.incomplete":
-                                incomplete_response = dict(event.get("response") or {})
-                                incomplete_response.setdefault("status", "incomplete")
-                                incomplete_usage = incomplete_response.get("usage")
-                                if isinstance(incomplete_usage, dict):
-                                    last_usage = incomplete_usage
-                                # Truncated streams can leave a half-marker in the buffer, so flush it as response.completed does.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain any segment still awaiting an annotation; lingering codepoints drop.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
-                                    if reasoning_open:
-                                        yield _chunk_with_text("</think>")
-                                        reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
-                                if reasoning_open:
-                                    yield _chunk_with_text("</think>")
-                                    reasoning_open = False
-                                # Same citation backfill as response.completed.
-                                if web_search_calls and all_url_citations:
-                                    last_id = list(web_search_calls.keys())[-1]
-                                    blocks = []
-                                    for cit in all_url_citations:
-                                        line = f"Title: {cit['title']}\nURL: {cit['url']}"
-                                        if cit.get("snippet"):
-                                            line += f"\nSnippet: {cit['snippet']}"
-                                        blocks.append(line)
-                                    yield _emit_tool_event(
-                                        {
-                                            "type": "tool_end",
-                                            "tool_call_id": last_id,
-                                            "result": "\n---\n".join(blocks),
-                                        }
-                                    )
-                                # Truncated streams also finalise orphan shell_calls, mirroring the response.completed flush.
-                                for sc_id, sc_state in shell_calls.items():
-                                    if sc_state.get("tool_end_emitted"):
-                                        continue
-                                    yield _emit_tool_event(
-                                        {
-                                            "type": "tool_end",
-                                            "tool_call_id": sc_id,
-                                            "result": _format_shell_output(
-                                                sc_state.get("output") or []
-                                            ),
-                                        }
-                                    )
-                                    sc_state["tool_end_emitted"] = True
-                                chunk = {
-                                    "id": completion_id,
-                                    "object": "chat.completion.chunk",
-                                    "choices": [
-                                        {
-                                            "index": 0,
-                                            "delta": {},
-                                            "finish_reason": _openai_response_finish_reason(
-                                                incomplete_response
-                                            ),
-                                        }
-                                    ],
-                                }
-                                yield f"data: {_json.dumps(chunk)}"
-                                # Also emit the usage chunk for length-truncated responses so cached_tokens is still reported.
                                 usage_line = _build_usage_chunk(
                                     completion_id,
                                     "openai",
@@ -8211,7 +8121,7 @@ class ExternalProviderClient:
             return models
 
     async def _models_payload(self, timeout: Any) -> tuple[Any, list[dict[str, Any]]]:
-        response = await _client().get(
+        response = await self._ask(
             _append_provider_path(self.base_url, "/models"),
             # Anthropic pages 20 models and native Gemini 50 by default; both cap a page at 1000. A Gemini
             # connection through a proxy gets no native parameter it may reject.
@@ -8224,7 +8134,6 @@ class ExternalProviderClient:
                 == "generativelanguage.googleapis.com"
                 else None
             ),
-            headers = self._auth_headers(),
             timeout = timeout,
         )
         response.raise_for_status()
@@ -8285,7 +8194,7 @@ class ExternalProviderClient:
         response = await _client().get(
             _native_server_path(self.base_url, "/api/v1/models"),
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         response.raise_for_status()
         body = response.json()
@@ -8311,6 +8220,7 @@ class ExternalProviderClient:
         return await self._read_ollama_loaded_window(model)
 
     async def _read_served_window(self, model: str) -> Optional[int]:
+        # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
@@ -8336,6 +8246,9 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and self._sent_ahead:
+            # A second read reuses the kept connection: on a server with one thread a new one waits behind it.
+            await asyncio.wait(self._sent_ahead.values(), timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
         if window is not None:
@@ -8352,7 +8265,7 @@ class ExternalProviderClient:
             f"{self.base_url.removesuffix('/v1')}/props",
             params = {"model": entry_id if isinstance(entry_id, str) else model},
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         props.raise_for_status()
         body = props.json()
@@ -8388,6 +8301,129 @@ class ExternalProviderClient:
         _served_versions[key] = (now + _SERVED_WINDOW_TTL_S, full)
         return full
 
+    async def ask_ahead(self, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
+        """Send a custom server this turn's questions at once, then take the answers in the usual order.
+
+        Name only what the turn asks anyway: a cached window or engine changes the chat body.
+        """
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+
+        def unknown(cache: dict, key: tuple) -> bool:
+            return key not in cache or cache[key][0] <= now
+
+        ollama = ollama and unknown(_served_ollama, key[1:3])
+        engine = engine and unknown(_served_engines, key[1:])
+        window = (window or (engine and unknown(_served_owners, key))) and unknown(
+            _served_windows, key
+        )
+        if ollama + window + engine < 2:
+            return
+        sends = [(_native_server_path(self.base_url, "/api/version"), None)] if ollama else []
+        sends += [(_append_provider_path(self.base_url, "/models"), None)] if window else []
+        *sends, (kept_url, kept_params) = sends + (self._engine_questions(model) if engine else [])
+        self._asking_ahead, self._refused_ahead = True, set()
+        ahead = self._sent_ahead = {
+            url: asyncio.create_task(self._get(url, params, None, close = True))
+            for url, params in sends
+        }
+        others = list(ahead.values())
+        kept_answered = asyncio.get_running_loop().create_future()
+        self._answers_ahead = [*others, kept_answered]
+
+        async def kept() -> httpx.Response:
+            # Its connection stays open for the chat. Idle, it blocks a server with one thread, so it goes
+            # last, and is given up when the others still wait after its answer.
+            await asyncio.wait(others, timeout = 0.025)
+            http = _client()
+            request = http.build_request(
+                "GET", kept_url, params = kept_params, headers = self._auth_headers(), timeout = None
+            )
+            response = await http.send(request, stream = True)
+            kept_answered.set_result(None)
+            try:
+                _, waiting = await asyncio.wait(others, timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
+                if not waiting:
+                    await response.aread()
+                    return response
+            finally:
+                await response.aclose()
+            return await self._get(kept_url, kept_params, None, close = True)
+
+        ahead[kept_url] = asyncio.create_task(kept())
+        try:
+            for wanted, step in (
+                (ollama, self.serves_ollama),
+                (window, functools.partial(self.served_context_window, model)),
+                (engine, functools.partial(self.served_engine, model)),
+            ):
+                # An unexpected error is raised by the step that asks again, as before.
+                with contextlib.suppress(Exception):
+                    if wanted:
+                        await step()
+        finally:
+            self._asking_ahead, self._sent_ahead, self._answers_ahead = False, {}, []
+            for request in ahead.values():
+                request.cancel()
+            await asyncio.gather(*ahead.values(), return_exceptions = True)
+
+    async def _get(
+        self,
+        url: str,
+        params: Any,
+        timeout: Any,
+        close: bool = False,
+    ) -> httpx.Response:
+        headers = self._auth_headers()
+        if close:
+            headers = {**headers, "Connection": "close"}
+        return await _client().get(url, params = params, headers = headers, timeout = timeout)
+
+    async def _ask(
+        self,
+        url: str,
+        params: Any = None,
+        timeout: Any = None,
+    ) -> httpx.Response:
+        """GET an answer about the server, or wait for the request ``ask_ahead`` already sent."""
+        sent = self._sent_ahead.get(url)
+        if sent is None:
+            return await self._get(url, params, timeout or _SERVED_WINDOW_TIMEOUT_S)
+        try:
+            return await self._in_time(sent)
+        except asyncio.TimeoutError as exc:
+            raise httpx.ReadTimeout("The server did not answer in time") from exc
+
+    async def _in_time(self, read: Any) -> Any:
+        """Await ``read`` within the usual limit, counted again from every answer to another question:
+        a server that takes one request at a time may answer those first."""
+        read = asyncio.ensure_future(read)
+        try:
+            while not read.done():
+                others = {answer for answer in self._answers_ahead if not answer.done()}
+                answered, _ = await asyncio.wait(
+                    {read, *others},
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                    return_when = asyncio.FIRST_COMPLETED,
+                )
+                if not answered:
+                    raise asyncio.TimeoutError
+            return read.result()
+        finally:
+            read.cancel()
+            await asyncio.gather(read, return_exceptions = True)
+
+    def _note_refused(self, question: str) -> None:
+        if self._asking_ahead:
+            self._refused_ahead.add(question)
+
+    def _was_refused_ahead(self, question: str) -> bool:
+        if question not in self._refused_ahead:
+            return False
+        if not self._asking_ahead:
+            self._refused_ahead.discard(question)
+        return True
+
     def _known_served_window(self, model: str) -> Optional[int]:
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_windows.get(key)
@@ -8420,15 +8456,16 @@ class ExternalProviderClient:
         cached = _served_windows.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("window"):
+            return _ollama_last_windows.get(key)
         window, failed = None, False
         try:
             # both reads share one deadline because the first token waits for them.
-            window = await asyncio.wait_for(
-                self._read_served_window(model), timeout = _SERVED_WINDOW_TIMEOUT_S
-            )
+            window = await self._in_time(self._read_served_window(model))
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
+            self._note_refused("window")
             return _ollama_last_windows.get(key)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
@@ -8539,6 +8576,16 @@ class ExternalProviderClient:
             )
         )
 
+    def _engine_questions(self, model: str) -> list[tuple[str, Optional[dict[str, str]]]]:
+        from core.inference.engine_specs import SERVER_ENGINES
+
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        return [
+            (root + path, {"model": model} if path == "/props" else None)
+            for path in sorted(paths | {"/props"})
+        ]
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
@@ -8551,29 +8598,25 @@ class ExternalProviderClient:
             self._engine = SERVER_ENGINES.get(cached[1])
             self._served_as = cached[3]
             return self._engine, cached[2]
-        root = self.base_url.removesuffix("/v1")
-        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
-        urls = {path: root + path for path in sorted(paths | {"/props"})}
+        if self._was_refused_ahead("engine"):
+            return None, None
+        questions = self._engine_questions(model)
 
-        async def probe(path: str, url: str):
-            response = await _client().get(
-                url,
-                params = {"model": model} if path == "/props" else None,
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+        async def probe(url: str, params: Optional[dict[str, str]]):
+            response = await self._ask(url, params)
             return response.json() if response.status_code == 200 else None
 
         *results, owner = await asyncio.gather(
-            *(probe(path, url) for path, url in urls.items()),
+            *(probe(url, params) for url, params in questions),
             self._served_owner(model),
             return_exceptions = True,
         )
         if any(isinstance(result, httpx.ConnectError) for result in results):
+            self._note_refused("engine")
             return None, None
         bodies = {
-            path: result
-            for path, result in zip(urls, results)
+            url.removeprefix(self.base_url.removesuffix("/v1")): result
+            for (url, _), result in zip(questions, results)
             if result is not None and not isinstance(result, BaseException)
         }
         engine = identify(
@@ -8665,16 +8708,15 @@ class ExternalProviderClient:
         cached = _served_ollama.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("ollama"):
+            return False
         found = False
         try:
-            response = await _client().get(
-                _native_server_path(self.base_url, "/api/version"),
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+            response = await self._ask(_native_server_path(self.base_url, "/api/version"))
             body = response.json() if response.status_code == 200 else None
             found = isinstance(body, dict) and isinstance(body.get("version"), str)
         except httpx.ConnectError:
+            self._note_refused("ollama")
             return False
         except (httpx.HTTPError, ValueError) as exc:
             logger.info("No Ollama version from %s: %s", self.base_url, type(exc).__name__)

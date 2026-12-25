@@ -105,6 +105,33 @@ export function clampReasoningEffortToLevels(
   return effortLevels[0] ?? "low";
 }
 
+type ReasoningState = {
+  reasoningEnabled: boolean;
+  reasoningStyle: string;
+  supportsReasoningOff: boolean;
+};
+
+function hasNoOffSwitch(state: ReasoningState): boolean {
+  return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
+}
+
+/** A "thinking off" saved with another model does not count without an off switch: sending no level
+ *  makes llama-server use the launch line's, not the one the picker shows. */
+export function reasoningIsOn(state: ReasoningState): boolean {
+  return state.reasoningEnabled || hasNoOffSwitch(state);
+}
+
+/** Without an off switch "none" is a level to send (or clamp), not a request for no thinking. */
+export function researchReasoningRequested(
+  state: ReasoningState & { reasoningAlwaysOn: boolean; reasoningEffort: string },
+): boolean {
+  return (
+    state.reasoningAlwaysOn ||
+    hasNoOffSwitch(state) ||
+    (state.reasoningEnabled && state.reasoningEffort !== "none")
+  );
+}
+
 /** Only the reasoning_effort style sends a level; others send on/off. */
 export function externalReasoningTakesEffort(
   caps: ExternalReasoningCapabilities,

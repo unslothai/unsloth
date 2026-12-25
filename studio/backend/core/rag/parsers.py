@@ -9,6 +9,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import functools
+import io
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ import secrets
 import struct
 import sys
 import threading
+import zipfile
 from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -609,6 +611,9 @@ class _Stripper(HTMLParser):
 
 
 def _html(raw: str) -> list[Page]:
+    from ..inference._html_to_md import _place_streamed_parts
+
+    raw = _place_streamed_parts(raw)
     parser = _Stripper(len(raw))
     parser.feed(raw)
     parser.close()
@@ -944,7 +949,118 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
+# The pymupdf4llm release _lines_beside_tables_kept was checked against.
+_TABLE_LINES_PYMUPDF4LLM = "0.3.4"
+
+
+def _covered(box, areas) -> bool:
+    x0, y0, x1, y1 = box
+    for area, share in areas:
+        width, height = min(x1, area[2]) - max(x0, area[0]), min(y1, area[3]) - max(y0, area[1])
+        if width > 0 and height > 0 and width * height > (x1 - x0) * (y1 - y0) * share:
+            return True
+    return False
+
+
+def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[dict]]:
+    import fitz
+
+    # A cell prints the characters it covers by half, a header above the table all it touches.
+    cells = [(cell, 0.5) for t in tables for cell in t.cells]
+    cells += [(cell, 0) for t in tables if t.header.external for cell in t.header.cells if cell]
+    boxes = [(box, 0.5) for box in boxes]
+    outside = {}
+    for block_no, block in enumerate(textpage.extractRAWDICT()["blocks"]):
+        for line_no, line in enumerate(block.get("lines", ())):
+            near = [cell for cell in cells if _covered(line["bbox"], [(cell[0], 0)])]
+            if not near:
+                continue
+            words, in_cells = [], False
+            for span in line["spans"]:
+                chars, text, held = span.pop("chars"), "", False
+                for char in chars:
+                    # The later letters of a ligature have no width and go with its first.
+                    if char["bbox"][0] < char["bbox"][2]:
+                        held = _covered(char["bbox"], near)
+                    in_cells |= held and not char["c"].isspace()
+                    text += " " if held else char["c"]
+                for match in re.finditer(r"\S+", text):
+                    rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
+                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+            if in_cells:
+                # Words left between two cells are scraps; keep only what lies past the table.
+                words = [word for word in words if not _covered(word[2], boxes)]
+            spans = []
+            for span, text, box in words:
+                if spans and spans[-1]["origin"] == span["origin"]:
+                    spans[-1]["text"] += f" {text}"
+                    spans[-1]["bbox"] |= box
+                else:
+                    spans.append({**span, "text": text, "bbox": box})
+            outside[block_no, line_no] = spans
+    return outside
+
+
+# pymupdf4llm drops every line that touches a table, though the table prints only its cells.
+@contextlib.contextmanager
+def _lines_beside_tables_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _TABLE_LINES_PYMUPDF4LLM:
+        yield
+        return
+    parameters, get_raw_lines = pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines
+    outside_bbox, page = pymupdf_rag.outside_bbox, None
+
+    class PageParameters(parameters):
+        def __init__(self):
+            nonlocal page
+            page = self
+            self.outside_cells, self.printed = None, set()
+
+    def lines_beside_tables(textpage, *, clip, **kwargs):
+        if not page.tabs:
+            return get_raw_lines(textpage, clip = clip, **kwargs)
+        if page.outside_cells is None:
+            page.outside_cells = _spans_outside_cells(textpage, page.tabs, page.tab_rects0)
+        blocks = textpage.extractDICT()["blocks"]
+        for (block, line), spans in page.outside_cells.items():
+            blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
+        blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
+        lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        for line in lines:
+            rect = line[0]
+            for table in page.tab_rects0:
+                if outside_bbox(rect, table):
+                    continue
+                if rect.y0 + rect.y1 <= 2 * table.y0:
+                    rect = rect & (rect.x0, rect.y0, rect.x1, table.y0)
+                else:
+                    rect = rect + (0, table.y1 - rect.y0, 0, max(0, table.y1 + 1 - rect.y1))
+            if rect is line[0] or not all(
+                outside_bbox(rect, box) for box in (*page.tab_rects0, *page.img_rects)
+            ):
+                continue
+            # Text areas overlap around a table, so two of them can hold the same line.
+            keys = [(s["block"], s["line"], s["bbox"].x0) for s in line[1]]
+            spans = [s for s, key in zip(line[1], keys) if key not in page.printed]
+            if any(char.isalnum() for span in spans for char in span["text"]):
+                line[:] = rect, spans
+                page.printed.update(keys)
+        return lines
+
+    pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = PageParameters, lines_beside_tables
+    try:
+        yield
+    finally:
+        pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
+
+
 @mupdf_serialized
+@_lines_beside_tables_kept()
 def _pdf(
     source: str | bytes,
     want_images: bool,
@@ -1142,6 +1258,14 @@ def pages_with_figures(
         doc.close()
 
 
+def fitting_dpi(rect, dpi: int) -> int:
+    """*dpi*, lowered for a page so large that its picture would take gigabytes."""
+    pixels = rect.width * rect.height * (dpi / 72) ** 2
+    if pixels <= config.IMAGE_MAX_PIXELS:
+        return dpi
+    return max(1, int(dpi * (config.IMAGE_MAX_PIXELS / pixels) ** 0.5))
+
+
 @mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
@@ -1191,7 +1315,7 @@ def render_pdf_figure_tiles(
                     )
             for index, clip in enumerate(clips):
                 try:
-                    pix = page.get_pixmap(dpi = dpi, clip = clip)
+                    pix = page.get_pixmap(dpi = fitting_dpi(clip, dpi), clip = clip)
                     is_full_page = fullpage and index == 0
                     out.append(
                         ParsedImage(
@@ -1236,7 +1360,8 @@ def render_pdf_pages(
         # Loads only the wanted pages: Translate renders one page per call.
         for num in sorted(n for n in wanted if 1 <= n <= doc.page_count):
             try:
-                pix = doc[num - 1].get_pixmap(dpi = dpi)
+                page = doc[num - 1]
+                pix = page.get_pixmap(dpi = fitting_dpi(page.rect, dpi))
                 out[num] = pix.tobytes("png")
             except Exception:
                 continue
@@ -1250,6 +1375,7 @@ _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fal
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
 # Runs not shown as body text; text boxes are read as blocks of their own.
+_DOCX_BOX = _W + "txbxContent"
 _DOCX_SKIP_RUNS_UNDER = frozenset(
     (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC_FALLBACK)
 )
@@ -1327,6 +1453,21 @@ def _docx_inside(element, stop, tags) -> bool:
     return False
 
 
+def _docx_outside(element, wanted, tags):
+    """The descendants with a *wanted* tag that _docx_inside() does not find inside *tags*, without going into
+    those: paragraphs around text boxes would each read the whole of every box in them."""
+    stack = [iter(element)]
+    while stack:
+        node = next(stack[-1], None)
+        if node is None:
+            stack.pop()
+            continue
+        if node.tag in wanted:
+            yield node
+        if node.tag not in tags and not _docx_placeholder(node):
+            stack.append(iter(node))
+
+
 def _docx_unwrap_table_controls(body) -> None:
     # python-docx skips w:tr / w:tc wrapped in content controls (cover pages, repeating sections).
     for wrapper in list(body.iter(_W + "sdt", _W + "customXml")):
@@ -1336,15 +1477,12 @@ def _docx_unwrap_table_controls(body) -> None:
         content = wrapper.find(_W + "sdtContent") if wrapper.tag == _W + "sdt" else wrapper
         keep = (_W + "tr", _W + "tc", _W + "sdt", _W + "customXml")
         placeholder = _docx_placeholder(wrapper)
-        idx = parent.index(wrapper)
-        for i, child in enumerate(
-            [c for c in (content if content is not None else ()) if c.tag in keep]
-        ):
+        for child in [c for c in (content if content is not None else ()) if c.tag in keep]:
             if placeholder:  # keep the cells so columns line up, drop the prompt text
                 for tc in child.iter(_W + "tc"):
                     for el in [e for e in tc if e.tag != _W + "tcPr"]:
                         tc.remove(el)
-            parent.insert(idx + i, child)
+            wrapper.addprevious(child)  # by position, a long table would take quadratic time
         parent.remove(wrapper)
 
 
@@ -1356,9 +1494,9 @@ def _docx_blocks(element, parent):
     for child in element:
         if child.tag == _W + "p":
             yield Paragraph(child, parent)
-            for box in child.iter(_W + "txbxContent"):
+            if next(child.iter(_DOCX_BOX), None) is not None:
                 # Nested boxes are read with their outer box; fallback copies repeat the real one.
-                if not _docx_inside(box, child, _DOCX_SKIP_RUNS_UNDER):
+                for box in _docx_outside(child, (_DOCX_BOX,), _DOCX_SKIP_RUNS_UNDER):
                     yield from _docx_blocks(box, parent)
         elif child.tag == _W + "tbl":
             yield Table(child, parent)
@@ -1368,7 +1506,7 @@ def _docx_blocks(element, parent):
 
 
 def _docx_math_text(element) -> str:
-    # Mirrored by docxMathText in the frontend's attachment-content.ts.
+    # Mirrored by docxMathText in the frontend's office-math.ts; PowerPoint slides pass ElementTree nodes.
     tag = element.tag
     if tag in _DOCX_SKIP_RUNS_UNDER or _docx_placeholder(element):
         return ""
@@ -1427,13 +1565,13 @@ def _docx_math_text(element) -> str:
     if name == "d":
         return (
             prop("begChr", "(")
-            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.iterchildren(_M + "e"))
+            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.findall(_M + "e"))
             + prop("endChr", ")")
         )
     if name in _DOCX_MATH_ROWS:
         child, sep = _DOCX_MATH_ROWS[name]
-        return sep.join(_docx_math_text(c) for c in element.iterchildren(_M + child))
-    return "".join(_docx_math_text(child) for child in element.iterchildren("*"))
+        return sep.join(_docx_math_text(c) for c in element.findall(_M + child))
+    return "".join(_docx_math_text(child) for child in element.findall("*"))
 
 
 def _docx_checkbox(field) -> str:
@@ -1503,11 +1641,13 @@ def _docx_superscripts(p) -> list:
 def _docx_paragraph_text(paragraph) -> str:
     """Paragraph.text skips runs wrapped in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
     p = paragraph._p
-    nodes = (
-        node
-        for node in p.iter(_W + "r", *_DOCX_MATH)
-        if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
-    )
+    wanted = (_W + "r", *_DOCX_MATH)
+    if next(p.iter(_DOCX_BOX), None) is None:
+        nodes = (
+            node for node in p.iter(*wanted) if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
+        )
+    else:
+        nodes = _docx_outside(p, wanted, _DOCX_SKIP_RUNS_OR_MATH)
     superscripts = _docx_superscripts(p)
     if not superscripts:
         return "".join(
@@ -1776,8 +1916,8 @@ def _docx_row_grid_elements(tr):
 
 def _docx_clamp_grid(tbl) -> None:
     """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
-    # iter() still reaches nested tables' rows, but each row only spends its own declarations.
-    for tr in tbl.iter(_W + "tr"):
+    # Rows of nested tables are clamped when their own table is read.
+    for tr in tbl.tr_lst:
         budget = _DOCX_GRID_MAX
         for el in _docx_row_grid_elements(tr):
             try:
@@ -1791,36 +1931,49 @@ def _docx_clamp_grid(tbl) -> None:
             budget = max(0, budget - max(clamped, 0))
 
 
-def _docx_table_rows(table) -> list[str]:
+def _docx_vertical_merge(tc) -> str | None:
+    """A vertical merge's part this cell is: "restart" for its top cell, "continue" below it, else None."""
+    node = tc.find(f"{_W}tcPr/{_W}vMerge")
+    value = None if node is None else node.get(_W + "val", "continue")
+    return value if value in ("restart", "continue") else None
+
+
+def _docx_table_rows(table, budget) -> list[str]:
     """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     _docx_clamp_grid(table._tbl)
     rows: list[str] = []
-    seen: set = set()
+    merged_above: set[tuple[int, int]] = set()
     for row in table.rows:
         cells: list[str] = [""] * getattr(row, "grid_cols_before", 0)
         trailing: list[str] = []
-        for cell in row.cells:
-            # Merged cells share one <w:tc>: emit text once, then placeholders to keep alignment.
-            if cell._tc in seen:
-                cells.append("")
-                continue
-            seen.add(cell._tc)
+        merged: set[tuple[int, int]] = set()
+        # Not row.cells: it looks up vertically merged cells in the row above, and raises if none lines up.
+        for tc in row._tr.tc_lst:
             # Text before a nested table is the aligned field; the table and anything after it flatten below.
             field: list[str] = []
             after_table = False
-            for item in _docx_blocks(cell._tc, cell):
+            columns = (len(cells), tc.grid_span)
+            merge = _docx_vertical_merge(tc)
+            if merge:
+                merged.add(columns)
+            # Word shows only the top cell of a merge; text left in the cells below it is hidden.
+            hidden = merge == "continue" and columns in merged_above
+            for item in () if hidden else _docx_blocks(tc, table):
                 if isinstance(item, Table):
                     after_table = True
-                    trailing.extend(_docx_table_rows(item))
+                    trailing.extend(_docx_table_rows(item, budget))
                 elif isinstance(item, Paragraph):
                     text = " ".join(_docx_paragraph_text(item).split())
                     if text:
                         (trailing if after_table else field).append(text)
-            cells.append(" ".join(field))  # empty cells kept so columns line up
+            # Empty cells and the rest of a wide cell are kept so columns line up.
+            cells.extend([" ".join(field), *[""] * (tc.grid_span - 1)])
+        merged_above = merged
         cells.extend([""] * getattr(row, "grid_cols_after", 0))
+        budget.widen(len(cells))
         if any(c.strip() for c in cells):
             rows.append(" | ".join(cells))
         rows.extend(trailing)
@@ -1835,6 +1988,46 @@ _WORD_MAIN_TYPES = (
 )
 
 
+def _readable_word_copy(path: str) -> io.BytesIO:
+    """The parts the reader follows, repacked for python-docx: by itself it unpacks every part, pictures too,
+    and to any size."""
+    from xml.sax.saxutils import quoteattr
+
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    from .office_formats import _Archive
+
+    copy = io.BytesIO()
+    part = ""
+    with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
+        target.writestr("[Content_Types].xml", source.markup("[Content_Types].xml"))
+        for kinds in (
+            (RT.OFFICE_DOCUMENT,),
+            (RT.STYLES, RT.NUMBERING, RT.FOOTNOTES, RT.ENDNOTES),
+        ):
+            links = {}
+            for link_id, kind, name in source.relationships(part):
+                if kind in kinds and source.has(name):
+                    links.setdefault(kind, (link_id, name))
+            folder, _, base = part.rpartition("/")
+            target.writestr(
+                f"{folder}/_rels/{base}.rels".lstrip("/"),
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(
+                    f"<Relationship Id={quoteattr(link_id)} Type={quoteattr(kind)} Target={quoteattr('/' + name)}/>"
+                    for kind, (link_id, name) in links.items()
+                )
+                + "</Relationships>",
+            )
+            for name in dict.fromkeys(name for _, name in links.values()):
+                target.writestr(name, source.markup(name))
+                part = name
+            if not links:
+                break
+    copy.seek(0)
+    return copy
+
+
 def _open_word(path: str):
     # docx.Document() rejects the macro and template main parts.
     import docx  # noqa: F401  (registers the part types)
@@ -1845,7 +2038,7 @@ def _open_word(path: str):
 
     for content_type in _WORD_MAIN_TYPES:
         PartFactory.part_type_for.setdefault(content_type, DocumentPart)
-    part = Package.open(path).main_document_part
+    part = Package.open(_readable_word_copy(path)).main_document_part
     if part.content_type not in (CT.WML_DOCUMENT_MAIN, *_WORD_MAIN_TYPES):
         raise ValueError(
             f"file '{os.path.basename(path)}' is not a Word file, content type is '{part.content_type}'"
@@ -1857,14 +2050,17 @@ def _docx(path: str) -> list[Page]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    from .office_formats import _Budget
+
     document = _open_word(path)
+    budget = _Budget()
     lines: list[str] = []
     _docx_unwrap_table_controls(document.element.body)
     try:
         _docx_number_lists(document)
     except Exception as exc:
         logger.warning("Could not number lists in %s: %s", os.path.basename(path), exc)
-    label_notes = _docx_mark_notes(document)
+    label_notes = _docx_mark_notes(document, budget)
     # Walk body content in document order: paragraphs alone drop tables entirely.
     for block in _docx_blocks(document.element.body, document):
         if isinstance(block, Paragraph):
@@ -1872,7 +2068,7 @@ def _docx(path: str) -> list[Page]:
             if text.strip():
                 lines.append(text)
         elif isinstance(block, Table):
-            lines.extend(_docx_table_rows(block))
+            lines.extend(_docx_table_rows(block, budget))
     return [_page(label_notes("\n".join(lines)), None)]
 
 
@@ -1911,7 +2107,7 @@ def _list_number(n: int, fmt: str | None) -> str:
     return text if lower else text.upper()
 
 
-def _docx_mark_notes(document):
+def _docx_mark_notes(document, budget):
     """Sentinels after body note references; the returned function labels the surviving ones (1, 2 / i, ii) and appends the notes."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.oxml import OxmlElement, parse_xml
@@ -1939,7 +2135,7 @@ def _docx_mark_notes(document):
             texts = []
             for block in _docx_blocks(note, document):
                 if isinstance(block, Table):
-                    texts.extend(_docx_table_rows(block))
+                    texts.extend(_docx_table_rows(block, budget))
                 else:
                     texts.append(" ".join(_docx_paragraph_text(block).split()))
             bodies[note.get(_W + "id")] = " ".join(t for t in texts if t)

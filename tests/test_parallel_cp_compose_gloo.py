@@ -25,6 +25,7 @@ import importlib.metadata  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -33,7 +34,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_gloo import (  # noqa: E402
     _free_port,
     _import_checkout_unsloth,
-    _raised,
     _save_checkpoint,
 )
 
@@ -203,6 +203,22 @@ def _checkpoint(tmp, arch = "llama"):
         model.generation_config.pad_token_id = None
         model.save_pretrained(path, safe_serialization = True)
         AutoTokenizer.from_pretrained(repo).save_pretrained(path)
+        return path
+    if arch == "llama_wide":
+        # Widths every low precision base takes: GGUF blocks of 256, MXFP4 blocks of 32, fp8 multiples of 16.
+        path = _save_checkpoint(
+            "llama",
+            os.path.join(tmp, "ckpt"),
+            dict(
+                num_hidden_layers = 2,
+                hidden_size = 256,
+                intermediate_size = 512,
+                num_attention_heads = 4,
+                num_key_value_heads = 4,
+                head_dim = 64,
+            ),
+        )
+        AutoTokenizer.from_pretrained(LLAMA).save_pretrained(path)
         return path
     # 4 heads / 4 kv heads: tp 2 leaves 2 local heads, which Ulysses splits over cp 2.
     path = _save_checkpoint("llama", os.path.join(tmp, "ckpt"), {"num_hidden_layers": N_LAYERS})
@@ -505,6 +521,7 @@ def _case_train(
     args_coef = "unset",
     probe_refusal = False,
     gc = "none",
+    kept = 0,
     packed = None,
     eval_only = False,
     eval_no_grad = False,
@@ -515,6 +532,7 @@ def _case_train(
     lr = 1e-2,
     weights_changed = False,
     fp32 = False,
+    base = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -608,6 +626,11 @@ def _case_train(
     load = tp_env.tensor_parallel_env_load(load)
     peft = tp_env.tensor_parallel_env_peft(peft)
     model = load(ckpt, load_in_4bit = False)
+    formats = base_calls = None
+    if base is not None:
+        # A low precision / packed frozen base (tests/test_cp_low_precision_gloo.py), the same codes on every rank.
+        import test_cp_low_precision_gloo as formats
+        model = formats.convert_base(model, base)
     # As for_training / get_peft_model: transformers 4.x builds a KV cache from the config's use_cache = True,
     # and block compile runs a layer handed a cache eager (the one-process reference compiled nothing).
     _disable_use_cache(model)
@@ -640,6 +663,11 @@ def _case_train(
         if dtype == "bfloat16":
             # What every Unsloth full finetuning load stamps: the trainer turns bfloat16 stochastic rounding on.
             model._unsloth_full_finetuning = True
+    if formats is not None:
+        base_calls = formats.attach_base(model, base)
+    if kept:
+        from unsloth.models._utils import _mark_checkpoint_skips
+        _mark_checkpoint_skips(model, kept)
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -992,6 +1020,7 @@ def _case_train(
         "exchanges": exchanges,
         "n_layers": int(trainer.model.config.num_hidden_layers),
         "gdn_calls": len(gdn_calls),
+        "base_calls": None if base_calls is None else base_calls(),
         "cp_aux_calls": len(aux_calls),
         "aux_scaler": any(
             "unsloth_ga_scale_aux_loss" in fn.__code__.co_names
@@ -1114,8 +1143,14 @@ def _spawn(
             ctx.Process(target = _worker, args = (r, world, port, case, tmp, env, kwargs))
             for r in range(world)
         ]
-        for p in procs:
-            p.start()
+        with mock.patch.dict(os.environ):
+            if kwargs.get(
+                "compile"
+            ):  # another test file of the same run can have switched Dynamo off
+                os.environ.pop("TORCHDYNAMO_DISABLE", None)
+                os.environ.pop("TORCH_COMPILE_DISABLE", None)
+            for p in procs:
+                p.start()
         for p in procs:
             p.join(900)
         for p in procs:
@@ -1666,6 +1701,19 @@ def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
         _checkpoint_engaged(res, gc)
         _close(res, ref, what = (flag, gc, rank), state_atol = _STATE_ATOL[arch])
+
+
+@_UNSLOTH_GC
+def test_kept_layers_under_cp_exchange_once_and_match_one_process(gc):
+    """Layers that keep their activations are not recomputed, so their exchanges run once in the forward."""
+    ref = _ref(1)
+    full = _spawn("train", 2, bs = 1, cp = 2, gc = gc)
+    kept = _spawn("train", 2, bs = 1, cp = 2, gc = gc, kept = "max")
+    for rank in (0, 1):
+        _checkpoint_engaged(full[rank], gc)
+        assert kept[rank]["gc"]["checkpoint_calls"] == 0, kept[rank]["gc"]
+        assert 0 < kept[rank]["ulysses_calls"] < full[rank]["ulysses_calls"]
+        _close(kept[rank], ref, what = (gc, rank))
 
 
 @_CP_TP_ARCHES

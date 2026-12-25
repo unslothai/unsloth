@@ -389,6 +389,19 @@ def test_sysctl_and_shm_rules_survive(profile):
     assert "^/torch_[0-9]+_[0-9]+_[0-9]+$" in profile
 
 
+def test_a_uv_minor_version_link_is_readable_when_no_prefix_names_it(tmp_path, monkeypatch):
+    patch = tmp_path / "cpython-3.13.18-macos-aarch64-none"
+    (patch / "bin").mkdir(parents = True)
+    linked = tmp_path / "cpython-3.13-macos-aarch64-none"
+    linked.symlink_to(patch)
+    for name in ("prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "_base_executable", str(linked / "bin" / "python3.13"))
+    assert str(linked / "bin") in backend.runtime_read_paths()
+    # A runtime the tools can write to stays out by its own path.
+    assert str(linked / "bin") not in backend.runtime_read_paths(str(patch))
+
+
 def test_runtime_read_paths_cover_the_interpreter_and_the_site_shim():
     paths = backend.runtime_read_paths()
     shim = os.path.normpath(os.path.join(os.path.dirname(backend.__file__), "sandbox_site"))

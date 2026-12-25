@@ -77,6 +77,58 @@ def test_opening_a_media_page_imports_the_stack_off_the_request(warm, page):
     assert warm == ["dynamo", ("diffusers", False, "media-page-warm")]
 
 
+def test_the_page_loads_the_radeon_libraries_after_the_imports(warm, page, monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db as miodb
+
+    monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
+    _open(*page)
+    assert warm == ["dynamo", ("diffusers", False, "media-page-warm"), "miopen"]
+
+
+@pytest.mark.parametrize("kind", ["images", "video"])
+def test_speed_off_by_hand_keeps_the_solver_tables_when_the_page_opens(
+    warm, monkeypatch, tmp_path, kind
+):
+    from core.inference import diffusion_rocm_miopen_db as miodb
+    from core.inference import page_read_ahead as pra
+
+    weights = tmp_path / "w.safetensors"
+    weights.write_bytes(b"w")
+    monkeypatch.delenv(pra.ENV, raising = False)
+    monkeypatch.setattr(pra, "enabled", lambda: True)
+    monkeypatch.setattr(pra, "_record_path", lambda kind, account: tmp_path / f"{kind}.json")
+    monkeypatch.setattr(pra, "_latest", None)
+    monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
+    before = pra._mine.get()
+    try:
+        for mode, early in (("Off", False), (None, True), ("max", True)):
+            pra.load_started(kind)
+            pra.speed_chosen(mode)
+            pra.note([weights])
+            pra.loaded(kind)
+            warm.clear()
+            torch_warmup._media_page_warm_thread = None
+            assert torch_warmup.warm_media_imports_on_page_open()
+            _join()
+            assert ("miopen" in warm) is early
+    finally:
+        pra._mine.set(before)
+
+
+def test_a_load_that_took_over_does_its_own_radeon_warm_up(warm, monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db as miodb
+
+    monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
+
+    def prewarm(*, warm_quantization = True):
+        torch_warmup._media_load_started = True
+
+    monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
+    assert torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert warm == ["dynamo"]
+
+
 @pytest.mark.parametrize("query", [{"archived": True}, {"offset": 50}])
 def test_archived_rows_and_later_pages_do_not(warm, page, query):
     _open(*page, **query)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
@@ -182,13 +182,22 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
         native_binary_installed,
         predict_engine,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
     kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    predicted = predict_engine(fam, model_kind = kind, gguf_filename = pick.gguf_filename)
+    outgrows_mac = gguf_outgrows_mac(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
+    )
+    predicted = predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
+    )
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -206,7 +215,28 @@ def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def plan_gpu_ordinal() -> Optional[int]:
+def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dict[str, Any]:
+    if pick is None:
+        return {}
+    from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
+
+    try:
+        pick = normalized_pick(pick)
+        if not auto_cuda_ranking_possible():
+            return {}
+        if owner == VIDEO:
+            from core.inference.video import _detect_load_family
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None, pick.model_id)
+        else:
+            fam = detected_image_family(pick)
+    except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
+        return {}
+    return card_rule(pick, fam) if fam is not None else {}
+
+
+def plan_gpu_ordinal(
+    owner: Optional[str] = None, pick: Optional[MediaModelPick] = None
+) -> Optional[int]:
     """The card the load route ranks for itself, since automatic precision can differ per card."""
     pinned, ordinal = planned_gpu_ordinal()
     if pinned:
@@ -215,32 +245,40 @@ def plan_gpu_ordinal() -> Optional[int]:
     from core.inference.diffusion_memory import upcoming_load_budget
 
     with upcoming_load_budget():
-        return auto_cuda_ordinal_for_load()
+        return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ordinal() -> Optional[int]:
-    """The one ordinal a catalog refresh plans every pick against, ranked once unless the cards are identical.
-
-    Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh plans against the current device as it always did instead of re-ranking per pick.
-    """
+def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
     pinned, ordinal = planned_gpu_ordinal()
-    if pinned:
-        return ordinal
-    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.diffusion_device import (
+        auto_cuda_ordinal_for_load,
+        auto_cuda_ranking_possible,
+    )
+    from core.inference.diffusion_memory import upcoming_load_budget
 
-    if not auto_cuda_ranking_possible():
-        return None
+    if pinned or not auto_cuda_ranking_possible():
+        return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
         # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
-            return None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks once, like mixed cards
+            return lambda _owner, _pick: None
+    except Exception:  # noqa: BLE001
         pass
-    return plan_gpu_ordinal()
+    ranked: dict[tuple, Optional[int]] = {}
+
+    def rank(owner: str, pick: MediaModelPick) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick)
+        key = tuple(sorted(rule.items()))
+        if key not in ranked:
+            with upcoming_load_budget():
+                ranked[key] = auto_cuda_ordinal_for_load(**rule)
+        return ranked[key]
+
+    return rank
 
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
@@ -492,7 +530,7 @@ def missing_download_bytes(
         if local_pipeline:
             return 0
     try:
-        ordinal = plan_gpu_ordinal()
+        ordinal = plan_gpu_ordinal(owner, pick)
         plans = [
             planner.download_plan(
                 target.model_path,
@@ -537,5 +575,5 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
-    "catalog_gpu_ordinal",
+    "catalog_gpu_ranker",
 ]

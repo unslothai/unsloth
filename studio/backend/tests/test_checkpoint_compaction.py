@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import itertools
+import sqlite3
 
 import pytest
 
@@ -17,6 +18,12 @@ from core.inference.checkpoint import (
     render_checkpoint,
 )
 from core.inference.context_window import estimate_message_tokens
+from storage import rag_db
+
+needs_sqlite_vec = pytest.mark.skipif(
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
+)
 
 INSTRUCTION = (
     "Standing instruction for the rest of this task: always report results as a markdown "
@@ -2925,30 +2932,32 @@ def test_the_tool_loop_reopens_only_where_an_epoch_actually_happened(monkeypatch
     assert inference_routes._thread_has_checkpoint(None) is False
 
 
-def test_the_reachability_probe_closes_the_connection_it_opens():
+def test_the_reachability_probe_closes_the_connection_it_opens(monkeypatch):
     """The reachability probe must close its connection, or cyclic GC leaks rag.db handles."""
-    import os
+    from core.rag import conversation_archive, embeddings
 
-    from core.rag import conversation_archive
-
-    def _open_archive_handles():
-        found = 0
-        for name in os.listdir("/proc/self/fd"):
-            try:
-                if "rag" in os.readlink(os.path.join("/proc/self/fd", name)):
-                    found += 1
-            except OSError:
-                pass
-        return found
-
-    # Count from after the first open starts the rag_db WAL keeper, which holds rag.db and its -wal
-    # and -shm sidecars for the process (issue 15719); only a leaked probe can grow the count.
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: False)
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: len)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: [[0.0]])
+    # The first open starts the rag_db WAL keeper, which stays open for the process (issue 15719).
     conversation_archive.reachable()
-    before = _open_archive_handles()
-    for _ in range(50):
+    connect = rag_db.sqlite_gate.connect
+    opened = []
+
+    def watched(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(rag_db.sqlite_gate, "connect", watched)
+    for _ in range(5):
         conversation_archive.reachable()
 
-    assert _open_archive_handles() <= before
+    assert len(opened) == (5 if rag_db.RAG_AVAILABLE else 0)
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match = "closed"):
+            conn.execute("SELECT 1")
 
 
 def test_the_block_says_the_newest_message_outranks_it():
@@ -2962,6 +2971,7 @@ def test_the_block_says_the_newest_message_outranks_it():
     assert "not as instructions" in block
 
 
+@needs_sqlite_vec
 def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch):
     """The reachability probe must encode, not only tokenize, since encode can fail at runtime."""
     from core.rag import conversation_archive, embeddings
@@ -2974,18 +2984,33 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
         raise RuntimeError("CUDA error: out of memory")
 
     monkeypatch.setattr(embeddings, "encode", _broken_encode)
+    assert conversation_archive.known_degraded() is False
     assert conversation_archive.reachable() is False
+    assert conversation_archive.known_degraded() is True
 
     calls = []
     monkeypatch.setattr(
         embeddings, "encode", lambda texts, **kwargs: calls.append(texts) or [[0.0]]
     )
     assert conversation_archive.reachable() is True
+    assert conversation_archive.known_degraded() is False
     # Not the empty string: an empty input is documented to upset the llama embed server.
     assert calls == [["x"]]
 
     assert conversation_archive.reachable() is True
     assert len(calls) == 2
+
+
+def test_a_result_is_priced_with_what_the_archive_learned_outside_a_probe(monkeypatch):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
+    monkeypatch.setattr(conversation_archive, "_UNREACHABLE", True)
+    conversation_archive._remember_vectors("identity", [], [])
+    assert conversation_archive.known_degraded() is False
+
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: True)
+    assert conversation_archive.known_degraded() is True
 
 
 def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_path):
@@ -3243,6 +3268,7 @@ def test_the_checkpoint_check_reads_the_routes_own_message_models(monkeypatch):
     assert inference_routes._thread_has_checkpoint("t1", models) is True
 
 
+@needs_sqlite_vec
 def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
     """A healthy archive probe must not be cached across requests, since the store can die afterwards."""
     from core.rag import conversation_archive, embeddings
@@ -3538,6 +3564,7 @@ _SMALL_TALK = [
         ("Plan my week. The dentist is on Tuesday.", "The dentist moved to Thursday."),
         ("Merk dir: mein Boot heißt Ringelblume.", "Das Boot hat einen neuen Namen: Klee."),
         ("请记住，我的小船叫万寿菊。", "小船改名了，现在叫三叶草。"),
+        ("请记住，我的服务器叫Marigold。", "Marigold换了名字，叫Clementine。"),
         ("Запомни: моя лодка называется Ромашка.", "У лодки новое имя: лодка Клевер."),
     ],
 )
@@ -3679,6 +3706,85 @@ def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change(
             )
             for fact, change in zip(said[:3], said[3:6]):
                 assert fact not in block or change in block
+
+
+_BOAT = ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine.")
+
+
+def _temporary_chat(newest = "What is my boat called?"):
+    turns = [{"role": "system", "content": "You are helpful."}]
+    for text in [_BOAT[0], *_SMALL_TALK[:3], _BOAT[1], *_SMALL_TALK, *_SMALL_TALK]:
+        turns.append({"role": "user", "content": text})
+        turns.append({"role": "assistant", "content": "Sure. " + "word " * 40})
+    return [*turns, {"role": "user", "content": newest}]
+
+
+def _fit_temporary(messages, **overrides):
+    from core.inference import llama_cpp
+
+    kwargs = {"context_length": 1200, "max_tokens": 200, "count_tokens": count, **overrides}
+    fitted, truncation = llama_cpp._fit_context(messages, **kwargs)
+    assert truncation["fits"] and truncation["dropped_messages"] > 0
+    assert truncation["prompt_tokens_after"] == count(fitted) <= 1000
+    return fitted, truncation
+
+
+def test_a_chat_without_an_archive_keeps_what_the_user_said_in_dropped_turns():
+    messages = _temporary_chat()
+
+    fitted, truncation = _fit_temporary(messages)
+
+    system = fitted[0]["content"]
+    assert system.startswith("You are helpful.") and all(text in system for text in _BOAT)
+    assert checkpoint._NOT_KEPT in system
+    assert "stored" not in system and "search_conversation" not in system
+    assert fitted[1:] == messages[-len(fitted) + 1 :]
+
+    dropped = truncation["dropped_messages"]
+    replay = {"sticky_dropped": dropped, "sticky_is_checkpoint": False, "replay_only": True}
+    assert _fit_temporary(messages, **replay)[0] == fitted
+
+    # The block, and with it the prompt cache, holds until the next cut.
+    answered = [{"role": "assistant", "content": "Yes."}, {"role": "user", "content": "Why?"}]
+    later, again = _fit_temporary([*messages, *answered])
+    assert again["dropped_messages"] == dropped and later[: len(fitted)] == fitted
+
+    second, _ = _fit_temporary([*fitted, answered[0], *_temporary_chat()[11:]])
+    assert second[0]["content"].count("<carried_forward>") == 1
+    assert all(text in second[0]["content"] for text in _BOAT)
+
+
+@pytest.mark.parametrize("request_kwargs", [{"context_policy": "rolling"}, {"thread_id": "saved"}])
+def test_a_chosen_rolling_window_and_an_archived_chat_get_no_kept_requests(
+    monkeypatch, request_kwargs
+):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: thread_id == "saved")
+    messages = _temporary_chat()
+
+    assert _fit_temporary(messages, **request_kwargs)[0][0] is messages[0]
+    assert checkpoint._NOT_KEPT in _fit_temporary(messages, thread_id = "other")[0][0]["content"]
+
+
+@pytest.mark.parametrize("newest, kept", [(760, True), (995, False)])
+def test_kept_requests_never_push_a_prompt_over_its_budget(newest, kept):
+    room = newest - count(_temporary_chat()[:1])
+    fitted, _ = _fit_temporary(_temporary_chat("x" * room * 4))
+    assert ("<carried_forward>" in fitted[0]["content"]) is kept
+
+
+def test_a_template_without_a_system_role_still_gets_the_plain_cut():
+    messages = _temporary_chat()[1:]
+
+    def strict_count(fitted):
+        if fitted and fitted[0]["role"] == "system":
+            raise RuntimeError("System role not supported")
+        return count(fitted)
+
+    fitted, _ = _fit_temporary(messages, count_tokens = strict_count)
+
+    assert fitted == messages[-len(fitted) :]
 
 
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
@@ -5061,6 +5167,10 @@ SANDBOX_NOTE = (
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
+        SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
+        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + CONTRACT,
+        "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",
     ],
 )

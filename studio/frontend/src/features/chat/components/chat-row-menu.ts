@@ -27,10 +27,8 @@ import {
 import { parseExternalModelId } from "../external-providers";
 import { disposableTimeoutSignal } from "../../hub/lib/abort-signals";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
-import {
-  settleThreadScopedSettingsForCopy,
-  useChatRuntimeStore,
-} from "../stores/chat-runtime-store";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "../stores/compare-settings-store";
 import type { SidebarItem } from "../hooks/use-chat-sidebar-items";
 import {
   getStoredChatThread,

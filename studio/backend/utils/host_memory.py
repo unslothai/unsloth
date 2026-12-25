@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import functools
+import glob
 import os
+import re
 from typing import Optional
 
 CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_SELF_CGROUP = "/proc/self/cgroup"
+PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
 _MIB = 1024 * 1024
 # cgroup v1 spells "unlimited" as a near-2^63 sentinel.
 _UNLIMITED_FLOOR = 1 << 60
@@ -78,10 +82,40 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
+@functools.lru_cache(maxsize = 64)
+def cgroup_path_in_mount(root: str, relative: str) -> str:
+    """``relative`` (from /proc/self/cgroup) as the mount at ``root`` shows it. Cached: a moved process gets another one."""
+    base = "/"
+    try:
+        point = os.path.realpath(root)
+        with open(PROC_SELF_MOUNTINFO, encoding = "utf-8", errors = "surrogateescape") as f:
+            for line in f:
+                fields = line.split(" ")
+                if fields[4] == point:  # the last mount at a path hides the ones before it
+                    base = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[3])
+    except (OSError, IndexError):
+        return relative
+    if relative == base or relative.startswith(base.rstrip("/") + "/"):
+        return relative[len(base.rstrip("/")) :] or "/"
+    if base.strip("/.") == "":
+        # "/../..": our group sits under names the namespace hides; find the cgroup.procs listing our pid.
+        pid = str(os.getpid())
+        ours = "/*" * base.count("..") + glob.escape(relative)
+        for procs in glob.iglob(f"{glob.escape(root)}{ours}/cgroup.procs"):
+            try:
+                with open(procs, encoding = "utf-8") as f:
+                    if pid in f.read().split():
+                        return os.path.normpath(os.path.dirname(procs))[len(root) :]
+            except OSError:
+                continue
+    return relative
+
+
 def _directories(root: str, relative: Optional[str]) -> list[str]:
     """The process's cgroup directory under ``root`` and every ancestor up to ``root``."""
     root = os.path.abspath(root)
-    current = os.path.normpath(os.path.join(root, (relative or "/").lstrip("/")))
+    relative = cgroup_path_in_mount(root, relative or "/")
+    current = os.path.normpath(os.path.join(root, relative.lstrip("/")))
     try:
         if os.path.commonpath((root, current)) != root:
             return [root]

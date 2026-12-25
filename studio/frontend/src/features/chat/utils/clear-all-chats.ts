@@ -13,10 +13,15 @@ import {
 import { clearComposerDraft } from "./composer-draft";
 import { requestPromptQueueStop } from "./prompt-queue-boundary";
 import { stopChatThread } from "./stop-chat-thread";
+import { applyTemporaryChatDefault } from "./temporary-chat-default";
 
 export const countAllChats = countStoredChats;
 
-export async function clearAllChats(options: { deleteFiles?: boolean } = {}) {
+export async function clearAllChats(
+  options: { deleteFiles?: boolean } = {},
+  activeId?: string,
+  onSelect?: (view: { mode: "single"; newThreadNonce: string }) => void,
+) {
   // Advance before any await so a late initializer cannot recreate a chat after the clear.
   chatHistoryClearBoundary.advance();
   const { runningByThreadId, cancelByThreadId, serverCancelByThreadId } =
@@ -57,6 +62,14 @@ export async function clearAllChats(options: { deleteFiles?: boolean } = {}) {
     const removed = pinnedBefore.filter((id) => !failed.has(id));
     if (removed.length > 0)
       usePinnedChatsStore.getState().setPinned(removed, false);
+  }
+  if (
+    activeId !== undefined &&
+    [activeId, ...(pairs.get(activeId) ?? [])].some((id) => deleted.has(id))
+  ) {
+    useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
+    onSelect?.({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
   return result;
 }

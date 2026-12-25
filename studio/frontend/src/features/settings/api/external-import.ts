@@ -4,35 +4,34 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-export const PRIMARY_IMPORT_SOURCES = ["claude", "codex", "cursor"] as const;
-// The first is the picker's default.
-export const OTHER_IMPORT_SOURCES = [
-  "gemini",
-  "hermes",
-  "opencode",
-  "dsh",
+/** Display order. */
+export const EXTERNAL_IMPORT_SOURCES = [
+  "claude",
+  "codex",
+  "cursor",
+  "t3code",
   "lmstudio",
   "ollama",
-  "jan",
+  "strata",
+  "opencode",
+  "gemini",
+  "hermes",
   "pi",
-] as const;
-export const EXTERNAL_IMPORT_SOURCES = [
-  ...PRIMARY_IMPORT_SOURCES,
-  ...OTHER_IMPORT_SOURCES,
+  "dsh",
 ] as const;
 
 export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
-export type OtherImportSource = (typeof OTHER_IMPORT_SOURCES)[number];
 
 export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
+  t3code: "T3 Code",
   claude: "Claude Code",
   codex: "OpenAI Codex",
   opencode: "OpenCode",
   dsh: "DeepSeek Harness",
   lmstudio: "LM Studio",
   ollama: "Ollama",
-  jan: "Jan",
+  strata: "Strata",
   pi: "Pi",
   gemini: "Gemini CLI",
   hermes: "Hermes Agent",
@@ -43,14 +42,19 @@ export type UnslothInstall = { path: string; chats: number };
 export type ExternalImportStatus = {
   available: boolean;
   chats: number;
+  unreadable?: boolean;
 };
 
 export type ExternalImportResult = {
   newChats: number;
   messages: number;
+  skipped: number;
   warnings: string[];
   instructionsAdded: boolean;
   mcpServersAdded: number;
+  missingDocuments: string[];
+  /** Indexing job id to file name. */
+  indexingDocuments: Record<string, string>;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -62,7 +66,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function loadExternalImportStatus(
-  source: ExternalImportSource,
+  source: ExternalImportSource | "llamacpp",
 ): Promise<ExternalImportStatus> {
   return request(`/api/import/${source}/status`);
 }
@@ -70,18 +74,24 @@ export function loadExternalImportStatus(
 type ImportResponse = {
   new_chats: number;
   messages: number;
+  skipped?: number;
   warnings: string[];
   instructions_added?: boolean;
   mcp_servers_added?: number;
+  missing_documents?: string[];
+  indexing_documents?: Record<string, string>;
 };
 
 function toResult(result: ImportResponse): ExternalImportResult {
   return {
     newChats: result.new_chats,
     messages: result.messages,
+    skipped: result.skipped ?? 0,
     warnings: result.warnings,
     instructionsAdded: result.instructions_added ?? false,
     mcpServersAdded: result.mcp_servers_added ?? 0,
+    missingDocuments: result.missing_documents ?? [],
+    indexingDocuments: result.indexing_documents ?? {},
   };
 }
 

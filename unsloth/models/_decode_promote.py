@@ -4,6 +4,7 @@
 import functools
 import inspect
 import os
+import sys
 import time
 
 import torch
@@ -13,7 +14,7 @@ __all__ = [
     "demote_for_training",
     "before_cache_growth",
     "layers_lifted",
-    "caches_experts",
+    "cached_experts",
 ]
 
 # Set by an out-of-memory generate after a promotion: promotion stays off for the process.
@@ -79,10 +80,17 @@ def _caches_experts(swapper):
     return getattr(swapper, "_experts", None) is not None
 
 
-def caches_experts(model):
-    """Whether forwards of `model` copy routed experts to the card: host work a captured graph would skip."""
+def cached_experts(model):
+    """The running generate's reader of routed experts (unsloth_zoo.offloaded_experts), else None. A captured decode
+    step is cut where it copies them."""
+    return getattr(_live_swap(model), "_experts", None)
+
+
+def streams_layers(model):
     swapper = _live_swap(model)
-    return swapper is not None and _caches_experts(swapper)
+    if swapper is None or _lifted(swapper) or _caches_experts(swapper):
+        return False
+    return any(not b.in_vram() for b in getattr(swapper, "blocks", ()) if hasattr(b, "in_vram"))
 
 
 def layers_lifted(model):
@@ -128,6 +136,19 @@ def _input_ids(args, kwargs):
 
 def _on_cuda(tensor):
     return tensor.is_cuda
+
+
+def _generate_card(ids, swapper):
+    """Ids in host RAM (as the tokenizer returns them) run on the card of the offloaded layers."""
+    if _on_cuda(ids):
+        return ids.device
+    if ids.device.type != "cpu":
+        return None
+    for block in getattr(swapper, "blocks", ()):
+        home = getattr(block, "home", None)
+        if home is not None and torch.device(home).type == "cuda":
+            return torch.device(home)
+    return None
 
 
 def _max_new_tokens(model, kwargs, prompt_len):
@@ -279,6 +300,16 @@ def _usable_bytes(model, device):
     return _offload_free_bytes(model, [device])[device]
 
 
+def _lift_shortfall(swapper, budget):
+    """Bytes that `lift` lacks beside `budget`; 0 when it would not lift these layers whatever is free."""
+    if not (
+        hasattr(swapper, "_pool_sizes") and hasattr(swapper, "_can_lift") and swapper._can_lift()
+    ):
+        return 0
+    layers = sum(b.nbytes() for b in swapper.blocks if not b.in_vram())
+    return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
+
+
 def _promote(
     model,
     swapper,
@@ -306,6 +337,14 @@ def _promote(
     if hasattr(swapper, "lift") and _streams_host_layers(swapper):
         # All of them at once: the slots they stream through are free too, and the fast decode runs its CUDA graphs.
         host, host_bytes = swapper.lift({device: free - lift_need})
+        # GRPO can move its optimizer to host RAM for this rollout.
+        make_room = swapper.__dict__.get("_unsloth_make_room")
+        missing = _lift_shortfall(swapper, free - lift_need) if make_room and not host else 0
+        if missing and make_room(missing):
+            torch.cuda.empty_cache()
+            free = _usable_bytes(model, device)
+            budget = free - need
+            host, host_bytes = swapper.lift({device: free - lift_need})
         if host:
             _demote_on_train(model)
             _print_host_once(swapper, host, host_bytes, lift_need)
@@ -371,9 +410,13 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
 
 
 def _expert_cache_on():
-    """Off unless UNSLOTH_DECODE_EXPERT_CACHE=1: a training step after such a generate once had wrong gradients."""
-    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "0").strip().lower()
-    return value in ("1", "true", "yes", "on")
+    """UNSLOTH_DECODE_EXPERT_CACHE; unset: Linux with an NVIDIA card, where it is measured (Windows and AMD are not)."""
+    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
 
 
 def _lift_experts(swapper, budgets):
@@ -546,7 +589,8 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         ids = _input_ids(args, kwargs) if _enabled() else None
         batch = prompt_len = new_tokens = None
-        if ids is not None and _on_cuda(ids):
+        device = None if ids is None else _generate_card(ids, swapper)
+        if device is not None:
             batch, prompt_len = int(ids.shape[0]), int(ids.shape[-1])
             new_tokens = _max_new_tokens(self, kwargs, prompt_len)
         if new_tokens is None or new_tokens < _MIN_NEW_TOKENS:
@@ -554,7 +598,6 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
         key = (rows, _bucket(prompt_len))
-        device = ids.device
         working = _working_set(self, key, _floor_bytes(swapper))
         # A disk tier keeps its estimate: its layers cannot come back during a generate.
         grows = None
