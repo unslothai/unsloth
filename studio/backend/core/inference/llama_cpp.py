@@ -17617,6 +17617,18 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cpu_only = True,
     ),
+    # Uploads a looped layer's down experts during the product before them: 8K prompts +3.9% on an RTX 5060 Ti 16 GB. Takes up to
+    # 64 MiB of VRAM, so not on the tight 8 to 12 GB plans.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_STAGE_LOOP",
+        "UNSLOTH_INKLING_STAGE_LOOP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (13 * 1024, 1 << 20),
+    ),
 )
 
 
