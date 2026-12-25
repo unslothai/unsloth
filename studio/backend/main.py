@@ -3207,17 +3207,43 @@ def _probe_dense_quant_schemes() -> list[str]:
         return []
 
 
+def _probe_slow_media_rows() -> dict[str, bool]:
+    """Model-list rows whose speed label differs from the list's own rule, where every visible card agrees."""
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.media_row_speed import slow_media_rows
+
+        import torch
+
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        if count <= 1:
+            return slow_media_rows(resolve_diffusion_device_target())
+        cards = [
+            slow_media_rows(resolve_diffusion_device_target(ordinal = ordinal))
+            for ordinal in range(count)
+        ]
+        return {
+            repo: slow
+            for repo, slow in cards[0].items()
+            if all(card.get(repo) is slow for card in cards)
+        }
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return {}
+
+
 # Resolved off the polled path; None until the post-warm worker or a request holding ML answers.
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
+_slow_media_rows: dict[str, bool] = {}
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Resolve the dense-quant bit and cache it. Imports torch and torchao; never call from a route
     that has not already got them."""
-    global _dense_quant_capability, _dense_quant_scheme_ladder
+    global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
+    _slow_media_rows = _probe_slow_media_rows() if _dense_quant_capability else {}
     return _dense_quant_capability
 
 
@@ -3610,6 +3636,8 @@ def get_system_info(
         # One bit can't tell Ampere (int8 only) from Ada or spot unsupported CUDA cards; the scheme list too.
         "dense_quant_supported": _dense_quant_supported(),
         "dense_quant_schemes": _dense_quant_schemes(),
+        # Rows the model lists label by this card's measured speed. Additive key.
+        "slow_media_rows": dict(_slow_media_rows),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.

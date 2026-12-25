@@ -119,6 +119,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -4620,6 +4621,7 @@ export function HubModelPicker({
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4787,11 +4789,11 @@ export function HubModelPicker({
 
   const curatedRow = useCallback(
     (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
+      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
         name: id,
         tags: [] as string[],
       },
-    [catalog, hostClass, denseQuantSchemes],
+    [catalog, hostClass, denseQuantSchemes, slowRows],
   );
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */

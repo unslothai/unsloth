@@ -23,11 +23,13 @@ import {
   type HostClass,
   curatedArtifactIsOfferable,
   densePerfSuffix,
-  ggufPerfSuffix,
   h3PerfSuffix,
+  hostIsAccelerated,
   hostRunsDenseQuant,
   videoDensePerfSuffix,
+  slowRowSuffix,
 } from "./host-artifact-policy.ts";
+import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 import type { ModelCapabilities } from "./model-capabilities";
 import type { ModelOption } from "./types";
 
@@ -1153,13 +1155,17 @@ export function curatedDisplayNameFor(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): string | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   // Trigger and row must read the same, or the model renames itself as the popover opens.
-  if (curatedPerfSuffix(hit, host, denseQuantSchemes)) {
+  if (
+    curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows) ||
+    (hit.artifact.format === "gguf" && hit.group.scope !== "audio" && hostIsAccelerated(host))
+  ) {
     return (
-      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes)?.name ??
+      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes, slowRows)?.name ??
       hit.group.displayName
     );
   }
@@ -1215,13 +1221,14 @@ function curatedPerfSuffix(
   hit: { group: CatalogGroup; artifact: ModelArtifact },
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows?: SlowMediaRows,
 ): string | null {
   // Audio GGUFs run the whisper.cpp sidecar, which has no dense sibling to be slow against.
   if (
-    hit.artifact.format === "gguf" &&
+    (hit.artifact.format === "gguf" || hit.artifact.format === "bnb-4bit") &&
     (hit.group.scope === "image" || hit.group.scope === "video")
   ) {
-    return ggufPerfSuffix(host);
+    return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
   if (artifactUsesDenseQuant(hit.group, hit.artifact, host)) {
     return densePerfSuffix(denseQuantSchemes);
@@ -1232,7 +1239,7 @@ function curatedPerfSuffix(
   );
 }
 
-/** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF (the "Slow" row there) trails.
+/** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF trails, "Slow" or not.
  *  Video only, since its dense rows keep vendor ids and would otherwise sort under the unsloth/* GGUFs; undefined
  *  for Images, Audio and hosts without the Fast / Slow split, whose orders stay as they are. */
 export function videoRecommendedTierFor(
@@ -1241,7 +1248,7 @@ export function videoRecommendedTierFor(
   denseQuantSchemes: readonly string[] = [],
 ): ((row: { id: string; isGguf?: boolean }) => "lead" | "trail" | undefined) | undefined {
   if (!catalog?.length || !catalog.every((g) => g.scope === "video")) return undefined;
-  if (!ggufPerfSuffix(host)) return undefined;
+  if (!hostIsAccelerated(host)) return undefined;
   return (row) => {
     const hit = artifactForRepoId(row.id, catalog);
     if (row.isGguf || hit?.artifact.format === "gguf") return "trail";
@@ -1257,11 +1264,12 @@ export function curatedRowLabelFor(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): { name: string; tags: string[] } | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   // Only where the host can run both rows.
-  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes);
+  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows);
   // Match the first word so an existing "Fast" in the name is not duplicated.
   const perfWord = perf?.split(" ")[0];
   const qualify = (name: string) =>
@@ -1309,6 +1317,7 @@ export function catalogToModelOptions(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
@@ -1316,7 +1325,7 @@ export function catalogToModelOptions(
       // The `models` prop is built only here, so this covers trigger name and seed ids.
       if (!curatedArtifactIsOfferable(artifact.repoId, host, group)) continue;
       const name =
-        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes) ??
+        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
         group.displayName;
       options.push({
         id: artifact.repoId,
