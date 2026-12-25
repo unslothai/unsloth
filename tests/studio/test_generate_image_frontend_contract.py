@@ -34,6 +34,7 @@ def test_media_chat_tools_match_backend() -> None:
         == {
             "generate_image",
             "generate_video",
+            "use_library_model",
         }
     )
     assert "...MEDIA_CHAT_TOOLS," in frontend

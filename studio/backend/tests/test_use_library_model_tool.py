@@ -18,6 +18,7 @@ from core.inference import (
     chat_media_swap,
     generate_image_tool,
     gpu_arbiter,
+    gpu_residency,
     library_model_tool as tool,
     llama_keepwarm,
     media_auto_switch,
@@ -27,7 +28,7 @@ from core.inference import (
 )
 from core.inference.gpu_arbiter import DIFFUSION, VIDEO
 from core.inference.media_model_index import IMAGE_TASK, VIDEO_TASK
-from routes import inference
+from routes import inference, video as video_routes
 from utils import openai_auto_switch_settings as auto_switch
 from utils.account_context import OWNER, AccountContext, run_as
 
@@ -158,6 +159,10 @@ def world(monkeypatch, server_loop, tmp_path):
     monkeypatch.setattr(tool, "_evict_chat_model", lambda: setattr(state, "chat", None))
     monkeypatch.setattr(chat_media_swap, "StudioChat", Chat)
     monkeypatch.setattr(inference, "_chat_model_resident", lambda **kw: bool(state.chat))
+    # Process-wide, so a job another test file left behind would refuse every swap here.
+    monkeypatch.setattr(gpu_residency, "_media_busy", lambda owner: (False, False))
+    monkeypatch.setattr(inference, "queued_image_count", lambda: 0)
+    monkeypatch.setattr(video_routes, "queued_video_count", lambda: 0)
     monkeypatch.setattr(generate_image_tool, "_generate", generate)
     monkeypatch.setattr(
         generate_image_tool,
@@ -1964,10 +1969,20 @@ def test_a_retired_flux3_copy_is_matched_as_the_base_the_switch_loads(world, mon
     assert seen == [(copy, base), (copy, base)]
 
 
-def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch):
+@pytest.mark.parametrize(
+    "module, name, job",
+    [
+        (inference, "queued_image_count", lambda: 1),
+        (video_routes, "queued_video_count", lambda: 1),
+        (gpu_residency, "_media_busy", lambda owner: (owner == DIFFUSION, False)),
+        (gpu_residency, "_media_busy", lambda owner: (False, owner == VIDEO)),
+    ],
+    ids = ["queued image", "queued video", "image load", "video render"],
+)
+def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch, module, name, job):
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY
 
-    monkeypatch.setattr(tool, "_any_media_job", lambda: True)
+    monkeypatch.setattr(module, name, job)
     args = {"model": "org/other-llm", "prompt": "hi"}
     assert _call(world, {**args, "unload_chat_model": "true"}) == ERR_MEDIA_BUSY
     assert llm.calls == [] and world.chat == CHAT
