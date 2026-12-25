@@ -14,6 +14,7 @@ import ctypes
 import functools
 import math
 import os
+import threading
 
 import torch
 
@@ -32,6 +33,9 @@ _ROWS = {89: (32, 0)}
 _LEAST = {120: 2}
 _FAILED = []
 _KERNELS = {}
+_LAUNCHING = (
+    threading.Lock()
+)  # setting a launch's values and launching is more than one step of Python
 _TAKES = {}
 
 _BODY = r"""
@@ -346,8 +350,7 @@ def _defines(bf16, config, rank_tiles):
 
 
 class _Arguments:
-    """One kernel's launch: CUDA copies the values at the launch; PyDLL keeps the GIL, so no other thread writes them in
-    between."""
+    """One kernel's launch: CUDA copies the values at the launch, _LAUNCHING keeps other threads out until then."""
 
     __slots__ = ("function", "blocks", "rows", "threads", "slots", "pointers", "launch")
 
@@ -392,13 +395,14 @@ class _Launch:
     def __call__(self, x, out, stride, step, M, blocks):
         stream = torch.cuda.current_stream().cuda_stream
         low, slots = self.low, self.main.slots
-        if low is not None:
-            low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
-            low.rows = blocks
-            low(stream)
-        slots[0].value, slots[8].value, slots[18].value, slots[19].value = x, out, stride, step
-        slots[13].value, self.main.rows = M, blocks
-        self.main(stream)
+        with _LAUNCHING:
+            if low is not None:
+                low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
+                low.rows = blocks
+                low(stream)
+            slots[0].value, slots[8].value, slots[18].value, slots[19].value = x, out, stride, step
+            slots[13].value, self.main.rows = M, blocks
+            self.main(stream)
 
 
 class _Kept(dict):
@@ -412,8 +416,17 @@ def _address(t):
     return None if t is None else t.data_ptr()
 
 
+def _scratch(kept, size, device):
+    """A weight keeps its scratch when its adapters change: a CUDA graph captured before may still write there."""
+    found = kept.get(size)
+    if found is None or found.device != device:
+        with torch.inference_mode(False):
+            found = kept[size] = torch.empty(size, dtype = torch.float32, device = device)
+    return found
+
+
 def _prepare(
-    index, bf16, config, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias
+    index, bf16, config, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias, kept
 ):
     R = 0 if A is None else A.shape[0]
     tiles = -(R // -16)
@@ -423,9 +436,7 @@ def _prepare(
     with torch.cuda.device(index):
         function = _function("nf4_lora_rows", index, bf16, config, tiles)
         if config[3] and R:
-            with torch.inference_mode(False):
-                size = R * (MAX_ROWS + 8 * config[4])
-                scratch = torch.empty(size, dtype = torch.float32, device = A.device)
+            scratch = _scratch(kept, 16 * tiles * (MAX_ROWS + 8 * config[4]), A.device)
             values = [pointer(None), pointer(A.data_ptr()), pointer(scratch.data_ptr())]
             values += [number(n) for n in (0, K, R, 0)]
             low = _Arguments(
@@ -483,6 +494,7 @@ def nf4_lora_rows(
         B,
         scale,
         bias,
+        {},
     )
     if out is None:
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
@@ -614,6 +626,7 @@ def _checked(X, config, W, quant_state, A, B, scale, bias):
         B,
         float(scale),
         bias,
+        quant_state.__dict__.setdefault("_unsloth_lora_rows", _Kept()),
     )
 
 

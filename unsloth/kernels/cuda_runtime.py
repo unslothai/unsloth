@@ -87,7 +87,7 @@ def _find_library(kind):
         names = _nvrtc_windows() if windows else _nvrtc_linux()
     for name in names:
         try:
-            # PyDLL keeps the GIL: launch arguments shared between calls stay as they were set.
+            # PyDLL: a launch is too short to give the GIL away for.
             return (ctypes.WinDLL if windows and kind == "nvrtc" else ctypes.PyDLL)(name)
         except OSError:
             continue
@@ -96,7 +96,9 @@ def _find_library(kind):
 
 def _nvrtc_windows():
     folder = os.path.join(os.path.dirname(torch.__file__), "lib")
-    return sorted(f for f in glob.glob(os.path.join(folder, "nvrtc64_*.dll")) if ".alt" not in f)
+    return sorted(
+        f for f in glob.glob(os.path.join(glob.escape(folder), "nvrtc64_*.dll")) if ".alt" not in f
+    )
 
 
 def _nvrtc_linux():
@@ -108,7 +110,7 @@ def _nvrtc_linux():
             path = line.split(None, 5)[-1].strip()
             if os.path.basename(path).startswith("libnvrtc.so"):
                 return [path]
-    packages = os.path.dirname(os.path.dirname(torch.__file__))
+    packages = glob.escape(os.path.dirname(os.path.dirname(torch.__file__)))
     found = [os.path.join(os.path.dirname(torch.__file__), "lib", f"libnvrtc.so.{major}")]
     for place in ("cu*", "cuda_nvrtc"):
         found += glob.glob(os.path.join(packages, "nvidia", place, "lib", f"libnvrtc.so.{major}"))

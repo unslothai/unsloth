@@ -3,8 +3,12 @@
 """4-bit base + LoRA in one launch on NVIDIA (unsloth/kernels/nf4_lora_rows_cuda.py): the kernel builds for every card
 generation (needs only NVRTC), what it computes against float32 (needs a card), which PEFT layers take it."""
 
+import contextlib
 import copy
+import ctypes
 import pickle
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -339,3 +343,138 @@ def test_one_and_two_rows_on_a_t4():
         (8, 14336, 4096, True),  # 0.48
     ):
         assert L._pays(M, N, K, 75) is one, (M, N, K)
+
+
+class _OnCard(torch.Tensor):
+    """Host memory that says it is on card 0."""
+
+    device = property(lambda self: torch.device("cuda", 0))
+    is_cuda = property(lambda self: True)
+
+
+def _on_card(*shape, dtype = torch.float16):
+    room = torch.randn(int(torch.tensor(shape).prod()) + 16)
+    room = room.to(dtype) if dtype.is_floating_point else torch.zeros_like(room, dtype = dtype)
+    start = (-room.data_ptr() & 15) // room.element_size()
+    return room[start : start + room.numel() - 16].view(shape).as_subclass(_OnCard)
+
+
+@pytest.fixture
+def card(monkeypatch):
+    """An RTX 4060 Ti whose driver only notes what it is told to launch: (kernel, values)."""
+    launched = []
+
+    class Launch:
+        def __call__(self, function, bx, by, bz, tx, ty, tz, shared, stream, pointers, extra):
+            kinds = [ctypes.c_void_p] * (12 if function == "nf4_lora_rows" else 3)
+            if function == "nf4_lora_rows":
+                kinds += [ctypes.c_float]
+            kinds += [ctypes.c_int] * (len(pointers) - len(kinds))
+            slots = [ctypes.cast(p, ctypes.POINTER(k))[0] for p, k in zip(pointers, kinds)]
+            launched.append((function, [getattr(v, "value", v) for v in slots]))
+            return 0
+
+    driver = SimpleNamespace(cuLaunchKernel = Launch())
+    empty = torch.empty
+    monkeypatch.setattr(
+        torch, "empty", lambda *a, device = None, **k: empty(*a, **k).as_subclass(_OnCard)
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(L.C, "library", lambda kind: driver)
+    monkeypatch.setattr(L.C, "arch", lambda index: 89)
+    monkeypatch.setattr(L.C, "processors", lambda index: 34)
+    monkeypatch.setattr(L.C, "function", lambda kernels, key, *rest: key[0])
+    monkeypatch.setattr(L, "_ENV", "1")
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(L, "_FAILED", [])
+    L._least_rows.cache_clear()
+    yield launched
+    L._least_rows.cache_clear()
+
+
+def _layer(N, K):
+    state = SimpleNamespace(
+        quant_type = "nf4",
+        shape = (N, K),
+        nested = False,
+        blocksize = 64,
+        absmax = _on_card(N * K // 64, dtype = torch.float32),
+        code = _on_card(16, dtype = torch.float32),
+    )
+    return _on_card(N * K // 2, dtype = torch.uint8), state
+
+
+def _adapters(
+    N,
+    K,
+    R = 8,
+):
+    return _on_card(R, K), _on_card(N, R)
+
+
+@pytest.fixture(params = [0, 1])
+def before(request, monkeypatch):
+    """X @ A inside the one launch, or in one before."""
+    monkeypatch.setattr(L, "_balanced", lambda *shape: (2, 8, 0, request.param, 1))
+    L._layout.cache_clear()
+    yield request.param
+    L._layout.cache_clear()
+
+
+def test_every_layer_of_a_chain_takes_the_kernel(card, before):
+    layers = [(*_layer(128, 128), *_adapters(128, 128)) for _ in range(12)]
+    calls, refused = L.STATS["calls"], L.STATS["refused"]
+    for _ in range(3):
+        x = _on_card(8, 1, 128)
+        for w, state, A, B in layers:
+            y = L.nf4_lora_linear(x, w, state, A, B, 0.5)
+            main = card[-1][1]
+            assert (main[0], main[8], main[9], main[10]) == (
+                x.data_ptr(), y.data_ptr(), A.data_ptr(), B.data_ptr()
+            )  # fmt: skip
+            x = y
+    assert L.STATS["calls"] - calls == 36 and L.STATS["refused"] == refused and not L._FAILED
+    assert len(card) == 36 * (1 + before)
+
+
+def test_other_adapters_write_to_the_same_scratch(card, before):
+    """A CUDA graph captured with the first adapter still writes there when that adapter is back."""
+    w, state = _layer(128, 128)
+    x, first, second = _on_card(8, 1, 128), _adapters(128, 128), _adapters(128, 128, 5)
+    for A, B in (first, second, first):
+        L.nf4_lora_linear(x, w, state, A, B, 0.5)
+    main = [values for name, values in card if name == "nf4_lora_rows"]
+    assert [v[9] for v in main] == [t[0].data_ptr() for t in (first, second, first)]
+    assert len({v[11] for v in main}) == 1 and bool(main[0][11]) == bool(before)
+    assert [v[2] for name, v in card if name == "nf4_lora_low"] == [main[0][11]] * 3 * before
+
+
+def test_two_threads_do_not_mix_their_launches(card, before):
+    w, state = _layer(128, 128)
+    A, B = _adapters(128, 128)
+    L.nf4_lora_linear(_on_card(8, 1, 128), w, state, A, B, 0.5)
+    launch = next(plan[2] for plan in state._unsloth_lora_rows.values() if type(plan) is tuple)
+    card.clear()
+
+    def run(me):
+        for _ in range(4000):
+            launch(me, me, me, me, me, me)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target = run, args = (n,)) for n in (1, 2, 3)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+    finally:
+        sys.setswitchinterval(interval)
+    assert len(card) == 12000 * (1 + before)
+    for name, v in card:
+        mine = (v[0], v[8], v[13], v[18], v[19]) if name == "nf4_lora_rows" else (v[0], v[3], v[6])
+        assert len(set(mine)) == 1, (name, mine)
+    if before:
+        assert all(low[1][0] == main[1][0] for low, main in zip(card[::2], card[1::2]))
