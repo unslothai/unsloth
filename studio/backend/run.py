@@ -1452,10 +1452,19 @@ def _run_console_shutdown(shutdown) -> None:
     _drain_session_log(timeout = 2.0)
 
 
+# Not a signal handler: Windows runs this off the main thread, where signal.signal() raises.
+def _console_shutdown() -> None:
+    _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
+    _graceful_shutdown(_server)
+    _shutdown_event.set()
+
+
 def _install_windows_console_handler(shutdown) -> bool:
     """Closing the console skips signal handlers and atexit; Windows kills the process ~5s later, so shutdown takes no args and must not touch signal.signal."""
     if sys.platform != "win32":
         return False
+    if "_WINDOWS_CONSOLE_HANDLER" in globals():
+        return True
     try:
         import ctypes
         from ctypes import wintypes
@@ -3215,6 +3224,9 @@ def run_server(
         (time.perf_counter() - boot_started) * 1000,
     )
 
+    # Here, not in a caller: `unsloth studio` and `unsloth studio run` wait in loops of their own.
+    _install_windows_console_handler(_console_shutdown)
+
     port = _final_bound_port(_server, port)
     app.state.server_port = port
     app.state.server_request_host = _bound_request_host(_server)
@@ -3538,14 +3550,6 @@ if __name__ == "__main__":
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _signal_handler)
-
-    # Not _signal_handler: Windows runs this off the main thread, where signal.signal() raises.
-    def _console_shutdown():
-        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
-        _graceful_shutdown(_server)
-        _shutdown_event.set()
-
-    _install_windows_console_handler(_console_shutdown)
 
     # A timeout-less Event.wait() blocks SIGINT delivery on Linux.
     while not _shutdown_event.is_set():
