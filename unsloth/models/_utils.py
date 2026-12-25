@@ -6753,7 +6753,8 @@ def _mark_unsloth_model(model):
 def _mark_trainer_models(trainer):
     seen = set()
     for value in list(vars(trainer).values()):
-        for item in value if isinstance(value, (list, tuple)) else (value,):
+        # Plain lists only: a list-like dataset decodes its pictures when it is walked.
+        for item in value if type(value) in (list, tuple) else (value,):
             if isinstance(item, torch.nn.Module) and id(item) not in seen:
                 seen.add(id(item))
                 _mark_unsloth_model(item)
@@ -7995,6 +7996,46 @@ def _trains_shifted_causal_labels(trainer):
         return False
 
 
+def eval_rows_kept(trainer):
+    """(rows evaluate() keeps, rows held) of this rank's last evaluation batch: the sampler fills it with rows from the
+    start of the dataset, whose results are dropped. None for every other batch, and on one rank."""
+    accelerator = getattr(trainer, "accelerator", None)
+    state = getattr(accelerator, "gradient_state", None)
+    if (
+        not getattr(trainer.args, "average_tokens_across_devices", False)
+        or getattr(accelerator, "num_processes", 1) <= 1
+        or not getattr(state, "end_of_dataloader", False)
+        or getattr(state, "remainder", -1) <= 0
+    ):
+        return None
+    rank = torch.distributed.get_rank()
+    loader = state.active_dataloader
+    # Not args.eval_batch_size: split_batches shares one such batch between the ranks. The sampler counts data ranks only.
+    ranks = getattr(loader.batch_sampler, "num_processes", accelerator.num_processes)
+    rows = loader.total_batch_size // ranks
+    mine = torch.full((rows,), rank, device = accelerator.device)
+    return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
+
+
+def score_kept_eval_rows(inputs, kept, rows):
+    """`inputs` without the targets of the rows evaluate() drops. Rows flattened into one (padding-free) cannot be told
+    apart, so those are dropped together or not at all."""
+    inputs = dict(inputs)
+    for key in ("labels", "shift_labels"):
+        targets = inputs.get(key)
+        # Floats are multi-label targets, whose loss has no ignore index.
+        if (
+            not isinstance(targets, torch.Tensor)
+            or targets.dim() < 2
+            or targets.is_floating_point()
+        ):
+            continue
+        if kept == 0 or targets.shape[0] == rows:
+            inputs[key] = targets.clone()
+            inputs[key][kept:] = -100
+    return inputs
+
+
 def eval_count_batch(trainer, inputs):
     """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
     transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
@@ -8054,6 +8095,12 @@ def _make_seq2seq_aware_get_batch_samples(original):
     return _unsloth_get_batch_samples_dispatch
 
 
+def trainer_source_namespace(module_globals):
+    # Exec in a copy: exec'd into this module, Trainer's `logger` would replace ours.
+    names = vars(transformers.trainer).items()
+    return module_globals | {name: value for name, value in names if not name.startswith("__")}
+
+
 def patch_gradient_accumulation_fix(Trainer):
     # Fixes "Output 0 of UnslothFusedLossBackward is a view and is being modified inplace" and gradient accumulation.
     import inspect
@@ -8089,28 +8136,15 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = function.split("\n")
                     function = "\n".join(x[where:] for x in function)
 
-                    import transformers.trainer
-
-                    items_in_trainer = dir(transformers.trainer)
-                    good_items = []
-                    for item in items_in_trainer:
-                        if item in function:
-                            good_items.append(item)
-                    exec(
-                        "from transformers.trainer import ("
-                        + ", ".join(x for x in good_items)
-                        + ")",
-                        globals(),
-                    )
-
                     # Replace loss *= with loss = loss *, and fix when num_items_in_batch is nothing (huggingface/transformers#35207).
                     function = re.sub(
                         r"loss[\s]{0,}\*\=",
                         "loss = loss *",
                         function,
                     )
-                    exec(function, globals())
-                    Trainer.compute_loss = compute_loss
+                    namespace = trainer_source_namespace(globals())
+                    exec(function, namespace)
+                    Trainer.compute_loss = namespace["compute_loss"]
                 Trainer._old_compute_loss = Trainer.compute_loss
                 Trainer.compute_loss = _unsloth_pre_compute_loss
                 _install_bucket_dataloader_hook(Trainer)
@@ -8130,18 +8164,6 @@ def patch_gradient_accumulation_fix(Trainer):
         where = function.find("def")
         function = function.split("\n")
         function = "\n".join(x[where:] for x in function)
-
-        import transformers.trainer
-
-        items_in_trainer = dir(transformers.trainer)
-        good_items = []
-        for item in items_in_trainer:
-            if item in function:
-                good_items.append(item)
-        exec(
-            "from transformers.trainer import (" + ", ".join(x for x in good_items) + ")",
-            globals(),
-        )
 
         # Accelerate divides by args.gradient_accumulation_steps internally, so a sum already divided here has to be negated.
         function = function.replace(
@@ -8171,8 +8193,9 @@ def patch_gradient_accumulation_fix(Trainer):
             function,
         )
 
-        exec(function, globals())
-        Trainer.training_step = _unsloth_training_step
+        namespace = trainer_source_namespace(globals())
+        exec(function, namespace)
+        Trainer.training_step = namespace["_unsloth_training_step"]
 
     # Settle any deferred compile-mode switch at the start of every step: on recompile-limit exhaustion unsloth_zoo defers the switch to eager rather than flipping mid-call, since non-reentrant checkpointing packs the forward compiled and would recompute it eagerly, aborting the backward. Between steps nothing is half-packed.
     if not getattr(Trainer, "_unsloth_settles_eager_fallbacks", False):

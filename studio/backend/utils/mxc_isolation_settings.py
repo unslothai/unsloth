@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+import json
 import os
+import sys
 import threading
 import time
 from typing import Any
@@ -42,6 +45,22 @@ def _coerce_bool(value: Any) -> bool | None:
     return None
 
 
+def _read_only(keys: list[str]) -> dict[str, Any]:
+    """For setup: unlike get_app_settings, never creates or migrates studio.db."""
+    from storage import sqlite_gate
+    from utils.account_context import OWNER, run_as
+    from utils.paths.storage_roots import studio_db_path
+
+    path = run_as(OWNER, studio_db_path)
+    if not path.exists():
+        return {}
+    with closing(sqlite_gate.connect(f"{path.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+        rows = conn.execute(
+            "SELECT key, value_json FROM app_settings WHERE key IN (?, ?)", keys
+        ).fetchall()
+    return {key: json.loads(value) for key, value in rows}
+
+
 def _stored() -> dict[str, Any] | None:
     """Both keys from one owner-store snapshot, or None when the store cannot be read."""
     global _cached
@@ -49,12 +68,16 @@ def _stored() -> dict[str, Any] | None:
         if _cached is not None and _cached[0] > time.monotonic():
             return _cached[1]
         generation = _generation
+    keys = [DACL_SETTING_KEY, GRANTS_SETTING_KEY]
     try:
-        from storage.studio_db import get_app_settings
-        from utils.account_context import OWNER, run_as
+        if "storage.studio_db" not in sys.modules:
+            stored = _read_only(keys)
+        else:
+            from storage.studio_db import get_app_settings
+            from utils.account_context import OWNER, run_as
 
-        # Installation-wide: the owner's store, whichever account's tool call is asking.
-        stored = run_as(OWNER, get_app_settings, [DACL_SETTING_KEY, GRANTS_SETTING_KEY])
+            # Installation-wide: the owner's store, not the calling account's.
+            stored = run_as(OWNER, get_app_settings, keys)
     except Exception:  # noqa: BLE001 - an unreadable store falls back to the shipped defaults
         return None
     with _cache_lock:

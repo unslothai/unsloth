@@ -170,7 +170,6 @@ def _run_block(
         speed_on = speed != V.SPEED_OFF,
         hosted_int8 = hosted_int8,
         comfy_checkpoint = False,
-        adapters = False,
         capability = cap,
     )
     ns = dict(
