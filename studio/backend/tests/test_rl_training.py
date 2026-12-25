@@ -610,7 +610,52 @@ def test_grpo_eval_batch_is_rounded_to_whole_prompt_groups(monkeypatch):
 
 @dataclasses.dataclass
 class _FakeGRPOConfigWithEval(_FakeGRPOConfig):
+    per_device_train_batch_size: int = 8
     per_device_eval_batch_size: int = 8
+
+
+@pytest.mark.parametrize(
+    "spec, world, batch, accumulation, train_batch, eval_batch",
+    [
+        ("tp=2", 2, 2, 4, 2, 4),
+        ("tp=2", 2, 2, 1, 4, 4),
+        ("tp=2", 2, 6, 1, 8, 8),
+        ("dp=2,tp=2", 4, 2, 4, 2, 4),
+        ("pp=2", 2, 2, 4, 2, 4),
+        ("cp=2", 2, 2, 4, 2, 2),
+        ("", 2, 2, 4, 2, 2),
+        ("", 2, 2, 1, 2, 2),
+    ],
+)
+def test_grpo_batches_hold_whole_groups_on_ranks_that_share_completions(
+    monkeypatch, spec, world, batch, accumulation, train_batch, eval_batch
+):
+    fake = types.SimpleNamespace(GRPOConfig = _FakeGRPOConfigWithEval, GRPOTrainer = lambda **kw: kw)
+    monkeypatch.setitem(sys.modules, "trl", fake)
+    monkeypatch.setenv("WORLD_SIZE", str(world))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", str(world))
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+    kw = build_rl_trainer(
+        "grpo",
+        model = None,
+        tokenizer = None,
+        train_dataset = [{"prompt": "x"}] * 64,
+        eval_dataset = None,
+        config_args = {
+            "output_dir": "o",
+            "max_seq_length": 1024,
+            "per_device_train_batch_size": batch,
+            "per_device_eval_batch_size": batch,
+            "gradient_accumulation_steps": accumulation,
+        },
+        settings = {"num_generations": 4},
+        reward_specs = [{"name": "len", "rule": {"type": "length", "max_chars": 9}}],
+    )
+    args = kw["args"]
+    assert (args.per_device_train_batch_size, args.per_device_eval_batch_size) == (
+        train_batch,
+        eval_batch,
+    )
 
 
 def test_request_refuses_rl_with_decision_training():

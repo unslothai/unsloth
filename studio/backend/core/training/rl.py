@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+import re
 from typing import Any, Callable, Optional
 
 OBJECTIVES = ("sft", "dpo", "orpo", "grpo")
@@ -1022,6 +1023,16 @@ def rl_lengths(
     return prompt, completion
 
 
+def _ranks_share_completions() -> bool:
+    """Tensor and pipeline parallel ranks read the same rows; Unsloth keeps context parallel's own split."""
+    from core.training import parallel_launch
+
+    if parallel_launch.data_parallel_size() == parallel_launch.world_size():
+        return False
+    spec = os.environ.get("UNSLOTH_PARALLEL", "").lower()
+    return not re.search(r"\bcp(_size)?\s*=\s*(?!1\b)", spec)
+
+
 def build_rl_trainer(
     objective: str,
     *,
@@ -1172,14 +1183,16 @@ def build_rl_trainer(
             world = 1
         device_batch = int(grpo_base.get("per_device_train_batch_size") or 1)
         accumulation = int(grpo_base.get("gradient_accumulation_steps") or 1)
-        if (
-            device_batch * world * accumulation
-        ) % num_generations and device_batch < num_generations:
-            device_batch = grpo_base["per_device_train_batch_size"] = num_generations
+        # Ranks that share their completions each need whole groups of their own.
+        shared = world > 1 and _ranks_share_completions()
+        rows_per_step = device_batch * accumulation * (1 if shared else world)
+        if rows_per_step % num_generations and (shared or device_batch < num_generations):
+            device_batch = -(-device_batch // num_generations) * num_generations
+            grpo_base["per_device_train_batch_size"] = device_batch
             if on_warning is not None:
                 on_warning(
                     f"GRPO trains whole groups of {num_generations} generations per step, so the "
-                    f"batch size was raised to {num_generations}."
+                    f"batch size was raised to {device_batch}."
                 )
         batch = device_batch * world
         per_step = batch * accumulation
@@ -1201,7 +1214,7 @@ def build_rl_trainer(
             )
         eval_batch = grpo_base.get("per_device_eval_batch_size")
         if eval_batch:
-            step = num_generations // math.gcd(world, num_generations)
+            step = num_generations // (1 if shared else math.gcd(world, num_generations))
             grpo_base["per_device_eval_batch_size"] = -(-int(eval_batch) // step) * step
         args = _build_config(
             trl.GRPOConfig,
