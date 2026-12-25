@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_RESOLUTION,
@@ -157,4 +158,21 @@ test("a load that names no size changes nothing, except to undo an earlier CPU s
     // SDXL-Turbo is a 512 px model everywhere.
     assert.equal(startSizeAfterPick(cpu, cpu, named, resolutionFor("stabilityai/sdxl-turbo", {})), null);
   }
+});
+
+test("a size the user picks counts as chosen even when the form already shows it", () => {
+  const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  const choices = [
+    "const changeAspect = (key: string) => {",
+    "const changeWidth = (v: number) => {",
+    "const changeHeight = (v: number) => {",
+    "const flipDimensions = () => {",
+    "if (!preset) return;",
+  ];
+  for (const start of choices) {
+    const at = source.indexOf(start);
+    assert.notEqual(at, -1, start);
+    assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
+  }
+  assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
 });

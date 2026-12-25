@@ -2061,6 +2061,16 @@ export function ImagesPage({
     formSize.current = { width, height };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
   }, [width, height]);
+  // Choosing the size already shown changes no state, so the effect above cannot see it.
+  const sizeChosen = useRef(false);
+  const chooseSize = useCallback(() => {
+    pageSize.current = null;
+    sizeChosen.current = true;
+  }, []);
+  const setPageSize = useCallback((size: PageSize | null) => {
+    pageSize.current = size;
+    sizeChosen.current = false;
+  }, []);
   const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
   // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
@@ -2553,8 +2563,12 @@ export function ImagesPage({
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
-    // 1024x1024 is what the page fills in by itself; any other stored size was chosen.
-    pageSize.current = sameSize(params, DEFAULT_RESOLUTION) ? { ...DEFAULT_RESOLUTION, fromLoad: false } : null;
+    // 1024x1024 is what the page fills in by itself, unless the loaded model starts at another size.
+    setPageSize(
+      sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+        ? { ...DEFAULT_RESOLUTION, fromLoad: false }
+        : null,
+    );
     setWidth(params.width);
     setHeight(params.height);
     const matched = matchAspect(params.width, params.height);
@@ -2565,7 +2579,7 @@ export function ImagesPage({
     setBatchSize(params.batchSize);
     setCount(params.runs);
     return params;
-  }, []);
+  }, [setPageSize]);
   const imagePresets = useMediaGenerationPresets({
     kind: "image",
     defaultParams: imageDefaultRecipe,
@@ -2610,7 +2624,7 @@ export function ImagesPage({
       pickDefaults.current = recommended;
       pickAwaitsSize.current = true;
       // Still at the loaded model's start size (a page reload or a reset forgets who set it): that is no choice.
-      if (loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
+      if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
         pageSize.current = { ...formSize.current, fromLoad: true };
       }
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
@@ -2621,7 +2635,7 @@ export function ImagesPage({
       setGuidance(applied.guidance);
       const nativeSize = defaultSizeFor(recipeKey);
       if (nativeSize) {
-        pageSize.current = { ...nativeSize, fromLoad: false };
+        setPageSize({ ...nativeSize, fromLoad: false });
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
       }
@@ -2630,7 +2644,7 @@ export function ImagesPage({
         revert.appliedGuidance = applied.guidance;
       }
     },
-    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
+    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
   );
 
   const [loadToast] = useState(() =>
@@ -3390,6 +3404,7 @@ export function ImagesPage({
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
     setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
     setUpscaleModel(image.upscale_model ?? null);
+    chooseSize();
     setWidth(restored.width);
     setHeight(restored.height);
     setBatchSize(image.batch_size ?? 1);
@@ -3478,7 +3493,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3749,24 +3764,28 @@ export function ImagesPage({
   // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
   const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
   const changeAspect = (key: string) => {
+    chooseSize();
     setAspect(key);
     if (key === "custom") return;
     const [a, b] = ASPECT_RATIOS[key];
     setHeight(snapDim(width * ratioHW(a, b), sizeLimits));
   };
   const changeWidth = (v: number) => {
+    chooseSize();
     setWidth(v);
     if (aspect === "custom") return;
     const [a, b] = ASPECT_RATIOS[aspect];
     setHeight(snapDim(v * ratioHW(a, b), sizeLimits));
   };
   const changeHeight = (v: number) => {
+    chooseSize();
     setHeight(v);
     if (aspect === "custom") return;
     const [a, b] = ASPECT_RATIOS[aspect];
     setWidth(snapDim(v / ratioHW(a, b), sizeLimits));
   };
   const flipDimensions = () => {
+    chooseSize();
     setWidth(height);
     setHeight(width);
     setPortrait((p) => !p);
@@ -3970,7 +3989,7 @@ export function ImagesPage({
             }),
           );
           if (start) {
-            pageSize.current = start;
+            setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
@@ -4245,7 +4264,10 @@ export function ImagesPage({
     // A stored recipe is the user's own choice, so it outranks the resident model's defaults on the first seed.
     if (!residentSeeded.current) {
       residentSeeded.current = true;
-      if (imagePresets.storedRecipe) return;
+      if (imagePresets.storedRecipe) {
+        if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        return;
+      }
     }
     const d = { steps: residentSteps, guidance: residentGuidance };
     setPendingModelDefaults(null);
@@ -4258,7 +4280,7 @@ export function ImagesPage({
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
       defaultSize: loadStartSize,
     });
-    pageSize.current = { ...size, fromLoad: loadStartSize !== null };
+    setPageSize({ ...size, fromLoad: loadStartSize !== null });
     setWidth(size.width);
     setHeight(size.height);
     const matched = matchAspect(size.width, size.height);
@@ -4280,6 +4302,8 @@ export function ImagesPage({
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
+    chooseSize,
+    setPageSize,
   ]);
 
   const loadedEngineKey =
@@ -6058,6 +6082,7 @@ export function ImagesPage({
             onValueChange={(v) => {
               const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
               if (!preset) return;
+              chooseSize();
               setWidth(preset.width);
               setHeight(preset.height);
               const m = matchAspect(preset.width, preset.height);
