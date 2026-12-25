@@ -3369,9 +3369,9 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
-def _lora_precision_support() -> Optional[dict]:
+def _lora_precision_support(probe: bool = True) -> Optional[dict]:
     """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
-    there is nothing to gate."""
+    there is nothing to gate. The probe imports torch and Unsloth in a child: ``probe`` False only reads its answer."""
     try:
         from utils.hardware import hardware
 
@@ -3381,7 +3381,7 @@ def _lora_precision_support() -> Optional[dict]:
             return {}
         from core.training.low_precision import lora_precision_support
 
-        return lora_precision_support()
+        return lora_precision_support(start = probe)
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
         return {}
 
@@ -3459,6 +3459,7 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    probe_lora_precision: bool = True,
 ):
     """Get system information.
 
@@ -3630,7 +3631,8 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
-        "lora_precision_support": _lora_precision_support(),
+        # On by default: older frontends and API clients send no flag and wait for the verdict here.
+        "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
 

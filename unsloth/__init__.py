@@ -54,6 +54,11 @@ from ._rocm_shared_ram_copies import install as _do_not_pin_copies_on_shared_ram
 _do_not_pin_copies_on_shared_ram()
 del _do_not_pin_copies_on_shared_ram
 
+from ._windows_clean_exit import install as _close_python_cleanly
+
+_close_python_cleanly()
+del _close_python_cleanly
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -2477,6 +2482,14 @@ else:
         from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
         _fix_nemochonk()
         del _fix_nemochonk
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
     except Exception:
         pass
     try:
