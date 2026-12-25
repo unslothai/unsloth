@@ -1188,6 +1188,23 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
+    def thin(self, count, chats):
+        """Down to ``count``. Of ``chats``, (key, tokens) newest first, each keeps its longest
+        snapshot, then its second, and so on; what none of them continues goes first."""
+        if len(self._entries) <= count:
+            return
+        kept = {}
+        for age, (key, token_ids) in enumerate(chats):
+            lengths = [n for n, _ in self.prefixes_of(key, token_ids)]
+            for depth, n in enumerate(lengths):
+                item = (key, tuple(token_ids[:n]))
+                kept[item] = min(kept.get(item, (depth, age)), (depth, age))
+        # ``sorted`` is stable: among equals the oldest goes first.
+        worst = sorted(self._entries, key = lambda item: kept.get(item, (math.inf, 0)), reverse = True)
+        for item in worst[: len(self._entries) - count]:
+            self._hand_down(item, refresh = False)
+            self.discard(item)
+
     def trim_to(self, n_bytes):
         while self._entries and self.nbytes > n_bytes:
             self.discard(next(iter(self._entries)))
@@ -4770,6 +4787,8 @@ class _MLXPromptCacheHistory:
         self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
         self._recording = weakref.WeakSet()
         self._most_at_once = 1
+        # The last turn of each chat the snapshots serve, oldest first: (key, tokens, prompt tokens).
+        self._chats = []
 
     def coverage(self, cache):
         """As ``_kv_prefix_coverage``, past the model's own windows: a cold prefill slides those
@@ -4818,6 +4837,12 @@ class _MLXPromptCacheHistory:
             if over > 0:
                 store.trim_to(n_bytes = max(store.nbytes - over, 0))
 
+    @staticmethod
+    def _continues(key, tokens, chat_key, chat_tokens, prompt_n):
+        """Whether the turn repeats the chat's last prompt, but for what opened the reply."""
+        n = max(prompt_n - GENERATION_PROMPT_TOKENS, prompt_n // 2)
+        return key == chat_key and tokens[:n] == chat_tokens[:n]
+
     def _insert_snapshots(self, key, tokens, cache, banked):
         compact_sliding_windows(cache)
         covered = self.coverage(cache)
@@ -4829,11 +4854,6 @@ class _MLXPromptCacheHistory:
                 for entry in cache
                 if type(entry) not in classes[0] + classes[1] or not _rows_in_order(entry, classes)
             ]
-        )
-        # Up to three a turn, beside the one it continued.
-        self._snapshots._max_entries = min(
-            PROMPT_SNAPSHOT_ENTRIES,
-            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
         )
         final = None
         if covered is not None and 0 < covered <= len(tokens):
@@ -4871,6 +4891,14 @@ class _MLXPromptCacheHistory:
         self._newest = (key, tokens[: max(item[0] for item in banked)], prompt_n)
         self._oversized = None
         _store_published(self._snapshots, key, tokens, banked, moves)
+        self._chats = [chat for chat in self._chats if not self._continues(key, tokens, *chat)]
+        self._chats.append((key, tokens, prompt_n or len(tokens)))
+        # Up to three a turn, beside the one it continued.
+        self._snapshots.thin(
+            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
+            [chat[:2] for chat in reversed(self._chats)],
+        )
+        del self._chats[:-PROMPT_SNAPSHOT_ENTRIES]
         self._fit(self._lru, self._snapshots)
 
     def _lend(self, key, tokens):

@@ -471,6 +471,31 @@ def test_a_large_state_keeps_fewer_snapshots_but_every_live_chat(kind, chats, mo
     assert held(1 << 30, 0) > 4 * chats or chats == 4
 
 
+@pytest.mark.parametrize("rewritten", [False, True], ids = ["as_sampled", "rewritten"])
+@pytest.mark.parametrize("kind", ["lfm2", "qwen3_next"])
+def test_chats_that_take_turns_are_served_as_often_as_before(kind, rewritten, turn, monkeypatch):
+    """With room for six large states, as for Granite 4 H Micro: a chat's older snapshots go before
+    another chat does, so as many chats are served as by the six whole caches kept before."""
+    system = _ids(300, 99)
+    cold = mlx_cache.make_prompt_cache(_model(kind))
+    _model(kind)(mx.array([_ids(500, 0)]), cache = cold)
+    state = cache_entries_nbytes([e for e in cold if type(e) is not mlx_cache.KVCache])
+    monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", 7 * state - 1)
+    # Whole caches served no rewritten reply at all.
+    expected = {1: 1, 2: 2, 3: 3, 6: 0, 8: 0} if rewritten else {1: 1, 2: 2, 3: 3, 6: 6, 8: 0}
+    for chats, count in expected.items():
+        backend = _backend(kind)
+        prompts = [system + _ids(200, chat) for chat in range(chats)]
+        for step in range(3):
+            served = 0
+            for chat, prompt in enumerate(prompts):
+                reply, cached = turn(backend, prompt)
+                assert len(backend._prompt_cache_history._snapshots) <= 6
+                served += cached >= len(prompt) - 100
+                prompts[chat] = prompt + ([] if rewritten else reply) + _ids(30, 10 * chat + step)
+            assert not step or served == count, (chats, step)
+
+
 def test_a_saved_chat_restores_its_turn_and_a_prompt_boundary(tmp_path):
     from core.inference.mlx_inference import load_resume_cache, save_resume_cache
     for kind in STUCK:
