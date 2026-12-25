@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -47,6 +48,18 @@ def slice_between(text: str, start_marker: str, end_marker: str) -> str:
     start = text.index(start_marker)
     end = text.index(end_marker, start + len(start_marker))
     return text[start:end]
+
+
+_PLAIN_FIELD = re.compile(
+    r"""^  (\w+): (?:null|true|false|-?\d+|\[\]|\{\}|"[^"\n]*"),$""", re.MULTILINE
+)
+
+
+def store_defaults(store: str, reducers: str) -> str:
+    """The store's own initial value of each plain field the sliced ``reducers`` read, one per line."""
+    reads = set(re.findall(r"\bstate\.(\w+)", reducers))
+    initial = slice_between(store, "create<ChatRuntimeStore>(", "\n  setCheckpoint: ")
+    return "\n".join(m[0] for m in _PLAIN_FIELD.finditer(initial) if m[1] in reads)
 
 
 def require_node(sources: Iterable[Path]) -> None:
