@@ -99,9 +99,9 @@ def test_direct_io_guard_sets_env_on_affected_builds(monkeypatch, tag):
     env = {"PATH": "/bin"}
     assert lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")
     assert env["LLAMA_MOE_CACHE_DIRECT_IO"] == "0"
-    # Numeric --moe-cache-mib and the =value form count too; binary falls back to argv[0].
     for cmd in (
         ["llama-server", "--moe-cache-mib", "4096"],
+        ["llama-server", "--moe_cache_mib", "4096"],
         ["llama-server", "--moe-cache-mib=auto"],
     ):
         env = {}

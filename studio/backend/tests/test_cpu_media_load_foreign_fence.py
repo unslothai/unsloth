@@ -78,7 +78,7 @@ def test_cpu_media_load_refuses_a_generation_started_mid_load(
         begin_load = lambda *_a, **_k: touched.append("load") or {},
     )
 
-    async def ordinal(*_args):
+    async def ordinal(*_args, **_kwargs):
         return None
 
     def start_foreign(*_a, **_k):

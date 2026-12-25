@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { SAVED_SAMPLING_KEYS } from "../lib/sampling-memory";
+import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -238,7 +238,6 @@ export const PICKER_MONOCHROME_ICONS_KEY =
   "unsloth_composer_picker_monochrome_icons";
 export const MODELS_FIT_ON_DEVICE_ONLY_KEY =
   "unsloth_models_fit_on_device_only";
-export const CHAT_BYPASS_PERMISSIONS_KEY = "unsloth_chat_bypass_permissions";
 export const CHAT_PERMISSION_MODE_KEY = "unsloth_chat_permission_mode";
 /** Browser-only flag: the server mirror holds ask/auto/off, never full. */
 export const CHAT_FULL_ACCESS_SAVED_KEY = "unsloth_chat_full_access_saved";
@@ -2203,16 +2202,16 @@ function saveChatAutoCompactPercent(threadId: string, percent: number | null): v
   });
 }
 
-function sendThreadScopedSettingsBeacon(
+export function sendThreadScopedSettingsBeacon(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
   merge = false,
-): void {
-  if (keepTemporaryChatSettings(threadId)) return;
+): Promise<boolean> {
+  if (keepTemporaryChatSettings(threadId)) return Promise.resolve(true);
   const { fields, settingsDefaults } = merge
     ? { fields: stageThreadFields(threadId, snapshot ?? {}), settingsDefaults: undefined }
     : captureThreadWrite(threadId, snapshot);
-  if (!fields.size && !settingsDefaults) return;
+  if (!fields.size && !settingsDefaults) return Promise.resolve(true);
   const body = {
     settingsPatch: threadFieldsPayload(fields),
     settingsDefaults: withoutPatchDefaults(settingsDefaults, fields),
@@ -2223,7 +2222,7 @@ function sendThreadScopedSettingsBeacon(
   takeThreadSettingsWriteTicket(threadId);
   threadSettingsWriteAborts.get(threadId)?.abort();
   rememberThreadSettingsForReplay(threadId, body);
-  void authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+  return authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -2231,9 +2230,10 @@ function sendThreadScopedSettingsBeacon(
   })
     .then((response) => {
       if (response.ok) acknowledgeThreadFields(threadId, fields);
+      return response.ok;
     })
     .finally(() => forgetThreadReads([threadId]))
-    .catch(() => undefined);
+    .catch(() => false);
 }
 
 // A newer write carries any unacknowledged fields from earlier edits in this window.
@@ -2361,7 +2361,7 @@ function flushThreadScopedSettingsWrite(keepalive = false): void {
   threadSettingsWriteSnapshot = null;
   if (threadId === null) return;
   if (keepalive) {
-    sendThreadScopedSettingsBeacon(threadId, snapshot);
+    void sendThreadScopedSettingsBeacon(threadId, snapshot);
     return;
   }
   trackUnsettledThreadSettingsWrite(threadId, snapshot);
@@ -2397,7 +2397,7 @@ function beaconUnsettledThreadSettingsWrites(
   unsettledThreadSettingsWrites.clear();
   for (const [threadId, entry] of unsettled) {
     if (alreadySent.has(threadId)) continue;
-    sendThreadScopedSettingsBeacon(threadId, entry.snapshot);
+    void sendThreadScopedSettingsBeacon(threadId, entry.snapshot);
   }
 }
 
@@ -2546,7 +2546,7 @@ export function commitHeldThreadScopedEditsToTheirThread(
   const changes = withSavedChatFullAccess(threadId, heldThreadScopedChanges(held));
   restoreDefaultsOverCommittedEdits(threadId, held);
   if (keepalive) {
-    sendThreadScopedSettingsBeacon(threadId, changes, true);
+    void sendThreadScopedSettingsBeacon(threadId, changes, true);
     return Promise.resolve();
   }
   // Returned, not fire-and-forget: forking copies settings_json server side.
@@ -2619,7 +2619,7 @@ function heldThreadScopedChanges(
 }
 
 /** `supersede: false` queues behind this chat's pending writes instead of cancelling them. */
-async function mergeThreadScopedSettingsIntoRow(
+export async function mergeThreadScopedSettingsIntoRow(
   threadId: string,
   changes: ThreadScopedSettings,
   supersede = true,
@@ -3380,6 +3380,7 @@ type ChatRuntimeStore = {
   residentCheckpoint: string | null | undefined;
   loadedModels: LoadedModelSummary[];
   activeModelIsLocal: boolean;
+  loadedSampling: SavedSampling | null;
   loadedContextLength: number | null;
   maxContextLength: number | null;
   nativeContextLength: number | null;
@@ -4646,7 +4647,7 @@ function rememberedWindow(checkpoint: string): number | null {
   return isExternalModelId(checkpoint) ? null : loadedContextFor(checkpoint);
 }
 
-function capParamsToLoadedContext(
+export function capParamsToLoadedContext(
   state: ChatRuntimeStore,
   params: InferenceParams,
 ): InferenceParams {
@@ -5561,6 +5562,7 @@ function unloadedModelState() {
     activeLoadId: null,
     activeNativePathToken: null,
     activeNativePathExpiresAtMs: null,
+    loadedSampling: null,
     ...loadedContextFields(null),
     loadedEngine: "auto",
     loadedEnginePrecision: "auto",

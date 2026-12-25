@@ -949,6 +949,36 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     assert not R._PENDING and R._PB.get("timer") is None
 
 
+def test_no_child_runs_beside_a_clip_that_only_just_fits(cold, monkeypatch):
+    from core.inference import diffusion_vae_prebuild as VP
+
+    armed, emptied, stopped = [], [], []
+    monkeypatch.setattr(R, "_arm_timer", lambda: armed.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    monkeypatch.setattr(VP, "cancel_all", lambda owner = None: stopped.append(owner) or 1)
+    spec = {"device": 0, "x": [1]}
+    R._PENDING["k"] = dict(spec)
+    with R.hold_builds(True):
+        assert R._kick() is False and not cold.kicks and "k" in R._PENDING
+    # Built after the clip, once its cache is given back.
+    assert (len(armed), len(emptied), stopped) == (1, 1, [])
+    assert R._kick() is True and len(cold.kicks) == 1
+    # The next clip ends the child that is still building.
+    with R.hold_builds(True):
+        assert stopped == ["video"]
+    assert len(armed) == 1
+    R._PB["live"] = False
+    R._PENDING["k2"] = dict(spec)
+    with R.hold_builds(False):
+        assert R._kick() is True
+
+
+def test_a_failed_clip_ends_the_hold(cold):
+    with pytest.raises(RuntimeError), R.hold_builds(True):
+        raise RuntimeError("stopped")
+    assert not R._PB.get("held")
+
+
 _LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
 _WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
 _HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"

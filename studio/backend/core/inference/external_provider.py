@@ -1859,6 +1859,17 @@ def _stamp_server_tool_marker(payload: dict[str, Any]) -> None:
     args["_server_tool"] = True
 
 
+def _tool_event_line(chunk_id: str, payload: dict[str, Any]) -> str:
+    _stamp_server_tool_marker(payload)
+    chunk = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+        "_toolEvent": payload,
+    }
+    return f"data: {_json.dumps(chunk)}"
+
+
 def _build_kimi_tool_end(
     synthetic_chunk_fn: Any, tool_call_id: str, citations: list[dict[str, str]]
 ) -> str:
@@ -2767,21 +2778,9 @@ class ExternalProviderClient:
                 web_search_tool_started = False
                 web_search_tool_ended = False
 
-                def _emit_synthetic_tool_event(payload: dict[str, Any]) -> str:
-                    _stamp_server_tool_marker(payload)
-                    chunk = {
-                        "id": f"chatcmpl-{self.provider_type}-synthetic",
-                        "object": "chat.completion.chunk",
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {},
-                                "finish_reason": None,
-                            }
-                        ],
-                        "_toolEvent": payload,
-                    }
-                    return f"data: {_json.dumps(chunk)}"
+                _emit_synthetic_tool_event = functools.partial(
+                    _tool_event_line, f"chatcmpl-{self.provider_type}-synthetic"
+                )
 
                 def _record_or_url_citation(payload: Any) -> None:
                     if not isinstance(payload, dict):
@@ -2984,15 +2983,7 @@ class ExternalProviderClient:
         tool_call_id = "kimi_web_search"
         synthetic_id = f"chatcmpl-{self.provider_type}-synthetic"
 
-        def _synthetic_chunk(payload: dict[str, Any]) -> str:
-            _stamp_server_tool_marker(payload)
-            chunk = {
-                "id": synthetic_id,
-                "object": "chat.completion.chunk",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
-                "_toolEvent": payload,
-            }
-            return f"data: {_json.dumps(chunk)}"
+        _synthetic_chunk = functools.partial(_tool_event_line, synthetic_id)
 
         logger.info(
             "Kimi $web_search round-trip starting (model=%s, url=%s)",
@@ -4038,21 +4029,7 @@ class ExternalProviderClient:
                         }
                     )
 
-                def _emit_tool_event(payload: dict[str, Any]) -> str:
-                    _stamp_server_tool_marker(payload)
-                    chunk = {
-                        "id": completion_id,
-                        "object": "chat.completion.chunk",
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {},
-                                "finish_reason": None,
-                            }
-                        ],
-                        "_toolEvent": payload,
-                    }
-                    return f"data: {_json.dumps(chunk)}"
+                _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
                 def _format_web_search_results(results: list[Any] | dict[str, Any]) -> str:
                     if isinstance(results, dict):
@@ -5638,21 +5615,7 @@ class ExternalProviderClient:
             is_image_model,
         )
 
-        def _emit_tool_event(payload: dict[str, Any]) -> str:
-            _stamp_server_tool_marker(payload)
-            chunk = {
-                "id": completion_id,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": None,
-                    }
-                ],
-                "_toolEvent": payload,
-            }
-            return f"data: {_json.dumps(chunk)}"
+        _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
         def _text_chunk(
             text: str,
@@ -6998,21 +6961,7 @@ class ExternalProviderClient:
                             force = True
                         )
 
-                    def _emit_tool_event(payload: dict[str, Any]) -> str:
-                        _stamp_server_tool_marker(payload)
-                        chunk = {
-                            "id": completion_id,
-                            "object": "chat.completion.chunk",
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {},
-                                    "finish_reason": None,
-                                }
-                            ],
-                            "_toolEvent": payload,
-                        }
-                        return f"data: {_json.dumps(chunk)}"
+                    _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
                     def _format_shell_output(output: Any) -> str:
                         """Render `shell_call_output.output` (stdout/stderr/outcome per entry) as
