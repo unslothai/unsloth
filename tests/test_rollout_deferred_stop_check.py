@@ -7,6 +7,7 @@ CPU tests check the gate (only inside rl_generation, CUDA, not an assistant, cac
 the GPU test checks that a sampled generate() returns the same tokens with and without the deferral."""
 
 import importlib.util
+import inspect
 import os
 import sys
 
@@ -32,7 +33,8 @@ def _load_decode_graphs():
 @pytest.fixture
 def dg(monkeypatch):
     cls = generation_utils.DeferredStopCheck
-    monkeypatch.setattr(cls, "is_supported", cls.__dict__["is_supported"])
+    # The stock check: an earlier test's own copy of the module may have wrapped it, and only one wrapper is installed.
+    monkeypatch.setattr(cls, "is_supported", staticmethod(inspect.unwrap(cls.is_supported)))
     module = _load_decode_graphs()
     yield module
 
