@@ -157,6 +157,7 @@ def _does_not_work():
             return False
         _say_refused(error)
         return True
+    # Before the libcuda check: its early return leaves Triton on, which then needs a compiler too.
     ensure_linux_c_compiler(logger, warn = False)
     if _libcuda_is_linked_later():
         return False
