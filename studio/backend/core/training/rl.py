@@ -746,11 +746,25 @@ def _shows_every_call(tokenizer, messages: list, **kwargs) -> bool:
 
 
 def _template_variants(tokenizer, conversations: list, **kwargs) -> list[Callable]:
-    """Message fixes to try in order: one call per message (gpt-oss), then null content omitted, then kept."""
+    """Message fixes to try in order: null content omitted, null beside a call, then kept as given.
+    All of them give a call the id (Mistral) and the message of its own (gpt-oss) a template needs."""
+    from core.inference.chat_template_helpers import _NINE_CHAR_ID_CHECK
+    from core.training.preference import _nine_char_call_ids, _null_call_content
     from utils.datasets.chat_templates import _one_call_per_message
 
-    split = not all(_shows_every_call(tokenizer, c, **kwargs) for c in conversations)
-    base = _one_call_per_message if split else (lambda m: m)
+    nine = _NINE_CHAR_ID_CHECK.search(str(getattr(tokenizer, "chat_template", None) or ""))
+
+    def with_ids(m: Any) -> Any:
+        return _nine_char_call_ids(m) if nine and isinstance(m, list) else m
+
+    split = not all(_shows_every_call(tokenizer, with_ids(c), **kwargs) for c in conversations)
+
+    def base(m: Any) -> Any:
+        return _one_call_per_message(with_ids(m)) if split else with_ids(m)
+
+    def null_call_content(m: Any) -> Any:
+        m = base(m)
+        return _null_call_content(m) if isinstance(m, list) else m
 
     def without_null_content(m: Any) -> Any:
         m = base(m)
@@ -763,7 +777,7 @@ def _template_variants(tokenizer, conversations: list, **kwargs) -> list[Callabl
             for x in m
         ]
 
-    return [without_null_content, base]
+    return [without_null_content, null_call_content, base]
 
 
 def _first_rendering(variants: list[Callable], render: Callable) -> Any:
@@ -819,6 +833,28 @@ def render_preference_rows(
         prefill = prompt[-1].get("role") == "assistant"
         keys = ("chosen", "rejected")
 
+        def refuse_dropped_calls(fix: Callable, full: dict) -> None:
+            called = [key for key in keys if any(m.get("tool_calls") for m in row[key])]
+            if called and full["chosen"] == full["rejected"] and row["chosen"] != row["rejected"]:
+                raise ValueError(
+                    "A chosen and rejected reply differ only in their tool calls, which this "
+                    "model's chat template does not render."
+                )
+            for key in called:
+                if any(m.get("content") for m in row[key]):
+                    continue
+                turns, start = fix(prompt + row[key]), len(fix(prompt))
+                bare = [{k: v for k, v in m.items() if k != "tool_calls"} for m in turns[start:]]
+                try:
+                    text = tokenizer.apply_chat_template(turns[:start] + bare, **render_kwargs)
+                except Exception:
+                    continue
+                if text == full[key]:
+                    raise ValueError(
+                        f"A {key} reply is only a tool call, which this model's chat template "
+                        "does not render."
+                    )
+
         def rendered(fix: Callable) -> tuple[str, dict]:
             text = tokenizer.apply_chat_template(
                 fix(prompt),
@@ -826,10 +862,12 @@ def render_preference_rows(
                 continue_final_message = prefill,
                 **render_kwargs,
             )
-            return text, {
+            full = {
                 key: tokenizer.apply_chat_template(fix(prompt + row[key]), **render_kwargs)
                 for key in keys
             }
+            refuse_dropped_calls(fix, full)
+            return text, full
 
         variants = _template_variants(
             tokenizer, [prompt + row[key] for key in keys], tools = tools, **kwargs

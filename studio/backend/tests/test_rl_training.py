@@ -3,6 +3,7 @@
 
 import json
 import dataclasses
+import re
 import sys
 import types
 
@@ -1643,9 +1644,9 @@ def test_preference_tool_call_arguments_render_as_mappings():
             for m in messages:
                 for call in m.get("tool_calls") or []:
                     seen.append(call["function"]["arguments"])
-            return "".join(f"<{m['role']}>{m.get('content')}" for m in messages) + (
-                "<assistant>" if add_generation_prompt else ""
-            )
+            return "".join(
+                f"<{m['role']}>{m.get('content')}{m.get('tool_calls')}" for m in messages
+            ) + ("<assistant>" if add_generation_prompt else "")
 
     call = {"type": "function", "function": {"name": "weather", "arguments": '{"city": "Paris"}'}}
     ds = Dataset.from_list(
@@ -1899,7 +1900,9 @@ def test_preference_rows_drop_arrow_padding_from_structured_tool_arguments():
             for m in messages:
                 for call in m.get("tool_calls") or []:
                     seen.append(call["function"]["arguments"])
-            return "".join(f"<{m['role']}>{m.get('content')}" for m in messages)
+            return "".join(
+                f"<{m['role']}>{m.get('content')}{m.get('tool_calls')}" for m in messages
+            )
 
     def call(name, args):
         return {"type": "function", "function": {"name": name, "arguments": args}}
@@ -2497,3 +2500,116 @@ def test_an_open_tool_schema_that_allows_null_keeps_undeclared_nulls(parameters,
     call = {"function": {"name": "set", "arguments": {"id": "7", "nickname": None, "city": None}}}
     [out] = _without_padded_arguments([{"role": "assistant", "tool_calls": [call]}], tools)
     assert out["tool_calls"][0]["function"]["arguments"] == {"id": "7", **kept}
+
+
+class _Jinja:
+    eos_token = "</s>"
+
+    def __init__(self, chat_template):
+        self.chat_template = chat_template
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+        **kw,
+    ):
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        def raise_exception(message):
+            raise ValueError(message)
+
+        template = ImmutableSandboxedEnvironment().from_string(self.chat_template)
+        return template.render(
+            messages = messages,
+            add_generation_prompt = add_generation_prompt,
+            raise_exception = raise_exception,
+        )
+
+
+_NO_CALLS = "{% for m in messages %}<{{ m.role }}>{{ m.content }}</s>{% endfor %}"
+_NULL_CALLS = (
+    "{% for m in messages %}<{{ m.role }}>{% if m.content is none %}{{ m.tool_calls[0].function }}"
+    "{% else %}{{ m.content }}{% endif %}</s>{% endfor %}"
+)
+_NINE_CHAR_IDS = (
+    "{% for m in messages %}<{{ m.role }}>"
+    "{% for c in m.tool_calls or [] %}"
+    "{% if c.id is not defined or c.id|length != 9 %}{{ raise_exception('bad id') }}{% endif %}"
+    "[{{ c.function.name }} {{ c.id }}]{% endfor %}"
+    "{% if m.role == 'tool' %}"
+    "{% if m.tool_call_id is not defined or m.tool_call_id|length != 9 %}"
+    "{{ raise_exception('bad id') }}{% endif %}({{ m.tool_call_id }}){% endif %}"
+    "{{ m.content or '' }}{% endfor %}{% if add_generation_prompt %}<assistant>{% endif %}"
+)
+
+
+def _weather_call(
+    city,
+    call_id = "call_abc",
+    content = "",
+):
+    function = {"name": "weather", "arguments": json.dumps({"city": city})}
+    call = {"id": call_id, "type": "function", "function": function}
+    return {"role": "assistant", "content": content, "tool_calls": [call]}
+
+
+def _preference_rows(
+    chosen,
+    rejected,
+    prompt = None,
+):
+    prompt = prompt or [{"role": "user", "content": "Weather in Paris?"}]
+    return Dataset.from_list([{"prompt": prompt, "chosen": [chosen], "rejected": [rejected]}])
+
+
+@pytest.mark.parametrize(
+    "rejected",
+    [_weather_call("London"), {"role": "assistant", "content": "No idea."}],
+)
+def test_a_reply_that_is_only_a_tool_call_the_template_drops_is_refused(rejected):
+    from core.training.rl import render_preference_rows
+    ds = _preference_rows(_weather_call("Paris"), rejected)
+    with pytest.raises(ValueError, match = "tool call"):
+        render_preference_rows(ds, _Jinja(_NO_CALLS))
+
+
+def test_replies_that_differ_only_in_dropped_tool_calls_are_refused():
+    from core.training.rl import render_preference_rows
+    ds = _preference_rows(
+        _weather_call("Paris", content = "Checking."), _weather_call("London", content = "Checking.")
+    )
+    with pytest.raises(ValueError, match = "tool call"):
+        render_preference_rows(ds, _Jinja(_NO_CALLS))
+
+
+def test_a_template_that_shows_calls_only_without_content_renders_them():
+    from core.training.rl import render_preference_rows
+
+    ds = _preference_rows(_weather_call("Paris"), _weather_call("London"))
+    row = render_preference_rows(ds, _Jinja(_NULL_CALLS))[0]
+    assert "Paris" in row["chosen"] and "London" in row["rejected"]
+
+
+@pytest.mark.parametrize("call_id", ["call_abc", None])
+def test_tool_call_ids_fit_templates_that_want_nine_characters(call_id):
+    from core.training.rl import render_preference_rows
+
+    history = [
+        {"role": "user", "content": "Weather in Paris?"},
+        _weather_call("Paris", call_id),
+        {"role": "tool", "tool_call_id": call_id, "content": "Sunny"},
+    ]
+    ds = _preference_rows(
+        _weather_call("Rome", call_id and "call_def"),
+        {"role": "assistant", "content": "It is sunny."},
+        history,
+    )
+    row = render_preference_rows(ds, _Jinja(_NINE_CHAR_IDS))[0]
+    [call] = re.findall(r"weather (\w{9})\]", row["prompt"])
+    assert f"({call})Sunny" in row["prompt"]
+    assert re.search(r"weather \w{9}\]", row["chosen"]) and row["rejected"] == "It is sunny."
+
+    out, rendered = render_grpo_prompts(ds.select_columns(["prompt"]), _Jinja(_NINE_CHAR_IDS), None)
+    assert rendered and out[0]["prompt"].startswith(row["prompt"])
