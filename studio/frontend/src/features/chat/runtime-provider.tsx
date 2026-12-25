@@ -1637,7 +1637,6 @@ function scheduleGenerationRecovery(
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     let pendingHandoff = false;
-    // Paced as on the live stream: one publish per frame, then a trailing one.
     const canPublish = createStreamPublishGate();
     let heldRun: ChatGenerationRun | null = null;
     const publish = async (run: ChatGenerationRun) => {

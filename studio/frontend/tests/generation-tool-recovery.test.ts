@@ -770,7 +770,6 @@ test("a run recovered while another chat is on screen saves without touching tha
   assert.equal(imports.length, 0);
 });
 
-/** The texts shown, one per publish, for a run followed live with frames painted by hand. */
 async function followLive(
   t: test.TestContext,
   script: (feed: {
@@ -849,10 +848,8 @@ test("a followed reply publishes text once per frame, and never leaves text behi
     t,
     async function* ({ text, send }, paint) {
       for (let index = 0; index < 100; index += 1) yield text(word(index));
-      // The model pauses here: the frame alone has to show what the gate held.
       await paint();
       yield text("tail ");
-      // A tool card cannot wait for a frame, and takes the held text with it.
       yield send({ _toolEvent: start() });
       yield send({ _toolEvent: end() });
       yield text("done");
@@ -912,7 +909,6 @@ test("a hidden tab still shows a followed reply in steps of bounded size", async
 });
 
 test("a follow that fails shows the text the frame gate still held", async (t) => {
-  // Only the first publish saved, at event 0.
   const { texts } = await followLive(
     t,
     async function* ({ text }) {
