@@ -757,7 +757,6 @@ def test_a_last_answer_that_is_only_a_cut_bare_call_goes_on_and_is_then_explaine
     final = _call("llama", _story(400), "python")
     writer = _Writer([_call("xml", "a"), final], 2048)
     ran, shown = writer.run(monkeypatch, tools = [_TOOL, _tool("python")], max_tool_iterations = 1)
-    # The last request took up the cut call, and all of it was written.
     assert writer.prompts[-1][-1]["role"] == "assistant" and not writer.replies
     assert len(ran) == 1 and not any("{" in text for text in shown), shown
     assert "".join(shown).count("its tools ran out") == 1, shown

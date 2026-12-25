@@ -69829,7 +69829,6 @@ class LlamaCppBackend:
                 if not chain and _answer_is_call_only(answer):
                     return None
             if at_end and _answer_is_call_only(answer):
-                # Also a bare call of a code tool, never run and shown elsewhere: here it is asked again.
                 return cleaned[: len(cleaned) - len(answer)]
             # Inside the first container after ordinary scalars no call key is possible
             # yet. The closing chunk, later fields, chains and final flush use the full strip.

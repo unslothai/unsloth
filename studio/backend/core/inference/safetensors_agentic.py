@@ -945,7 +945,6 @@ def run_safetensors_tool_loop(
             return cleaned if len(cleaned) > len(last_emitted) else ""
 
         def _only_bare_calls(text: str, *, at_end: bool = True) -> bool:
-            """The last answer is nothing but bare-JSON calls, also of the code tools that never run from one."""
             if not (
                 final_attempt_done and auto_heal_tool_calls and _enabled_names_gate and text.strip()
             ):
@@ -1229,7 +1228,6 @@ def run_safetensors_tool_loop(
                     detect_state = _state_draining
                     continue
 
-            # The last answer: hold what may be only a call, it is explained at the end instead of shown.
             if len(stripped) < _MAX_BARE_JSON_BUFFER and _only_bare_calls(stripped, at_end = False):
                 continue
 
