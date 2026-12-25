@@ -22,8 +22,8 @@ GA = 4
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
-    for name in ("training_step", "get_batch_samples", "train"):
-        monkeypatch.setattr(transformers.Trainer, name, getattr(transformers.Trainer, name))
+    # The patch below also wraps __init__, compute_loss and more: later test files must get the class back as it was.
+    before = dict(vars(transformers.Trainer))
     monkeypatch.setattr(
         transformers.Trainer, "_unsloth_host_promotion_wrapped", False, raising = False
     )
@@ -82,6 +82,12 @@ def run(tmp_path, monkeypatch):
 
     yield train
     KO.reset_kept_outputs()
+    monkeypatch.undo()
+    for name, value in dict(vars(transformers.Trainer)).items():
+        if name not in before:
+            delattr(transformers.Trainer, name)
+        elif value is not before[name]:
+            setattr(transformers.Trainer, name, before[name])
 
 
 def test_a_window_is_one_timed_step_with_all_its_tokens(run):
