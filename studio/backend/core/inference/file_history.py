@@ -15,7 +15,8 @@ import threading
 import time
 import uuid
 import zlib
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -25,10 +26,18 @@ logger = logging.getLogger(__name__)
 
 try:
     import zstandard as _zstandard
-    _ZSTD_C = _zstandard.ZstdCompressor(level = 1)
-    _ZSTD_D = _zstandard.ZstdDecompressor()
 except ImportError:
-    _ZSTD_C = _ZSTD_D = None
+    _zstd = None
+else:
+
+    class _Zstd(threading.local):
+        """A pair per thread: no two threads (or accounts) may use one of these objects at once."""
+
+        def __init__(self):
+            self.compress = _zstandard.ZstdCompressor(level = 1).compress
+            self.decompress = _zstandard.ZstdDecompressor().decompress
+
+    _zstd = _Zstd()
 
 _RAW, _ZLIB, _ZSTD = b"R", b"Z", b"S"
 
@@ -38,6 +47,12 @@ CALL_BUDGET_BYTES = 256 << 20
 CHAT_CAP_CHECKPOINTS = 500
 GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
+# What one thread hashes and compresses at a time (file by file, waking it costs more than it saves),
+# and how much may be read ahead of the file stored next.
+PACK_THREADS = 4
+PACK_FILES = 64
+PACK_BYTES = 1 << 20
+PACK_AHEAD_BYTES = 32 << 20
 # Each pass reads every file again; a longer chain of moved text leaves all of them alone.
 MAX_PLAN_PASSES = 10
 # The coarsest file time step (FAT): a write this soon after the last one can carry the same time.
@@ -203,39 +218,42 @@ class FileHistory:
         return os.path.join(self.objects, digest[:2], digest[2:])
 
     def _put_blob(self, data: bytes) -> str:
+        return self._store(*self._pack(data))
+
+    def _pack(self, data: bytes) -> tuple:
+        """(digest, size, stored size, payload), the payload None when the store has it. Any thread."""
         digest = hashlib.sha256(data).hexdigest()
-        path = self._blob_path(digest)
         try:
-            stored = os.path.getsize(path)
+            return digest, len(data), os.path.getsize(self._blob_path(digest)), None
         except OSError:
-            stored = None
-        if stored is not None:
-            # The row too: one lost to a crash or a rolled-back call would leave the file uncounted.
-            self._db.execute(
-                "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)",
-                (digest, len(data), stored, time.time()),
-            )
-            return digest
+            pass
         probe = data[: 64 << 10]
-        if _ZSTD_C is not None:
-            codec, compress = _ZSTD, _ZSTD_C.compress
+        if _zstd is not None:
+            codec, compress = _ZSTD, _zstd.compress
         else:
             codec, compress = _ZLIB, lambda chunk: zlib.compress(chunk, 1)
         # Weights and archives do not compress: a probe keeps them from paying for the attempt.
-        if probe and len(compress(probe)) < 0.9 * len(probe):
-            payload = codec + compress(data)
+        packed = compress(probe) if probe else b""
+        if probe and len(packed) < 0.9 * len(probe):
+            payload = codec + (packed if len(probe) == len(data) else compress(data))
         else:
             payload = _RAW + data
-        os.makedirs(os.path.dirname(path), exist_ok = True)
-        tmp = os.path.join(self.objects, "tmp", uuid.uuid4().hex)
-        with open(tmp, "wb") as fh:
-            fh.write(payload)
-        os.replace(tmp, path)
+        return digest, len(data), len(payload), payload
+
+    def _store(self, digest: str, size: int, stored: int, payload: Optional[bytes]) -> str:
+        if payload is not None:
+            path = self._blob_path(digest)
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+            tmp = os.path.join(self.objects, "tmp", uuid.uuid4().hex)
+            with open(tmp, "wb") as fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+        # Also without a payload: a row lost to a crash or a rolled-back call would leave the file uncounted.
         self._db.execute(
-            "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)",
-            (digest, len(data), len(payload), time.time()),
+            "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)", (digest, size, stored, time.time())
         )
-        self._added += len(payload)
+        if payload is not None:
+            self._added += stored
         return digest
 
     def _get_blob(self, digest: str) -> bytes:
@@ -246,9 +264,9 @@ class FileHistory:
             if codec == _ZLIB:
                 data = zlib.decompress(body)
             elif codec == _ZSTD:
-                if _ZSTD_D is None:
+                if _zstd is None:
                     raise OSError("this file was stored with zstd, which is not installed")
-                data = _ZSTD_D.decompress(body)
+                data = _zstd.decompress(body)
             else:
                 data = body
         except OSError:
@@ -275,7 +293,8 @@ class FileHistory:
             self._state[workdir] = state
         return state
 
-    def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> _Entry:
+    def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> tuple:
+        """(entry whose blob is still to be stored, its data or None)."""
         mtime_ns, size, digest = key
         data, mode = None, None
         fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
@@ -291,10 +310,74 @@ class FileHistory:
             except OSError:
                 data = None
         if data is None or len(data) > MAX_FILE_BYTES:
-            return _Entry(mtime_ns, size, digest, "untracked", None, mode)
+            return _Entry(mtime_ns, size, digest, "untracked", None, mode), None
         if budget is not None:
             budget[0] -= len(data)
-        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode, fresh)
+        return _Entry(mtime_ns, size, digest, "blob", None, mode, fresh), data
+
+    def _capture_all(self, workdir: str, files: list) -> list:
+        """Entries of (rel, key, budget) in order. Files are read, counted and stored on this thread, in that
+        order; when there are many, others hash and compress them in between."""
+        entries: list = []
+        batch: list = []  # (entry, data)
+        size = ahead = 0
+        waiting: deque = deque()  # (entries, their size, future of the packed blobs)
+        placed: set = set()
+        pool = None
+
+        def pack(blobs):
+            return [self._pack(data) for data in blobs]
+
+        def store_oldest():
+            nonlocal ahead
+            owners, length, packed = waiting.popleft()
+            for entry, blob in zip(owners, packed.result()):
+                entry.blob = blob[0]
+                # Packed together, two files of one content both come with a payload.
+                if blob[0] not in placed:
+                    placed.add(self._store(*blob))
+            ahead -= length
+
+        def hand_over():
+            nonlocal ahead
+            while waiting and (waiting[0][2].done() or ahead + size > PACK_AHEAD_BYTES):
+                store_oldest()
+            blobs = [data for _, data in batch]
+            try:
+                packed = pool.submit(pack, blobs)
+            except RuntimeError:  # no thread to be had
+                packed = Future()
+                packed.set_result(pack(blobs))
+            waiting.append(([entry for entry, _ in batch], size, packed))
+            ahead += size
+
+        try:
+            for file in files:
+                entry, data = self._capture(workdir, *file)
+                entries.append(entry)
+                if data is None:
+                    continue
+                if batch and (len(batch) >= PACK_FILES or size + len(data) > PACK_BYTES):
+                    if pool is None:
+                        threads = min(PACK_THREADS, os.cpu_count() or 1)
+                        pool = ThreadPoolExecutor(
+                            threads, thread_name_prefix = "unsloth-file-history"
+                        )
+                    hand_over()
+                    batch, size = [], 0
+                batch.append((entry, data))
+                size += len(data)
+            if pool is None:
+                for entry, data in batch:
+                    entry.blob = self._put_blob(data)
+            elif batch:
+                hand_over()
+            while waiting:
+                store_oldest()
+        finally:
+            if pool is not None:
+                pool.shutdown(cancel_futures = True)
+        return entries
 
     def _sync(
         self,
@@ -320,6 +403,7 @@ class FileHistory:
         budget = budget or [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
         changes: dict = {}
         names = snap.keys() if first or paths is None else paths
+        todo, files = [], []
         for rel in names:
             if rel not in snap:
                 continue
@@ -330,7 +414,9 @@ class FileHistory:
                 continue
             # Same time and size but not hashed this time: only its content tells whether it changed.
             unhashed = old is not None and key == (old.mtime_ns, old.size, None)
-            new = self._capture(workdir, rel, key, None if unhashed else budget)
+            todo.append((rel, old, same))
+            files.append((rel, key, None if unhashed else budget))
+        for (rel, old, same), new in zip(todo, self._capture_all(workdir, files)):
             if same and new.kind == "untracked":
                 continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
