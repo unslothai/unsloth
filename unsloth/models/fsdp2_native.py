@@ -1445,20 +1445,41 @@ _REPLICATE_MINORITY_FRACTION = 0.10
 _ALWAYS_FLOAT32_PARAMS = ("A_log", "dt_bias")
 
 
-def _float32_local_views(module, install):
-    for name in module.__dict__.get("_unsloth_fsdp2_float32_views", ()):
-        module.__dict__.pop(name, None)
-        if install:
-            # An instance attribute shadows the Parameter; the gradient flows back into the DTensor.
-            module.__dict__[name] = module._parameters[name].to_local()
+def _float32_views_enter(module, args = None):
+    """Forward pre-hook: the float32 weights of `module` (its own, or those of a LoRA layer's factors) read as plain
+    local tensors until the outermost of the hooked forwards ends."""
+    for owner in module.__dict__["_unsloth_fsdp2_float32_owners"]:
+        state = owner.__dict__
+        depth = state.get("_unsloth_fsdp2_float32_depth", 0)
+        state["_unsloth_fsdp2_float32_depth"] = depth + 1
+        if depth == 0:
+            for name in state["_unsloth_fsdp2_float32_views"]:
+                # An instance attribute shadows the Parameter; the gradient flows back into the DTensor.
+                state[name] = owner._parameters[name].to_local()
 
 
-def _float32_views_pre_hook(module, args):
-    _float32_local_views(module, True)
+def _float32_views_exit(
+    module,
+    args = None,
+    output = None,
+):
+    for owner in module.__dict__["_unsloth_fsdp2_float32_owners"]:
+        state = owner.__dict__
+        depth = state.get("_unsloth_fsdp2_float32_depth", 0) - 1
+        state["_unsloth_fsdp2_float32_depth"] = max(depth, 0)
+        if depth <= 0:
+            for name in state["_unsloth_fsdp2_float32_views"]:
+                state.pop(name, None)
 
 
-def _float32_views_post_hook(module, args, output):
-    _float32_local_views(module, False)
+def _hook_float32_views(module, owners):
+    hooked = module.__dict__.get("_unsloth_fsdp2_float32_owners", ())
+    module.__dict__["_unsloth_fsdp2_float32_owners"] = (*hooked, *owners)
+    if hooked:
+        return
+    module.register_forward_pre_hook(_float32_views_enter)
+    # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
+    module.register_forward_hook(_float32_views_exit, always_call = True)
 
 
 def _replicate_float32_kept(model, mesh, replicated):
@@ -1490,9 +1511,21 @@ def _replicate_float32_kept(model, mesh, replicated):
             names.append(name)
         if names:
             module.__dict__["_unsloth_fsdp2_float32_views"] = tuple(names)
-            module.register_forward_pre_hook(_float32_views_pre_hook)
-            # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
-            module.register_forward_hook(_float32_views_post_hook, always_call = True)
+            _hook_float32_views(module, [module])
+    if done:
+        # Unsloth's compiled LoRA forward (GPU) reads lora_A.weight without calling lora_A, so its hooks never ran.
+        for layer in model.modules():
+            if not isinstance(getattr(layer, "lora_A", None), nn.ModuleDict):
+                continue
+            owners = [
+                m
+                for name, child in layer.named_children()
+                if name.startswith("lora_")
+                for m in child.modules()
+                if "_unsloth_fsdp2_float32_views" in m.__dict__
+            ]
+            if owners:
+                _hook_float32_views(layer, owners)
     return len(done)
 
 

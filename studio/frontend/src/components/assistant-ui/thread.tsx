@@ -4694,6 +4694,7 @@ const Composer: FC<{
     }
     const chatStateAtQueueStart = useChatRuntimeStore.getState();
     const incognitoAtQueueStart = chatStateAtQueueStart.incognito;
+    const memoryOffAtQueueStart = chatStateAtQueueStart.draftMemoryOff.includes("");
     // A chat with no row has no project yet, and the store tracks the on-screen one; read it now.
     const projectIdAtQueueStart = incognitoAtQueueStart
       ? null
@@ -4853,6 +4854,7 @@ const Composer: FC<{
             claimThreadCreation([state.id, state.remoteId], {
               projectId: projectIdAtQueueStart,
               incognito: incognitoAtQueueStart,
+              memoryOff: memoryOffAtQueueStart,
               modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
               modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
               createdAt: Date.now(),
@@ -5570,6 +5572,7 @@ const Composer: FC<{
       claimThreadCreation(preStreamThreadIds, {
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
+        memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
         modelId: chatStateAtSend.params.checkpoint ?? "",
         modelGgufVariant: chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
@@ -7434,6 +7437,8 @@ const ComposerToolsMenu: FC<{
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
   const activeThreadId = useShownThreadId();
+  const createdThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const detached = useInDetachedChat();
   const aui = useAui();
   const composerCanAddAttachments = useAuiState(
     ({ composer }) => composer.isEditing,
@@ -7693,7 +7698,7 @@ const ComposerToolsMenu: FC<{
       />
     ),
     skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
-    memory: <MemoryMenuItem threadId={activeThreadId} />,
+    memory: <MemoryMenuItem threadId={createdThreadId} temporary={detached} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
