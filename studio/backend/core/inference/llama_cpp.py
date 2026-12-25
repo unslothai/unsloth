@@ -16517,6 +16517,8 @@ def _x86_64_linux() -> bool:
 
 # Only the safe-scope build has it; the earlier full-scope build drifts on looped multi-token verify batches.
 _MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
+# Older ROCm builds read the same switch, but add all values up in fp16 (6% error at 32K cells); only the exact form says this.
+_HIP_FA_WMMA_512_EXACT_MARKER = b"head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
 
 
 _KV_LEND_CELLS = 20480
@@ -17507,6 +17509,19 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_measured,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions. Measured on Linux only.
+    _PinOptIn(
+        "GGML_HIP_FA_WMMA_512",
+        "UNSLOTH_HIP_FA_WMMA_512",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = lambda cmd, env: sys.platform.startswith("linux")
+        and not _args_keep_target_on_cpu(cmd, env),
+        markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
+        hip_archs = frozenset({"gfx1151"}),
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
