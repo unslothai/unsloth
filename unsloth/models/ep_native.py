@@ -2410,6 +2410,24 @@ def _ddp_reduces_any(model):
     return any(p.requires_grad and n not in ignored for n, p in model.named_parameters())
 
 
+def _undo_reentrant_pin(trainer, model):
+    """CPU loads keep torch's checkpoint, which Unsloth's TRL configs pin reentrant: DDP's unused-parameter search then
+    marks a parameter ready twice. GPU loads install a non-reentrant one. A user's own use_reentrant = True stays."""
+    import torch.utils.checkpoint as torch_checkpoint
+
+    args = getattr(trainer, "args", None)
+    if (
+        not getattr(args, "_unsloth_pinned_reentrant", False)
+        or getattr(torch_checkpoint.checkpoint, "_unsloth_original", None) is not None
+        or any(p.device.type != "cpu" for p in model.parameters())
+    ):
+        return
+    for name in ("gradient_checkpointing_kwargs", "activation_checkpointing_kwargs"):
+        kwargs = getattr(args, name, None)
+        if isinstance(kwargs, dict) and kwargs.get("use_reentrant") is True:
+            setattr(args, name, {**kwargs, "use_reentrant": False})
+
+
 # The rounding is installed by Trainer.create_scheduler, on the optimizer the others build.
 _OPTIMIZER_FACTORIES = (
     "create_optimizer",
@@ -2479,6 +2497,7 @@ def ep_trainer_setup(trainer):
         return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
+    _undo_reentrant_pin(trainer, model)
     _cast_auto_bf16_adapters(trainer)
     _reset_keep_state(model)
     shards = _expert_shards(model)
