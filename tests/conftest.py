@@ -278,6 +278,7 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+# On Apple Silicon unsloth_zoo puts stubs in place of bitsandbytes and triton: a test that needs the real one skips.
 _pytest_importorskip = pytest.importorskip
 
 
