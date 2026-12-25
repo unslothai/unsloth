@@ -138,8 +138,10 @@ def _original_checkpoint():
 
 _torch_checkpoint = _original_checkpoint()
 
-# Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed this many bytes run in row chunks.
-_ROCM_MATH_SCORES_BUDGET = 256 << 20
+# Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed the budget run in row chunks of the smaller size.
+# Two limits: split just above its own size, a call trains up to 1.33x slower than in one piece (gfx1151).
+_ROCM_MATH_SCORES_BUDGET = 512 << 20
+_ROCM_MATH_CHUNK_BYTES = 64 << 20
 # torch takes the first six positionally; scale and enable_gqa are keyword-only.
 _SDPA_POSITIONAL = 6
 _SDPA_ARG_NAMES = (
@@ -195,7 +197,7 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     row_bytes = math.prod(query.shape[:-2]) * key.shape[-2] * 4
     if row_bytes * q_len <= _ROCM_MATH_SCORES_BUDGET:
         return None
-    chunk = max(1, _ROCM_MATH_SCORES_BUDGET // row_bytes)
+    chunk = max(1, _ROCM_MATH_CHUNK_BYTES // row_bytes)
     inputs = (query, key, value) + ((attn_mask,) if isinstance(attn_mask, Tensor) else ())
     recompute = torch.is_grad_enabled() and any(t.requires_grad for t in inputs)
     outs = []

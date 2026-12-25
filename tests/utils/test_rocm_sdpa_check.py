@@ -35,6 +35,11 @@ def _flags():
     return (cuda.flash_sdp_enabled(), cuda.mem_efficient_sdp_enabled(), cuda.math_sdp_enabled())
 
 
+def _chunk_at(monkeypatch, size):
+    for name in ("_ROCM_MATH_SCORES_BUDGET", "_ROCM_MATH_CHUNK_BYTES"):
+        monkeypatch.setattr(ad, name, size, raising = False)
+
+
 @pytest.fixture
 def rocm(monkeypatch):
     """A ROCm build whose device 0 verdict the test sets; every SDPA call records the enabled kernels."""
@@ -577,7 +582,7 @@ def test_child_out_of_memory_is_inconclusive(monkeypatch):
     [(37, 37, "causal"), (19, 37, "causal"), (37, 37, "bool"), (37, 37, "float"), (37, 37, "gqa")],
 )
 def test_chunked_math_sdpa_matches_one_call(monkeypatch, q_len, k_len, case):
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * k_len * 4 * 5)  # 5 rows a chunk
+    _chunk_at(monkeypatch, 4 * k_len * 4 * 5)  # 5 rows a chunk
     gen = torch.Generator().manual_seed(0)
     kv_heads = 2 if case == "gqa" else 4
     q = torch.randn(1, 4, q_len, 8, generator = gen, dtype = torch.float64)
@@ -616,7 +621,7 @@ def test_chunked_math_sdpa_leaves_small_calls_alone():
 
 def test_chunked_math_sdpa_leaves_keyword_only_args_to_torch(monkeypatch):
     # scale passed positionally is a TypeError in torch, so chunking must not accept it.
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
     q = torch.randn(1, 4, 12, 8)
     args = (q, q, q, None, 0.0, True, 0.3)
     assert ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, args, {}) is None
@@ -628,7 +633,7 @@ def test_chunked_math_sdpa_leaves_keyword_only_args_to_torch(monkeypatch):
 def test_refused_rocm_sdpa_runs_math_in_row_chunks(rocm, monkeypatch, entry):
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)  # 3 of 12 rows a chunk
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)  # 3 of 12 rows a chunk
     rows = []
     fake = F.scaled_dot_product_attention
 
@@ -654,7 +659,7 @@ def test_refused_rocm_sdpa_chunk_replay_stays_on_math(rocm, monkeypatch, entry):
     # Backward recomputes each chunk outside the forward's sdpa_kernel scope; it must stay math only.
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
 
     def squaring(q, k, v, *args, **kwargs):
         seen.append(_flags())
@@ -679,7 +684,7 @@ def test_math_only_policy_on_refused_arch_is_chunked(rocm, monkeypatch, entry):
     # fix_rocm_windows_fused_sdpa turns flash and efficient off before the guard sees the call.
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
     call = ad if entry == "unsloth" else F
     if entry == "hugging_face":
         ad._install_rocm_sdpa_guard()
@@ -694,7 +699,7 @@ def test_chunk_recompute_bypasses_replaced_checkpoint(rocm, monkeypatch):
 
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
 
     def replaced(*args, **kwargs):
         raise AssertionError("chunk went through the replaced checkpoint")
@@ -733,7 +738,7 @@ def test_original_checkpoint_found_behind_an_earlier_patch(monkeypatch, how):
 def test_chunk_recompute_leaves_the_device_rng_alone(rocm, monkeypatch):
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
 
     def refuse(*args, **kwargs):
         raise AssertionError("the chunk read or restored RNG state")
@@ -750,7 +755,7 @@ def test_chunk_recompute_leaves_the_device_rng_alone(rocm, monkeypatch):
 @pytest.mark.parametrize("outer", [None, False, True])
 def test_each_chunk_is_recomputed_once_per_backward(monkeypatch, outer):
     # Inside a checkpointed layer: the layer's own recompute plus one replay per chunk.
-    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
     calls = []
 
     def sdpa(*args, **kwargs):
@@ -820,3 +825,20 @@ def test_block_forward_runs_stock_for_a_row_that_needs_chunks(monkeypatch):
     layer.eval()
     layer(torch.ones(1, 6, 8))
     assert stock[-1] == 6
+
+
+def test_a_call_within_the_budget_stays_in_one_piece(monkeypatch):
+    # Chunks are smaller than the budget: a call between the two trains faster in one piece.
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 12 * 4)
+    monkeypatch.setattr(ad, "_ROCM_MATH_CHUNK_BYTES", 4 * 13 * 4 * 3)
+    rows = []
+
+    def sdpa(q, *args, **kwargs):
+        rows.append(q.shape[-2])
+        return F.scaled_dot_product_attention(q, *args, **kwargs)
+
+    q = torch.randn(1, 4, 12, 8)
+    assert ad._rocm_chunked_math_sdpa(sdpa, (q, q, q), {"is_causal": True}) is None
+    q = torch.randn(1, 4, 13, 8)
+    assert ad._rocm_chunked_math_sdpa(sdpa, (q, q, q), {"is_causal": True}) is not None
+    assert rows == [3, 3, 3, 3, 1]
