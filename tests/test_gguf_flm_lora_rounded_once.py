@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import types
+
 import numpy as np
 import pytest
 import torch
 import unsloth  # noqa: F401
+from unsloth.kernels import dequant_cache as DC
 from unsloth.kernels import fast_lora as FL
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -68,3 +71,14 @@ def test_the_state_of_a_gguf_base_adds_the_lora_first():
     base.eval()
     plain = state.matmul(x, packed).addmm_(xa, bt, alpha = 0.5)
     assert torch.equal(state.lora_first(x, packed, xa, bt, 0.5), plain)
+
+
+@pytest.mark.parametrize("shape", [(N,), (3, N), (1, N)])
+def test_the_cached_product_returns_its_bias_gradient_in_the_shape_of_the_bias(shape):
+    bias = torch.zeros(shape, requires_grad = True)
+    ctx = types.SimpleNamespace(needs_input_grad = [False] * 7)
+    ctx.save_for_backward = lambda *t: setattr(ctx, "saved_tensors", t)
+    DC._gguf_mm_setup(ctx, (None, None, 12, (N, K), None, bias, False), None)
+    grad = torch.randn(3 if len(shape) == 1 else shape[0], N)
+    want = torch.autograd.grad(torch.zeros_like(grad) + bias, bias, grad)[0]
+    assert torch.equal(DC._gguf_mm_backward(ctx, grad)[5], want)
