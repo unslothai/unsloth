@@ -6703,10 +6703,13 @@ def _attachment_hashes(attachments_json: Optional[str]) -> dict[str, str]:
 _COMPARE_SEND_WINDOW_MS = 2000
 
 
-def _same_question_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
-    parents: dict[str, dict[str, str | None]] = {}
-    questions: set[str] = set()
-    for thread_id in {row["thread_id"] for row in rows}:
+def _same_question_groups(
+    conn: sqlite3.Connection,
+    rows: list,
+    parents: dict[str, dict[str, str | None]],
+    questions: set[str],
+) -> list[list]:
+    for thread_id in {row["thread_id"] for row in rows} - parents.keys():
         messages = conn.execute(
             f"SELECT id, parent_id, role FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
             (thread_id,),
@@ -6779,15 +6782,16 @@ def _chat_attachment_version_groups(
         held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
     groups: list[list] = []
     hashes: dict[str, dict[str, str]] = {}
+    parents: dict[str, dict[str, str | None]] = {}
+    questions: set[str] = set()
     for (_, held_id), rows in held.items():
-        # A Compare upload's id is its hash, and chats from early 2026 have the file's name as its
-        # id: a second upload can share either. Any other id is one upload's own.
-        by_name = any(row["name"] == held_id for row in rows)
-        if len(rows) == 1 or not (by_name or held_id.startswith(_CONTENT_PART_ID_PREFIX)):
+        if len(rows) == 1:
             groups.append(rows)
             continue
+        # Chats from early 2026 have the file's name as its id, which another file can share.
+        by_name = any(row["name"] == held_id for row in rows)
         for same in _same_content_groups(conn, rows, hashes) if by_name else [rows]:
-            groups.extend(_same_question_groups(conn, same))
+            groups.extend(_same_question_groups(conn, same, parents, questions))
     return groups
 
 

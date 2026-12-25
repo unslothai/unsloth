@@ -1072,6 +1072,7 @@ def _ask(
         {
             "id": message,
             "threadId": thread,
+            "parentId": f"{thread}-greeting",
             "role": "user",
             "content": [{"type": "text", "text": message}],
             "attachments": list(attachments),
@@ -1193,6 +1194,30 @@ def test_a_picture_sent_again_later_in_a_compare_is_another_file(client, monkeyp
     assert len(_items(client)[0]) == 1
 
 
+def test_a_file_an_import_attached_to_two_questions_is_deleted_from_one(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    studio_db.upsert_chat_thread({"id": "chat", "title": "T", "modelType": "base", "createdAt": 1})
+    lease = _attached("lease.txt", "940 euros", "a")
+    for at, (message, parent) in enumerate((("q1", None), ("a1", "q1"), ("q2", "a1"))):
+        asked = message.startswith("q")
+        studio_db.upsert_chat_message(
+            {
+                "id": message,
+                "threadId": "chat",
+                "parentId": parent,
+                "role": "user" if asked else "assistant",
+                "content": [],
+                "attachments": [lease] if asked else [],
+                "createdAt": at + 1,
+            }
+        )
+    assert set(_items(client)[0]) == {"attachment:q1:a", "attachment:q2:a"}
+    assert _delete(client, "attachment:q1:a") == 200
+    assert _held("chat") == [("q2", "940 euros")]
+
+
 def test_files_that_share_a_name_and_a_size_keep_their_own_star(client, monkeypatch):
     monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
     _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
@@ -1235,7 +1260,8 @@ def test_grouping_reads_each_message_of_the_chat_once(client, monkeypatch):
     monkeypatch.setattr(
         studio_db, "_json_loads", lambda *args: read.append(args[0]) or loads(*args)
     )
-    assert studio_db.chat_attachment_versions("chat-q1", "lease.txt") == ["chat-q1"]
+    versions = studio_db.chat_attachment_versions("chat-q1", "lease.txt")
+    assert sorted(versions) == ["chat-q1", "chat-q2"]
     assert len(read) == 2 and not any("other" in stored for stored in read)
     read.clear()
     assert len(studio_db.chat_attachment_version_keys()) == 12
