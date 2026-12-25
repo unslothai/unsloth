@@ -256,6 +256,14 @@ def test_the_mac_overrides_file_counts_on_mac_arm(monkeypatch, gated) -> None:
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
 
 
+def test_the_windows_overrides_file_counts_on_windows(monkeypatch, gated) -> None:
+    _payload, req_root = gated
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is True
+    (req_root / "single-env" / "overrides-win32.txt").write_text("x\n", encoding = "utf-8")
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
+
+
 def test_an_uninstalled_requirement_runs_the_step(monkeypatch, gated) -> None:
     """Output must still be on disk; a venv edited after install is invisible to a digest."""
     _payload, req_root = gated

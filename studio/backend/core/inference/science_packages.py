@@ -24,7 +24,8 @@ logger = get_logger(__name__)
 _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
 # Smart App Control accepted these versions on some PCs, so they are tried.
 _PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0", "pythoncom": "pywin32<=312"}
-_PYWIN32 = re.compile(r"win32\w+|pythoncom|pywintypes")
+# mcp imports pywin32, and only Studio's own processes give it something else (utils/mcp_without_pywin32.py).
+_PYWIN32 = re.compile(r"win32\w*|pythoncom|pywintypes|winerror|mcp|fastmcp")
 # These scikit-learn plots call contourf themselves; tricontour does not need contourpy.
 _CONTOUR = re.compile(
     r"\.contourf?(?:3D)?\b|\bcontourf?(?:\(|\s+as\b)|\b(?:DecisionBoundary|PartialDependence)Display\b"

@@ -190,7 +190,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         path,
         target = None,
     ):
-        if fullname != _MCP_MODULE or _pywin32_is_installed():
+        if fullname != _MCP_MODULE or _pywin32_loads():
             return None
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is not None and spec.loader is not None:
@@ -198,8 +198,14 @@ class _Finder(importlib.abc.MetaPathFinder):
         return spec
 
 
-def _pywin32_is_installed() -> bool:
-    return importlib.machinery.PathFinder.find_spec("pywintypes") is not None
+def _pywin32_loads() -> bool:
+    """An installed one may not: Smart App Control refuses its files on some PCs."""
+    try:
+        for name in _NAMES:
+            importlib.import_module(name)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 def let_mcp_run_without_pywin32() -> None:

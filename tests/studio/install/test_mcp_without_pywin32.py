@@ -4,6 +4,7 @@
 """Windows is installed without pywin32: mcp gets the functions it uses from mcp_without_pywin32."""
 
 import ast
+import importlib
 import importlib.machinery
 import importlib.util
 import re
@@ -87,7 +88,7 @@ import asyncio, importlib.machinery, os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 from utils import mcp_without_pywin32 as standin
 
-standin._pywin32_is_installed = lambda: False
+standin._pywin32_loads = lambda: False
 standin.let_mcp_run_without_pywin32()
 import mcp.os.win32.utilities as utilities
 
@@ -168,7 +169,7 @@ import asyncio, sys
 sys.path.insert(0, sys.argv[1])
 from utils import mcp_without_pywin32 as standin
 
-standin._pywin32_is_installed = lambda: False
+standin._pywin32_loads = lambda: False
 standin.let_mcp_run_without_pywin32()
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -191,7 +192,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from utils import mcp_without_pywin32 as standin
 
-standin._pywin32_is_installed = lambda: False
+standin._pywin32_loads = lambda: False
 standin.let_mcp_run_without_pywin32()
 from mcp.server import mcpserver
 
@@ -220,18 +221,78 @@ def test_client_and_server_over_stdio(tmp_path):
     assert done.returncode == 0 and done.stdout.strip() == "42", done.stdout + done.stderr
 
 
-def test_an_installed_pywin32_is_used(tmp_path, monkeypatch):
-    sys.path.insert(0, str(BACKEND))
+MCP_REQUIRES = """\
+Name: mcp
+Version: 2.4.1
+Requires-Dist: anyio>=4.10; python_version >= '3.14'
+Requires-Dist: pywin32>=311; sys_platform == 'win32' and python_version < '3.15'
+Requires-Dist: pywin32>=312; sys_platform == 'win32' and python_version >= '3.15'
+Requires-Dist: starlette>=0.27
+"""
+
+
+def _load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("system", ["win32", "linux"])
+def test_an_update_does_not_miss_pywin32(tmp_path, monkeypatch, system):
+    """Else the step that installs mcp runs again in every update."""
+    markers = pytest.importorskip("packaging.markers")
+    monkeypatch.setattr(sys, "platform", system)
+    environment = {**markers.default_environment(), "sys_platform": system}
+    monkeypatch.setattr(markers, "default_environment", lambda: environment)
+    patch = _load(BACKEND / "requirements" / "single-env" / "patch_metadata.py")
+    manifest = _load(REPO / "studio" / "install_manifest.py")
+    (tmp_path / "METADATA").write_text(MCP_REQUIRES, encoding = "utf-8")
+    (tmp_path / "studio.txt").write_text("mcp>=2.3", encoding = "utf-8")
+
+    def missing():
+        rows = (tmp_path / "METADATA").read_text(encoding = "utf-8").splitlines()
+        requires = [row.partition(": ")[2] for row in rows if row.startswith("Requires-Dist")]
+        index = {"mcp": ("2.4.1", requires), "anyio": ("4.13.0", []), "starlette": ("1.0.0", [])}
+        return manifest.closure_unmet_requirements(tmp_path / "studio.txt", index)
+
+    windows = system == "win32"
+    assert missing() == (["pywin32"] if windows else [])
+    assert ("mcp" in patch.TARGETS) == windows
+    assert patch.patch_file(tmp_path / "METADATA") == windows
+    assert missing() == []
+    kept = [row for row in MCP_REQUIRES.splitlines() if not (windows and "pywin32" in row)]
+    assert (tmp_path / "METADATA").read_text(encoding = "utf-8").splitlines() == kept
+    assert patch.patch_file(tmp_path / "METADATA") is False
+
+
+@pytest.mark.parametrize("state", ["loads", "refused", "absent"])
+def test_mcp_gets_pywin32_only_if_it_loads(tmp_path, monkeypatch, state):
+    """Smart App Control can refuse the files of an installed one."""
+    standin = _load(SOURCE)
+    folder = tmp_path / "mcp" / "os" / "win32"
+    folder.mkdir(parents = True)
+    (folder / "utilities.py").write_text("import pywintypes, win32api, win32con, win32job\n")
+    if state != "absent":
+        for name in MODULES:
+            (tmp_path / f"{name}.py").write_text("real = True\n")
+    if state == "refused":
+        (tmp_path / "win32job.py").write_text("raise ImportError('DLL load failed')\n")
+    for name in [*MODULES, *(n for n in sys.modules if n.partition(".")[0] == "mcp")]:
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    monkeypatch.setattr(sys, "meta_path", [importlib.machinery.PathFinder])
+    ours = {name: type(sys)(name) for name in MODULES}
+    monkeypatch.setattr(standin, "_modules", lambda: ours)
+    standin.let_mcp_run_without_pywin32()
+    standin.let_mcp_run_without_pywin32()
+    assert len(sys.meta_path) == 2
     try:
-        from utils import mcp_without_pywin32 as standin
+        utilities = importlib.import_module("mcp.os.win32.utilities")
+        for name in MODULES:
+            assert (getattr(utilities, name) is ours[name]) == (state != "loads")
+            assert sys.modules.get(name) is not ours[name]
     finally:
-        sys.path.remove(str(BACKEND))
-    spec = importlib.machinery.ModuleSpec("mcp.os.win32.utilities", object())
-    monkeypatch.setattr(
-        standin.importlib.machinery.PathFinder, "find_spec", lambda name, path = None: spec
-    )
-    assert standin._Finder().find_spec("mcp.os.win32.utilities", []) is None
-    monkeypatch.setattr(standin, "_pywin32_is_installed", lambda: False)
-    found = standin._Finder().find_spec("mcp.os.win32.utilities", [])
-    assert isinstance(found.loader, standin._Loader)
-    assert standin._Finder().find_spec("mcp.os", []) is None
+        for name in [n for n in sys.modules if n in MODULES or n.partition(".")[0] == "mcp"]:
+            del sys.modules[name]

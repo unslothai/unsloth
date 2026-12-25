@@ -6809,9 +6809,8 @@ if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file(
 _WINDOWS_OVERRIDES = SINGLE_ENV / "overrides-win32.txt"
 if IS_WINDOWS and _WINDOWS_OVERRIDES.is_file():
     _path = _uv_safe_path(_WINDOWS_OVERRIDES)
-    if not any(
-        ch.isspace() for ch in _path
-    ):  # uv would read two files; pywin32 is then installed as before
+    # uv would read a path with a space as two files; pywin32 is then installed as before.
+    if not re.search(r"\s", _path):
         os.environ["UV_OVERRIDE"] = " ".join(filter(None, (os.environ.get("UV_OVERRIDE"), _path)))
 
 # -- Unicode-safe printing ---------------------------------------------
@@ -11306,12 +11305,14 @@ def _requirements_satisfied(
         return _refuse_step(str(req), "not under the requirements root")
     if (_PASS_EVIDENCE.get("step_results") or {}).get(key) not in ("ran", "skipped"):
         return _refuse_step(key, "last run did not record this step")
-    # (b) the inputs are byte-identical, constraints and macOS arm64 overrides included.
+    # (b) the inputs are byte-identical, constraints and the system's overrides included.
     keys = [key]
     if constrain:
         keys.append("single-env/constraints.txt")
     if IS_MAC_ARM:
         keys.append("single-env/overrides-darwin-arm64.txt")
+    if IS_WINDOWS:
+        keys.append("single-env/overrides-win32.txt")
     if not _inputs_unchanged(keys):
         return _refuse_step(key, "an input file changed")
     # (c) the output is still on disk.
