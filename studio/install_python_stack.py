@@ -8605,6 +8605,42 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
+# No pin or limit moves these, so an update kept the release an old installation came with. Each limit is
+# the first release without a serious flaw that a picture, a web server or a request can reach.
+_SECURITY_FLOORS = (
+    "pillow>=13.0.0",  # code execution by a picture (GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782)
+    "brotli>=1.2.1",  # memory corruption by a web page (GHSA-9v8h-qqgm-4m35)
+    "aiohttp>=3.14.4",  # these three: a server or a request can use up memory or CPU
+    "starlette>=1.3.1",
+    "python-multipart>=0.0.30",
+)
+
+
+def _security_floor_specs() -> list[str]:
+    """The security floors an installed package is below. A missing package stays missing."""
+    # Without its own environment this is the Python of a Colab notebook, which may have Pillow loaded already.
+    if sys.version_info < (3, 10) or sys.prefix == sys.base_prefix:
+        return []
+    importlib.invalidate_caches()
+    below = []
+    for spec in _SECURITY_FLOORS:
+        name, floor = spec.split(">=")
+        # Pillow 13 needs Python 3.11.
+        if name == "pillow" and sys.version_info < (3, 11):
+            continue
+        installed = _installed_distribution_version(name)
+        if installed and _version_satisfies(installed, f">={floor}") is False:
+            below.append(spec)
+    return below
+
+
+def _ensure_security_floors() -> None:
+    """Raises what an old installation still has below a security floor; nothing to do on a new one."""
+    for spec in _security_floor_specs():
+        if not pip_install_try(f"Raising {spec} (security)", spec):
+            _note(f"warning: could not install {spec}; retrying on the next update")
+
+
 def _venv_pip_is_usable() -> bool:
     """Checks pip metadata, not a spawn: floor is 23.0, or the trust-floor pip on Python 3.10 and up."""
     try:
@@ -12847,6 +12883,9 @@ def install_python_stack() -> int:
     if IS_WINDOWS:
         _progress("accelerate check")
         _repair_bad_accelerate()
+
+    # 8d. After the pins above, which bring the versions that work with the raised packages.
+    _ensure_security_floors()
 
     # 9. Data-designer dependencies
     _dd_deps_ran = not _skip_step(
