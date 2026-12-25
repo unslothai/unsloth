@@ -15141,7 +15141,9 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
 }
-_HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
+_HIP_LISTED_GFX1151_RE = re.compile(
+    r"(?<![\w-])radeon(?:\(tm\))?\s+80(?:[456]0|65)s(?!\w)", re.IGNORECASE
+)
 
 
 def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[str]:
