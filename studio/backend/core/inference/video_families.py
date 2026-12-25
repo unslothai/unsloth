@@ -1255,7 +1255,7 @@ def unsupported_video_checkpoint_reason(
     """Why a Wan 2.1 / FastWan / AnyFlow pick, or a Cosmos3 checkpoint that is not a generator, cannot load, or None.
     ``wan21_checkpoint``: the selected checkpoint of a pick that already resolved to a Wan2.1 family, whose last segment
     may omit the Wan2.1 token (``i2v-14b-480p-Q4_K_M.gguf``) and is judged as if it carried it; containers never are."""
-    needles = [normalize_family_name(str(identifier)) for identifier in identifiers if identifier]
+    needles = [normalize_family_name(model_identity(str(i))) for i in identifiers if i]
     if wan21_checkpoint:
         needle = normalize_family_name(str(wan21_checkpoint))
         needles.append(needle)
@@ -1731,7 +1731,7 @@ def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
-    return [str(i).strip().lower() for i in identifiers if i and str(i).strip()]
+    return [model_identity(str(i).strip()).lower() for i in identifiers if i and str(i).strip()]
 
 
 def video_checkpoint_refusal(fam: VideoFamily, *identifiers: Optional[str]) -> Optional[str]:
