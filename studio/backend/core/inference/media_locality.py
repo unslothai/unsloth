@@ -288,7 +288,8 @@ def catalog_gpu_ranker(
         key = tuple(sorted(rule.items()))
         if key not in ranked:
             with upcoming_load_budget():
-                ranked[key] = auto_cuda_ordinal_for_load(**rule)
+                # Quiet: a list asks about many models and loads none.
+                ranked[key] = auto_cuda_ordinal_for_load(**rule, quiet = True)
         return ranked[key]
 
     return rank

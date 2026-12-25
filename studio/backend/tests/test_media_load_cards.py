@@ -95,6 +95,18 @@ def test_a_small_card_in_the_first_slot_is_not_the_card_of_the_list(pc):  # noqa
     assert {row for row, card in listed.items() if card == 0} == {"ideogram-ai/ideogram-4-fp8"}
 
 
+def test_asking_for_the_list_logs_no_load(pc, monkeypatch):  # noqa: F811
+    import loggers
+
+    lines = []
+    monkeypatch.setattr(
+        loggers, "get_logger", lambda *_a: types.SimpleNamespace(info = lambda *a: lines.append(a))
+    )
+    assert _list(pc.host, "3090+4090", (0.1, 0.9))[0]["card"] == 0
+    assert set(_list(pc.host, "3090+4090", (0.1, 0.9))[1].values()) == {0, 1}
+    assert lines == []
+
+
 def test_two_rows_can_take_different_cards(pc):  # noqa: F811
     _, listed = _list(pc.host, "5080+4090", (0.9, 0.1))
     assert listed["unsloth/Krea-2-Turbo"] == 1
