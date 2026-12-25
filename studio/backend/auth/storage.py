@@ -1588,21 +1588,6 @@ def requires_password_change(username: str) -> bool:
         conn.close()
 
 
-def load_jwt_secret() -> str:
-    """Load the JWT secret from the database. Raises RuntimeError if no auth user has been created yet."""
-    conn = get_connection()
-    try:
-        cur = conn.execute("SELECT jwt_secret FROM auth_user LIMIT 1")
-        row = cur.fetchone()
-        if not row:
-            raise RuntimeError(
-                "Auth is not initialized. Wait for the seeded admin bootstrap to complete."
-            )
-        return row["jwt_secret"]
-    finally:
-        conn.close()
-
-
 _admin_created_this_process = False
 
 

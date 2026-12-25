@@ -70,6 +70,7 @@ from core.inference.stt_sidecar import (
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -344,6 +345,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scrubs secrets and points home vars at a scratch dir so the binary cannot read token caches; WSL2 ROCm system HIP libs go first."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
+    strip_torch_blas_env(env)
     isolate_home(env, str(_managed_whisper_cpp_dir() / ".child_home"))
     bin_dir = str(Path(binary).parent)
     # CUDA bundles need PyTorch's nvidia wheel lib dirs; after bin_dir so co-located libs win.

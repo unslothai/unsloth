@@ -43,7 +43,7 @@ test("a long run keeps the steps of the loss charts, its last point and few othe
 });
 
 test("the lowest and highest value of every stretch of each line stay", () => {
-  const rows = run(20_000).map((row) => ({ ...row, r_format: Math.cos(row.step * 1.7) }));
+  const rows = run(20_000).map((row): Row => ({ ...row, r_format: Math.cos(row.step * 1.7) }));
   rows[7_003].reward = 9;
   rows[12_346].r_format = -9;
   for (const [from, to, stretch] of [[1, 20_000, 100], [5_001, 15_000, 10_000]]) {
