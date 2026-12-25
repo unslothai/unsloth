@@ -220,6 +220,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
@@ -1387,9 +1388,8 @@ def _input_side_embeddings(model):
 
 def _accelerator_device(model):
     # Headless backbones (AutoModel) have no head to say where the decoder runs.
-    return next(
-        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), None
-    )
+    device = compute_device(model)
+    return None if device is None or device.type in ("cpu", "meta") else device
 
 
 def _keep_mapped_dtype(embedding):
