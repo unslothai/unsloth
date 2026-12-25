@@ -85,6 +85,7 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                     "_windows_without_scipy",
                     "_cpu_allocator_env",
                     "_onednn_amx_env",
+                    "_windows_clean_exit",
                     "distributed_debug",
                     "nccl_env",
                 ), mod
