@@ -100,9 +100,10 @@ def test_values_saved_for_the_model_stay(key):
             {"temperature": 1.0, "presencePenalty": 0.0},
         ),
         ({"activePresetSource": "modified", "presetEditedKeys": {}, "activePreset": "Mine"}, {}),
+        ({"activePresetSource": "custom", "activePreset": "Mine"}, {}),
     ],
 )
-def test_sliders_the_user_moved_stay(chat, moved):
+def test_sliders_and_presets_of_the_user_stay(chat, moved):
     assert _upgrade({MID: OLD}, **chat)[MID] == {**OLD, **moved}
 
 

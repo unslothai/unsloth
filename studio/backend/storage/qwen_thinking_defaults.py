@@ -70,11 +70,10 @@ def _moved_rows(conn: sqlite3.Connection) -> dict | None:
         "SELECT value_json FROM app_settings WHERE key = ?", (MODEL_SAMPLING_DEFAULTS_SETTING_KEY,)
     ).fetchone()
     saved_defaults = json.loads(stored[0]) if stored else None
-    held = set()
-    if chat.get("activePresetSource") == "modified":
-        edited = chat.get("presetEditedKeys") or {}
-        own_preset = chat.get("activePreset", "Default") != "Default"
-        held = {key for key in _API_FIELDS if own_preset or edited.get(key)}
+    source = chat.get("activePresetSource")
+    own_preset = source == "custom" or chat.get("activePreset", "Default") != "Default"
+    edited = (chat.get("presetEditedKeys") or {}) if source == "modified" else {}
+    held = {key for key in _API_FIELDS if own_preset or edited.get(key)}
     moved = False
     for model_id in old:
         name = (
