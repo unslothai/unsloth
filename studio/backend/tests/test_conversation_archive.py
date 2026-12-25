@@ -3962,6 +3962,9 @@ _REPORT_NOTE = (
     "[report.pdf: its text is below, so answer from it. For calculations, the python tool has the "
     'file at path = ".unsloth_attachments/0123456789ab/report.pdf"; fitz.open(path)]'
 )
+_REPORT_LINE = (
+    "<attachment_lines name=report.txt>\nLine 1:\nThe service listens\n</attachment_lines>"
+)
 _BOOK_PLACEHOLDER = "[book.epub: only the python tool can read this file]"
 _BOOK_NOTE = (
     "[book.epub is saved at .unsloth_attachments/0123456789ab/book.epub in the python tool's "
@@ -4049,10 +4052,12 @@ def _report_then_correction(sent_report):
     [
         _REPORT,
         f"{_REPORT_NOTE}\n{_REPORT}",
+        f"{_REPORT}\n{_REPORT_LINE}",
+        f"{_REPORT_NOTE}\n{_REPORT}\n{_REPORT_LINE}",
         _REPORT_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "ops")
         + f'; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
     ],
-    ids = ["python-off", "python-on", "from-a-project"],
+    ids = ["python-off", "python-on", "named-line", "python-on-named-line", "from-a-project"],
 )
 def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     """Stored rows keep the document under attachments but requests inline it after the python path
@@ -4071,6 +4076,32 @@ def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     text = found[0]
     assert 'turn="1"' in text and 'turn="2"' in text
     assert text.index("port 8080") < text.index("port 9090")
+
+
+@pytest.mark.parametrize("require_unique", [False, True])
+def test_named_lines_do_not_send_an_older_branch_to_its_newer_sibling(require_unique):
+    def row(identifier, parent, role, text):
+        content = [{"type": "text", "text": text}]
+        return {"id": identifier, "parentId": parent, "role": role, "content": content}
+
+    stored = [
+        row("root", None, "user", "Here is a file."),
+        row("read", "root", "assistant", "Read it."),
+        row("old-q", "read", "user", "Explain line 1"),
+        row("old-a", "old-q", "assistant", "OK"),
+        row("new-q", "read", "user", "Explain line 2"),
+        row("new-a", "new-q", "assistant", "OK"),
+    ]
+    wire = [
+        {"role": "user", "content": "Here is a file."},
+        {"role": "assistant", "content": "Read it."},
+        {"role": "user", "content": f"Explain line 1\n{_REPORT_LINE}"},
+        {"role": "assistant", "content": "OK"},
+    ]
+
+    chain = conversation_archive._active_chain(stored, wire, require_unique = require_unique)
+
+    assert [message["id"] for message in chain] == ["root", "read", "old-q", "old-a"]
 
 
 def test_a_tool_only_attachment_keeps_its_place_with_the_python_tool_on(conn):

@@ -471,7 +471,6 @@ export {
   parseAttachmentText,
   isTextAttachment,
   readAttachmentText,
-  repackDocxAttachmentArchive,
   repackDocxPreviewArchive,
   truncateAttachmentPreviewText,
 } from "./attachment-content";
