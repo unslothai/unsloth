@@ -1105,10 +1105,10 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
-/** App lists that came from the new chat default, not from a pick in the chat showing them. */
+/** Lists that came from the new chat default, not from a pick in this chat. */
 const defaultAppLists = new WeakSet<string[]>();
 
-/** Undefined means every enabled app; an empty saved list means the same once MCP is turned on. */
+/** Undefined means every enabled app. */
 function defaultChatApps(
   saved = MCP_SERVER_IDS_SETTING.decode(readStorageValue(CHAT_MCP_SERVER_IDS_KEY) ?? ""),
 ): string[] | undefined {
@@ -1122,14 +1122,12 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
   return state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds);
 }
 
-/** Pills clicked in a temporary chat: settings still loading must not undo them on screen. */
 const temporaryPillEdits = new Set<string>();
 
 function temporaryChatHoldsPill(state: ChatRuntimeStore, key: string): boolean {
   return state.incognito && temporaryPillEdits.has(key);
 }
 
-/** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
   const defaults = changedPills("mcpEnabledForChat", enabled);
@@ -1182,7 +1180,6 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
   settings.codexFastMode = false;
-  // Read from defaultChatApps instead.
   delete settings.mcpChatServerIds;
   if (hasPickedApps(state)) {
     settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
@@ -8339,7 +8336,6 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
       if (field === "mcpEnabledForChat") {
-        // Settings that finished loading here may have put an older list back.
         if (typeof edit.apps === "string") writeStorageValue(CHAT_MCP_SERVER_IDS_KEY, edit.apps);
         const ids = MCP_SERVER_IDS_SETTING.decode(readStorageValue(CHAT_MCP_SERVER_IDS_KEY) ?? "");
         // With no list known yet, the one still loading is the saved choice.
@@ -8352,7 +8348,6 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
       if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
-      // Even if this model keeps MCP off: turning it on here must use the newest list.
       if (field === "mcpEnabledForChat" && !openChatHolds("mcpChatServerIds")) {
         useChatRuntimeStore.setState({ mcpChatServerIds: defaultChatApps() });
       }

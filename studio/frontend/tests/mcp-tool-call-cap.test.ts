@@ -368,7 +368,6 @@ test("MCP switched off in a temporary chat stays off when settings finish loadin
   const runtime = (await import(`${runtimeUrl}?scenario=temporary-off`)) as RuntimeModule;
   t.after(() => runtime.flushPendingChatSettings());
   const state = () => runtime.useChatRuntimeStore.getState();
-  // The model's own memory is replayed once settings load, too.
   storage.set("unsloth_chat_pills_by_model", JSON.stringify({ model: { mcpEnabledForChat: true } }));
   runtime.useChatRuntimeStore.setState({ params: { ...state().params, checkpoint: "model" } });
   state().setIncognito(true);
@@ -378,7 +377,6 @@ test("MCP switched off in a temporary chat stays off when settings finish loadin
   settingsHttp.gate = null;
   await hydration;
   assert.equal(state().mcpEnabledForChat, false);
-  // The saved default still arrives, for the next normal chat.
   assert.equal(storage.get("unsloth_chat_mcp_enabled"), "true");
 });
 
