@@ -129,7 +129,11 @@ def _fast_base_model():
         "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
-    relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
+    relative = {
+        ("kernels.dequant_cache", "clear_dequant_cache"): lambda: None,
+        ("kernels.nf4_generic_decode", "install_lora_decode"): lambda: False,
+        ("kernels.radeon_generic_decode", "install_radeon_lora_decode"): lambda: False,
+    }
     lifted = {n.name for n in wanted} | set(stubbed)
     todo = list(wanted)
     while todo:

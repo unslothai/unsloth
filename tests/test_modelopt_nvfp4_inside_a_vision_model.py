@@ -8,21 +8,12 @@ import os
 
 import pytest
 import torch
-
-pytest.importorskip("compressed_tensors")
-pytest.importorskip("unsloth_zoo.packed_experts")
-if not hasattr(torch, "float8_e4m3fn"):
-    pytest.skip("needs FP8 tensors", allow_module_level = True)
-
 import transformers
 from safetensors.torch import save_file
 
-if not hasattr(transformers, "NemotronH_Omni_Reasoning_V3"):
-    pytest.skip("this transformers has no Nemotron-H Omni", allow_module_level = True)
+pytest.importorskip("unsloth_zoo")
 
 from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
-
-from .test_modelopt_nvfp4_mixed_precision import _fp8_table, _nvfp4
 
 E, H, I = 4, 64, 32
 
@@ -67,6 +58,12 @@ def _model():
 
 @pytest.fixture
 def checkpoint(tmp_path):
+    pytest.importorskip("compressed_tensors")
+    pytest.importorskip("unsloth_zoo.packed_experts")
+    if not hasattr(transformers, "NemotronH_Omni_Reasoning_V3"):
+        pytest.skip(reason = "this transformers has no Nemotron-H Omni")
+    from .test_modelopt_nvfp4_mixed_precision import _fp8_table, _nvfp4
+
     model = _model()
     state, want, layers = {}, {}, {}
     for name, value in model.state_dict().items():
