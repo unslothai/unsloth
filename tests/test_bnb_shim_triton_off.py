@@ -74,7 +74,8 @@ def test_4bit_and_8bit_train_with_triton_off(tmp_path):
         [
             sys.executable,
             "-c",
-            IMPORT % {"works": False, "refused": "", "installed": False} + TRAIN,
+            IMPORT % {"works": False, "refused": "", "installed": False, "gptqmodel": False}
+            + TRAIN,
         ],
         env = env,
         capture_output = True,
