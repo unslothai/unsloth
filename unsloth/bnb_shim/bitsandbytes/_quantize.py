@@ -476,14 +476,8 @@ def triton_quantize_available(device = None):
                     for i in range(torch.cuda.device_count())
                 )
             )
-        except Exception as error:
+        except Exception:
             _TRITON = False
-            missing = (getattr(error, "name", None) or "").split(".")[0]
-            if isinstance(error, ModuleNotFoundError) and missing != "triton":
-                print(
-                    f"Unsloth: the fast 4-bit kernels need the package {missing}, which is not "
-                    "installed. 4-bit runs on PyTorch, slower."
-                )
     return _TRITON
 
 

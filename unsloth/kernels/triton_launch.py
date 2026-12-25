@@ -6,7 +6,9 @@
 # covers what Triton specializes on: dtypes, 16 byte alignment, ints == 1 / % 16 / > int32, options.
 
 import hashlib
+import importlib
 import os
+import sys
 
 import torch
 import triton
@@ -133,8 +135,24 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     return None
 
 
+def _zoo_torch_config():
+    """unsloth_zoo/torch_config.py. Studio's image processes read only that file: importing unsloth_zoo patches
+    transformers and takes seconds."""
+    import importlib.util
+
+    if "unsloth_zoo" in sys.modules:
+        return importlib.import_module("unsloth_zoo.torch_config")
+    folder = os.path.dirname(importlib.util.find_spec("unsloth_zoo").origin)
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_zoo_torch_config", os.path.join(folder, "torch_config.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 try:
-    from unsloth_zoo.torch_config import set_torch_config
+    set_torch_config = _zoo_torch_config().set_torch_config
 except Exception:  # older unsloth_zoo: current thread only
 
     def set_torch_config(

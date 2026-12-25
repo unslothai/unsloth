@@ -396,21 +396,24 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
     assert out == {"kept": 1, "full": 1, "same": True, "changed": True, "left": 0, "room": 0}
 
 
-@pytest.mark.parametrize("missing, told", [("unsloth_zoo", True), ("triton", False)])
-def test_missing_package_behind_the_fast_kernels_is_named(missing, told):
+def test_image_processes_load_the_kernels_without_unsloth_zoo():
+    pytest.importorskip("triton")
     out = run(
-        f"""
+        """
+        import os
+        os.environ["UNSLOTH_BNB_SHIM_LIGHT"] = "1"
+        class Refuse:
+            def find_spec(self, name, path = None, target = None):
+                if name.partition(".")[0] == "unsloth_zoo" and "." in name:
+                    raise AssertionError(name)
+        sys.meta_path.insert(0, Refuse())
         shim.install()
-        import contextlib
-        import io
         from bitsandbytes import _quantize
-        def kernels(name):
-            raise ModuleNotFoundError("No module named {missing}", name = "{missing}.utils")
-        _quantize.kernel_module = kernels
-        text = io.StringIO()
-        with contextlib.redirect_stdout(text):
-            usable = [_quantize.triton_quantize_available() for _ in range(2)]
-        print("OUT " + json.dumps(dict(usable = usable, told = text.getvalue().count("need the package {missing}"))))
+        names = ("nf4_quantize", "nf4", "adam8bit_blockwise")
+        loaded = [_quantize.kernel_module(name).__name__.rpartition(".")[2] for name in names]
+        print("OUT " + json.dumps(dict(loaded = loaded, unsloth = "unsloth" in sys.modules,
+            zoo = "unsloth_zoo" in sys.modules)))
         """
     )
-    assert out == {"usable": [False, False], "told": int(told)}
+    names = ["nf4_quantize", "nf4", "adam8bit_blockwise"]
+    assert out == {"loaded": names, "unsloth": False, "zoo": False}
