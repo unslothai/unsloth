@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """ModelOpt MIXED_PRECISION exports (Qwen4-35B-A3B-NVFP4 layout): NVFP4 W4A4 routed experts plus a per-tensor FP8
 embedding table, everything else 16 bit. The experts load packed, the FP8 table loads as FP8Embedding with its
-scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and an FP8 Linear is refused."""
+scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and FP8 Linears (Nemotron-3-Super,
+Nemotron-3.5-Lightning) are decoded to 16 bit with their scale."""
 
 import json
 import os
@@ -248,10 +249,47 @@ def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
     assert torch.isfinite(out).all()
 
 
-def test_fp8_linear_in_mixed_checkpoint_is_refused(tmp_path):
-    _write(str(tmp_path), fp8_targets = ("model.layers.0.self_attn.o_proj",))
-    with pytest.raises(RuntimeError, match = "only FP8 embedding tables"):
+FP8_LINEARS = ("model.layers.0.self_attn.o_proj", "model.layers.1.self_attn.q_proj")
+
+
+def test_fp8_linears_in_mixed_checkpoint_are_scaled(tmp_path):
+    ref, dense = _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    model, info = _load(str(tmp_path))
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    for key, want in dense.items():
+        name = key[: -len(".weight")]
+        layer = model.get_submodule(name)
+        if name in FP8_LINEARS:
+            assert type(layer) is torch.nn.Linear and set(layer._parameters) == {"weight", "bias"}
+            want = ref[name].to(torch.bfloat16)
+        assert torch.equal(layer.weight, want), name
+    assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]])).logits).all()
+    # The saved base holds plain 16-bit weights there: a reload must not scale them twice.
+    saved = str(tmp_path / "saved")
+    model.save_pretrained(saved)
+    again = transformers.AutoModelForCausalLM.from_pretrained(saved, dtype = torch.bfloat16)
+    for name in FP8_LINEARS:
+        assert torch.equal(again.get_submodule(name).weight, model.get_submodule(name).weight), name
+
+
+def test_fp8_linear_without_its_scale_stops(tmp_path, monkeypatch):
+    _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    index = mo._global_scale_index
+    monkeypatch.setattr(
+        mo,
+        "_global_scale_index",
+        lambda files, suffix = ".weight_scale_2": {} if suffix == ".weight_scale" else index(files),
+    )
+    with pytest.raises(RuntimeError, match = "not with one scale for the layer"):
         _load(str(tmp_path))
+
+
+def test_weight_only_nvfp4_entries_count_as_nvfp4():
+    quant = _quant_config(["model.embed_tokens"])
+    for name, spec in quant["quantized_layers"].items():
+        if spec["quant_algo"] == "NVFP4":
+            spec["quant_algo"] = "W4A16_NVFP4"
+    assert mo.is_modelopt_nvfp4_config(quant)
 
 
 def test_merged_save_is_refused(ckpt):
