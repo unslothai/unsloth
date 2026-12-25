@@ -9,6 +9,10 @@ import stat
 from .mcp_images import SENTINEL, _png_data_url, image_file_name
 
 MAX_FILE_BYTES = 12 * 1024 * 1024
+_ATTACHED_HINT = (
+    " If you meant a picture attached to a message, it is not a file: you already see it in that "
+    "message, so answer from it."
+)
 
 VIEW_IMAGE_TOOL = {
     "type": "function",
@@ -64,7 +68,7 @@ def view_image(
         path = _strip_habit_prefix(path, root)
         target = os.path.realpath(os.path.join(root, path))
         if os.path.commonpath([root, target]) != root:
-            return "Error: image is outside this conversation's working directory."
+            return "Error: image is outside this conversation's working directory." + _ATTACHED_HINT
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         flags |= getattr(os, "O_BINARY", 0)
         if os.open in os.supports_dir_fd:
@@ -105,9 +109,8 @@ def view_image(
             return "Error: image exceeds the 12 MiB file limit."
     except (OSError, ValueError):
         return (
-            "Error: could not read the image file inside this conversation's working directory. "
-            "A picture attached to a message is not a file: you already see it in that message, "
-            "so answer from it."
+            "Error: could not read the image file inside this conversation's working directory."
+            + _ATTACHED_HINT
         )
     if cancel_event is not None and cancel_event.is_set():
         return "Error: image viewing was cancelled."
