@@ -236,7 +236,14 @@ export function splitInlinePastes(text: string): DraftPart[] {
       if (text.startsWith(paste, start)) {
         end = start + paste.length;
       } else {
-        const last = text.indexOf(tail, start + head.length);
+        // The ending can repeat inside the paste, so pass as many of them as the paste has.
+        const copy = text.indexOf(paste, start + head.length);
+        let last = -1;
+        for (let at = paste.indexOf(tail, head.length); at >= 0; at = paste.indexOf(tail, at + 1)) {
+          const next = text.indexOf(tail, last < 0 ? start + head.length : last + 1);
+          if (next < 0 || (last >= 0 && copy >= 0 && next > copy)) break;
+          last = next;
+        }
         if (last < 0) break;
         end = last + tail.length;
       }

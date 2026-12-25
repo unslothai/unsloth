@@ -257,6 +257,23 @@ test("a request typed above pasted text is rewritten alone and the paste stays a
   }
 });
 
+test("an edited paste whose ending repeats inside it is held out whole", async () => {
+  const footer = "\nConfidential. Do not share outside the company.\n";
+  const pages = ["Budget for the first quarter.", "Costs went up in spring.", "Hiring stops in autumn."];
+  const paste = pages.map((page) => page.repeat(4) + footer).join("").trim();
+  pastedText.rememberInlinePaste?.(paste);
+  for (const [from, to] of [[`quarter.${footer}`, `half.${footer}`], ["went up", "went down"], ["Hiring stops", "Hiring starts"], [footer, "\n"]]) {
+    const edited = paste.replace(from, to);
+    for (const below of ["", `\n\n${paste}`]) {
+      const draft = `make this short\n\n${edited}\n\nand formal${below}`;
+      const { requests, text } = await enhance(draft, ["Make this short:\n\n[pasted text 1]\n\nAnd formal."]);
+      const held = `make this short\n\n[pasted text 1]\n\nand formal${below && "\n\n[pasted text 2]"}`;
+      assert.equal(requests[0].draft, held);
+      assert.ok(text.includes(edited));
+    }
+  }
+});
+
 test("a request typed beside a pasted-text chip is rewritten alone and the chip stays", async () => {
   const chip = "Meeting notes. ".repeat(300);
   const { requests, text, chips } = await enhance("make a email of this", ["Make an email out of this."], { chips: [chip] });
