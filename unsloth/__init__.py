@@ -52,6 +52,11 @@ from ._windows_clean_exit import install as _close_python_cleanly
 _close_python_cleanly()
 del _close_python_cleanly
 
+from ._windows_hub_refs import install as _let_hub_refs_be_replaced
+
+_let_hub_refs_be_replaced()
+del _let_hub_refs_be_replaced
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 

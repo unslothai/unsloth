@@ -507,6 +507,35 @@ def test_rocm_default_follows_the_one_launch_kernels(runtime):
     assert G.default_covers(model("fp4")) is True
 
 
+def test_rocm_default_takes_fp8_models(runtime):
+    from unsloth.kernels import hip_runtime
+
+    def model(*dtypes):
+        m = torch.nn.Module()
+        for name, dtype in zip(("q_proj", "o_proj"), dtypes):
+            layer = torch.nn.Linear(8, 8, bias = False)
+            layer.weight = torch.nn.Parameter(torch.zeros(8, 8, dtype = dtype), requires_grad = False)
+            setattr(m, name, layer)
+        return m
+
+    fp8 = torch.float8_e4m3fn
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_card", lambda proj: 0)
+    for arch, want in (
+        ("gfx1201", True),
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1036", False),
+    ):
+        runtime.setattr(hip_runtime, "arch", lambda index, name = arch: name)
+        assert G.default_covers(model(fp8, fp8)) is want
+    runtime.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    experts = model(fp8, fp8)
+    experts.experts = torch.nn.Parameter(torch.zeros(2, 8, 8, dtype = fp8), requires_grad = False)
+    assert G.default_covers(experts) is False
+    assert G.default_covers(model(fp8, torch.bfloat16)) is False  # not measured
+
+
 def test_the_default_asks_the_cards_the_model_is_on(runtime):
     """A Ryzen's own graphics beside a Radeon card changes nothing for a model on the Radeon card."""
     from unsloth.kernels import nf4_lora_rows_hip as L
