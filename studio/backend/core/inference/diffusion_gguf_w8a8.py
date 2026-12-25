@@ -21,7 +21,8 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 # Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
-FAMILIES = frozenset({"ltx-2.5"})
+FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
+_SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3: the same layers and widths, so the same cards
 # RX 9070 / 9070 XT / R9700; gfx1200 (RX 9060 XT) waits for whole clips. One GGUF layer on an R9700, 14080 rows, bf16
 # against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
 # gfx1151 (Ryzen AI Max), 1280x704 clips of 121 frames on Linux, warm: 177 s in bf16, 144 s in INT8.
@@ -102,8 +103,9 @@ def _refusal(
             if arch in ROCM_ARCHS or forced
             else f"not on by default on {arch or 'this Radeon'}"
         )
+    name = getattr(family, "name", None)
     return auto_bf16_when_resident_cap_reason(
-        getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
+        _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )
 
 

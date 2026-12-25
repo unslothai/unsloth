@@ -17,7 +17,7 @@ GIB = 1024**3
 # The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-u8eda82b"
+NEW_PIN = "master-982-0518b34-ube8c516"
 PREVE_PIN = "master-982-0518b34-ub8ee94c"
 PREVD_PIN = "master-982-0518b34-u22b601f"
 PREVC_PIN = "master-982-0518b34-ucfeb012"

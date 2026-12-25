@@ -179,23 +179,30 @@ def _inkling2_lora_deltas(model):
                 experts = None,
                 module = module,
                 terms = terms,
+                scratch = None,
             ):
+                """`scratch`: a dict whose buffer the result is written into, valid until the next call with it."""
                 total = None
                 E = module.num_experts
-                # Same contraction as peft's ParamWrapper.get_delta_weight, one expert slice at a time.
-                pattern = (
-                    "o r e, e r i -> e o i"
-                    if getattr(module, "_did_swap_in_out_features", False)
-                    else "o r e, e r i -> e i o"
-                )
                 for A, B, scaling in terms:
-                    A = A.detach().float().cpu().reshape(E, -1, A.shape[-1])
-                    B = B.detach().float().cpu()
-                    B = B.reshape(B.shape[0], -1, E)
+                    # Only the asked experts are copied off the GPU.
+                    A = A.detach().reshape(E, -1, A.shape[-1])
+                    B = B.detach().reshape(B.shape[0], -1, E).permute(2, 0, 1)
                     if experts is not None:
-                        A, B = A[experts], B[..., experts]
-                    d = torch.einsum(pattern, B, A) * scaling
-                    total = d if total is None else total + d
+                        A, B = A[experts], B[experts]
+                    A, B = A.float().cpu(), B.float().cpu()
+                    out = None
+                    if scratch is not None and total is None:
+                        shape = (A.shape[0], B.shape[1], A.shape[2])
+                        out = scratch.get(shape)
+                        if out is None:
+                            scratch.clear()
+                            out = scratch[shape] = A.new_empty(shape)
+                    d = torch.bmm(B, A, out = out).mul_(scaling)
+                    total = d if total is None else total.add_(d)
+                # Same contraction as peft's ParamWrapper.get_delta_weight, one expert slice at a time.
+                if not getattr(module, "_did_swap_in_out_features", False):
+                    total = total.transpose(1, 2)
                 return total
 
             if key in deltas:
@@ -215,6 +222,7 @@ def _inkling2_lora_deltas(model):
                 experts = None,
                 module = module,
                 adapters = adapters,
+                scratch = None,
             ):
                 total = None
                 for a in adapters:
@@ -496,7 +504,7 @@ def save_inkling2_merged_16bit(
     if push_to_hub:
         from huggingface_hub import HfApi
 
-        from unsloth.save import _refuse_private_push_to_public_repo
+        from unsloth.save import _refuse_private_push_to_public_repo, _temporary_merge_parent
 
         # create_repo(private = True) leaves an existing public repo public: refuse before merging or uploading.
         api = HfApi(token = token)
@@ -506,7 +514,13 @@ def save_inkling2_merged_16bit(
             final_directory,
         )
         _refuse_private_push_to_public_repo(final_directory, private, api = api)
-        save_directory = tempfile.mkdtemp(prefix = "unsloth_inkling2_merge_")
+        # Also removed when the merge or the upload fails.
+        merge_folder = tempfile.TemporaryDirectory(
+            prefix = ".unsloth_inkling2_merge_",
+            dir = _temporary_merge_parent(),
+            ignore_cleanup_errors = True,
+        )
+        save_directory = merge_folder.name
     os.makedirs(save_directory, exist_ok = True)
     if os.path.samefile(save_directory, source):
         raise RuntimeError(
@@ -586,23 +600,22 @@ def save_inkling2_merged_16bit(
         if delta is None:
             return W
         used.add(name)
-        step = 8
+        step, scratch = 8, {}  # one buffer for all blocks: fresh memory costs more than the product
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)
-            d = delta(experts)
+            d = delta(experts, scratch = scratch)
             block = W[experts]
-            if (
-                interleaved
-            ):  # the checkpoint interleaves gate / up rows, transformers stores them halved
-                block = Interleave(dim = 1).convert({"x": block}, ["x"], ["x"])["x"]
             if tuple(d.shape) != tuple(block.shape):
                 raise RuntimeError(
                     f"Unsloth: LoRA delta {tuple(d.shape)} does not fit {name} {tuple(block.shape)}."
                 )
-            block = (block.float() + d).to(expert_dtype)
-            if interleaved:
-                block = Interleave(dim = 1, inverse = True).convert({"x": block}, ["x"], ["x"])["x"]
-            W[experts] = block
+            if (
+                interleaved
+            ):  # the checkpoint interleaves gate / up rows, transformers stores them halved
+                rows = block.shape[1] // 2
+                block = block.unflatten(1, (rows, 2)).transpose(1, 2)
+                d = d.unflatten(1, (2, rows))
+            block.copy_(d.add_(block))
         return W
 
     companions = {
@@ -735,7 +748,7 @@ def save_inkling2_merged_16bit(
             repo_id = final_directory,
             delete_patterns = stale or None,
         )
-        shutil.rmtree(save_directory, ignore_errors = True)
+        merge_folder.cleanup()
         print(f"Unsloth: Uploaded the merged model to https://huggingface.co/{final_directory}")
 
 

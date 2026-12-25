@@ -126,7 +126,7 @@ def test_listed_configs_exist_in_fla(monkeypatch):
 
     found = {}
     for obj in gc.get_objects():
-        if isinstance(obj, CachedAutotuner) and obj.kernel_name in U._FLA_ROCM_CONFIGS:
+        if issubclass(type(obj), CachedAutotuner) and obj.kernel_name in U._FLA_ROCM_CONFIGS:
             found[obj.kernel_name] = U._fla_rocm_preferred(obj, obj.configs) is not None
     if not found:
         pytest.skip("fla not injected here: zoo vendors it only on a CUDA / ROCm host")

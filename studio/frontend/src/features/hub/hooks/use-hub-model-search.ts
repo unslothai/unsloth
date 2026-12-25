@@ -162,13 +162,16 @@ function makeHfFetch(signal?: AbortSignal): typeof fetch {
     );
 }
 
-// `firstPageLimit` caps only the first request; an SDK `limit` would end the listing instead.
-function makeSortFetch(
+/**
+ * Fetch for one Hub listing, models or datasets. Asks first for the rows a batch can read, not the
+ * SDK's 500, then pages at the SDK's size; an SDK `limit` would end the listing instead.
+ */
+export function makeSortFetch(
   sortBy: HfSortKey | undefined,
   direction: HfSortDirection,
   signal?: AbortSignal,
   parameterFilter = "",
-  firstPageLimit?: number,
+  firstPageLimit = MAX_RAW_ITEMS_PER_BATCH + 1, // mergeTaskIterators reads one row ahead
 ): typeof fetch {
   let pageLimit: string | null = null;
   return (input, init) => {
@@ -181,16 +184,14 @@ function makeSortFetch(
     const url = new URL(rawUrl);
     if (parameterFilter)
       url.searchParams.set("num_parameters", parameterFilter);
-    if (firstPageLimit) {
-      if (!url.searchParams.has("cursor")) {
-        pageLimit = url.searchParams.get("limit");
-        if (!pageLimit || Number(pageLimit) > firstPageLimit) {
-          url.searchParams.set("limit", String(firstPageLimit));
-        }
-      } else if (pageLimit) {
-        // The Hub's next link repeats the first page's limit.
-        url.searchParams.set("limit", pageLimit);
+    if (!url.searchParams.has("cursor")) {
+      pageLimit = url.searchParams.get("limit");
+      if (!pageLimit || Number(pageLimit) > firstPageLimit) {
+        url.searchParams.set("limit", String(firstPageLimit));
       }
+    } else if (pageLimit) {
+      // The Hub's next link repeats the first page's limit.
+      url.searchParams.set("limit", pageLimit);
     }
 
     if (sortBy && !url.searchParams.has("sort")) {
@@ -204,7 +205,7 @@ function makeSortFetch(
     url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
 
     return fetchWithTimeout(
-      withGgufExpand(url),
+      url,
       signal ? { ...init, signal } : init,
       HF_SEARCH_TIMEOUT_MS,
     );
@@ -463,13 +464,7 @@ async function* mergedModelIterator(
           listModels({
             hubUrl: getHfEndpoint(),
             search: { query, ...(task ? { task } : {}) },
-            fetch: makeSortFetch(
-              sortBy,
-              direction,
-              taskSignal,
-              parameterFilter,
-              MAX_RAW_ITEMS_PER_BATCH,
-            ),
+            fetch: makeSortFetch(sortBy, direction, taskSignal, parameterFilter),
             ...common,
           }) as AsyncGenerator<unknown>,
         generalSignal,
@@ -891,7 +886,6 @@ function createChannelIterator(
       opts.sortDirection,
       opts.signal,
       opts.parameterFilter,
-      opts.limit ? undefined : MAX_RAW_ITEMS_PER_BATCH,
     ),
     sort: hubListingSort(opts.sortBy),
     ...(opts.limit ? { limit: opts.limit } : {}),
@@ -935,6 +929,8 @@ async function* channelUnslothFirstIterator(
       opts.sortDirection,
       opts.signal,
       opts.parameterFilter,
+      // The loop below never reads further.
+      UNSLOTH_CHANNEL_PREFETCH + UNSLOTH_FILTER_REJECT_LIMIT,
     ),
     sort: hubListingSort(opts.sortBy),
     ...creds,
@@ -1294,13 +1290,7 @@ export function useHubModelSearch(
           hubUrl: getHfEndpoint(),
           search: { query: searchQuery, owner: "unsloth" },
           additionalFields: ALL_FIELDS,
-          fetch: makeSortFetch(
-            sortBy,
-            sortDirection,
-            signal,
-            filterRange,
-            MAX_RAW_ITEMS_PER_BATCH,
-          ),
+          fetch: makeSortFetch(sortBy, sortDirection, signal, filterRange),
           sort: hubListingSort(sortBy),
           ...(accessToken ? { credentials: { accessToken } } : {}),
         }) as AsyncGenerator<unknown>;
