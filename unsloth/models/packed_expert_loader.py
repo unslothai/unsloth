@@ -44,8 +44,8 @@ _ST_DTYPES = {
 
 
 _FP8_ROW_SCALE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
-# What one model may hold; fp8_row alone is loaded by transformers' own converter.
-_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"})
+# What one model may hold; fp8_row alone is left to transformers where it can join the experts (_transformers_joins_experts).
+_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"}, {"fp8_row"})
 
 
 def packed_experts_enabled() -> bool:
@@ -590,6 +590,17 @@ def _offloads(device_map, names) -> bool:
     return False
 
 
+def _transformers_joins_experts(model) -> bool:
+    """Whether transformers has a rule that joins this model's per-expert weights into its stacks. Gemma 4 has none:
+    its FP8 experts would find no place and start at random numbers."""
+    try:
+        from transformers.conversion_mapping import get_model_conversion_mapping
+        found = _converter_order(get_model_conversion_mapping(model), "gate_up_proj")
+    except Exception:
+        return True
+    return found is None or found[1] is not None
+
+
 def _before_loading(
     quantizer,
     model,
@@ -608,6 +619,8 @@ def _before_loading(
         return
     plan = _plan(model, checkpoint_files)
     if not plan:
+        return
+    if {item["fmt"] for item in plan} == {"fp8_row"} and _transformers_joins_experts(model):
         return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
