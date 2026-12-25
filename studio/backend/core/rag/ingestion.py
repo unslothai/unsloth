@@ -36,7 +36,7 @@ _jobs_lock = threading.Lock()
 
 
 def _uploads_in_flight() -> int:
-    """An eighth of the open files allowed (256 on macOS): an upload holds up to three."""
+    """An eighth of the open files allowed (256 on macOS), capped at 128: an upload holds up to three."""
     try:
         import resource
     except ImportError:
@@ -45,7 +45,7 @@ def _uploads_in_flight() -> int:
     return min(128, max(1, allowed // 8)) if allowed >= 0 else 128
 
 
-# Per destination, so a chat's file does not wait for a folder. Kept by the workers that hold or await it.
+# Per destination, not global. Weak: a semaphore lives only while a worker holds or awaits it.
 _UPLOADS_IN_FLIGHT = _uploads_in_flight()
 _upload_slots: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
 
@@ -1088,7 +1088,7 @@ def start_ingestion(
             _run(*args)
             return document_id, job_id
         with _jobs_lock:
-            # An import's documents wait in here for their stage_slots: apart from a user's own uploads.
+            # An import has its own pool, so its documents cannot hold up the account's uploads.
             slots = _upload_slots.setdefault(
                 stage_slots or account_key(scope), threading.Semaphore(_UPLOADS_IN_FLIGHT)
             )
