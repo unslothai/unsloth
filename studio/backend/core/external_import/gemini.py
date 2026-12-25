@@ -7,10 +7,10 @@ replayed in order: repeated ids replace, ``$rewindTo`` truncates, ``$set`` merge
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -26,9 +26,9 @@ from core.external_import import (
 )
 
 
-def _locate() -> Path:
-    home = (os.environ.get("GEMINI_CLI_HOME") or "").strip()
-    return (Path(home).expanduser() if home else Path.home()) / ".gemini"
+def _locate(machine: Machine) -> Path:
+    home = (machine.env.get("GEMINI_CLI_HOME") or "").strip()
+    return (Path(home).expanduser() if home else machine.home) / ".gemini"
 
 
 def _project_folders(home: Path) -> dict[str, str]:

@@ -21,7 +21,8 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
-from core.inference.message_content import with_attachments
+from core.inference.mcp_images import without_image_names, without_image_notes
+from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -39,12 +40,12 @@ _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
+# How long this module leaves the embedder alone after a timeout, doubling until a batch succeeds.
+_REST_S = 15 * 60.0
+_REST_MAX_S = 4 * 3600.0
 
 # Skip system roles: an archived prompt quoted back would read as user-authored text.
 _SKIP_ROLES = frozenset({"system", "developer"})
-
-# Auto-inject/recall call ids: their results are retrieved passages, so archiving them would self-feed the index.
-_INJECTED_CALL_PREFIXES = ("rag_auto_", "conv_recall_")
 
 # A probe carrying this marker can only be a PREFIX of the live text.
 _TRUNCATION_MARKER = " ..."
@@ -233,16 +234,6 @@ def _probe_text(message: dict) -> str:
     return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
-def _is_injected(message: dict) -> bool:
-    call_id = str(message.get("tool_call_id") or "")
-    if call_id.startswith(_INJECTED_CALL_PREFIXES):
-        return True
-    for call in message.get("tool_calls") or []:
-        if str((call or {}).get("id") or "").startswith(_INJECTED_CALL_PREFIXES):
-            return True
-    return False
-
-
 def render_turn(group: list[dict]) -> str:
     """One indexed document per evicted turn group, question and answer together for retrieval."""
     return _render_turn(group)[0]
@@ -332,7 +323,7 @@ def _archivable(group: list[dict]) -> list[dict]:
     """Drops only injected messages, keeping the real reply that shares a group with an injection."""
     if any(str(message.get("role") or "") in _SKIP_ROLES for message in group):
         return []
-    kept = [message for message in group if not _is_injected(message)]
+    kept = [message for message in group if not is_injected(message)]
     return _without_retrieval(kept)
 
 
@@ -475,6 +466,8 @@ def _cached_vectors(identity: Optional[str], texts: list[str]) -> list:
 
 
 def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
+    global _rest_s
+    _rest_s = 0.0
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
@@ -557,6 +550,38 @@ _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
 _prewarm_stop = threading.Event()
+_rest_s = 0.0
+_rest_until = 0.0
+_rested_embedder: Optional[tuple] = None
+_rest_hung = False
+
+
+def _embedder_in_use() -> tuple:
+    return embeddings._backend, config.effective_embedding_model()
+
+
+def _resting() -> bool:
+    return time.monotonic() < _rest_until and _rested_embedder == _embedder_in_use()
+
+
+def _rest_embedder(exc: embeddings.EmbedderTimeoutError, model: str) -> None:
+    """``model`` is the one that timed out: Settings may have moved on to another meanwhile."""
+    global _rest_s, _rest_until, _rested_embedder, _rest_hung
+    embedder = (embeddings._backend, model)
+    if embedder != _rested_embedder:
+        _rest_s = 0.0
+    elif time.monotonic() < _rest_until:
+        _rest_hung = _rest_hung or exc.stopped
+        return
+    _rest_s = min(max(_REST_S, _rest_s * 2), _REST_MAX_S)
+    _rested_embedder, _rest_hung = embedder, exc.stopped
+    _rest_until = time.monotonic() + _rest_s
+    logger.warning("conversation_archive.embedder_resting minutes=%d reason=%s", _rest_s / 60, exc)
+
+
+def _rest_if_hung(exc: Exception, model: str) -> None:
+    if isinstance(exc, embeddings.EmbedderTimeoutError) and exc.stopped:
+        _rest_embedder(exc, model)
 
 
 def note_branch(
@@ -728,12 +753,20 @@ def _prewarm_thread(
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Embeds unarchived turns oldest first; writes nothing to the archive, so none goes stale."""
-    if not can_archive(thread_id):
+    if _resting() or not can_archive(thread_id):
         return
+    model = config.effective_embedding_model()
+    try:
+        _prewarm_turns(thread_id, messages, stopped, model)
+    except embeddings.EmbedderTimeoutError as exc:
+        _rest_embedder(exc, model)
+
+
+def _prewarm_turns(
+    thread_id: str, messages: list[dict], stopped: Callable[[], bool], model: str
+) -> None:
     from core.inference.context_window import group_turns
 
-    model = config.effective_embedding_model()
     if not _embedder_free():
         return
     identity = embeddings.embedding_identity(model)
@@ -772,6 +805,10 @@ def _prewarm_thread(
 
 
 class _GapClosed(Exception):
+    pass
+
+
+class _EmbedderResting(Exception):
     pass
 
 
@@ -1015,6 +1052,8 @@ def _archive_groups(
             if collected >= max_chunks:
                 skipped += 1
                 continue
+            if _resting():
+                raise _EmbedderResting
             if chunk_limit is None:
                 chunk_limit = embeddings.chunk_tokens(model)
             chunks = _turn_chunks(text, chunk_limit, count)
@@ -1235,10 +1274,15 @@ def _archive_groups(
         globals()["_INGEST_FAILED"] = True
         dense_failed = True
         _log_embedder_pending(model, exc)
+    except _EmbedderResting:
+        # Keyword copies for now: the reply would otherwise wait out the same timeouts.
+        globals()["_INGEST_FAILED"] = True
+        dense_failed = True
     except Exception as exc:
         # Failing to archive must not raise; what was written before the failure stays searchable.
         globals()["_INGEST_FAILED"] = True
         dense_failed = not embedded or exc is embed_error
+        _rest_if_hung(exc, model)
         logger.warning("conversation_archive.ingest_failed thread_id=%s", thread_id, exc_info = True)
     finally:
         if conn is not None:
@@ -1395,9 +1439,10 @@ def degraded() -> bool:
 # Short enough to notice a returning store within a turn or two; long enough to share one probe.
 def reachable() -> bool:
     """Probes with a real encode of x, never empty (empty input upsets llama); never memoised across requests, callers memoise per fit."""
-    if not enabled():
+    if not enabled() or _resting():
         return False
     conn = None
+    model = config.effective_embedding_model()
     try:
         conn = rag_db.get_connection()
         # Check WRITABLE with a real statement, rolled back: BEGIN IMMEDIATE alone succeeds on a read-only connection.
@@ -1406,12 +1451,12 @@ def reachable() -> bool:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
         finally:
             conn.rollback()
-        model = config.effective_embedding_model()
         embeddings.embedding_identity(model)
         embeddings.token_counter(model)("")
         embeddings.encode(["x"], model_name = model, normalize = True)
         return True
-    except Exception:  # noqa: BLE001 -- an unreachable archive is "no", never an error
+    except Exception as exc:  # noqa: BLE001
+        _rest_if_hung(exc, model)
         logger.debug("conversation_archive.unreachable", exc_info = True)
         return False
     finally:
@@ -2787,7 +2832,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                 query,
                 k = fetch,
                 model_name = model,
-                mode = "hybrid",
+                mode = "lexical" if _rest_hung and _resting() else "hybrid",
                 lexical_k = legs,
                 dense_k = legs,
             ):
@@ -2798,7 +2843,8 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                     break
         except embeddings.EmbeddingModelDownloadRequiredError as exc:
             _log_embedder_pending(model, exc)
-        except Exception:
+        except Exception as exc:
+            _rest_if_hung(exc, model)
             # Dense retrieval raises if no embedder starts; lexical hits stand alone, so this top-up may fail.
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
@@ -2815,7 +2861,7 @@ def _transcript_records(messages):
         record = 0
         for message in _archivable(group):
             role = message["role"]
-            text = _text_of(message.get("content"))
+            text = _text_of(without_image_notes(message).get("content"))
             if text:
                 record += 1
                 yield (
@@ -2847,11 +2893,13 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                     if isinstance(part, dict) and part.get("type") == "tool-call"
                 ]
     query = arguments["query"]
-    role = arguments.get("role")
-    first = arguments.get("turn", 1)
-    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
-    context = arguments.get("context", 96)
-    cursor = arguments.get("cursor", "1.1.0")
+    # A model that spells out every optional argument sends "", 0 or null, not nothing.
+    role = arguments.get("role") or None
+    first = arguments.get("turn") or 1
+    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    context = arguments.get("context")
+    context = 96 if context in (None, "") else context
+    cursor = arguments.get("cursor") or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
@@ -2927,7 +2975,7 @@ def recall(
 ) -> Optional[tuple[str, list[dict]]]:
     """Lexical first, since recall is mostly exact match; no relevance floor, as weak matches beat none."""
     with retrieval.query_vector_memo(), recall_session():
-        return _recall(
+        found = _recall(
             thread_id,
             query,
             top_k = top_k,
@@ -2935,6 +2983,13 @@ def recall(
             extra_queries = extra_queries,
             forced = forced,
         )
+    if not found:
+        return None
+    # Cleaned here and not where a turn is stored: another stored text would archive old chats again.
+    text, sources = found
+    return without_image_names(text), [
+        {**source, "text": without_image_names(source.get("text") or "")} for source in sources
+    ]
 
 
 def _recall(

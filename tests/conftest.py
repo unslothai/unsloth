@@ -18,6 +18,13 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)  # sets the env vars on import
         break
 
+_amx = _iso.parents[1] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
+
 # One CPU share per xdist worker, set before torch import or each worker's OpenMP pool spans the
 # machine; an explicit thread setting wins; loaded by path, as tests/_shared is not on sys.path.
 import os as _os  # noqa: E402
@@ -493,3 +500,6 @@ def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
 if os.environ.get("UNSLOTH_TEST_RANK_ZYGOTE") == "1":
     import rank_zygote
     rank_zygote.install()
+else:
+    import spawned_exit
+    spawned_exit.install()

@@ -52,10 +52,6 @@ def _rollout(home, sid):
     return home / "sessions/2026/08/01" / f"rollout-2026-08-01T10-00-00-{sid}.jsonl"
 
 
-def _jan(text):
-    return {"id": "m1", "role": "user", "content": [{"type": "text", "text": {"value": text}}]}
-
-
 SESSIONS = {
     "claude": ("s1", "projects/-Users-me-app/s1.jsonl", [_claude("Fix it")]),
     "codex": (
@@ -63,7 +59,6 @@ SESSIONS = {
         "sessions/2026/08/01/rollout-2026-08-01T10-00-00-s1.jsonl",
         [_codex_meta("s1"), _codex("Fix it")],
     ),
-    "jan": ("s1", "threads/s1/messages.jsonl", [_jan("Fix it")]),
     "pi": (
         "s1",
         "sessions/app/x_s1.jsonl",
@@ -161,7 +156,7 @@ def test_an_unchanged_session_is_not_read_again(studio, reads, key):
 
     assert reads() == []
     assert (again.chats, again.new_chats, again.messages, again.skipped) == (1, 0, 0, 0)
-    assert (again.projects, again.warnings) == (0 if key == "jan" else 1, [])
+    assert (again.projects, again.warnings) == (1, [])
     # A manual import forgets what was settled, so the sync after it reads again too.
     assert sync.import_source(key).chats == 1
     assert _sync(key).chats == 1
@@ -249,15 +244,6 @@ def test_a_codex_rename_arrives(studio, reads):
     _write(studio / "codex/session_index.jsonl", [{"id": "s1", "thread_name": "Header fix"}])
 
     _sync("codex")
-
-    assert studio_db.get_chat_thread(thread_id)["title"] == "Header fix"
-
-
-def test_a_jan_rename_arrives(studio, reads):
-    _, thread_id = _start(studio, "jan", reads)
-    _write(studio / "jan/threads/s1/thread.json", [{"title": "Header fix"}])
-
-    _sync("jan")
 
     assert studio_db.get_chat_thread(thread_id)["title"] == "Header fix"
 

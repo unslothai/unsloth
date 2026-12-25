@@ -27,6 +27,7 @@ CELLS = {
     "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q38_rocm24": "rocm-linux|qwen38_27b_q4kxl|v24|g4|r64|pin_oi_lib",
+    "q38_r9700": "rocm-linux|qwen38_27b_q4kxl|v32|g4|r64|pin_oi_lib",
     "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
@@ -37,6 +38,7 @@ CELLS = {
     "g16_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib_no_keep",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "q38_16": "cuda-linux|qwen38_27b_q4kxl|v16|g4|r64|pin_oi_lib",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -68,8 +70,13 @@ POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
 HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
+HIP_WIDE = "GGML_HIP_MMVQ_WIDE"
 EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+BSUM = "LLAMA_LOGITS_BSUM"
+HOST_FAST = "LLAMA_LM_HOST_FAST"
+FREE_FLOOR = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
 FA_TILES = "GGML_CPU_FA_QUERY_TILES"
 FA_PACK8 = "GGML_CPU_FA_PACK_K8"
 PINS = (
@@ -82,6 +89,7 @@ PINS = (
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("pin_oi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
@@ -301,6 +309,19 @@ def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
         assert _env(plans[key], EARLY_RES) is None, key
 
 
+def test_draw_and_prompt_memory_rows_reach_the_cuda_launches_they_help(plans):
+    want = {
+        **{k: {BSUM: "1"} for k in ("ink", "ink12", "ink12_ot", "ink16", "ink24")},
+        **{k: {HOST_FAST: "1"} for k in ("g16", "g16_no_keep")},
+        **{k: {FREE_FLOOR: "192"} for k in ("q4_16", "q4_16_nomark")},
+        "q38_16": {HEADROOM: "128"},
+    }
+    for key, cell in CELLS.items():
+        names = (BSUM, FREE_FLOOR, HEADROOM) + (() if cell.startswith("rocm") else (HOST_FAST,))
+        got = {n: _env(plans[key], n) for n in names if _env(plans[key], n) is not None}
+        assert got == want.get(key, {}), key
+
+
 def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
     assert _env(plans["g_cpu"], FA_TILES) == "1"
     assert _env(plans["g_cpu"], FA_PACK8) == "1"
@@ -363,6 +384,14 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
             for k in (lend, plain)
         ]
         assert argv[0] == argv[1], lend
+
+
+def test_hip_mmvq_wide_reaches_qwen38_27b_on_the_r9700_only(plans):
+    assert "--spec-type" in plans["q38_r9700"]["argv"]
+    for key in CELLS:
+        assert _env(plans[key], HIP_WIDE) == ("1" if key == "q38_r9700" else None), key
+    assert _env(plans["q38_r9700"], HIP_MULTI) == "1"
+    assert _env(plans["q38_rocm24"], HIP_MULTI) is None
 
 
 def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):

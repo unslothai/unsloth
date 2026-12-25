@@ -94,8 +94,11 @@ def test_upsample_carries_its_bias_and_writes_the_conv_in_place(torch_stats, mon
         out, bias = S._upsample(up, x, defer_bias = True)
         plain, none = S._upsample(up, x, defer_bias = False)
     assert bias is up.conv.bias and none is None
-    assert (out + bias.view(1, -1, 1, 1) - ref).abs().max().item() < 1e-5
-    assert (plain - ref).abs().max().item() < 1e-5
+    # float32 rounding, which differs between CPUs; a lost or doubled bias is far larger
+    tol = 1e-5 * max(1.0, ref.abs().max().item())
+    assert bias.abs().max().item() > 100 * tol
+    assert (out + bias.view(1, -1, 1, 1) - ref).abs().max().item() < tol
+    assert (plain - ref).abs().max().item() < tol
 
 
 def test_shortcut_bias_is_the_1x1_of_the_carried_bias():

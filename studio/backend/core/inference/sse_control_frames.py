@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import json
-
 from typing import Any
 
+from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 
 # Client routes these away from the transcript and paints UI, so only this server may send them.
 _CONTROL_TYPES = frozenset(
@@ -215,7 +215,8 @@ def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class ToolRoundTextBreak:
-    """A blank line between the text of two tool rounds, for clients that get no tool cards."""
+    """A blank line between the text of two rounds, where no tool card stands between them: the client
+    gets no cards, or the model was reminded to call and answered with text."""
 
     def __init__(self, enabled: bool = True) -> None:
         self._enabled = enabled
@@ -223,11 +224,12 @@ class ToolRoundTextBreak:
         self._gap = self._held = ""
 
     def round_ended(self) -> None:
-        self._due = self._enabled and self._shown
+        self._due = self._shown = self._enabled and self._shown
+
+    def status(self, text: str) -> None:
+        self._due = self._due or (self._shown and text == NUDGE_TOOL_CALLS_STATUS)
 
     def before(self, text: str) -> str:
-        if not self._enabled:
-            return text
         text, self._held = self._held + text, ""
         body = text.lstrip()
         if not body:

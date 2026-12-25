@@ -68,7 +68,7 @@ test("appending a message does not read the whole thread", () => {
 test("nothing between the load and the rebuild narrows msgs", () => {
   assert.deepEqual(
     historyLoad.match(/\b(?:msgs|snapshot\.messages)\s*=\s*[^=][^;\n]*/g),
-    ["msgs = snapshot.messages", "msgs = []"],
+    ["msgs = snapshot.messages", "msgs = []", "msgs = relinkLostParents(msgs)"],
   );
   assert.doesNotMatch(
     historyLoad,
