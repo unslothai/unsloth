@@ -23,6 +23,8 @@ import os
 import torch
 import torch.nn.functional as F
 
+from ...rocm_build import is_rocm_torch
+
 __all__ = ["frozen_experts", "clamped_relu2_fwd", "clamped_relu2_bwd"]
 
 try:
@@ -81,11 +83,7 @@ def _launch(kernel, out, *args, scale):
 @functools.lru_cache(maxsize = None)
 def _kernel_ok(index, dtype):
     """The kernels compile on this card and give the torch reference's values."""
-    if (
-        triton is None
-        or torch.cuda.get_device_capability(index)[0] < 8
-        or getattr(torch.version, "hip", None)
-    ):
+    if triton is None or torch.cuda.get_device_capability(index)[0] < 8 or is_rocm_torch(torch):
         return False
     try:
         x = torch.linspace(-60, 60, 8193, device = f"cuda:{index}").to(dtype)
