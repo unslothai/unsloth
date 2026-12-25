@@ -180,17 +180,18 @@ def _inkling2_lora_deltas(model):
                 module = module,
                 terms = terms,
                 scratch = None,
+                device = "cpu",
             ):
                 """`scratch`: a dict whose buffer the result is written into, valid until the next call with it."""
                 total = None
                 E = module.num_experts
                 for A, B, scaling in terms:
-                    # Only the asked experts are copied off the GPU.
+                    # Only the asked experts are copied.
                     A = A.detach().reshape(E, -1, A.shape[-1])
                     B = B.detach().reshape(B.shape[0], -1, E).permute(2, 0, 1)
                     if experts is not None:
                         A, B = A[experts], B[experts]
-                    A, B = A.float().cpu(), B.float().cpu()
+                    A, B = A.float().to(device), B.float().to(device)
                     out = None
                     if scratch is not None and total is None:
                         shape = (A.shape[0], B.shape[1], A.shape[2])
@@ -207,6 +208,7 @@ def _inkling2_lora_deltas(model):
 
             if key in deltas:
                 raise RuntimeError(f"Unsloth: two LoRA adapters target {key}.")
+            expert_delta.device = terms[0][0].device
             deltas[key] = expert_delta
         else:
             if initial and not isinstance(
@@ -463,6 +465,81 @@ def _unpack_expert_stack(
     return out
 
 
+def _add_expert_lora(block, delta, interleaved, name):
+    """block += delta, in float32 and rounded to the block's dtype, in place. The delta is used up."""
+    if tuple(delta.shape) != tuple(block.shape):
+        raise RuntimeError(
+            f"Unsloth: LoRA delta {tuple(delta.shape)} does not fit {name} {tuple(block.shape)}."
+        )
+    if interleaved:  # the checkpoint interleaves gate / up rows, transformers stores them halved
+        rows = block.shape[1] // 2
+        block = block.unflatten(1, (rows, 2)).transpose(1, 2)
+        delta = delta.unflatten(1, (2, rows))
+    block.copy_(delta.add_(block))
+
+
+def _merge_experts_on_card(unpack, found, delta, device, dtype, interleaved, name, state):
+    """An expert stack read from the checkpoint plus its LoRA, a few experts at a time on `device`; the result is in
+    host memory. None when the card has no room left, then the CPU does it. `state` keeps the number of experts that
+    fits and the staging buffer from one stack to the next."""
+    import torch
+
+    device, weight = torch.device(device), found["weight"]
+    cuda = device.type == "cuda"
+    out = done = None
+
+    def stage(shape):
+        need = shape.numel()
+        if state.get("stage") is None or state["stage"].numel() < need:
+            state["stage"] = None
+            try:
+                state["stage"] = torch.empty(need, dtype = dtype, pin_memory = cuda)
+            except (
+                RuntimeError
+            ):  # little memory may be pinned, for example under WSL: slower, not wrong
+                state["stage"] = torch.empty(need, dtype = dtype)
+        return state["stage"][:need].view(shape)
+
+    def finish():
+        experts, staged, event = done
+        if event is not None:
+            event.synchronize()
+        out[experts].copy_(staged)
+
+    start = 0
+    while start < weight.shape[0]:
+        experts = slice(start, start + state.setdefault("step", 8))
+        try:
+            # The outer scale denominator is the only part without one entry per expert.
+            part = {
+                k: (t if t.dim() == 1 and len(t) == 1 else t[experts]).to(device)
+                for k, t in found.items()
+            }
+            block = unpack(part).to(dtype)
+            _add_expert_lora(block, delta(experts, device = device), interleaved, name)
+            if done is not None:
+                finish()
+                done = None
+            staged, event = stage(block.shape), None
+            staged.copy_(block, non_blocking = cuda)
+            if cuda:
+                event = torch.cuda.Event()
+                event.record(torch.cuda.current_stream(device))
+        except torch.OutOfMemoryError:
+            part = block = None
+            if state["step"] == 1:
+                state["step"] = 0
+                return None
+            state["step"] //= 2
+            continue
+        if out is None:
+            out = torch.empty((weight.shape[0], *block.shape[1:]), dtype = dtype)
+        done = experts, staged, event
+        start = experts.stop
+    finish()
+    return out
+
+
 def save_inkling2_merged_16bit(
     model,
     tokenizer,
@@ -647,6 +724,10 @@ def save_inkling2_merged_16bit(
 
     dequant = Inkling2LoopDequantizeExperts()
     patterns = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
+    on_card = {}
+
+    def unpack(found):
+        return dequant.convert(found, patterns, ["out"], model = None)["out"]
 
     def merged_experts(key):
         name, converter = hf_name(key)
@@ -664,12 +745,19 @@ def save_inkling2_merged_16bit(
                 for p in patterns
                 if key + p[len("weight") :] in weight_map
             }
+            delta = deltas.get(name)
+            card = getattr(delta, "device", None)
+            if card is not None and card.type == "cuda" and on_card.get("step") != 0:
+                W = _merge_experts_on_card(
+                    unpack, found, delta, card, expert_dtype, interleaved, name, on_card
+                )
+                if W is not None:
+                    used.add(name)
+                    return W
             W = None
             if len(found) > 1:
                 W = _unpack_expert_stack(*(found.get(p) for p in patterns))
-            if W is None:
-                W = dequant.convert(found, patterns, ["out"], model = None)["out"]
-            W = W.to(expert_dtype)
+            W = (unpack(found) if W is None else W).to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
@@ -677,19 +765,7 @@ def save_inkling2_merged_16bit(
         step, scratch = 8, {}  # one buffer for all blocks: fresh memory costs more than the product
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)
-            d = delta(experts, scratch = scratch)
-            block = W[experts]
-            if tuple(d.shape) != tuple(block.shape):
-                raise RuntimeError(
-                    f"Unsloth: LoRA delta {tuple(d.shape)} does not fit {name} {tuple(block.shape)}."
-                )
-            if (
-                interleaved
-            ):  # the checkpoint interleaves gate / up rows, transformers stores them halved
-                rows = block.shape[1] // 2
-                block = block.unflatten(1, (rows, 2)).transpose(1, 2)
-                d = d.unflatten(1, (2, rows))
-            block.copy_(d.add_(block))
+            _add_expert_lora(W[experts], delta(experts, scratch = scratch), interleaved, name)
         return W
 
     companions = {

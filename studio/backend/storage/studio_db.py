@@ -942,6 +942,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    from storage.qwen_thinking_defaults import move_qwen_thinking_defaults
+
+    move_qwen_thinking_defaults(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_settings_quarantine (

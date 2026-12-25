@@ -7204,6 +7204,7 @@ class FastBaseModel:
         # Saving restores sentencepiece assets from the repo name alone, which carries no branch. Stamped here, not per processor branch, so a fallback cannot lose it.
         _mark_loaded_revision(tokenizer, _tokenizer_revision)
         model = _mark_forced_float32(model, do_forced_float32)
+        model = _mark_new_model_path(model, True)
         model = _mark_full_finetuning(model, full_finetuning)
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
@@ -7856,10 +7857,20 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import block_swap_shaped
+        from ._utils import LORA_CALL, block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
 
+        # Before the adapters exist, so it is readable above an out-of-memory error.
+        _expert_lora_cost_note = getattr(model, "unsloth_expert_lora_cost_note", None)
+        if callable(_expert_lora_cost_note):
+            # cast_lora_adapters_ leaves the adapters of a float16 model in float32.
+            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None and all(
+                p.dtype != torch.float16 for p in model.parameters()
+            )
+            if _note := _expert_lora_cost_note(lora_config, bf16 = _bf16):
+                print(_note)
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         make_room_for_expert_lora(model, lora_config)
@@ -8133,8 +8144,10 @@ class FastBaseModel:
 
         clear_dequant_cache()
         from ..kernels.nf4_generic_decode import install_lora_decode
+        from ..kernels.radeon_generic_decode import install_radeon_lora_decode
 
         install_lora_decode()
+        install_radeon_lora_decode()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):
