@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Union
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, without_nvfp4
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import model_identity, normalize_family_name, token_in_name, token_length
 from .family_profile import AutoPrefer, ConvRotSpec, FamilyProfile, UntiledVae
 
@@ -1992,10 +1993,24 @@ def default_video_generation_params(
         # The generic table's "ltx" key is the LTX-2 dev recipe, and 2.5's Diffusers pack names no variant at all.
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
-    for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
-        if key == variant:
-            return steps, guidance
-    return fallback
+    recipe = next((row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback)
+    if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
+        return recipe
+    # A few-step build ("...-Lightning-4steps") has CFG distilled in.
+    steps = fast_name_steps("video", identifiers, _names_video_model)
+    return recipe if steps is None else (steps, 1.0)
+
+
+def unlisted_video_families() -> tuple[VideoFamily, ...]:
+    """Families no row names (MiniMax-H3): their recipe lives on the family."""
+    return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
+
+
+def _names_video_model(segment: str) -> bool:
+    folded = normalize_family_name(segment)
+    return video_generation_variant(segment) is not None or any(
+        fam.name in folded for fam in unlisted_video_families()
+    )
 
 
 # LTX-2.5 defaults: distilled = the reference two-stage recipe's 8 stage-1 sigmas at CFG 1; dev = the diffusers pipeline's

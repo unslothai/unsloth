@@ -265,6 +265,13 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+/** The full settings a quick, small render stands for. */
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
   live_preview?: boolean;
@@ -313,6 +320,7 @@ export interface DiffusionGenerateRequest {
   hires?: HiresRequest;
   // Upscale workflow: a model upscaler id from status.upscale_models; omitted = Lanczos.
   upscale_model?: string | null;
+  draft?: DraftSpec;
   snapback?: boolean;
   source_image_id?: string;
   provider_id?: string;
@@ -440,6 +448,7 @@ export interface GalleryImage {
   // The Detailer pass this image ran (settings, detections) or why it did not; absent = none.
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   // Hires fix; `width` / `height` stay the output size, hires_base_* the base pass.
   hires_scale?: number | null;
   hires_denoise?: number | null;

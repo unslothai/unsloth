@@ -43,18 +43,18 @@ const createSteps: TourStep[] = [
     body: (
       <>
         Video models run locally, so check the size before you download. What
-        the model supports decides which controls appear below.
+        the model supports decides which settings appear.
       </>
     ),
   },
   {
     id: "settings",
     target: "video-settings",
-    title: "Settings",
+    title: "Say what to film",
     body: (
       <>
-        Prompt, resolution, duration in frames, steps, guidance and seed.
-        Duration and resolution drive VRAM and time most, so start small.
+        Type a prompt, then pick a size and a length. Those two drive memory and
+        time most, so start small. The sliders button opens every other setting.
       </>
     ),
   },
@@ -64,8 +64,8 @@ const createSteps: TourStep[] = [
     title: "Results",
     body: (
       <>
-        The selected clip plays here and every clip lines up below. Download it,
-        or reuse its settings for the next run.
+        Everything you make lands here. Open a clip to play it, download it, or
+        reuse its settings for the next run.
       </>
     ),
   },

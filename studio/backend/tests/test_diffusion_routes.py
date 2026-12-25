@@ -303,6 +303,24 @@ def test_load_generate_status_unload_roundtrip(client):
     assert client.get("/api/inference/images/status").json()["loaded"] is False
 
 
+def test_a_draft_records_the_settings_it_stands_for(client):
+    _post_load(
+        client,
+        model_path = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+        base_repo = "unsloth/Z-Image-base",
+    )
+    full = {"width": 1024, "height": 1024, "steps": 8}
+    _post_generate(client, prompt = "a boat", width = 768, height = 768, draft = full)
+    _post_generate(client, prompt = "a boat")
+    images = client.get("/api/inference/images/gallery").json()["images"]
+    assert sorted((image["width"], image["draft"] == full) for image in images) == [
+        (768, True),
+        (1024, False),
+    ]
+    assert _post_generate(client, prompt = "x", draft = {**full, "steps": 0}).status_code == 422
+
+
 def test_gallery_serve_refuses_unowned_id(client):
     # a guessed stem must 404 via the ownership guard, not stream foreign bytes
     assert client.get("/api/inference/images/gallery/family-photo/file").status_code == 404

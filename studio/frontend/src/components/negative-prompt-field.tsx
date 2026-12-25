@@ -12,7 +12,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 export const NEGATIVE_PROMPT_MAX_LENGTH = 20_000;
 
 // Prompt boxes: scrollbar inset from the corners.
-export const PROMPT_BOX_CLASS = "image-prompt-box rounded-xl";
+const PROMPT_BOX_CLASS = "image-prompt-box rounded-xl";
 
 export function NegativePromptField({
   value,

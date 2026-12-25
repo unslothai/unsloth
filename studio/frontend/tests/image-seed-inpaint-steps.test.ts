@@ -22,6 +22,9 @@ import {
   reusableSeed,
 } from "../src/features/images/lib/seed-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 test("the Steps slider reaches every model's default: Krea-2-raw ships 52", () => {
   const krea2Raw = defaultsFor("krea/Krea-2-raw").steps;
@@ -51,7 +54,7 @@ test("the Steps slider reaches every model's default: Krea-2-raw ships 52", () =
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /max=\{maxSteps \?\? stepsSliderMax\(pendingModelDefaults\?\.steps \?\? residentSteps, steps\)\}/,
+    /max=\{maxSteps \?\? stepsSliderMax\(startSteps, steps\)\}/,
   );
   assert.doesNotMatch(page, /label="Steps"[\s\S]{0,300}max=\{50\}/);
 });

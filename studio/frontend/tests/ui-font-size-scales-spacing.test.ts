@@ -358,25 +358,11 @@ test("a sidebar row's inset scales on both sides", () => {
   );
 });
 
-test("a scaled media rail leaves the preview its minimum", () => {
-  // A shrink-0 rail overflowed its split at 200%; the header column shrinks the same way.
-  const rail = "var(--media-rail-width,calc(408px*var(--ui-space-scale,1)))";
-  for (const file of [
-    "features/images/images-page.tsx",
-    "features/audio/audio-page.tsx",
-    "features/video/video-page.tsx",
-  ]) {
-    const source = readSrc(file);
-    const minimum = file.includes("/audio/") ? "13rem" : "var(--media-header-min-width)";
-    assert.ok(
-      source.includes(`@[50rem]:w-[min(${rail},calc(100%-${minimum}))]`),
-      `${file} rail can outgrow its split`,
-    );
-    assert.ok(
-      source.includes(`grid-cols-[minmax(0,${rail})_minmax(${minimum},1fr)]`),
-      `${file} header column drifts from its rail`,
-    );
-  }
+test("a scaled settings panel leaves the wall its minimum", () => {
+  // A shrink-0 panel overflowed its split at 200%.
+  const layout = readSrc("features/create/create-layout.tsx");
+  assert.match(layout, /row\.clientWidth \/ rail\.scale - MAIN_MIN/);
+  assert.match(layout, /style=\{\{ maxWidth: `\$\{max \* rail\.scale\}px` \}\}/);
   assert.match(
     CSS,
     /@container \(width < 50rem\) \{\s*\.media-header-layout > \* \{\s*--media-header-min-width: min\([^;]*, 50%\);/,

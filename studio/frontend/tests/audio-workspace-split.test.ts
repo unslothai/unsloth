@@ -101,9 +101,9 @@ test("history is per page, and Clear all clears only that page", () => {
   assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
 });
 
-test("Create|Train shows on every page, and Train only navigates where the page trains", () => {
-  assert.match(host, /<PillTabs\s*ariaLabel="Page mode"/);
-  assert.doesNotMatch(host, /\{workflowTab\.createTrain \? \(\s*<PillTabs/);
+test("the Train button shows for every tool, and only navigates where the tool trains", () => {
+  assert.match(host, /<HeaderButton\s*label=\{workflowTab\.createTrain \? "Fine-tune an audio model"/);
+  assert.match(host, /onClick=\{openTraining\}/);
   assert.match(
     host,
     /if \(!workflowTab\.createTrain\) \{\s*toast\.info\([\s\S]*?\);\s*return;\s*\}/,
@@ -130,7 +130,7 @@ test("each page tours its own model and settings", () => {
   assert.match(host, /buildAudioTourSteps\(\{ workflow: pageWorkflow \}\)/);
 });
 
-test("the rail heading switches pages from a menu of every workflow", () => {
+test("the prompt bar switches tools from a menu of every workflow", () => {
   const host = readSrc("features/audio/audio-page.tsx");
   assert.doesNotMatch(host, /ariaLabel="Audio workflow"/);
   assert.match(

@@ -7,15 +7,15 @@ import type { AudioWorkflowId } from "../workflows";
 const modeStep: TourStep = {
   id: "mode",
   target: "audio-mode",
-  title: "Pick a page",
+  title: "Pick a tool",
   body: (
     <>
-      Open the page title to switch pages. Speak turns text into speech, Clone
+      Open this menu to switch tools. Speak turns text into speech, Clone
       speaks in the voice from a short recording, Edit changes words in a
       recording, Convert makes a recording sound like another voice, Music
       makes songs and sound effects, Separate splits a track into vocals and
       instruments, and Transcribe turns a recording into text. Each lists only
-      the models that can do it, so the picker above follows the page.
+      the models that can do it, so the picker beside it follows the tool.
     </>
   ),
 };
@@ -48,8 +48,7 @@ const outputStep: TourStep = {
   title: "Output",
   body: (
     <>
-      Clips play here and stay in the history list beside them, ready to
-      download. Transcripts appear here too and keep their own history.
+      Clips play here and stay on the wall with everything else you make. Transcripts appear here too and keep their own history.
     </>
   ),
 };
@@ -233,12 +232,12 @@ export function buildAudioTourSteps({
         workflow === "music" ? (
           <>
             Lyrics, plus a description of the style where the model takes one.
-            Length sits under Advanced.
+            The sliders button opens the rest.
           </>
         ) : (
           <>
             Your text, plus voice and style where the model supports them.
-            Length and temperature sit under Advanced.
+            The sliders button opens length and temperature.
           </>
         ),
     },

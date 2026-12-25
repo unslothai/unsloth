@@ -35,7 +35,17 @@ export interface LibraryItem {
   openedAt: number | null;
   model: LibraryModel | null;
   audio?: LibraryAudio | null;
+  media?: LibraryMedia | null;
   archived?: boolean;
+}
+
+/** Generated media only; an older server sends none. */
+export interface LibraryMedia {
+  width: number | null;
+  height: number | null;
+  durationS: number | null;
+  prompt: string;
+  draft?: boolean;
 }
 
 export interface LibraryAudio {

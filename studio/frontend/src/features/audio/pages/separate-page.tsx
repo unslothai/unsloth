@@ -78,7 +78,7 @@ import {
   ClipsCard,
   ClipsCardEmpty,
 } from "../components/clips-card";
-import { TtsFooter, TtsRailFields } from "./tts-workspace";
+import { AUDIO_NOTE_SLOT, TtsFooter, TtsRailFields } from "./tts-workspace";
 
 export function separateOutputStems(
   family: string | null | undefined,
@@ -245,7 +245,7 @@ export function SeparateFooter({
   const ready =
     props.ttsLoaded && props.blocker === null && props.busy === null;
   return (
-    <div className="flex w-full flex-col items-center gap-1.5">
+    <>
       <TtsFooter
         {...props}
         generationPresentation={presentation}
@@ -256,7 +256,7 @@ export function SeparateFooter({
         handleGenerate={separate.handleGenerate}
       />
       {ready && !presentation && !props.error ? (
-        <p className="text-center text-ui-12 leading-normal text-muted-foreground">
+        <p className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}>
           {separate.willReload
             ? "Reloads the model with the new overlap first (a few seconds). "
             : ""}
@@ -271,7 +271,7 @@ export function SeparateFooter({
           ) : null}
         </p>
       ) : null}
-    </div>
+    </>
   );
 }
 

@@ -711,6 +711,14 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
+    # What the wall lays a tile out with.
+    assert item["media"] == {
+        "width": 1,
+        "height": 1,
+        "durationS": 1,
+        "prompt": "A calm sea",
+        "draft": False,
+    }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
     assert audio_gallery.audio_path(audio) is None

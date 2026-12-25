@@ -6,13 +6,13 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("media rails reserve a classic scrollbar out of their right padding, not their content", () => {
+test("the settings panels take a classic scrollbar out of their right padding, not their content", () => {
+  assert.match(
+    readSrc("features/create/create-layout.tsx"),
+    /px-6 pb-8 \[scrollbar-gutter:stable\] max-sm:px-4 @\[56rem\]:pr-\[calc\(var\(--spacing\)\*6-var\(--classic-scrollbar-width,0px\)\)\]/,
+  );
   for (const page of ["images/images-page.tsx", "video/video-page.tsx", "audio/audio-page.tsx"]) {
-    assert.match(
-      readSrc(`features/${page}`),
-      /px-10 max-sm:px-5 pt-9 pb-6 @\[50rem\]:overflow-y-auto @\[50rem\]:\[scrollbar-gutter:stable\] @\[50rem\]:pr-\[calc\(var\(--spacing\)\*10-var\(--classic-scrollbar-width,0px\)\)\]/,
-      page,
-    );
+    assert.match(readSrc(`features/${page}`), /className=\{(?:cn\()?CREATE_PANEL_BODY/, page);
   }
 });
 

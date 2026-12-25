@@ -8,6 +8,8 @@ from typing import Callable, Literal, Optional
 MediaGenerationKind = Literal["image", "video", "training"]
 _settings_lock = RLock()
 _MAX_PRESETS = 100
+_MODEL_SETTINGS_KEY = "media_model_settings"
+_MAX_MODEL_SETTINGS = 300
 
 
 def _setting_key(kind: MediaGenerationKind) -> str:
@@ -85,3 +87,31 @@ def delete_media_generation_preset(kind: MediaGenerationKind, name: str) -> None
             item for item in _custom_presets(stored) if item.get("name") != name
         ]
         upsert_app_settings({_setting_key(kind): stored})
+
+
+def get_media_model_settings() -> dict[str, list]:
+    """The steps, guidance and size the user saved per model: ``{"image": [row], "video": [row]}``, oldest first."""
+    from storage.studio_db import get_app_setting
+    with _settings_lock:
+        stored = get_app_setting(_MODEL_SETTINGS_KEY, {})
+        stored = stored if isinstance(stored, dict) else {}
+        rows = {kind: stored.get(kind) for kind in ("image", "video")}
+        return {
+            kind: [row for row in found if isinstance(row, dict)] if isinstance(found, list) else []
+            for kind, found in rows.items()
+        }
+
+
+def set_media_model_settings(
+    kind: Literal["image", "video"], model: str, settings: Optional[dict]
+) -> dict[str, list]:
+    """Replaces the row of this model, or removes it when ``settings`` is None."""
+    from storage.studio_db import upsert_app_settings
+    with _settings_lock:
+        saved = get_media_model_settings()
+        rows = [row for row in saved[kind] if str(row.get("model")).lower() != model.lower()]
+        if settings is not None:
+            rows.append({"model": model, **settings})
+        saved[kind] = rows[-_MAX_MODEL_SETTINGS:]
+        upsert_app_settings({_MODEL_SETTINGS_KEY: saved})
+        return saved

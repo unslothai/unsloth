@@ -9,7 +9,7 @@ import type { GalleryImage } from "../src/features/images/api.ts";
 
 registerBundlerResolver();
 const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
-const { activeTier, qualityTiers, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
+const { activeTier, draftSettings, qualityTiers, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
 const { hasVersions, restorableSlots, versionPath } = await import("../src/features/images/lib/edit-history.ts");
 
@@ -27,6 +27,15 @@ test("Detailed is offered only where more steps help", () => {
     assert.equal(tiers[0].steps, draftSteps);
   }
   assert.equal(qualityTiers({ width: 1024, height: 1024, steps: 50, guidance: 4 }, 60)[2].steps, 60);
+});
+
+test("a draft is smaller at the same shape, with fewer steps only where the model has them to spare", () => {
+  const full = { width: 1344, height: 768, steps: 20, guidance: 4 };
+  const draft = draftSettings(full, DEFAULT_SIZE_LIMITS);
+  assert.ok(draft.width * draft.height < full.width * full.height * 0.7);
+  assert.ok(Math.abs(draft.width / draft.height - 1344 / 768) < 0.05);
+  assert.deepEqual([draft.steps, draft.guidance], [10, 4]);
+  assert.equal(draftSettings({ ...full, steps: 4 }, DEFAULT_SIZE_LIMITS).steps, 4);
 });
 
 test("a tier keeps the picked shape and reads back as the active one", () => {

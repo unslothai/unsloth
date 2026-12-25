@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ReactNode, useState } from "react";
-import { AdvancedDisclosure } from "@/components/advanced-disclosure";
 import {
   GalleryItemMenu,
   GalleryPinBadge,
@@ -54,6 +53,7 @@ import {
   PendingClipCard,
 } from "../components/clip-card";
 import { Field } from "../components/field";
+import { RailAdvanced } from "../components/rail-advanced";
 import {
   CLIPS_LIST,
   CLIP_ROW,
@@ -115,11 +115,12 @@ export function GenerateActions({ actions }: { actions?: GenerateAction[] }) {
 export const AUDIO_ACTION_BUTTON =
   "relative z-10 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100";
 export const AUDIO_GO_BUTTON =
-  "h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85";
+  "h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85";
 export const AUDIO_STOP_BUTTON = "text-ui-13 hover:bg-muted dark:hover:bg-muted";
-export const AUDIO_NOTE_SLOT = "min-h-[1lh] text-ui-12 leading-normal";
+/** A line of its own under the prompt bar's controls, which the footers share a row with. */
+export const AUDIO_NOTE_SLOT = "order-3 basis-full px-2 text-right text-ui-12 leading-normal empty:hidden";
 
-/** Under Generate: why it is off, then the fixes. One alternative sits inline; several share a menu. */
+/** Why Generate is off, then the fixes. One alternative sits inline; several share a menu. */
 export function BlockerNote({
   id,
   blocker,
@@ -130,7 +131,7 @@ export function BlockerNote({
   const [first, ...rest] = blocker.actions ?? [];
   if (!first) {
     return (
-      <p id={id} className="text-center text-ui-11p5 leading-normal text-muted-foreground">
+      <p id={id} className="text-ui-11p5 leading-normal text-muted-foreground">
         {blocker.reason}
       </p>
     );
@@ -140,10 +141,10 @@ export function BlockerNote({
   return (
     <div
       id={id}
-      className="grid justify-items-center gap-0.5 text-center text-ui-11p5 leading-normal text-muted-foreground"
+      className="flex flex-wrap justify-end gap-x-1.5 text-ui-11p5 leading-normal text-muted-foreground"
     >
       <span>{blocker.reason}</span>
-      <span className="flex flex-wrap items-center justify-center gap-x-1.5">
+      <span className="flex flex-wrap items-center gap-x-1.5">
         <Button type="button" variant="link" className={link} onClick={first.onClick}>
           {first.label}
         </Button>
@@ -170,7 +171,7 @@ export function BlockerNote({
                 or another option
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="center">
+            <DropdownMenuContent align="end">
               {rest.map((action) => (
                 <DropdownMenuItem key={action.label} onSelect={action.onClick}>
                   {action.label.charAt(0).toUpperCase() + action.label.slice(1)}
@@ -197,8 +198,6 @@ export function TtsRailFields({
   handleEject,
   samplingControls,
   audioOptionSpecs: allAudioOptionSpecs,
-  advancedOpen,
-  setAdvancedOpen,
   temperature,
   mossFrameLimit,
   handleTemperatureChange,
@@ -239,12 +238,11 @@ export function TtsRailFields({
   | "handleAudioOptionsReset"
   | "ttsLoaded"
 > &
-  Pick<AudioHostState, "audioDevice" | "busy" | "status" | "setAdvancedOpen"> &
+  Pick<AudioHostState, "audioDevice" | "busy" | "status"> &
   Pick<AudioModelSlot, "handleEject"> & {
     musicGeneration: boolean;
     toolPanels: ReactNode;
     setAudioDeviceState: (next: string) => void;
-    advancedOpen: boolean;
     inputs?: ReactNode;
     claimedOptions?: ReadonlySet<string>;
   }) {
@@ -288,15 +286,7 @@ export function TtsRailFields({
       )}
       {toolPanels}
       {/* Always shown: where the model loads is an advanced choice on every audio page. */}
-      <AdvancedDisclosure
-        flush={true}
-        classNames={{
-          root: "gap-1 pb-0",
-          body: "gap-5",
-          description: "text-ui-12 leading-normal",
-        }}
-        open={advancedOpen}
-        onOpenChange={setAdvancedOpen}
+      <RailAdvanced
         description={
           musicGeneration
             ? "Generation length and model options. Changes apply to the next audio clip."
@@ -414,7 +404,7 @@ export function TtsRailFields({
             </>
           ) : null}
         </div>
-      </AdvancedDisclosure>
+      </RailAdvanced>
     </>
   );
 }
@@ -454,13 +444,13 @@ export function TtsFooter({
     loadNote?: string | null;
   }) {
   return (
-    <div className="flex w-full flex-col gap-2.5">
+    <>
       {busy === "generating" && generationPresentation ? (
         <>
           <output
             aria-live="polite"
             aria-atomic="true"
-            className="text-center text-ui-12 text-muted-foreground"
+            className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}
           >
             {generationPresentation.status}
             {elapsedSeconds !== null ? (
@@ -472,16 +462,16 @@ export function TtsFooter({
           <Progress
             indeterminate
             aria-label="Audio task in progress"
-            className="h-1.5"
+            className="order-3 h-1.5 basis-full"
           />
         </>
       ) : null}
       {loadNote && !generationPresentation ? (
-        <p className="text-center text-ui-12 leading-normal text-muted-foreground">
+        <p className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}>
           {loadNote}
         </p>
       ) : null}
-      <div className="flex items-center justify-center gap-2">
+      <div className="ml-auto flex items-center gap-2">
         {secondaryAction}
         <Button
           className={cn(
@@ -530,14 +520,14 @@ export function TtsFooter({
         ) : error && !generationPresentation ? (
           <p
             role="alert"
-            className="text-center text-ui-11p5 leading-snug text-destructive"
+            className="text-ui-11p5 leading-snug text-destructive"
           >
             {error.reason}
             <GenerateActions actions={error.actions} />
           </p>
         ) : null}
       </div>
-    </div>
+    </>
   );
 }
 

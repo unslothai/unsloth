@@ -30,6 +30,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowLeftRightIcon,
   ArrowUpDownIcon,
@@ -41,19 +42,22 @@ import {
   ImageAdd02Icon,
   ImageCropIcon,
   InformationCircleIcon,
+  Layers01Icon,
+  MagicWand01Icon,
   PlusSignIcon,
   Refresh01Icon,
   SparklesIcon,
   UndoIcon,
   ViewIcon,
+  ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { ReloadIcon } from "@/lib/reload-icon";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { MEDIA_GENERATE_BAR_CLASS, ReloadPendingNote } from "@/components/media-generate-bar";
+import { ReloadPendingNote } from "@/components/media-generate-bar";
 import { MediaViewer } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
@@ -88,7 +92,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { readAfterUnload } from "@/lib/read-after-unload";
@@ -105,7 +108,6 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import { useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
-import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
   explicitFamily,
@@ -148,7 +150,41 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
-import { AdvancedDisclosure } from "@/components/advanced-disclosure";
+import {
+  AddPictureButton,
+  AtLevel,
+  COMPOSER_CARD,
+  COMPOSER_CHIPS,
+  COMPOSER_INPUT,
+  COMPOSER_ROW,
+  ComposerChip,
+  CreateDock,
+  CreateHeader,
+  CreatePanel,
+  type CreateTool,
+  CreateTools,
+  HeaderButton,
+  MediaSwitch,
+  MediaWall,
+  RatioGlyph,
+  RatioTiles,
+  SettingsToggle,
+  type WallPending,
+  readPicture,
+  useCreateView,
+  wallMedia,
+  wallPrompt,
+  ModelSettingsBar,
+  ResetValue,
+  announceModelSettings,
+  dismissModelSettings,
+  loadedModelRef,
+  sameSettings,
+  useModelSettings,
+  CREATE_PANEL_BODY,
+  ComposerPrompt,
+} from "@/features/create";
+import type { LibraryItem } from "@/features/library";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
@@ -228,18 +264,23 @@ import { isCloudRun } from "./lib/connection-run";
 import { DescribeImageButton } from "./describe-image-button";
 import { EditHistory } from "./edit-history";
 import { imageSourceUrl, readImageSources } from "./image-sources-api";
+import { CompareSlider } from "./compare-slider";
+import { ComposerSources } from "./composer-sources";
 import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   promptAfterStarter,
+  type ModelRef,
+  type Recipe,
   recommendedSettingsFor,
+  savedSettingsFor,
   type StarterEntry,
   type StarterOption,
   useImageCatalog,
 } from "@/features/media-catalog";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
-import { activeTier, qualityTiers, tierSettings } from "./lib/quality-tiers";
+import { activeTier, draftSettings, qualityTiers, sameArea, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
@@ -252,7 +293,7 @@ import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
-import { NegativePromptField, PROMPT_BOX_CLASS } from "@/components/negative-prompt-field";
+import { NegativePromptField } from "@/components/negative-prompt-field";
 import {
   ASPECT_RATIOS,
   AspectRatioSelect,
@@ -323,6 +364,7 @@ import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
   defaultSizeFor,
+  DEFAULT_RESOLUTION,
   defaultsFor,
   defaultsKeyFor,
   maxStepsFor,
@@ -334,6 +376,7 @@ import {
   stepsSliderMax,
 } from "./image-generation-defaults";
 import {
+  matchSourceSize,
   MIN_DIM,
   type SizeLimits,
   DEFAULT_SIZE_LIMITS,
@@ -731,6 +774,10 @@ const galleryCache: {
 };
 
 const PAGE_SIZE = 50;
+// More would bury the wall under one big batch.
+const MAX_PENDING_TILES = 8;
+// Enough to finish a draft at full size without moving what is in it.
+const DRAFT_DETAIL = 0.35;
 
 const RESYNC_MAX_ATTEMPTS = 3;
 
@@ -857,6 +904,13 @@ function formatTimestamp(epochSeconds: number): string {
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
+}
+
+/** Short enough for a tile: the step and what is left, else the phase. */
+function wallStepLabel(p: DiffusionGenerateProgress): string {
+  if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
+  const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
+  return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
 }
 
 const SETTLE_POLL_MS = 1000;
@@ -1006,6 +1060,7 @@ function SliderField({
   max,
   step,
   onChange,
+  initial,
   disabled,
 }: {
   label: string;
@@ -1015,6 +1070,8 @@ function SliderField({
   max: number;
   step: number;
   onChange: (v: number) => void;
+  /** The model's own value: a reset button shows while `value` differs. */
+  initial?: number;
   disabled?: boolean;
 }) {
   return (
@@ -1027,6 +1084,10 @@ function SliderField({
       max={max}
       step={step}
       onChange={onChange}
+      labelAction={
+        initial !== undefined &&
+        value !== initial && <ResetValue label={label} value={initial} onReset={() => onChange(initial)} />
+      }
       disabled={disabled}
     />
   );
@@ -1206,9 +1267,9 @@ function useSourceCompare(id: string | null) {
       });
     };
   }, [id]);
-  const hold = () => {
+  const toggle = () => {
     if (!id) return;
-    setComparing(true);
+    setComparing((on) => !on);
     if (wanted.current === id) return;
     wanted.current = id;
     fetchGalleryObjectUrl(imageSourceUrl(id, "init"))
@@ -1223,28 +1284,7 @@ function useSourceCompare(id: string | null) {
         toast.info("The source image is no longer kept");
       });
   };
-  const release = () => setComparing(false);
-  const isPress = (event: ReactKeyboardEvent) => event.key === "Enter" || event.key === " ";
-  return {
-    before: shown?.id === id ? shown?.url : undefined,
-    comparing,
-    compareProps: {
-      "aria-pressed": comparing,
-      onPointerDown: hold,
-      onPointerUp: release,
-      onPointerLeave: release,
-      onPointerCancel: release,
-      onBlur: release,
-      onKeyDown: (event: ReactKeyboardEvent) => {
-        if (!isPress(event)) return;
-        event.preventDefault();
-        hold();
-      },
-      onKeyUp: (event: ReactKeyboardEvent) => {
-        if (isPress(event)) release();
-      },
-    },
-  };
+  return { before: shown?.id === id ? shown?.url : undefined, comparing, toggle };
 }
 
 function PaintPreview({
@@ -1732,6 +1772,8 @@ type LastLoad = { repoId: string } & ImageLoadOptions & Pick<RememberedImageMode
   fieldFiles?: ImageComponentFiles;
 };
 
+const UNTOUCHED_SETTINGS: { steps: number; guidance: number; width: number; height: number } = { ...DEFAULT_GEN, ...DEFAULT_RESOLUTION };
+
 type PickRevert = {
   prev: string | null;
   steps: number;
@@ -1853,9 +1895,9 @@ const GalleryStripTile = memo(function GalleryStripTile({
       className={cn("group relative size-16 shrink-0", dragging && "opacity-40")}
     >
       {promptBoundary && (
-        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
+        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -top-1 left-2 right-2 h-px bg-border" />
       )}
-      {cueEdge && <StripDropLine edge={cueEdge} />}
+      {cueEdge && <StripDropLine edge={cueEdge} axis="y" />}
       <button
         type="button"
         onClick={() => actions.get().select(id)}
@@ -1875,7 +1917,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
         )}
         {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
         {selected && (
-          <span className="pointer-events-none absolute inset-0 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
+          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-[2.5px] ring-inset ring-foreground" />
         )}
       </button>
       {image.pinned && (
@@ -2009,11 +2051,6 @@ export function ImagesPage({
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [widthOpen, setWidthOpen] = useState(false);
   const [heightOpen, setHeightOpen] = useState(false);
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
   const [width, setWidth] = useState(1024);
   const [height, setHeight] = useState(1024);
   const [aspect, setAspect] = useState("1:1");
@@ -2045,6 +2082,7 @@ export function ImagesPage({
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
     }
     pickRecipeSuperseded.current = null;
+    dismissModelSettings("image");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
   }, []);
@@ -2052,6 +2090,7 @@ export function ImagesPage({
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
+    model: ModelRef;
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [maskBlur, setMaskBlur] = useState(MASK_BLUR_DEFAULT);
@@ -2154,14 +2193,15 @@ export function ImagesPage({
   const [controlType, setControlType] = useState<string>("passthrough");
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
-  const [advancedOpen, setAdvancedOpen] = usePersistedToggle(
-    "unsloth_images_advanced_open",
-  );
+  const advancedOpen = useCreateView((s) => s.panelOpen && s.level === "all");
+  // One result open over the wall. A tool other than Create always shows its picture.
+  const [stageOpen, setStageOpen] = useState(false);
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_images_live_preview_off");
   const livePreview = !livePreviewOff;
+  const [draftFirst, setDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
   const [fastCfgOn, setFastCfgOn] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
   // A restored recipe's own stop, sent until the switch is touched (null: the preset).
   const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
@@ -2474,36 +2514,53 @@ export function ImagesPage({
     residentDefaults,
     status?.generation_defaults,
   );
-  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
-    if (remote) return { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 };
-    const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
+  const residentModel = loadedModelRef(
+    status,
+    explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
+  );
+  const shownModel = external ? null : (pendingModelDefaults?.model ?? residentModel);
+  const shownSettings = useModelSettings(
+    "image",
+    shownModel,
+    pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance },
+  );
+  const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
+    shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
+  const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     // Reset restores the resident build's canvas, the same one the seed above applied. A constant
     // here would quietly undo it and put a 24 GB card back over its budget.
-    const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
-      modelKind: status?.model_kind,
-      transformerQuant: status?.transformer_quant,
-      transformerQuantSource: status?.resolved?.transformer_quant?.source,
-    });
+    const size =
+      startWidth && startHeight
+        ? { width: startWidth, height: startHeight }
+        : resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
+            modelKind: status?.model_kind,
+            transformerQuant: status?.transformer_quant,
+            transformerQuantSource: status?.resolved?.transformer_quant?.source,
+          });
     return {
       negativePrompt: "",
       width: size.width,
       height: size.height,
-      steps: recommended.steps,
-      guidance: recommended.guidance,
+      steps: startSteps,
+      guidance: startGuidance,
       batchSize: 1,
       runs: 1,
     };
   }, [
-    remote,
-    pendingModelDefaults,
-    residentSteps,
-    residentGuidance,
+    startSteps,
+    startGuidance,
+    startWidth,
+    startHeight,
     status?.base_repo,
     status?.repo_id,
     status?.model_kind,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
   ]);
+  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
+    () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
+    [localDefaultRecipe, remote],
+  );
   const applyRecipe = useCallback((recipe: { steps: number; guidance: number; width: number; height: number }) => {
     setSteps(recipe.steps);
     setGuidance(recipe.guidance);
@@ -2574,6 +2631,10 @@ export function ImagesPage({
     applyParams: applyImagePresetParams,
   });
   const claimImageRecipe = imagePresets.claimRecipe;
+  const formSettings = useRef(UNTOUCHED_SETTINGS);
+  useLayoutEffect(() => {
+    formSettings.current = { steps, guidance, width, height };
+  }, [steps, guidance, width, height]);
   const imageFormClaimId = imagePresets.formClaimId;
   const applyImageModelDefaults = useCallback(
     (
@@ -2581,6 +2642,8 @@ export function ImagesPage({
       effectiveFamilyOverride = familyOverride,
       forceLoad = false,
       ggufFilename: string | null = null,
+      // The file the loaded model will report, for a pick whose recipe goes by its repo alone.
+      modelFile = ggufFilename,
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
@@ -2592,12 +2655,16 @@ export function ImagesPage({
       const claimedAt = imageFormClaimId();
       pickRecipeSuperseded.current = () => imageFormClaimId() !== claimedAt;
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
-      const published = explicitFamily(effectiveFamilyOverride)
-        ? null
-        : recommendedSettingsFor(repoId, "image", ggufFilename);
+      const saved = savedSettingsFor("image", repoId, modelFile);
+      const published =
+        saved ??
+        (explicitFamily(effectiveFamilyOverride)
+          ? null
+          : recommendedSettingsFor(repoId, "image", ggufFilename));
       const recommended = published ?? defaultsFor(recipeKey);
+      const model = { repoId, filename: modelFile, family: effectiveFamilyOverride };
       pickDefaults.current = recommended;
-      setPendingModelDefaults(recommended);
+      setPendingModelDefaults({ ...defaultsFor(recipeKey), model });
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
@@ -2611,13 +2678,25 @@ export function ImagesPage({
       if (nativeSize) {
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
+        const matched = matchAspect(nativeSize.width, nativeSize.height);
+        setAspect(matched.key);
+        setPortrait(matched.portrait);
       }
       if (revert) {
         revert.appliedSteps = applied.steps;
         revert.appliedGuidance = applied.guidance;
       }
+      const before = formSettings.current;
+      const after = { ...before, ...applied, ...nativeSize };
+      if (sameSettings(before, after) || sameSettings(before, UNTOUCHED_SETTINGS)) return;
+      announceModelSettings("image", model, after, () => {
+        claimImageRecipe().commit();
+        pickDefaults.current = null;
+        heldLoraRecipe.current = null;
+        applyRecipe(before);
+      });
     },
-    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
+    [applyRecipe, claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
   );
 
   const [loadToast] = useState(() =>
@@ -2930,7 +3009,7 @@ export function ImagesPage({
     [pickImage],
   );
   const comparable = Boolean(selected?.sources?.init);
-  const { before, comparing, compareProps } = useSourceCompare(comparable ? (selected?.id ?? null) : null);
+  const { before, comparing, toggle: toggleCompare } = useSourceCompare(comparable ? (selected?.id ?? null) : null);
   const selectedSrc = selected ? srcById[selected.id] : undefined;
   const selectedThumb = selected ? thumbById[selected.id] : undefined;
   const stagePicture = useMemo<StagePicture | null>(
@@ -3111,7 +3190,7 @@ export function ImagesPage({
         }
       },
       // rootMargin applies to the ROOT box only, so the root must be the scrolling strip.
-      { root, rootMargin: "0px 600px" },
+      { root, rootMargin: "600px 0px" },
     );
     for (const tile of root.querySelectorAll("[data-image-id]")) io.observe(tile);
     return () => io.disconnect();
@@ -3324,7 +3403,7 @@ export function ImagesPage({
     (image: GalleryImage) => downloadImage(image, "png", srcById[image.id]),
     [srcById],
   );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId));
+  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId), { axis: "y" });
   const imagesRef = useRef(images);
   imagesRef.current = images;
   useGalleryImageDropSource(
@@ -4296,23 +4375,13 @@ export function ImagesPage({
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) return;
     }
-    const d = { steps: residentSteps, guidance: residentGuidance };
     setPendingModelDefaults(null);
-    setSteps(d.steps);
-    setGuidance(d.guidance);
-    // Read the canvas from the ENGAGED build, so a declined quant request keeps 1024.
-    const size = resolutionFor(status?.base_repo ?? repoId, {
-      modelKind: status?.model_kind,
-      transformerQuant: status?.transformer_quant,
-      transformerQuantSource: status?.resolved?.transformer_quant?.source,
-    });
-    setWidth(size.width);
-    setHeight(size.height);
-    const matched = matchAspect(size.width, size.height);
-    setAspect(matched.key);
-    setPortrait(matched.portrait);
+    // Its canvas is read from the ENGAGED build, so a declined quant request keeps 1024.
+    applyRecipe(localDefaultRecipe);
     setReferenceRaise(null);
   }, [
+    applyRecipe,
+    localDefaultRecipe,
     imagePresets.storedRecipe,
     residentDefaults,
     residentSteps,
@@ -4324,8 +4393,6 @@ export function ImagesPage({
     status?.model_kind,
     status?.gguf_filename,
     status?.component_files,
-    status?.transformer_quant,
-    status?.resolved?.transformer_quant?.source,
   ]);
 
   const loadedEngineKey =
@@ -5454,6 +5521,7 @@ export function ImagesPage({
       if (lookup !== routedLookup.current) return;
       if (found) {
         pickImage(routedItem);
+        setStageOpen(true);
       } else {
         toast(translate("library.toast.imageNotFound"), {
           description: translate("library.toast.notFoundDescription"),
@@ -5621,7 +5689,7 @@ export function ImagesPage({
           quantRevert.current = revert;
           setPickInFlight(quantRevert.current !== null);
           setQuant(null);
-          applyImageModelDefaults(id, nextFamilyOverride);
+          applyImageModelDefaults(id, nextFamilyOverride, false, null, spec.filename);
         }
         void loadOrStage(
           pipelineTarget.repoId,
@@ -6123,6 +6191,44 @@ export function ImagesPage({
       </Field>
     ) : null;
 
+  const resolutionField = (
+    <Field
+      label="Resolution"
+      hint={
+        workflow === "transform"
+          ? "Caps the output size. The source image is scaled down to fit inside this box, keeping its aspect ratio, so the result may be smaller than the values shown."
+          : workflow === "inpaint" ||
+              workflow === "extend" ||
+              workflow === "upscale" ||
+              (workflow === "edit" && !unifiedEdit)
+            ? "Not used by this workflow: the output size comes from the source image. Upload a smaller image to generate at a smaller size."
+            : `Width and height in pixels. Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`
+      }
+    >
+      <div className="flex items-center gap-2">
+        <DimensionSelect
+          icon={ArrowLeftRightIcon}
+          label="Width"
+          value={width}
+          open={active && widthOpen}
+          onOpenChange={(o) => setWidthOpen(active && o)}
+          onChange={changeWidth}
+          options={dimOptions(sizeLimits)}
+          snap={(n) => snapDim(n, sizeLimits)}
+        />
+        <DimensionSelect
+          icon={ArrowUpDownIcon}
+          label="Height"
+          value={height}
+          open={active && heightOpen}
+          onOpenChange={(o) => setHeightOpen(active && o)}
+          onChange={changeHeight}
+          options={dimOptions(sizeLimits)}
+          snap={(n) => snapDim(n, sizeLimits)}
+        />
+      </div>
+    </Field>
+  );
   const sizeControls = (
     <>
       <Field
@@ -6138,42 +6244,7 @@ export function ImagesPage({
           onFlip={flipDimensions}
         />
       </Field>
-      {(!hosted || hosted.size_limits) && <Field
-        label="Resolution"
-        hint={
-          workflow === "transform"
-            ? "Caps the output size. The source image is scaled down to fit inside this box, keeping its aspect ratio, so the result may be smaller than the values shown."
-            : workflow === "inpaint" ||
-                workflow === "extend" ||
-                workflow === "upscale" ||
-                (workflow === "edit" && !unifiedEdit)
-              ? "Not used by this workflow: the output size comes from the source image. Upload a smaller image to generate at a smaller size."
-              : `Width and height in pixels. Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`
-        }
-      >
-        <div className="flex items-center gap-2">
-          <DimensionSelect
-            icon={ArrowLeftRightIcon}
-            label="Width"
-            value={width}
-            open={active && widthOpen}
-            onOpenChange={(o) => setWidthOpen(active && o)}
-            onChange={changeWidth}
-            options={dimOptions(sizeLimits)}
-            snap={(n) => snapDim(n, sizeLimits)}
-          />
-          <DimensionSelect
-            icon={ArrowUpDownIcon}
-            label="Height"
-            value={height}
-            open={active && heightOpen}
-            onOpenChange={(o) => setHeightOpen(active && o)}
-            onChange={changeHeight}
-            options={dimOptions(sizeLimits)}
-            snap={(n) => snapDim(n, sizeLimits)}
-          />
-        </div>
-      </Field>}
+      {(!hosted || hosted.size_limits) && resolutionField}
       {showOfficialPresets && (
         <Field label={presetsCopy.label} hint={presetsCopy.hint}>
           <Select
@@ -6205,7 +6276,39 @@ export function ImagesPage({
   );
 
   const tierNow = { width, height, steps, guidance: effectiveGuidance };
-  const tiers = qualityTiers(imageDefaultRecipe, maxSteps ?? STEPS_REQUEST_MAX);
+  const recommended = shownSettings?.recommended;
+  const tiers = qualityTiers(
+    recommended
+      ? { ...recommended, width: recommended.width ?? 1024, height: recommended.height ?? 1024 }
+      : imageDefaultRecipe,
+    maxSteps ?? STEPS_REQUEST_MAX,
+  );
+  const defaultArea = imageDefaultRecipe.width * imageDefaultRecipe.height;
+  const settingsChanged =
+    steps !== imageDefaultRecipe.steps ||
+    effectiveGuidance !== imageDefaultRecipe.guidance ||
+    !sameArea(width * height, defaultArea);
+  // Reset keeps the shape; saved settings bring their own.
+  const applyModelSettings = (recipe: Recipe) => {
+    const size =
+      recipe.width && recipe.height
+        ? { width: recipe.width, height: recipe.height }
+        : { width: DEFAULT_RESOLUTION.width, height: DEFAULT_RESOLUTION.height };
+    if (recipe.source === "saved") {
+      applyRecipe({ ...recipe, ...size });
+      return;
+    }
+    const next = tierSettings(
+      { id: "recommended", label: "", steps: recipe.steps, guidance: recipe.guidance, area: size.width * size.height },
+      tierNow,
+      sizeLimits,
+    );
+    applyRecipe(next);
+  };
+  // Enhancing redraws the draft through Upscale, so a model without it gets no drafts.
+  const canDraft = !external && workflow === "create" && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const drafting = draftFirst && canDraft;
+  const shownTiers = tiers.filter((tier) => tier.id !== "draft");
   const applyTier = (id: string) => {
     const tier = tiers.find((t) => t.id === id);
     if (!tier) return;
@@ -6406,6 +6509,11 @@ export function ImagesPage({
       return;
     }
 
+    const draft =
+      drafting && !compare && !vary
+        ? draftSettings({ width: w, height: h, steps, guidance: effectiveGuidance }, sizeLimits)
+        : null;
+
     // One run's request; Generate sends them here one by one, Queue hands them all to the server queue.
     const requestFor = (i: number): DiffusionGenerateRequest => {
       const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
@@ -6413,9 +6521,10 @@ export function ImagesPage({
         prompt: prompt.trim(),
         // Only send a negative prompt when guidance uses it, so the recipe does not record one the model ignored.
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
-        width: omitSize ? undefined : w,
-        height: omitSize ? undefined : h,
-        steps,
+        width: omitSize ? undefined : (draft?.width ?? w),
+        height: omitSize ? undefined : (draft?.height ?? h),
+        steps: draft?.steps ?? steps,
+        draft: draft ? { width: w, height: h, steps } : undefined,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
@@ -6430,7 +6539,7 @@ export function ImagesPage({
         ...condInpaint,
         upscale: condUpscale,
         upscale_model: isUpscale ? upscaleModelRequest(upscaleModel, upscaleModels) : undefined,
-        hires: hiresRequest(hires, hiresCapability, workflow),
+        hires: draft ? undefined : hiresRequest(hires, hiresCapability, workflow),
         allow_oversized: allowOversizedSent ? true : undefined,
         live_preview: livePreview,
         ...samplerRequestFields(samplerOptions, samplerChoice),
@@ -6686,7 +6795,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -6794,11 +6903,13 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
+    const full = { ...size, steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps, guidance: 0 };
+    const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
-        width: size.width,
-        height: size.height,
-        steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps,
+        width: run.width,
+        height: run.height,
+        steps: run.steps,
         batch: batchSize,
         runs: count,
         workflow: WORKFLOW_TABS.find((tab) => tab.id === workflow)?.requires ?? "txt2img",
@@ -6806,7 +6917,7 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, editSize, external, height, hires, hiresCapability, images, maxSteps, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, maxSteps, sizeLimits, sourceDims, status, steps, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -7312,6 +7423,265 @@ export function ImagesPage({
       <LoadedBuildSummary status={status} />
     </>
   );
+  const stageShown = stageOpen || workflow !== "create";
+  const showWall = () => {
+    setStageOpen(false);
+    if (workflow !== "create") setWorkflow("create");
+  };
+  const openWallItem = (item: LibraryItem) => {
+    const media = wallMedia(item.id);
+    const id = item.id.slice(item.id.indexOf(":") + 1);
+    if (media === "video") void navigateToChat({ to: "/video", search: { item: id } });
+    else if (media === "audio") void navigateToChat({ to: "/audio", search: { item: id } });
+    else if (images.some((image) => image.id === id)) {
+      pickImage(id);
+      setStageOpen(true);
+    } else void navigateSelf({ to: "/images", search: { item: id } });
+  };
+  const wallMenu = (item: LibraryItem) => {
+    const id = wallMedia(item.id) === "image" ? item.id.slice("image:".length) : null;
+    const image = id ? images.find((candidate) => candidate.id === id) : undefined;
+    if (!image) return null;
+    return (
+      <GalleryItemMenu
+        variant="overlay"
+        noun="image"
+        active={active}
+        pinned={Boolean(image.pinned)}
+        archived={Boolean(image.archived)}
+        favorite={isFavorite(item.id)}
+        onToggleFavorite={() => toggleFavorite(item.id)}
+        onTogglePin={() => void handleTogglePin(image.id, !image.pinned)}
+        onToggleArchive={() => void handleArchive(image.id)}
+        onDelete={() => void handleDelete(image.id)}
+        onDownload={() => void handleQuickDownload(image)}
+        onAddToProject={(projectId) => addGalleryImageToProject(image.id, projectId)}
+        leadingItems={editImageItem(image)}
+      />
+    );
+  };
+  const outputRatio =
+    workflow === "create" || workflow === "reference"
+      ? width / height
+      : sourceDims
+        ? sourceDims.width / sourceDims.height
+        : 1;
+  const wallPending: WallPending[] =
+    busy === "generating"
+      ? Array.from({ length: Math.min(batchSize, MAX_PENDING_TILES) }, (_, index) => ({
+          id: `pending-${index}`,
+          ratio: outputRatio,
+          label: genStep ? wallStepLabel(genStep) : "Starting…",
+          progress: genStep ? genStep.fraction : null,
+          preview: index === 0 ? livePreviewSrc : undefined,
+        }))
+      : [];
+  const toolList: CreateTool[] = WORKFLOW_TABS.map(({ id, label, icon }) => ({
+    id,
+    label,
+    icon,
+    blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
+  }));
+  const pickTool = (id: string) => {
+    const next = id as WorkflowId;
+    setStageOpen(true);
+    setWorkflow(next);
+    if (next === "create" || !stagePicture || (initImage && initSourceId === stagePicture.id)) return;
+    const claimed = ++editRequest.current;
+    stagePicture
+      .read()
+      .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, stagePicture.id))
+      .catch(() => toast.error("Could not read the image"));
+  };
+  const addPicture = async (file: File) => {
+    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
+    if (!dataUrl) return;
+    if (workflow === "create") applyEditSource(dataUrl);
+    else if (!initImage) handleInitChange(dataUrl);
+    else if (takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+    else handleInitChange(dataUrl);
+  };
+  const removePicture = (index: number) => {
+    if (index === 0) handleInitChange(null);
+    else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+  };
+  const takesMoreImages =
+    (workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit))) &&
+    referenceImages.length < maxExtras;
+  const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
+  const generateNow = () => {
+    if (generateButton.disabled) return;
+    if (busy === "generating") {
+      if (canQueue && compareRun === null) handleQueue();
+    } else if (generateButton.action === "queue") handleQueue();
+    else void handleGenerateWithRecall();
+  };
+  const enhanceable = (image: GalleryImage | null | undefined) =>
+    Boolean(image?.draft) && !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const [enhanceQueued, setEnhanceQueued] = useState(false);
+  const enhanceDraft = async (image: GalleryImage) => {
+    const full = image.draft;
+    if (!full || busy !== null) return;
+    const claimed = ++editRequest.current;
+    let source: string;
+    try {
+      source = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE);
+    } catch {
+      toast.error("Could not read the draft");
+      return;
+    }
+    if (claimed !== editRequest.current) return;
+    setWorkflow("upscale");
+    setPromptFor("upscale", image.prompt);
+    handleInitChange(source, image.id);
+    setUpscaleFactor(Math.min(4, Math.max(1, full.width / image.width)));
+    setUpscaleStrength(DRAFT_DETAIL);
+    setUpscaleModel(null);
+    setSteps(full.steps);
+    setGuidance(image.guidance);
+    setEnhanceQueued(true);
+  };
+  useEffect(() => {
+    if (!enhanceQueued || busy !== null || workflow !== "upscale" || !initImage) return;
+    setEnhanceQueued(false);
+    void handleGenerate();
+    setWorkflow("create");
+  }, [enhanceQueued, busy, workflow, initImage, handleGenerate, setWorkflow]);
+  // Enter flushes the typed prompt first; the run starts from the render that has it.
+  const [submitAsk, setSubmitAsk] = useState(0);
+  const submitDone = useRef(0);
+  useEffect(() => {
+    if (submitAsk === submitDone.current) return;
+    submitDone.current = submitAsk;
+    generateNow();
+  });
+
+  const sizePopover = (
+    <>
+      <RatioTiles
+        value={aspect}
+        portrait={portrait}
+        onPick={(key, turned) => {
+          const [a, b] = ASPECT_RATIOS[key];
+          const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);
+          setWidth(next.width);
+          setHeight(next.height);
+          setAspect(key);
+          setPortrait(turned);
+        }}
+      />
+      {(!hosted || hosted.size_limits) && resolutionField}
+    </>
+  );
+  const strengthControls = (
+    <SliderField
+      label="Strength"
+      hint="How much to redraw the source. Low keeps the original composition; high reimagines it from the prompt."
+      value={strength}
+      min={0.1}
+      max={1}
+      step={0.05}
+      onChange={setStrength}
+    />
+  );
+  const extendControls = (
+    <>
+      <SliderField
+        label="Expand by"
+        hint="How far to grow each selected side, as a percent of the image's size."
+        value={extendPct}
+        min={10}
+        max={100}
+        step={5}
+        onChange={setExtendPct}
+      />
+      <Field label="Sides" hint="Which edges to extend.">
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ["top", "Top"],
+              ["bottom", "Bottom"],
+              ["left", "Left"],
+              ["right", "Right"],
+            ] as Array<[keyof ExtendSides, string]>
+          ).map(([key, label]) => {
+            const on = extendSides[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setExtendSides((s) => ({ ...s, [key]: !s[key] }))}
+                className={cn(
+                  // No border in either mode: the fill alone marks the state, and a ring would not survive
+                  // mouse focus anyway (index.css blanks it).
+                  "rounded-full px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  on
+                    ? "bg-wash-15 text-foreground hover:bg-wash-20 dark:bg-wash-25 dark:hover:bg-wash-30"
+                    : "bg-muted text-muted-foreground hover:bg-muted/70 hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </Field>
+    </>
+  );
+  const upscaleControls = (
+    <>
+      <SliderField
+        label="Scale"
+        hint="How much larger to make the image. The output size is the source size times this factor (capped and rounded to a multiple of 16)."
+        value={upscaleFactor}
+        min={1.5}
+        max={4}
+        step={0.5}
+        onChange={setUpscaleFactor}
+      />
+      <SliderField
+        label="Detail strength"
+        hint="How much new detail to add while upscaling. Low keeps the image faithful to the source; high adds more (and may drift). 0.35 is a good hires-fix default."
+        value={upscaleStrength}
+        min={0.1}
+        max={0.6}
+        step={0.05}
+        onChange={setUpscaleStrength}
+      />
+      <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
+    </>
+  );
+  const countControls = (
+    <>
+      <SliderField
+        label={cloud ? "Images" : "Batch size"}
+        hint={
+          cloud
+            ? "How many images to ask for at once."
+            : "How many images to make at once. Faster than running them one by one, but uses more VRAM. They share a seed but each one is different."
+        }
+        value={batchSize}
+        min={1}
+        max={maxBatch}
+        step={1}
+        onChange={setBatchSize}
+      />
+      <SliderField
+        label="Runs"
+        hint={
+          cloud
+            ? "How many times to repeat the request, one after another."
+            : "How many times to repeat the generation, one after another. Each run uses the next seed, so the images differ and can be reproduced."
+        }
+        value={count}
+        min={1}
+        max={RUNS_SLIDER_MAX}
+        step={1}
+        onChange={setCount}
+      />
+    </>
+  );
 
   return (
     <div
@@ -7319,106 +7689,72 @@ export function ImagesPage({
       style={railRootStyle}
       className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
-      {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
-      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-        <div
-          className={cn(
-            "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
-            isMobile
-              ? "pl-12"
-              : !pinned && isTauri
-                ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-                : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
-          )}
-        >
-          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-            {pageMode === "train" ? (
-              <TrainBaseSelector
-                families={trainFamilies}
-                familyName={trainFamilyName}
-                base={trainBaseChoice}
-                onSelect={(family, repo) => {
-                  setTrainFamilyName(family);
-                  setTrainBaseChoice(repo);
-                }}
-              />
-            ) : (
-              <ModelSelector
-                triggerDataTour="images-model"
-                models={imageModels}
-                externalModels={externalModels}
-                value={(external && externalModelId) || selectorModelId}
-                loadedModelIdOverride={selectorModelId}
-                loadedPrecisionOverride={
-                  !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-                }
-                activeGgufVariant={quant}
-                onValueChange={handleModelSelect}
-                resolveDownloadFootprint={resolveDownloadFootprint}
-                loaded={busy === "unloading" ? false : undefined}
-                onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
-                variant="ghost"
-                className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
-                task={IMAGE_GEN_TASKS}
-                catalog={imageCatalog}
-                rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
-                opaqueKind={opaqueKind}
-                hubCapability="image-gen"
-                placeholder="Select image model"
-                open={active && selectorOpen}
-                onOpenChange={(o) => setSelectorOpen(active && o)}
-              />
-            )}
-            {pageMode !== "train" && busy === "loading" && (
-              <Tooltip>
-                <TooltipTrigger asChild={true}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label="Cancel load"
-                    className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
-                    onClick={() => void handleCancelLoad()}
-                  >
-                    Cancel load
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Stop loading this model</TooltipContent>
-              </Tooltip>
-            )}
-            {pageMode !== "train" && busy === "loading" && closedLoad && (
-              <LoadInlineStatus p={closedLoad} />
-            )}
+      {pageMode === "train" ? (
+        <>
+          <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
+          <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
+            <div
+              className={cn(
+                "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
+                isMobile
+                  ? "pl-12"
+                  : !pinned && isTauri
+                    ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+                    : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
+              )}
+            >
+              <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
+                <TrainBaseSelector
+                  families={trainFamilies}
+                  familyName={trainFamilyName}
+                  base={trainBaseChoice}
+                  onSelect={(family, repo) => {
+                    setTrainFamilyName(family);
+                    setTrainBaseChoice(repo);
+                  }}
+                />
+              </div>
+            </div>
+            <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
+              <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
+                <PillTabs
+                  dataTour="images-mode"
+                  ariaLabel="Page mode"
+                  value={pageMode}
+                  onValueChange={(v) => setPageMode(v as "create" | "train")}
+                  fit={true}
+                  className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
+                  tabs={[
+                    { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
+                    { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
+                  ]}
+                />
+              </div>
+              {/* The chat header's right inset. */}
+              <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
+                <MediaApiButton
+                  kind="images"
+                  model={status?.loaded ? (status.repo_id ?? null) : null}
+                />
+                <LibraryPageLink tab="images" iconOnly={true} />
+                <SiblingMediaPageLink to="/video" />
+              </MediaHeaderActions>
+            </div>
           </div>
-        </div>
-        <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-            <PillTabs
-              dataTour="images-mode"
-              ariaLabel="Page mode"
-              value={pageMode}
-              onValueChange={(v) => setPageMode(v as "create" | "train")}
-              fit={true}
-              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-              tabs={[
-                { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
-                { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
-              ]}
-            />
-          </div>
-          {/* The chat header's right inset. */}
-          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-            <MediaApiButton
-              kind="images"
-              model={status?.loaded ? (status.repo_id ?? null) : null}
-            />
-            <LibraryPageLink tab="images" iconOnly={true} />
-            <SiblingMediaPageLink to="/video" />
-          </MediaHeaderActions>
-        </div>
-      </div>
+        </>
+      ) : (
+        <CreateHeader back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+          <MediaApiButton
+            kind="images"
+            model={status?.loaded ? (status.repo_id ?? null) : null}
+          />
+          <LibraryPageLink tab="images" iconOnly={true} />
+          <span data-tour="images-mode" className="flex">
+            <HeaderButton label="Train on your own pictures" icon={TestTubeOutlineIcon} onClick={() => setPageMode("train")} />
+          </span>
+        </CreateHeader>
+      )}
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
@@ -7445,52 +7781,685 @@ export function ImagesPage({
         </div>
       )}
       {pageMode !== "train" && (
-      /* Settings column + preview canvas. Structural borders stay edge-to-edge; spacing belongs inside each pane.
-         The same 50rem page-container breakpoint drives this body and the header above. */
-      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden @[50rem]:flex-row @[50rem]:overflow-hidden">
-        <div
-          data-tour="images-settings"
-          className="flex w-full shrink-0 flex-col border-b border-border/60 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0"
-        >
+        <div className="relative flex min-h-0 w-full min-w-0 flex-1">
           <div
-            ref={attachSettingsScroll}
-            onScroll={onSettingsScroll}
-            className={cn(
-              "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0px))]",
-              settingsFadeClass,
-            )}
+            ref={previewDropRef}
+            data-tour="images-preview"
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            onDragOver={onImportDragOver}
+            onDrop={onImportDrop}
           >
-            <div className="mb-2 flex items-start justify-between gap-3">
-              <div className="min-w-0 grid gap-1.5">
-                <h2 className="flex items-center gap-2 font-heading text-xl font-medium leading-none text-foreground">
-                  <HugeiconsIcon
-                    icon={activeWorkflowTab.icon}
-                    className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0"
+            <input
+              ref={importFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              data-testid="images-import-settings-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importSettingsFromFile(file);
+              }}
+            />
+            {viewerImage && viewerSrc && (
+              <MediaViewer
+                open={true}
+                onOpenChange={(open) => !open && setViewerId(null)}
+                title={viewerImage.prompt || t("library.viewer.untitledImage")}
+                meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
+                media={true}
+                noun="image"
+                actions={{
+                  primary: {
+                    label: t("library.menu.chatAboutThis"),
+                    icon: MessageCircleIcon,
+                    onClick: () =>
+                      void chatAboutMedia(
+                        navigateToChat,
+                        // WebKit shows the object URL but cannot refetch it.
+                        () => fetchGalleryResponse(viewerImage.url),
+                        viewerImage.prompt,
+                        "image",
+                      ),
+                  },
+                  onDownload: () => void handleQuickDownload(viewerImage),
+                  reveal: revealLabel
+                    ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
+                    : undefined,
+                  favorite: isFavorite(`image:${viewerImage.id}`),
+                  onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
+                  onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
+                  onDelete: () => {
+                    setViewerId(null);
+                    void handleDelete(viewerImage.id);
+                  },
+                }}
+              >
+                <img src={viewerSrc} alt={viewerImage.prompt} className="size-full object-contain" />
+              </MediaViewer>
+            )}
+            <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
+              <MediaWall
+                active={active && !stageShown}
+                pending={wallPending}
+                onOpen={openWallItem}
+                onUsePrompt={(item) => setPromptFor("create", wallPrompt(item))}
+                tileMenu={wallMenu}
+                onEnhance={
+                  external || busy !== null || !status?.loaded || !isWorkflowEnabled("upscale", supported)
+                    ? undefined
+                    : (item) => {
+                        const draft = images.find((image) => `image:${image.id}` === item.id);
+                        if (draft) void enhanceDraft(draft);
+                      }
+                }
+                empty={
+                  <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
+                    <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
+                    {busy === "generating" ? null : emptyStage}
+                  </div>
+                }
+              />
+            </div>
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)]",
+                !stageShown && "hidden",
+              )}
+            >
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                {painter && initImage && (
+                  <PaintStage
+                    key={`${painter}-${paintRound}`}
+                    image={initImage}
+                    mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
+                    hidden={!paintShown || !active}
+                    memoryRef={painter === "inpaint" ? inpaintPaint : editPaint}
+                    applyMask={pendingMask}
+                    onMaskApplied={onMaskApplied}
+                    onLayerChange={painter === "inpaint" ? setMaskImage : onLocalizedLayer}
+                    onColorsChange={painter === "inpaint" ? undefined : onLocalizedColors}
                   />
-                  {activeWorkflowTab.heading ?? activeWorkflowTab.label}
-                </h2>
-                <p className="text-xs leading-snug text-muted-foreground">
-                  {activeWorkflowTab.hint}
-                </p>
-              </div>
+                )}
+                <div
+                  className={cn(
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))] @[70rem]:pl-[calc(128px*var(--ui-space-scale,1))]",
+                    paintShown && "hidden",
+                  )}
+                >
+                  {painter && !paintShown && busy !== "generating" && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="absolute bottom-4 left-4 z-10 h-10 gap-1.5 rounded-full px-4 shadow-lg"
+                      onClick={openPainter}
+                    >
+                      <HugeiconsIcon icon={PaintbrushIcon} className="size-3.5" />
+                      {painter === "inpaint" ? "Edit mask" : "Edit region"}
+                    </Button>
+                  )}
+                  {selected && !stagePreviewSrc && (
+                    <EditHistory image={selected} images={images} thumbs={thumbById} onPick={pickVersion} />
+                  )}
+                  {stagePreviewSrc ? (
+                    <img
+                      src={stagePreviewSrc}
+                      alt="Live preview of the image being generated"
+                      data-testid="images-live-preview"
+                      style={{ maxWidth: width, maxHeight: height }}
+                      className="media-stage-shadow size-full object-contain shadow-sm"
+                    />
+                  ) : selected && selectedSrc ? (
+                    <>
+                      {comparing && before ? (
+                        <CompareSlider before={before} after={selectedSrc} width={selected.width} height={selected.height} />
+                      ) : (
+                        <img
+                          src={selectedSrc}
+                          alt={selected.prompt}
+                          style={TRANSPARENCY_CHECKER}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={openImageLabel(t, selected.prompt)}
+                          onClick={openViewer}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              openViewer();
+                            }
+                          }}
+                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
+                        />
+                      )}
+                      {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
+                          live in the Recipe popover. */}
+                      {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
+                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t("library.viewer.openImage")}
+                          title={t("library.viewer.openImage")}
+                          onClick={(event) => {
+                            // Safari does not focus a clicked button, and the viewer returns focus to what had it.
+                            event.currentTarget.focus();
+                            openViewer();
+                          }}
+                        >
+                          <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
+                        </Button>
+                        <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
+                        {enhanceable(selected) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5"
+                            title="Finish this draft at full size. Small details may change."
+                            disabled={busy !== null}
+                            onClick={() => void enhanceDraft(selected)}
+                          >
+                            <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-4" />
+                            Enhance
+                          </Button>
+                        )}
+                        {comparable && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5 aria-pressed:bg-muted"
+                            title="Compare with the image this was made from"
+                            aria-pressed={comparing}
+                            onClick={toggleCompare}
+                          >
+                            <HugeiconsIcon icon={ViewIcon} strokeWidth={1.75} className="size-4" />
+                            Before
+                          </Button>
+                        )}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild={true}>
+                            <Button size="sm" variant="ghost" className="gap-1.5">
+                              <HugeiconsIcon icon={Download01Icon} className="size-4" />
+                              Download
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onClick={() => void downloadImage(selected, "png", selectedSrc)}
+                            >
+                              PNG (lossless)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void downloadImage(selected, "jpeg", selectedSrc)}
+                            >
+                              JPEG (smaller)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void downloadImage(selected, "webp", selectedSrc)}
+                            >
+                              WebP
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onClick={() => useSettingsDialogStore.getState().openDialog("library")}
+                              className="justify-between gap-4 text-muted-foreground"
+                            >
+                              Info stamp
+                              <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                        <GalleryItemMenu
+                          noun="image"
+                          active={active}
+                          pinned={Boolean(selected.pinned)}
+                          archived={Boolean(selected.archived)}
+                          favorite={isFavorite(`image:${selected.id}`)}
+                          onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
+                          onTogglePin={() =>
+                            void handleTogglePin(selected.id, !selected.pinned)
+                          }
+                          onToggleArchive={() => void handleArchive(selected.id)}
+                          onDelete={() => void handleDelete(selected.id)}
+                          onDownload={() => void handleQuickDownload(selected)}
+                          onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
+                          leadingItems={editImageItem(selected)}
+                        />
+                      </div>
+                    </>
+                  ) : selected ? (
+                    <>
+                      {selectedThumb && (
+                        <img
+                          src={selectedThumb}
+                          alt={selected.prompt}
+                          style={{ maxWidth: selected.width, maxHeight: selected.height }}
+                          className="size-full object-contain"
+                        />
+                      )}
+                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                        {srcErrors[selected.id] ? (
+                          <>
+                            <span role="alert" className="sr-only">Full-resolution download failed.</span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="gap-1.5"
+                              title="Full-resolution download failed. Retry downloading."
+                              onClick={() => void ensureSrc(selected)}
+                            >
+                              <HugeiconsIcon icon={ReloadIcon} className="size-4" />
+                              Retry download
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5"
+                            disabled
+                            title="Loading full-resolution image…"
+                          >
+                            <Spinner className="size-4" label="Loading full-resolution image" />
+                            Loading image…
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  ) : busy === "generating" ? null : (
+                    emptyStage
+                  )}
 
-              {workflow === "create" && (
-                // Top edge on the icon's drawn top (its stroke starts 1.25/24 into the glyph).
-                <div className="mt-[calc((var(--text-xl)-18px*var(--ui-space-scale,1))/2+18px*var(--ui-space-scale,1)*0.052)]">
-                  <MediaGenerationPresetControl
-                    kind="image"
-                    presets={imagePresets.presets}
-                    activePreset={imagePresets.activePreset}
-                    ready={imagePresets.presetsReady}
-                    hasUnsavedChanges={imagePresets.hasUnsavedChanges}
-                    onSelect={imagePresets.selectPreset}
-                    onSave={imagePresets.savePreset}
-                    onDelete={imagePresets.deletePreset}
-                    onImportFromFile={() => importFileRef.current?.click()}
-                    onPasteParameters={() => setPasteOpen(true)}
-                  />
+                  {busy === "generating" && (
+                    <div
+                      className={cn(
+                        "pointer-events-none absolute flex justify-center px-4",
+                        selectedSrc || livePreviewSrc ? "inset-x-0 bottom-4" : "inset-0 items-center",
+                      )}
+                    >
+                      <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
+                        <ModelLoadDescription
+                          className="min-h-0"
+                          title={
+                            compareRun && genDone != null
+                              ? compareRun.title(genDone)
+                              : genDone != null && count > 1
+                                ? `Run ${genDone + 1}/${count}`
+                                : null
+                          }
+                          message="Starting…"
+                          progressPercent={genStep ? genStep.fraction * 100 : null}
+                          progressLabel={genStep ? genStepLabel(genStep) : null}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {(images.length > 0 || busy === "generating") && (
+                <div
+                  ref={stripRef}
+                  {...stripReorder.stripProps}
+                  aria-label="History"
+                  className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 [scrollbar-width:none] @max-[40rem]:hidden"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) void loadMore();
+                  }}
+                >
+                  {busy === "generating" && (
+                    <button
+                      type="button"
+                      data-testid="images-live-tile"
+                      aria-label="Follow the running generation"
+                      title="Follow the running generation"
+                      onClick={() => setPickedDuringRun(false)}
+                      className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
+                    >
+                      {livePreviewSrc ? (
+                        <img src={livePreviewSrc} alt="" className="size-full object-cover" />
+                      ) : (
+                        <Spinner className="size-5 text-muted-foreground" />
+                      )}
+                    </button>
+                  )}
+                  {images.map((image) => (
+                    <GalleryStripTile
+                      key={image.id}
+                      image={image}
+                      src={thumbById[image.id] ?? srcById[image.id]}
+                      selected={!stagePreviewSrc && image.id === selected?.id}
+                      menuOpen={tileMenuId === image.id}
+                      active={active}
+                      favorite={isFavorite(`image:${image.id}`)}
+                      dragging={stripReorder.draggingId === image.id}
+                      cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
+                      promptBoundary={promptBoundaries.has(image.id)}
+                      actions={stripTileActions}
+                    />
+                  ))}
+                  {hasMore && (
+                    <div className="flex size-16 shrink-0 items-center justify-center">
+                      <Spinner className="size-4 text-muted-foreground" />
+                    </div>
+                  )}
                 </div>
               )}
+            </div>
+            <CreateDock>
+              <GenerationQueuePanel
+                jobs={imageQueue.jobs}
+                onCancel={handleCancelQueued}
+                onMove={handleMoveQueued}
+                onClear={handleClearQueue}
+              />
+              {stageShown && (
+                <CreateTools label="Change this image" tools={toolList} value={workflow} onPick={pickTool} />
+              )}
+              <form
+                data-tour="images-settings"
+                data-testid="images-composer"
+                className={COMPOSER_CARD}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  generateNow();
+                }}
+              >
+                {workflow !== "create" && (
+                  <ComposerSources
+                    images={composerImages}
+                    word={imageWord}
+                    stage={stagePicture}
+                    onRemove={removePicture}
+                    onUseStage={handleInitChange}
+                  />
+                )}
+                <ComposerPrompt hint={(external ? remote : status)?.prompt_hint || undefined}>
+                  <DeferredTextarea
+                    data-type-to-activate="prompt"
+                    rows={1}
+                    aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
+                    className={COMPOSER_INPUT}
+                    placeholder={
+                      examplesDismissed[workflow] ? undefined : WORKFLOW_EXAMPLE_PROMPTS[workflow]
+                    }
+                    value={prompt}
+                    onFocus={() => {
+                      if (examplesDismissed[workflow]) return;
+                      dismissExample(`images:${workflow}`);
+                      setExamplesDismissed((prev) => ({ ...prev, [workflow]: true }));
+                    }}
+                    onValueChange={setPrompt}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      const typed = e.currentTarget.value;
+                      flushSync(() => setPrompt(typed));
+                      setSubmitAsk((n) => n + 1);
+                    }}
+                    onPaste={(e) => {
+                      const picture = e.clipboardData.files[0];
+                      if (picture?.type.startsWith("image/")) {
+                        e.preventDefault();
+                        void addPicture(picture);
+                        return;
+                      }
+                      // A whole AUTOMATIC1111 / Forge / Civitai block fills the form instead of the prompt.
+                      const text = e.clipboardData.getData("text/plain");
+                      if (isGenerationParametersPaste(text)) {
+                        e.preventDefault();
+                        void importSettingsFromText(text);
+                      }
+                    }}
+                  />
+                </ComposerPrompt>
+                <div className={COMPOSER_ROW}>
+                  <AddPictureButton
+                    label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
+                    onFile={(file) => void addPicture(file)}
+                  />
+                  {!stageShown && <MediaSwitch kind="images" />}
+                  <div className={COMPOSER_CHIPS}>
+                    <ModelSelector
+                      triggerDataTour="images-model"
+                      models={imageModels}
+                      externalModels={externalModels}
+                      value={(external && externalModelId) || selectorModelId}
+                      loadedModelIdOverride={selectorModelId}
+                      loadedPrecisionOverride={
+                        !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
+                      }
+                      activeGgufVariant={quant}
+                      onValueChange={handleModelSelect}
+                      resolveDownloadFootprint={resolveDownloadFootprint}
+                      loaded={busy === "unloading" ? false : undefined}
+                      onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
+                      variant="ghost"
+                      className="min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13"
+                      task={IMAGE_GEN_TASKS}
+                      catalog={imageCatalog}
+                      rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
+                      opaqueKind={opaqueKind}
+                      hubCapability="image-gen"
+                      placeholder="Select image model"
+                      open={active && selectorOpen}
+                      onOpenChange={(o) => setSelectorOpen(active && o)}
+                    />
+                    {busy === "loading" && (
+                      <Tooltip>
+                        <TooltipTrigger asChild={true}>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-label="Cancel load"
+                            className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
+                            onClick={() => void handleCancelLoad()}
+                          >
+                            Cancel load
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Stop loading this model</TooltipContent>
+                      </Tooltip>
+                    )}
+                    {busy === "loading" && closedLoad && (
+                      <LoadInlineStatus p={closedLoad} />
+                    )}
+                    {workflow === "transform" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
+                        {strength}
+                      </ComposerChip>
+                    ) : workflow === "extend" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" popover={extendControls}>
+                        {extendPct}%
+                      </ComposerChip>
+                    ) : workflow === "upscale" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
+                        {upscaleFactor}×
+                      </ComposerChip>
+                    ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
+                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizePopover}>
+                        {aspect === "custom" ? `${width} × ${height}` : portrait ? aspect.split(":").reverse().join(":") : aspect}
+                      </ComposerChip>
+                    )}
+                    <ComposerChip
+                      icon={<HugeiconsIcon icon={Layers01Icon} strokeWidth={1.75} className="size-4" />}
+                      label="How many"
+                      popover={countControls}
+                    >
+                      {batchSize * count}
+                    </ComposerChip>
+                  </div>
+                  {workflow !== "edit" && (
+                    <DescribeImageButton
+                      iconOnly={true}
+                      active={active}
+                      stageImage={
+                        selected
+                          ? async () =>
+                              fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
+                          : null
+                      }
+                      onUse={setPrompt}
+                    />
+                  )}
+                  <SettingsToggle />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {busy === "generating" ? (
+                      /* Replaces Generate while a run is in flight. Every workflow funnels through the same
+                         handler, so one control stops all of them. */
+                      <>
+                        <Button
+                          className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
+                          variant="outline"
+                          onClick={handleCancelGenerate}
+                        >
+                          <Spinner className="mr-2 size-4" />
+                          {stopButtonLabel({ stopping, done: genDone, count })}
+                        </Button>
+                        {canQueue && compareRun === null && (
+                          <Button className="relative z-10 text-ui-13" onClick={handleQueue} disabled={!imagePresets.hydrated}>
+                            Queue
+                          </Button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <Button variant="primary"
+                          type="submit" className="h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+                          // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
+                          onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
+                          disabled={generateButton.disabled}
+                        >
+                          {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}
+                        </Button>
+                        {canVary && (
+                          <Tooltip>
+                            <TooltipTrigger asChild={true}>
+                              {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
+                              <span className="relative z-10 inline-flex">
+                                <Button
+                                  className="text-ui-13"
+                                  variant="secondary"
+                                  disabled={busy !== null || varyBlocked !== null}
+                                  onClick={handleVary}
+                                >
+                                  Vary
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {varyBlocked ?? (
+                                <>
+                                  Restore the selected image&apos;s settings and re-run its seed with a new variation seed at
+                                  strength {sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes
+                                </>
+                              )}
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                        {reloadPending && !external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
+                          <Tooltip>
+                            <TooltipTrigger asChild={true}>
+                              <Button
+                                className="relative z-10 text-ui-13"
+                                variant="secondary"
+                                disabled={busy !== null}
+                                onClick={handleReapply}
+                              >
+                                <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                                Reapply
+                                {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Reload the current model with the advanced options</TooltipContent>
+                          </Tooltip>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 empty:hidden [&>*]:pt-2">
+                  {reloadPending && !external && busy === null && (canReapply || residentReloadTarget(status) !== null) && (
+                    <ReloadPendingNote />
+                  )}
+                  {!external && busy === null && heldByOtherAccount(status) && (
+                    <p role="status" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
+                      {HELD_BY_OTHER_ACCOUNT_NOTICE}
+                    </p>
+                  )}
+                  {generateButton.notice && (
+                    <p role="status" data-testid="images-generate-notice" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
+                      {generateButton.notice}
+                    </p>
+                  )}
+                  {busy === null && !generateButton.disabled && estimate !== null && (
+                    <p
+                      data-testid="images-time-estimate"
+                      title="From how long your earlier images took with this model"
+                      className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
+                    >
+                      {estimateLabel(estimate)}
+                      {count * batchSize > 1 ? ` for ${count * batchSize} images` : ""}
+                    </p>
+                  )}
+                  {jsonNote && (
+                    <div
+                      data-testid="json-caption-note"
+                      className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+                    >
+                      <p>
+                        {jsonNote === "invalid"
+                          ? JSON_CAPTION_INVALID_HINT
+                          : jsonNote === "unfilled"
+                            ? JSON_CAPTION_UNFILLED_HINT
+                            : JSON_CAPTION_HINT}{" "}
+                        <a
+                          href={JSON_CAPTION_GUIDE_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline underline-offset-2 hover:text-foreground"
+                        >
+                          Prompting guide
+                        </a>
+                      </p>
+                      {jsonNote === "plain" && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-xs"
+                          onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                        >
+                          Use JSON template
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </form>
+            </CreateDock>
+          </div>
+          <CreatePanel
+            kind="images"
+            title={workflow === "create" ? "Image settings" : `${activeWorkflowTab.label} settings`}
+            action={
+              workflow === "create" && (
+                <MediaGenerationPresetControl
+                  kind="image"
+                  presets={imagePresets.presets}
+                  activePreset={imagePresets.activePreset}
+                  ready={imagePresets.presetsReady}
+                  hasUnsavedChanges={imagePresets.hasUnsavedChanges}
+                  onSelect={imagePresets.selectPreset}
+                  onSave={imagePresets.savePreset}
+                  onDelete={imagePresets.deletePreset}
+                  onImportFromFile={() => importFileRef.current?.click()}
+                  onPasteParameters={() => setPasteOpen(true)}
+                />
+              )
+            }
+          >
+            <div className={CREATE_PANEL_BODY}>
               <PasteParametersDialog
                 open={pasteOpen}
                 onOpenChange={setPasteOpen}
@@ -7498,747 +8467,380 @@ export function ImagesPage({
                 onTextChange={setPasteText}
                 onApply={importSettingsFromText}
               />
-            </div>
-
-            <RunTarget
-              models={externalModels}
-              unreachable={unreachableComputers}
-              value={external || lost || checkingPick ? externalModelId : null}
-              checking={checkingPick}
-              hosted={hosted}
-              disabled={busy !== null}
-              onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-              onLocal={() => pickExternal(null)}
-            />
-
-            {workflow === "transform" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Strength"
-                  hint="How much to redraw the source. Low keeps the original composition; high reimagines it from the prompt."
-                  value={strength}
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  onChange={setStrength}
-                />
-              </>
-            )}
-
-            {workflow === "inpaint" && (
-              <>
-                {!initImage ? (
+              {workflow === "transform" && (
+                <>
                   <Field
                     label="Source image"
-                    hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
+                    hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
                   >
-                    <SourceDropzone stage={stagePicture} value={null} onChange={handleInitChange} />
+                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
                   </Field>
-                ) : (
-                  <>
+                  {strengthControls}
+                </>
+              )}
+
+              {workflow === "inpaint" && (
+                <>
+                  {!initImage ? (
                     <Field
-                      label="Mask"
-                      hint="Paint over the area to regenerate on the large image. It is repainted from your prompt; everything else is preserved."
+                      label="Source image"
+                      hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
                     >
-                      <PaintPreview
-                        image={initImage}
-                        layer={maskImage}
-                        mode="mask"
-                        painting={paintShown}
-                        onOpen={openPainter}
-                      />
+                      <SourceDropzone stage={stagePicture} value={null} onChange={handleInitChange} />
                     </Field>
-                    <MaskFromTextPanel image={initImage} onMask={onTextMask} />
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={openInpaintCrop}
+                  ) : (
+                    <>
+                      <Field
+                        label="Mask"
+                        hint="Paint over the area to regenerate on the large image. It is repainted from your prompt; everything else is preserved."
                       >
-                        <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
-                        Crop
-                      </Button>
-                      {inpaintCropDialog}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={() => handleInitChange(null)}
-                      >
-                        <HugeiconsIcon icon={ImageAdd02Icon} className="size-3.5" />
-                        Replace image
-                      </Button>
-                    </div>
-                    <SliderField
-                      label="Strength"
-                      hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
-                      value={strength}
-                      min={0.1}
-                      max={1}
-                      step={0.05}
-                      onChange={setStrength}
-                    />
-                    <SliderField
-                      label="Mask blur"
-                      hint="Softens the mask edge by this many pixels so the repainted region blends into the source. 0 keeps the hard edge."
-                      value={maskBlur}
-                      min={0}
-                      max={MASK_BLUR_MAX}
-                      step={1}
-                      onChange={setMaskBlur}
-                    />
-                    {onlyMaskedSupported && (
-                      <>
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                            Only masked
-                            <InfoHint>
-                              Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings.
-                            </InfoHint>
-                          </span>
-                          <Switch
-                            checked={inpaintOnlyMasked}
-                            onCheckedChange={setInpaintOnlyMasked}
-                            aria-label="Only masked"
-                          />
-                        </div>
-                        {inpaintOnlyMasked && (
-                          <SliderField
-                            label="Padding"
-                            hint="Pixels of context kept around the mask when repainting only the masked area."
-                            value={inpaintPadding}
-                            min={0}
-                            max={INPAINT_PADDING_MAX}
-                            step={4}
-                            onChange={setInpaintPadding}
-                          />
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-
-            {workflow === "extend" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Expand by"
-                  hint="How far to grow each selected side, as a percent of the image's size."
-                  value={extendPct}
-                  min={10}
-                  max={100}
-                  step={5}
-                  onChange={setExtendPct}
-                />
-                <Field label="Sides" hint="Which edges to extend.">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        ["top", "Top"],
-                        ["bottom", "Bottom"],
-                        ["left", "Left"],
-                        ["right", "Right"],
-                      ] as Array<[keyof ExtendSides, string]>
-                    ).map(([key, label]) => {
-                      const on = extendSides[key];
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => setExtendSides((s) => ({ ...s, [key]: !s[key] }))}
-                          className={cn(
-                            // No border in either mode: the fill alone marks the state, and a ring would not survive
-                            // mouse focus anyway (index.css blanks it).
-                            "rounded-full px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            on
-                              ? "bg-wash-15 text-foreground hover:bg-wash-20 dark:bg-wash-25 dark:hover:bg-wash-30"
-                              : "bg-muted text-muted-foreground hover:bg-muted/70 hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Field>
-              </>
-            )}
-
-            {workflow === "upscale" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Scale"
-                  hint="How much larger to make the image. The output size is the source size times this factor (capped and rounded to a multiple of 16)."
-                  value={upscaleFactor}
-                  min={1.5}
-                  max={4}
-                  step={0.5}
-                  onChange={setUpscaleFactor}
-                />
-                <SliderField
-                  label="Detail strength"
-                  hint="How much new detail to add while upscaling. Low keeps the image faithful to the source; high adds more (and may drift). 0.35 is a good hires-fix default."
-                  value={upscaleStrength}
-                  min={0.1}
-                  max={0.6}
-                  step={0.05}
-                  onChange={setUpscaleStrength}
-                />
-                <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
-              </>
-            )}
-
-            {workflow === "reference" && (
-              <>
-                <Field
-                  label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
-                  hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
-                </Field>
-                {renderAdditionalImages(
-                  (i) => i + 2,
-                  "An extra reference combined with the others (e.g. one for the subject, one for the style). Refer to it in the prompt by its number.",
-                )}
-                {referenceDetailControl}
-                {engineNotes}
-              </>
-            )}
-
-            {workflow === "edit" && !unifiedEdit && (
-              <>
-                <Field
-                  label={multiImageEdit ? "Image 1 (source)" : "Source image"}
-                  hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
-                >
-                  <SourceDropzone
-                    stage={stagePicture}
-                    value={initImage}
-                    onChange={handleInitChange}
-                    cropSubject={multiImageEdit ? "Image 1" : "Source image"}
-                  />
-                </Field>
-                {multiImageEdit &&
-                  renderAdditionalImages(
-                    (i) => i + 2,
-                    "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source. The output keeps the source's size.",
-                  )}
-              </>
-            )}
-
-            {unifiedEditActive && (
-              <>
-                {initImage && localizedMode ? (
-                  <Field
-                    label="Image 1 (source)"
-                    hint={
-                      localizedMode === "annotate"
-                        ? "Draw outlines or marks around what to change on the large image, in the colours your instruction names."
-                        : localizedMode === "paint"
-                          ? "Paint the area to change in white on the large image. The model sees the white paint on the source."
-                          : "Paint the area to change on the large image. It is sent as a white-on-black mask, Image 2, right after the source."
-                    }
-                  >
-                    <div className="space-y-1.5">
-                      <PaintPreview
-                        image={initImage}
-                        layer={localizedLayer}
-                        mode={localizedMode}
-                        painting={paintShown}
-                        onOpen={openPainter}
-                      />
-                      {localizedMode !== "annotate" && (
-                        <MaskFromTextPanel image={initImage} onMask={onTextMask} />
-                      )}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="w-full"
-                        onClick={() => handleInitChange(null)}
-                      >
-                        <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
-                        Remove source image
-                      </Button>
-                    </div>
-                  </Field>
-                ) : (
-                  <Field
-                    label={`${imageWord} 1 (source)`}
-                    hint={
-                      imageWord === "Picture"
-                        ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
-                        : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
-                    }
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
-                  </Field>
-                )}
-                {conditioning?.localized_edit_modes?.length ? (
-                  <Field
-                    label="Localize"
-                    hint="Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
-                  >
-                    <Select
-                      value={localizedMode ?? "off"}
-                      onValueChange={(v) => {
-                        setLocalizedMode(v === "off" ? null : (v as LocalizedEditMode));
-                        setStageView("paint");
-                        setLocalizedLayer(null);
-                        setLocalizedColors([]);
-                      }}
-                    >
-                      <SelectTrigger aria-label="Localize">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="off">Off (whole image)</SelectItem>
-                        {conditioning.localized_edit_modes.includes("annotate") && (
-                          <SelectItem value="annotate">Colour annotations</SelectItem>
-                        )}
-                        {conditioning.localized_edit_modes.includes("paint") && (
-                          <SelectItem value="paint">White paint on the source</SelectItem>
-                        )}
-                        {conditioning.localized_edit_modes.includes("mask") && (
-                          <SelectItem value="mask">Separate mask (Image 2)</SelectItem>
-                        )}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                ) : null}
-                {localizedMode && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={() =>
-                          setPrompt((p) => withLocalizedHint(p, localizedMode, localizedColors))
-                        }
-                      >
-                        <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
-                        Add region wording
-                      </Button>
-                )}
-                {renderAdditionalImages(
-                  (i) => additionalImageNumber(i, localizedMode),
-                  "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source.",
-                )}
-                <Field
-                  label="Output size"
-                  hint="Match Image 1 keeps the source's proportions at the chosen size. Custom uses the aspect ratio and resolution below. The size shown is the size generated."
-                >
-                  <div className="flex items-center gap-2">
-                    <Select
-                      value={editSizing}
-                      onValueChange={(v) => setEditSizing(v as EditSizing)}
-                    >
-                      <SelectTrigger aria-label="Output size" className="flex-1">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="source">Match Image 1</SelectItem>
-                        <SelectItem value="custom">Custom</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
-                      <Select
-                        value={String(matchResolution)}
-                        onValueChange={(v) => setMatchResolution(Number(v))}
-                      >
-                        <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {[512, 768, 1024, 1536, 2048]
-                            .filter((r) => r <= sizeLimits.maxSide)
-                            .map((r) => (
-                              <SelectItem key={r} value={String(r)}>
-                                {r === 2048 ? "2K" : `${r} px`}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                  <p className="text-ui-11 tabular-nums text-muted-foreground">
-                    {editSizing === "source" && !sourceDims
-                      ? "Add Image 1 to size the output from it."
-                      : `${editSize.width} × ${editSize.height}`}
-                  </p>
-                </Field>
-                {editSizing === "custom" && sizeControls}
-                {referenceDetailControl}
-                {engineNotes}
-                {localizedEdit && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => setPrompt((p) => withTransparencyPrompt(p))}
-                  >
-                    Ask for a transparent background
-                  </Button>
-                )}
-              </>
-            )}
-
-            {workflow === "edit" && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                  Keep unchanged areas
-                  <InfoHint>
-                    Edit models redraw the whole picture, so colours and small details drift even where you asked for
-                    nothing. This puts the source&apos;s own pixels back wherever the edit left the picture alone. Turn it
-                    off for edits that change everything, such as a new style.
-                  </InfoHint>
-                </span>
-                <Switch checked={snapback} onCheckedChange={setSnapback} aria-label="Keep unchanged areas" />
-              </div>
-            )}
-
-            <Field
-              label={workflow === "edit" ? "Instruction" : "Prompt"}
-              hint={(external ? remote : status)?.prompt_hint || undefined}
-              action={
-                workflow === "edit" ? undefined : (
-                  <DescribeImageButton
-                    active={active}
-                    stageImage={
-                      selected
-                        ? async () =>
-                            fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
-                        : null
-                    }
-                    onUse={setPrompt}
-                  />
-                )
-              }
-            >
-              <DeferredTextarea
-                data-type-to-activate="prompt"
-                rows={4}
-                className={cn(PROMPT_BOX_CLASS, "min-h-32")}
-                placeholder={
-                  examplesDismissed[workflow] ? undefined : WORKFLOW_EXAMPLE_PROMPTS[workflow]
-                }
-                value={prompt}
-                onFocus={() => {
-                  if (examplesDismissed[workflow]) return;
-                  dismissExample(`images:${workflow}`);
-                  setExamplesDismissed((prev) => ({ ...prev, [workflow]: true }));
-                }}
-                onValueChange={setPrompt}
-                onPaste={(e) => {
-                  // A whole AUTOMATIC1111 / Forge / Civitai block fills the form instead of the prompt.
-                  const text = e.clipboardData.getData("text/plain");
-                  if (isGenerationParametersPaste(text)) {
-                    e.preventDefault();
-                    void importSettingsFromText(text);
-                  }
-                }}
-              />
-            </Field>
-            {jsonNote && (
-              <div
-                data-testid="json-caption-note"
-                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
-              >
-                <p>
-                  {jsonNote === "invalid"
-                    ? JSON_CAPTION_INVALID_HINT
-                    : jsonNote === "unfilled"
-                      ? JSON_CAPTION_UNFILLED_HINT
-                      : JSON_CAPTION_HINT}{" "}
-                  <a
-                    href={JSON_CAPTION_GUIDE_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline underline-offset-2 hover:text-foreground"
-                  >
-                    Prompting guide
-                  </a>
-                </p>
-                {jsonNote === "plain" && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="text-xs"
-                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
-                  >
-                    Use JSON template
-                  </Button>
-                )}
-              </div>
-            )}
-            {upsamplerCapability.supported && (
-              <EnhancePromptControls
-                enabled={enhanceOn}
-                onEnabledChange={changeEnhancePrompt}
-                modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
-                family={status?.family ?? null}
-                prompt={prompt}
-                previewRequest={() => {
-                  // Edit and Reference condition on their images, so the caption describes them too.
-                  const conditioned = workflow === "edit" || workflow === "reference";
-                  const images = conditioned
-                    ? [initImage, ...referenceImages].filter((src): src is string => Boolean(src))
-                    : [];
-                  return {
-                    prompt: prompt.trim(),
-                    variant: upsamplerVariantFor(status?.family),
-                    ...(status?.family ? { family: status.family } : {}),
-                    ...(images.length ? { reference_images: images } : {}),
-                  };
-                }}
-                onUseCaption={(caption) => {
-                  setPrompt(caption);
-                  setEnhanceOverride(false);
-                }}
-              />
-            )}
-            {negativeCapable && (
-              <NegativePromptField
-                value={negativePrompt}
-                onChange={setNegativePrompt}
-                open={negativeOpen}
-                onOpenChange={setNegativeOpen}
-                hint={
-                  negativeMinGuidance === null
-                    ? "What to steer the image away from."
-                    : `What to steer the image away from. Only used when guidance is above ${negativeMinGuidance}.`
-                }
-              />
-            )}
-            {!external && !loraCapable && offersNativeLoraReload(status) && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
-                <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
-                  Reload with native engine
-                </Button>
-              </div>
-            )}
-            {!external && !loraCapable && offersCompiledLoraReload(status) && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span>Speed compiled this model after a few images, so LoRAs are off. Reload it to add LoRAs.</span>
-                {(canReapply || residentReloadTarget(status) !== null) && (
-                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleReapply}>
-                    Reload model
-                  </Button>
-                )}
-              </div>
-            )}
-            {loraOffNote && (
-              <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">{loraOffNote}</div>
-            )}
-            {loraWaitNote && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span className="min-w-0 break-words">{loraWaitNote}</span>
-                <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={() => setLoras([])}>
-                  Remove
-                </Button>
-              </div>
-            )}
-            {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
-            {loraCapable && (
-              <Field
-                label="LoRAs"
-                hint="Style or character adapters applied on top of the model. Pick one from Add LoRA, enter a Hugging Face repo id, or add a folder of LoRA files, then set the strength (1.0 = full effect, 0 disables). Stack several."
-              >
-                <div className="space-y-2">
-                  {availableLoras.length > 0 && (
-                    <datalist id="diffusion-lora-suggestions">
-                      {/* A datalist has no groups, so the label carries the fine-tuned mark. */}
-                      {sortedLoras.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.fine_tuned ? `${a.display_name} (fine-tuned)` : a.display_name}
-                        </option>
-                      ))}
-                    </datalist>
-                  )}
-                  {loras.map((sel, i) => (
-                    <div
-                      // Key on the index: sel.id is the editable input value, so keying on it drops focus.
-                      key={i}
-                      className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Input
-                          value={sel.id}
-                          autoFocus={i === focusLoraRow}
-                          // One-shot, so a later row mounting at this index (recipe restore) stays unfocused.
-                          onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
-                          list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
-                          placeholder="owner/name or owner/name:file.safetensors"
-                          spellCheck={false}
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          className="h-8 flex-1 text-xs"
-                          onChange={(e) =>
-                            setLoras((prev) =>
-                              prev.map((p, j) => (j === i ? { ...p, id: e.target.value } : p)),
-                            )
-                          }
+                        <PaintPreview
+                          image={initImage}
+                          layer={maskImage}
+                          mode="mask"
+                          painting={paintShown}
+                          onOpen={openPainter}
                         />
+                      </Field>
+                      <MaskFromTextPanel image={initImage} onMask={onTextMask} />
+                      <div className="flex gap-2">
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-8 shrink-0"
-                          aria-label={`Remove LoRA ${i + 1}`}
-                          onClick={() => setLoras((prev) => prev.filter((_, j) => j !== i))}
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={openInpaintCrop}
                         >
-                          <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                          <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
+                          Crop
+                        </Button>
+                        {inpaintCropDialog}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => handleInitChange(null)}
+                        >
+                          <HugeiconsIcon icon={ImageAdd02Icon} className="size-3.5" />
+                          Replace image
                         </Button>
                       </div>
                       <SliderField
-                        label="Weight"
-                        value={sel.weight}
-                        min={0}
-                        max={2}
+                        label="Strength"
+                        hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
+                        value={strength}
+                        min={0.1}
+                        max={1}
                         step={0.05}
-                        onChange={(v) =>
-                          setLoras((prev) => prev.map((p, j) => (j === i ? { ...p, weight: v } : p)))
-                        }
+                        onChange={setStrength}
                       />
-                    </div>
-                  ))}
-                  <div className="flex gap-2">
-                    {loras.length < 8 && (
-                      <LoraAddMenu
-                        catalog={sortedLoras}
-                        takenIds={takenLoraIds}
-                        onAdd={(spec, focusRow) => {
-                          setFocusLoraRow(focusRow ? loras.length : null);
-                          setLoras((prev) => [...prev, spec]);
-                          // A step-distilled adapter runs its own recipe (e.g. 8 steps at CFG 1).
-                          const preset = loraPresetRecipe([spec], sortedLoras);
-                          if (preset) {
-                            setSteps(preset.steps);
-                            setGuidance(preset.guidance);
-                          }
-                        }}
+                      <SliderField
+                        label="Mask blur"
+                        hint="Softens the mask edge by this many pixels so the repainted region blends into the source. 0 keeps the hard edge."
+                        value={maskBlur}
+                        min={0}
+                        max={MASK_BLUR_MAX}
+                        step={1}
+                        onChange={setMaskBlur}
                       />
+                      {onlyMaskedSupported && (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                              Only masked
+                              <InfoHint>
+                                Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings.
+                              </InfoHint>
+                            </span>
+                            <Switch
+                              checked={inpaintOnlyMasked}
+                              onCheckedChange={setInpaintOnlyMasked}
+                              aria-label="Only masked"
+                            />
+                          </div>
+                          {inpaintOnlyMasked && (
+                            <SliderField
+                              label="Padding"
+                              hint="Pixels of context kept around the mask when repainting only the masked area."
+                              value={inpaintPadding}
+                              min={0}
+                              max={INPAINT_PADDING_MAX}
+                              step={4}
+                              onChange={setInpaintPadding}
+                            />
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+
+              {workflow === "extend" && (
+                <>
+                  <Field
+                    label="Source image"
+                    hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
+                  >
+                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
+                  </Field>
+                  {extendControls}
+                </>
+              )}
+
+              {workflow === "upscale" && (
+                <>
+                  <Field
+                    label="Source image"
+                    hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
+                  >
+                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
+                  </Field>
+                  {upscaleControls}
+                </>
+              )}
+
+              {workflow === "reference" && (
+                <>
+                  <Field
+                    label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
+                    hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
+                  >
+                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
+                  </Field>
+                  {renderAdditionalImages(
+                    (i) => i + 2,
+                    "An extra reference combined with the others (e.g. one for the subject, one for the style). Refer to it in the prompt by its number.",
+                  )}
+                  {referenceDetailControl}
+                  {engineNotes}
+                </>
+              )}
+
+              {workflow === "edit" && !unifiedEdit && (
+                <>
+                  <Field
+                    label={multiImageEdit ? "Image 1 (source)" : "Source image"}
+                    hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
+                  >
+                    <SourceDropzone
+                      stage={stagePicture}
+                      value={initImage}
+                      onChange={handleInitChange}
+                      cropSubject={multiImageEdit ? "Image 1" : "Source image"}
+                    />
+                  </Field>
+                  {multiImageEdit &&
+                    renderAdditionalImages(
+                      (i) => i + 2,
+                      "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source. The output keeps the source's size.",
                     )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
-                      onClick={() => setLoraFoldersOpen(true)}
+                </>
+              )}
+
+              {unifiedEditActive && (
+                <>
+                  {initImage && localizedMode ? (
+                    <Field
+                      label="Image 1 (source)"
+                      hint={
+                        localizedMode === "annotate"
+                          ? "Draw outlines or marks around what to change on the large image, in the colours your instruction names."
+                          : localizedMode === "paint"
+                            ? "Paint the area to change in white on the large image. The model sees the white paint on the source."
+                            : "Paint the area to change on the large image. It is sent as a white-on-black mask, Image 2, right after the source."
+                      }
                     >
-                      <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
-                      Folders
-                    </Button>
-                  </div>
-                </div>
-                <div className="mt-2">
-                  <AdvancedSelect
-                    label={LORA_FUSE_CONTROL_LABEL}
-                    hint={LORA_FUSE_CONTROL_HINT}
-                    badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
-                    value={loraFuse}
-                    onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
-                    options={LORA_FUSE_OPTIONS}
-                  />
-                </div>
-                <OnDeviceFoldersDialog
-                  open={loraFoldersOpen}
-                  onOpenChange={setLoraFoldersOpen}
-                  onInventoryChange={() => setLoraRefreshKey((k) => k + 1)}
-                />
-              </Field>
-            )}
-            {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
-              <Field
-                label="ControlNet"
-                hint="Condition the image on a control map (edges / depth / pose). Union models cover many types. Use 'Canny' to trace edges from your image, or 'Passthrough' if it is already a control map."
-              >
-                <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-2">
-                  <Select value={controlnetId || undefined} onValueChange={setControlnetId}>
-                    <SelectTrigger className="h-8 w-full text-xs">
-                      <SelectValue placeholder="Select a ControlNet" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableControlNets.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.display_name}
-                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
-                  {controlnetId && (
-                    <>
-                      <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
-                      <div className="flex items-center gap-2">
-                        <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
-                        <Select value={controlType} onValueChange={setControlType}>
-                          <SelectTrigger className="h-8 flex-1 text-xs">
+                      <div className="space-y-1.5">
+                        <PaintPreview
+                          image={initImage}
+                          layer={localizedLayer}
+                          mode={localizedMode}
+                          painting={paintShown}
+                          onOpen={openPainter}
+                        />
+                        {localizedMode !== "annotate" && (
+                          <MaskFromTextPanel image={initImage} onMask={onTextMask} />
+                        )}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="w-full"
+                          onClick={() => handleInitChange(null)}
+                        >
+                          <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                          Remove source image
+                        </Button>
+                      </div>
+                    </Field>
+                  ) : (
+                    <Field
+                      label={`${imageWord} 1 (source)`}
+                      hint={
+                        imageWord === "Picture"
+                          ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
+                          : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
+                      }
+                    >
+                      <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
+                    </Field>
+                  )}
+                  {conditioning?.localized_edit_modes?.length ? (
+                    <Field
+                      label="Localize"
+                      hint="Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
+                    >
+                      <Select
+                        value={localizedMode ?? "off"}
+                        onValueChange={(v) => {
+                          setLocalizedMode(v === "off" ? null : (v as LocalizedEditMode));
+                          setStageView("paint");
+                          setLocalizedLayer(null);
+                          setLocalizedColors([]);
+                        }}
+                      >
+                        <SelectTrigger aria-label="Localize">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="off">Off (whole image)</SelectItem>
+                          {conditioning.localized_edit_modes.includes("annotate") && (
+                            <SelectItem value="annotate">Colour annotations</SelectItem>
+                          )}
+                          {conditioning.localized_edit_modes.includes("paint") && (
+                            <SelectItem value="paint">White paint on the source</SelectItem>
+                          )}
+                          {conditioning.localized_edit_modes.includes("mask") && (
+                            <SelectItem value="mask">Separate mask (Image 2)</SelectItem>
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  ) : null}
+                  {localizedMode && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() =>
+                            setPrompt((p) => withLocalizedHint(p, localizedMode, localizedColors))
+                          }
+                        >
+                          <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
+                          Add region wording
+                        </Button>
+                  )}
+                  {renderAdditionalImages(
+                    (i) => additionalImageNumber(i, localizedMode),
+                    "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source.",
+                  )}
+                  <Field
+                    label="Output size"
+                    hint="Match Image 1 keeps the source's proportions at the chosen size. Custom uses the aspect ratio and resolution below. The size shown is the size generated."
+                  >
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={editSizing}
+                        onValueChange={(v) => setEditSizing(v as EditSizing)}
+                      >
+                        <SelectTrigger aria-label="Output size" className="flex-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="source">Match Image 1</SelectItem>
+                          <SelectItem value="custom">Custom</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
+                        <Select
+                          value={String(matchResolution)}
+                          onValueChange={(v) => setMatchResolution(Number(v))}
+                        >
+                          <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {controlTypeOptions.map((t) => (
-                              <SelectItem key={t} value={t}>
-                                {CONTROL_TYPE_LABELS[t] ??
-                                  `${t.charAt(0).toUpperCase()}${t.slice(1)} (map)`}
-                              </SelectItem>
-                            ))}
+                            {[512, 768, 1024, 1536, 2048]
+                              .filter((r) => r <= sizeLimits.maxSide)
+                              .map((r) => (
+                                <SelectItem key={r} value={String(r)}>
+                                  {r === 2048 ? "2K" : `${r} px`}
+                                </SelectItem>
+                              ))}
                           </SelectContent>
                         </Select>
-                      </div>
-                      <SliderField
-                        label="Strength"
-                        value={controlStrength}
-                        min={0}
-                        max={2}
-                        step={0.05}
-                        onChange={setControlStrength}
-                      />
-                    </>
+                      )}
+                    </div>
+                    <p className="text-ui-11 tabular-nums text-muted-foreground">
+                      {editSizing === "source" && !sourceDims
+                        ? "Add Image 1 to size the output from it."
+                        : `${editSize.width} × ${editSize.height}`}
+                    </p>
+                  </Field>
+                  {editSizing === "custom" && sizeControls}
+                  {referenceDetailControl}
+                  {engineNotes}
+                  {localizedEdit && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="w-full"
+                      onClick={() => setPrompt((p) => withTransparencyPrompt(p))}
+                    >
+                      Ask for a transparent background
+                    </Button>
                   )}
-                </div>
-              </Field>
-            )}
-            {/* A connection edit sends no size. */}
-            {!unifiedEditActive && !(cloud && workflow === "edit") && sizeControls}
+                </>
+              )}
 
-            {/* First of the one-line sliders, so it takes a bigger break than the gap gives. */}
-            {!cloud && (
-              <>
-                {!external && workflow === "create" && (status?.loaded || pendingModelDefaults) && (
+              {workflow === "edit" && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    Keep unchanged areas
+                    <InfoHint>
+                      Edit models redraw the whole picture, so colours and small details drift even where you asked for
+                      nothing. This puts the source&apos;s own pixels back wherever the edit left the picture alone. Turn it
+                      off for edits that change everything, such as a new style.
+                    </InfoHint>
+                  </span>
+                  <Switch checked={snapback} onCheckedChange={setSnapback} aria-label="Keep unchanged areas" />
+                </div>
+              )}
+              <RunTarget
+                models={externalModels}
+                unreachable={unreachableComputers}
+                value={external || lost || checkingPick ? externalModelId : null}
+                checking={checkingPick}
+                hosted={hosted}
+                disabled={busy !== null}
+                onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+                onLocal={() => pickExternal(null)}
+              />
+              {!cloud && !external && shownModel && shownSettings && (status?.loaded || pendingModelDefaults) && (
+                <ModelSettingsBar
+                  kind="image"
+                  model={shownModel}
+                  settings={shownSettings}
+                  current={{ steps, guidance, width, height }}
+                  changed={settingsChanged}
+                  onApply={applyModelSettings}
+                />
+              )}
+              {!unifiedEditActive && !(cloud && workflow === "edit") && sizeControls}
+              {!cloud && (
+                <>
+                {!external && workflow === "create" && (status?.loaded || pendingModelDefaults) && shownTiers.length > 1 && (
                   <Field
                     label="Quality"
                     hint={
                       <>
                         Ready-made settings from the model&apos;s own recipe. They set size, steps and guidance and keep
                         your aspect ratio.
-                        {tiers.map((tier) => (
+                        {shownTiers.map((tier) => (
                           <span key={tier.id} className="mt-1 block">
                             {tier.label}: {tier.steps} steps, about {(tier.area / 1e6).toFixed(1)} megapixels
                           </span>
@@ -8252,182 +8854,417 @@ export function ImagesPage({
                       className="w-full"
                       value={activeTier(tiers, tierNow) ?? ""}
                       onValueChange={applyTier}
-                      tabs={tiers.map((tier) => ({ value: tier.id, label: tier.label }))}
+                      tabs={shownTiers.map((tier) => ({ value: tier.id, label: tier.label }))}
                     />
                   </Field>
                 )}
-                <div className="pt-2">
+              <AtLevel level="advanced" inUse={shownSettings !== null && (steps !== startSteps || effectiveGuidance !== startGuidance)}>
+                {!cloud && (
+                  <>
+                  <div className="pt-2">
+                    <SliderField
+                      label="Steps"
+                      hint={
+                        maxSteps !== null
+                          ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
+                          : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
+                      }
+                      value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
+                      min={1}
+                      max={maxSteps ?? stepsSliderMax(startSteps, steps)}
+                      step={1}
+                      onChange={setSteps}
+                      initial={shownSettings?.start.steps}
+                    />
+                  </div>
                   <SliderField
-                    label="Steps"
+                    label="Guidance"
                     hint={
-                      maxSteps !== null
-                        ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
-                        : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
+                      guidanceFixed
+                        ? "The loaded model is distilled to run without guidance, so this value has no effect and stays at its default."
+                        : "Controls how strongly the model follows the prompt. Start with the selected model's default; distilled models may require low or zero guidance."
                     }
-                    value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
-                    min={1}
-                    max={maxSteps ?? stepsSliderMax(pendingModelDefaults?.steps ?? residentSteps, steps)}
-                    step={1}
-                    onChange={setSteps}
+                    value={effectiveGuidance}
+                    min={0}
+                    max={15}
+                    step={0.5}
+                    onChange={setGuidance}
+                    initial={guidanceFixed ? undefined : shownSettings?.start.guidance}
+                    disabled={guidanceFixed}
                   />
-                </div>
-                <SliderField
-                  label="Guidance"
-                  hint={
-                    guidanceFixed
-                      ? "The loaded model is distilled to run without guidance, so this value has no effect and stays at its default."
-                      : "Controls how strongly the model follows the prompt. Start with the selected model's default; distilled models may require low or zero guidance."
-                  }
-                  value={effectiveGuidance}
-                  min={0}
-                  max={15}
-                  step={0.5}
-                  onChange={setGuidance}
-                  disabled={guidanceFixed}
+                  </>
+                )}
+              </AtLevel>
+                {canDraft && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                      Draft first
+                      <InfoHint>
+                        Makes small, quick versions. Pick the one you like and press Enhance to redraw it at full size.
+                        Small details may change.
+                      </InfoHint>
+                    </span>
+                    <Switch checked={draftFirst} onCheckedChange={setDraftFirst} aria-label="Draft first" />
+                  </div>
+                )}
+                </>
+              )}
+              {hosted && (
+                <ConnectedModelSettings
+                  model={hosted}
+                  values={connectionChoices}
+                  onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
                 />
-              </>
-            )}
-            {hosted && (
-              <ConnectedModelSettings
-                model={hosted}
-                values={connectionChoices}
-                onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
-              />
-            )}
-            <SliderField
-              label={cloud ? "Images" : "Batch size"}
-              hint={
-                cloud
-                  ? "How many images to ask for at once."
-                  : "How many images to make at once. Faster than running them one by one, but uses more VRAM. They share a seed but each one is different."
-              }
-              value={batchSize}
-              min={1}
-              max={maxBatch}
-              step={1}
-              onChange={setBatchSize}
-            />
-            <SliderField
-              label="Runs"
-              hint={
-                cloud
-                  ? "How many times to repeat the request, one after another."
-                  : "How many times to repeat the generation, one after another. Each run uses the next seed, so the images differ and can be reproduced."
-              }
-              value={count}
-              min={1}
-              max={RUNS_SLIDER_MAX}
-              step={1}
-              onChange={setCount}
-            />
-            {/* A slider row ends flush with its track, so the label below needs room. */}
-            {samplerOptions.length > 1 && (
+              )}
+              {countControls}
+              <AtLevel level="advanced">
+                {upsamplerCapability.supported && (
+                  <EnhancePromptControls
+                    enabled={enhanceOn}
+                    onEnabledChange={changeEnhancePrompt}
+                    modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
+                    family={status?.family ?? null}
+                    prompt={prompt}
+                    previewRequest={() => {
+                      // Edit and Reference condition on their images, so the caption describes them too.
+                      const conditioned = workflow === "edit" || workflow === "reference";
+                      const images = conditioned
+                        ? [initImage, ...referenceImages].filter((src): src is string => Boolean(src))
+                        : [];
+                      return {
+                        prompt: prompt.trim(),
+                        variant: upsamplerVariantFor(status?.family),
+                        ...(status?.family ? { family: status.family } : {}),
+                        ...(images.length ? { reference_images: images } : {}),
+                      };
+                    }}
+                    onUseCaption={(caption) => {
+                      setPrompt(caption);
+                      setEnhanceOverride(false);
+                    }}
+                  />
+                )}
+              </AtLevel>
+              {!cloud && (
               <Field
-                label="Sampler"
-                hint="How each denoising step is taken. Model default keeps the scheduler the model ships with. Community checkpoints often name one, such as DPM++ 2M with Karras."
+                label="Seed"
+                hint="Leave empty for a fresh random seed each run."
                 className="pt-2"
               >
                 <div className="flex items-center gap-2">
-                  <Select
-                    value={samplerChoice.sampler}
-                    onValueChange={(v) => changeSamplerChoice({ sampler: v })}
+                  <Input
+                    placeholder="Random if empty"
+                    value={seed}
+                    onChange={(e) => setSeed(e.target.value)}
+                    className="flex-1"
+                  />
+                  <div className="flex shrink-0 items-center">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+                    aria-label="Random seed"
+                    title="Random seed each run"
+                    disabled={seed === ""}
+                    onClick={() => setSeed("")}
                   >
-                    <SelectTrigger className="h-8 flex-1 text-xs" aria-label="Sampler">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {samplerOptions.map((o) => (
-                        <SelectItem key={o.id} value={o.id}>
-                          {o.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={samplerChoice.scheduleType}
-                    onValueChange={(v) => changeSamplerChoice({ scheduleType: v })}
+                    <Shuffle className="size-4" strokeWidth={1.5} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+                    aria-label="Reuse last seed"
+                    title={lastSeed === null ? "No image generated yet" : `Reuse last seed (${lastSeed})`}
+                    disabled={lastSeed === null}
+                    onClick={() => {
+                      if (lastSeed !== null) setSeed(String(lastSeed));
+                    }}
                   >
-                    <SelectTrigger className="h-8 w-32 text-xs" aria-label="Schedule type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(
-                        samplerOptions.find((o) => o.id === samplerChoice.sampler)
-                          ?.schedule_types ?? [AUTOMATIC_SCHEDULE]
-                      ).map((t) => (
-                        <SelectItem key={t} value={t}>
-                          {SCHEDULE_LABELS[t] ?? t}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
+                  </Button>
+                  </div>
                 </div>
               </Field>
-            )}
-            <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
-            <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
-            {hiresVisible(hiresCapability, workflow) ? (
-              <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
-            ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
-              <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
-            ) : null}
-            <EmbeddingsField
-              family={status?.family}
-              enabled={embeddingsEnabled}
-              onInsert={insertEmbedding}
-            />
-            <DetailerField
-              available={detailerReady}
-              enabled={detailerOn}
-              onEnabledChange={setDetailerOn}
-              options={detailerOptions}
-              onOptionsChange={setDetailerOptions}
-            />
-            {!cloud && (
-              <>
-                <Field
-                  label="Seed"
-                  hint="Leave empty for a fresh random seed each run."
-                  className="pt-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <Input
-                      placeholder="Random if empty"
-                      value={seed}
-                      onChange={(e) => setSeed(e.target.value)}
-                      className="flex-1"
-                    />
-                    <div className="flex shrink-0 items-center">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Random seed"
-                      title="Random seed each run"
-                      disabled={seed === ""}
-                      onClick={() => setSeed("")}
-                    >
-                      <Shuffle className="size-4" strokeWidth={1.5} />
+              )}
+              <AtLevel level="advanced" inUse={negativePrompt.trim() !== ""}>
+                {negativeCapable && (
+                  <NegativePromptField
+                    value={negativePrompt}
+                    onChange={setNegativePrompt}
+                    open={negativeOpen}
+                    onOpenChange={setNegativeOpen}
+                    hint={
+                      negativeMinGuidance === null
+                        ? "What to steer the image away from."
+                        : `What to steer the image away from. Only used when guidance is above ${negativeMinGuidance}.`
+                    }
+                  />
+                )}
+              </AtLevel>
+              {!external && !loraCapable && offersNativeLoraReload(status) && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
+                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
+                    Reload with native engine
+                  </Button>
+                </div>
+              )}
+              {!external && !loraCapable && offersCompiledLoraReload(status) && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  <span>Speed compiled this model after a few images, so LoRAs are off. Reload it to add LoRAs.</span>
+                  {(canReapply || residentReloadTarget(status) !== null) && (
+                    <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleReapply}>
+                      Reload model
                     </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Reuse last seed"
-                      title={lastSeed === null ? "No image generated yet" : `Reuse last seed (${lastSeed})`}
-                      disabled={lastSeed === null}
-                      onClick={() => {
-                        if (lastSeed !== null) setSeed(String(lastSeed));
-                      }}
-                    >
-                      <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
-                    </Button>
+                  )}
+                </div>
+              )}
+              {loraOffNote && (
+                <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">{loraOffNote}</div>
+              )}
+              {loraWaitNote && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  <span className="min-w-0 break-words">{loraWaitNote}</span>
+                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={() => setLoras([])}>
+                    Remove
+                  </Button>
+                </div>
+              )}
+              <AtLevel level="advanced" inUse={loras.length > 0}>
+                {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
+                {loraCapable && (
+                  <Field
+                    label="LoRAs"
+                    hint="Style or character adapters applied on top of the model. Pick one from Add LoRA, enter a Hugging Face repo id, or add a folder of LoRA files, then set the strength (1.0 = full effect, 0 disables). Stack several."
+                  >
+                    <div className="space-y-2">
+                      {availableLoras.length > 0 && (
+                        <datalist id="diffusion-lora-suggestions">
+                          {/* A datalist has no groups, so the label carries the fine-tuned mark. */}
+                          {sortedLoras.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.fine_tuned ? `${a.display_name} (fine-tuned)` : a.display_name}
+                            </option>
+                          ))}
+                        </datalist>
+                      )}
+                      {loras.map((sel, i) => (
+                        <div
+                          // Key on the index: sel.id is the editable input value, so keying on it drops focus.
+                          key={i}
+                          className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={sel.id}
+                              autoFocus={i === focusLoraRow}
+                              // One-shot, so a later row mounting at this index (recipe restore) stays unfocused.
+                              onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
+                              list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
+                              placeholder="owner/name or owner/name:file.safetensors"
+                              spellCheck={false}
+                              autoCapitalize="none"
+                              autoCorrect="off"
+                              className="h-8 flex-1 text-xs"
+                              onChange={(e) =>
+                                setLoras((prev) =>
+                                  prev.map((p, j) => (j === i ? { ...p, id: e.target.value } : p)),
+                                )
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 shrink-0"
+                              aria-label={`Remove LoRA ${i + 1}`}
+                              onClick={() => setLoras((prev) => prev.filter((_, j) => j !== i))}
+                            >
+                              <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                            </Button>
+                          </div>
+                          <SliderField
+                            label="Weight"
+                            value={sel.weight}
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            onChange={(v) =>
+                              setLoras((prev) => prev.map((p, j) => (j === i ? { ...p, weight: v } : p)))
+                            }
+                          />
+                        </div>
+                      ))}
+                      <div className="flex gap-2">
+                        {loras.length < 8 && (
+                          <LoraAddMenu
+                            catalog={sortedLoras}
+                            takenIds={takenLoraIds}
+                            onAdd={(spec, focusRow) => {
+                              setFocusLoraRow(focusRow ? loras.length : null);
+                              setLoras((prev) => [...prev, spec]);
+                              // A step-distilled adapter runs its own recipe (e.g. 8 steps at CFG 1).
+                              const preset = loraPresetRecipe([spec], sortedLoras);
+                              if (preset) {
+                                setSteps(preset.steps);
+                                setGuidance(preset.guidance);
+                              }
+                            }}
+                          />
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
+                          onClick={() => setLoraFoldersOpen(true)}
+                        >
+                          <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
+                          Folders
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                </Field>
-
+                    <div className="mt-2">
+                      <AdvancedSelect
+                        label={LORA_FUSE_CONTROL_LABEL}
+                        hint={LORA_FUSE_CONTROL_HINT}
+                        badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
+                        value={loraFuse}
+                        onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
+                        options={LORA_FUSE_OPTIONS}
+                      />
+                    </div>
+                    <OnDeviceFoldersDialog
+                      open={loraFoldersOpen}
+                      onOpenChange={setLoraFoldersOpen}
+                      onInventoryChange={() => setLoraRefreshKey((k) => k + 1)}
+                    />
+                  </Field>
+                )}
+              </AtLevel>
+              <AtLevel level="advanced" inUse={controlnetId !== ""}>
+                {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
+                  <Field
+                    label="ControlNet"
+                    hint="Condition the image on a control map (edges / depth / pose). Union models cover many types. Use 'Canny' to trace edges from your image, or 'Passthrough' if it is already a control map."
+                  >
+                    <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-2">
+                      <Select value={controlnetId || undefined} onValueChange={setControlnetId}>
+                        <SelectTrigger className="h-8 w-full text-xs">
+                          <SelectValue placeholder="Select a ControlNet" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {availableControlNets.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.display_name}
+                              {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
+                      {controlnetId && (
+                        <>
+                          <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
+                          <div className="flex items-center gap-2">
+                            <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
+                            <Select value={controlType} onValueChange={setControlType}>
+                              <SelectTrigger className="h-8 flex-1 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {controlTypeOptions.map((t) => (
+                                  <SelectItem key={t} value={t}>
+                                    {CONTROL_TYPE_LABELS[t] ??
+                                      `${t.charAt(0).toUpperCase()}${t.slice(1)} (map)`}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <SliderField
+                            label="Strength"
+                            value={controlStrength}
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            onChange={setControlStrength}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </Field>
+                )}
+              </AtLevel>
+              <AtLevel level="advanced" inUse={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}>
+                {/* A slider row ends flush with its track, so the label below needs room. */}
+                {samplerOptions.length > 1 && (
+                  <Field
+                    label="Sampler"
+                    hint="How each denoising step is taken. Model default keeps the scheduler the model ships with. Community checkpoints often name one, such as DPM++ 2M with Karras."
+                    className="pt-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={samplerChoice.sampler}
+                        onValueChange={(v) => changeSamplerChoice({ sampler: v })}
+                      >
+                        <SelectTrigger className="h-8 flex-1 text-xs" aria-label="Sampler">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {samplerOptions.map((o) => (
+                            <SelectItem key={o.id} value={o.id}>
+                              {o.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={samplerChoice.scheduleType}
+                        onValueChange={(v) => changeSamplerChoice({ scheduleType: v })}
+                      >
+                        <SelectTrigger className="h-8 w-32 text-xs" aria-label="Schedule type">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {(
+                            samplerOptions.find((o) => o.id === samplerChoice.sampler)
+                              ?.schedule_types ?? [AUTOMATIC_SCHEDULE]
+                          ).map((t) => (
+                            <SelectItem key={t} value={t}>
+                              {SCHEDULE_LABELS[t] ?? t}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </Field>
+                )}
+                <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
+                <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
+                {hiresVisible(hiresCapability, workflow) ? (
+                  <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
+                ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
+                  <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
+                ) : null}
+                <EmbeddingsField
+                  family={status?.family}
+                  enabled={embeddingsEnabled}
+                  onInsert={insertEmbedding}
+                />
+                <DetailerField
+                  available={detailerReady}
+                  enabled={detailerOn}
+                  onEnabledChange={setDetailerOn}
+                  options={detailerOptions}
+                  onOptionsChange={setDetailerOptions}
+                />
+                {!cloud && (
+                  <>
                 {compareAvailable && (
                   <ComparePanel
                     context={compareContext}
@@ -8442,438 +9279,26 @@ export function ImagesPage({
                     onRun={runCompare}
                   />
                 )}
-
-                {!external && (
-                  <AdvancedDisclosure open={advancedOpen} onOpenChange={setAdvancedOpen}>
+                  </>
+                )}
+              </AtLevel>
+              {!cloud && !external && (
+                <AtLevel level="all">
+                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4">
+                    <h3 className="font-heading text-sm font-medium">How the model loads</h3>
                     {advancedControls}
-                  </AdvancedDisclosure>
-                )}
-              </>
-            )}
-
-          </div>
-          <GenerationQueuePanel
-            jobs={imageQueue.jobs}
-            onCancel={handleCancelQueued}
-            onMove={handleMoveQueued}
-            onClear={handleClearQueue}
-          />
-          <div className={MEDIA_GENERATE_BAR_CLASS}>
-            {reloadPending && !external && busy === null && (canReapply || residentReloadTarget(status) !== null) && (
-              <ReloadPendingNote />
-            )}
-            {!external && busy === null && heldByOtherAccount(status) && (
-              <p role="status" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
-                {HELD_BY_OTHER_ACCOUNT_NOTICE}
-              </p>
-            )}
-            {generateButton.notice && (
-              <p role="status" data-testid="images-generate-notice" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
-                {generateButton.notice}
-              </p>
-            )}
-            {busy === null && !generateButton.disabled && estimate !== null && (
-              <p
-                data-testid="images-time-estimate"
-                title="From how long your earlier images took with this model"
-                className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
-              >
-                {estimateLabel(estimate)}
-                {count * batchSize > 1 ? ` for ${count * batchSize} images` : ""}
-              </p>
-            )}
-            {busy === "generating" ? (
-              /* Replaces Generate while a run is in flight. Every workflow funnels through the same
-                 handler, so one control stops all of them. */
-              <>
-                <Button
-                  className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
-                  variant="outline"
-                  onClick={handleCancelGenerate}
-                >
-                  <Spinner className="mr-2 size-4" />
-                  {stopButtonLabel({ stopping, done: genDone, count })}
-                </Button>
-                {canQueue && compareRun === null && (
-                  <Button className="relative z-10 text-ui-13" onClick={handleQueue} disabled={!imagePresets.hydrated}>
-                    Queue
-                  </Button>
-                )}
-              </>
-            ) : (
-              <>
-                <Button variant="primary"
-                  className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                  // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
-                  onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
-                  disabled={generateButton.disabled}
-                >
-                  {generateButton.label}
-                </Button>
-                {canVary && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
-                      <span className="relative z-10 inline-flex">
-                        <Button
-                          className="text-ui-13"
-                          variant="secondary"
-                          disabled={busy !== null || varyBlocked !== null}
-                          onClick={handleVary}
-                        >
-                          Vary
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {varyBlocked ?? (
-                        <>
-                          Restore the selected image&apos;s settings and re-run its seed with a new variation seed at
-                          strength {sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes
-                        </>
-                      )}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                {!external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      <Button
-                        className="relative z-10 text-ui-13"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={handleReapply}
-                      >
+                    {status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
+                      <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
-                        {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                       </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Reload the current model with the advanced options</TooltipContent>
-                  </Tooltip>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <div
-          ref={previewDropRef}
-          data-tour="images-preview"
-          className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
-          onDragOver={onImportDragOver}
-          onDrop={onImportDrop}
-        >
-          <input
-            ref={importFileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            data-testid="images-import-settings-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importSettingsFromFile(file);
-            }}
-          />
-          {viewerImage && viewerSrc && (
-            <MediaViewer
-              open={true}
-              onOpenChange={(open) => !open && setViewerId(null)}
-              title={viewerImage.prompt || t("library.viewer.untitledImage")}
-              meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
-              media={true}
-              noun="image"
-              actions={{
-                primary: {
-                  label: t("library.menu.chatAboutThis"),
-                  icon: MessageCircleIcon,
-                  onClick: () =>
-                    void chatAboutMedia(
-                      navigateToChat,
-                      // WebKit shows the object URL but cannot refetch it.
-                      () => fetchGalleryResponse(viewerImage.url),
-                      viewerImage.prompt,
-                      "image",
-                    ),
-                },
-                onDownload: () => void handleQuickDownload(viewerImage),
-                reveal: revealLabel
-                  ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
-                  : undefined,
-                favorite: isFavorite(`image:${viewerImage.id}`),
-                onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
-                onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
-                onDelete: () => {
-                  setViewerId(null);
-                  void handleDelete(viewerImage.id);
-                },
-              }}
-            >
-              <img src={viewerSrc} alt={viewerImage.prompt} className="size-full object-contain" />
-            </MediaViewer>
-          )}
-          {painter && initImage && (
-            <PaintStage
-              key={`${painter}-${paintRound}`}
-              image={initImage}
-              mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
-              hidden={!paintShown || !active}
-              memoryRef={painter === "inpaint" ? inpaintPaint : editPaint}
-              applyMask={pendingMask}
-              onMaskApplied={onMaskApplied}
-              onLayerChange={painter === "inpaint" ? setMaskImage : onLocalizedLayer}
-              onColorsChange={painter === "inpaint" ? undefined : onLocalizedColors}
-            />
-          )}
-          <div
-            className={cn(
-              "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]",
-              paintShown && "hidden",
-            )}
-          >
-            {painter && !paintShown && busy !== "generating" && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="absolute bottom-4 left-4 z-10 h-10 gap-1.5 rounded-full px-4 shadow-lg"
-                onClick={openPainter}
-              >
-                <HugeiconsIcon icon={PaintbrushIcon} className="size-3.5" />
-                {painter === "inpaint" ? "Edit mask" : "Edit region"}
-              </Button>
-            )}
-            {selected && !stagePreviewSrc && (
-              <EditHistory image={selected} images={images} thumbs={thumbById} onPick={pickVersion} />
-            )}
-            {stagePreviewSrc ? (
-              <img
-                src={stagePreviewSrc}
-                alt="Live preview of the image being generated"
-                data-testid="images-live-preview"
-                style={{ maxWidth: width, maxHeight: height }}
-                className="media-stage-shadow size-full object-contain shadow-sm"
-              />
-            ) : selected && selectedSrc ? (
-              <>
-                <img
-                  src={(comparing && before) || selectedSrc}
-                  alt={selected.prompt}
-                  style={TRANSPARENCY_CHECKER}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={openImageLabel(t, selected.prompt)}
-                  onClick={openViewer}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      openViewer();
-                    }
-                  }}
-                  className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
-                />
-                {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
-                    live in the Recipe popover. */}
-                {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("library.viewer.openImage")}
-                    title={t("library.viewer.openImage")}
-                    onClick={(event) => {
-                      // Safari does not focus a clicked button, and the viewer returns focus to what had it.
-                      event.currentTarget.focus();
-                      openViewer();
-                    }}
-                  >
-                    <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
-                  </Button>
-                  <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
-                  {comparable && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="gap-1.5 aria-pressed:bg-muted"
-                      title="Hold to see the image this was made from"
-                      {...compareProps}
-                    >
-                      <HugeiconsIcon icon={ViewIcon} strokeWidth={1.75} className="size-4" />
-                      Before
-                    </Button>
-                  )}
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild={true}>
-                      <Button size="sm" variant="ghost" className="gap-1.5">
-                        <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                        Download
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "png", selectedSrc)}
-                      >
-                        PNG (lossless)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "jpeg", selectedSrc)}
-                      >
-                        JPEG (smaller)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "webp", selectedSrc)}
-                      >
-                        WebP
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => useSettingsDialogStore.getState().openDialog("library")}
-                        className="justify-between gap-4 text-muted-foreground"
-                      >
-                        Info stamp
-                        <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <GalleryItemMenu
-                    noun="image"
-                    active={active}
-                    pinned={Boolean(selected.pinned)}
-                    archived={Boolean(selected.archived)}
-                    favorite={isFavorite(`image:${selected.id}`)}
-                    onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
-                    onTogglePin={() =>
-                      void handleTogglePin(selected.id, !selected.pinned)
-                    }
-                    onToggleArchive={() => void handleArchive(selected.id)}
-                    onDelete={() => void handleDelete(selected.id)}
-                    onDownload={() => void handleQuickDownload(selected)}
-                    onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
-                    leadingItems={editImageItem(selected)}
-                  />
-                </div>
-              </>
-            ) : selected ? (
-              <>
-                {selectedThumb && (
-                  <img
-                    src={selectedThumb}
-                    alt={selected.prompt}
-                    style={{ maxWidth: selected.width, maxHeight: selected.height }}
-                    className="size-full object-contain"
-                  />
-                )}
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  {srcErrors[selected.id] ? (
-                    <>
-                      <span role="alert" className="sr-only">Full-resolution download failed.</span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="gap-1.5"
-                        title="Full-resolution download failed. Retry downloading."
-                        onClick={() => void ensureSrc(selected)}
-                      >
-                        <HugeiconsIcon icon={ReloadIcon} className="size-4" />
-                        Retry download
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="gap-1.5"
-                      disabled
-                      title="Loading full-resolution image…"
-                    >
-                      <Spinner className="size-4" label="Loading full-resolution image" />
-                      Loading image…
-                    </Button>
-                  )}
-                </div>
-              </>
-            ) : busy === "generating" ? null : (
-              emptyStage
-            )}
-
-            {busy === "generating" && (
-              <div
-                className={cn(
-                  "pointer-events-none absolute flex justify-center px-4",
-                  selectedSrc || livePreviewSrc ? "inset-x-0 bottom-4" : "inset-0 items-center",
-                )}
-              >
-                <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <ModelLoadDescription
-                    className="min-h-0"
-                    title={
-                      compareRun && genDone != null
-                        ? compareRun.title(genDone)
-                        : genDone != null && count > 1
-                          ? `Run ${genDone + 1}/${count}`
-                          : null
-                    }
-                    message="Starting…"
-                    progressPercent={genStep ? genStep.fraction * 100 : null}
-                    progressLabel={genStep ? genStepLabel(genStep) : null}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {(images.length > 0 || busy === "generating") && (
-            <div
-              ref={stripRef}
-              {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] px-10 max-sm:px-5 py-3"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
-              }}
-            >
-              {busy === "generating" && (
-                <button
-                  type="button"
-                  data-testid="images-live-tile"
-                  aria-label="Follow the running generation"
-                  title="Follow the running generation"
-                  onClick={() => setPickedDuringRun(false)}
-                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
-                >
-                  {livePreviewSrc ? (
-                    <img src={livePreviewSrc} alt="" className="size-full object-cover" />
-                  ) : (
-                    <Spinner className="size-5 text-muted-foreground" />
-                  )}
-                </button>
-              )}
-              {images.map((image) => (
-                <GalleryStripTile
-                  key={image.id}
-                  image={image}
-                  src={thumbById[image.id] ?? srcById[image.id]}
-                  selected={!stagePreviewSrc && image.id === selected?.id}
-                  menuOpen={tileMenuId === image.id}
-                  active={active}
-                  favorite={isFavorite(`image:${image.id}`)}
-                  dragging={stripReorder.draggingId === image.id}
-                  cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
-                  promptBoundary={promptBoundaries.has(image.id)}
-                  actions={stripTileActions}
-                />
-              ))}
-              {hasMore && (
-                <div className="flex size-16 shrink-0 items-center justify-center">
-                  <Spinner className="size-4 text-muted-foreground" />
-                </div>
+                    )}
+                  </section>
+                </AtLevel>
               )}
             </div>
-          )}
+          </CreatePanel>
         </div>
-
-      </div>
       )}
       {active && consentDialog}
       {loadAnywayDialog}

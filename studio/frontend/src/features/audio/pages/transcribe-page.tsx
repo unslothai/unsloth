@@ -526,13 +526,13 @@ export function TranscribeFooter({
   // Progress from the previous run survives until a reload finishes.
   const progressPercent = running ? transcriptProgressPercent(progress) : null;
   return (
-    <div className="flex w-full flex-col gap-2.5">
+    <>
       {working ? (
         <>
           <output
             aria-live="polite"
             aria-atomic="true"
-            className="text-center text-ui-12 text-muted-foreground"
+            className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}
           >
             {status}
             {progressPercent !== null && ` · ${progressPercent}%`}
@@ -544,11 +544,11 @@ export function TranscribeFooter({
             value={progressPercent ?? undefined}
             indeterminate={progressPercent === null}
             aria-label="Transcription in progress"
-            className="h-1.5"
+            className="order-3 h-1.5 basis-full"
           />
         </>
       ) : null}
-      <div className="flex items-center justify-center gap-2">
+      <div className="ml-auto flex items-center gap-2">
         <Button
           className={cn(
             AUDIO_ACTION_BUTTON,
@@ -585,12 +585,12 @@ export function TranscribeFooter({
         ) : notice && !running ? (
           <p
             id="transcribe-notice"
-            className="text-center text-ui-12 leading-normal text-muted-foreground"
+            className="text-muted-foreground"
           >
             {notice}
           </p>
         ) : null}
       </div>
-    </div>
+    </>
   );
 }

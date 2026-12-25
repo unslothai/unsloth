@@ -812,7 +812,7 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   assert.match(
     page,
     // Advanced always renders: the load device lives there even when a model has no options.
-    /<AdvancedDisclosure[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
+    /<RailAdvanced[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);

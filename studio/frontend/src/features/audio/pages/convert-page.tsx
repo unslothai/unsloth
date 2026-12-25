@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import { cn } from "@/lib/utils";
 import { ClosedCaptionIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -33,7 +34,7 @@ import {
 import { useAudioConvertStore } from "../stores/audio-convert-store";
 import { AudioToolPanels } from "../tools/tool-panel-host";
 import { RecommendedModelPicks } from "../components/recommended-model-picks";
-import { TtsFooter, TtsOutput, TtsRailFields } from "./tts-workspace";
+import { AUDIO_NOTE_SLOT, TtsFooter, TtsOutput, TtsRailFields } from "./tts-workspace";
 
 type RailProps = Omit<
   ComponentProps<typeof TtsRailFields>,
@@ -323,7 +324,7 @@ export function ConvertFooter({
       ? (convert.switchNotice?.before ?? null)
       : null;
   return (
-    <div className="flex w-full flex-col items-center gap-1.5">
+    <>
       <TtsFooter
         {...props}
         prompt="convert"
@@ -333,11 +334,11 @@ export function ConvertFooter({
         handleGenerate={convert.handleGenerate}
       />
       {notice ? (
-        <p className="text-center text-ui-12 leading-normal text-muted-foreground">
+        <p className={cn(AUDIO_NOTE_SLOT, "text-muted-foreground")}>
           {notice}
         </p>
       ) : null}
-    </div>
+    </>
   );
 }
 

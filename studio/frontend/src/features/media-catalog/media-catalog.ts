@@ -87,21 +87,55 @@ export interface StarterEntry {
   height?: number;
 }
 
+/** One built-in row of the server's list; the first match wins. */
+export interface RecipeRow {
+  match: string;
+  steps: number;
+  guidance: number;
+  /** Guidance of a few-step build of this model; absent when a name hint never changes the row. */
+  fastGuidance?: number;
+  /** Matches the family name alone, never part of a repo or file name. */
+  exact?: boolean;
+  /** Matches the model or file name, never an owner or folder. */
+  nameOnly?: boolean;
+  /** Counts only for a model of this family. */
+  family?: string;
+}
+
+export interface FastName {
+  name: string;
+  steps: number;
+}
+
+export interface BuiltInRecipes {
+  image: {
+    rows: RecipeRow[];
+    sizes: { match: string; width: number; height: number }[];
+    fastNames: FastName[];
+  };
+  video: {
+    rows: RecipeRow[];
+    ltx25: Record<"distilled" | "dev", { steps: number; guidance: number }>;
+    fastNames: FastName[];
+  };
+}
+
 export interface MediaCatalog {
   updated: string;
   groups: RemoteGroup[];
   settings: RemoteSettings[];
   starters: StarterEntry[];
+  recipes?: BuiltInRecipes;
 }
 
 export const EMPTY_MEDIA_CATALOG: MediaCatalog = { updated: "", groups: [], settings: [], starters: [] };
 
 export function parseMediaCatalog(raw: unknown): MediaCatalog | null {
   if (typeof raw !== "object" || raw === null) return null;
-  const { schemaVersion, updated, groups, settings, starters } = raw as Record<string, unknown>;
+  const { schemaVersion, updated, groups, settings, starters, recipes } = raw as Record<string, unknown>;
   if (schemaVersion !== 1 || typeof updated !== "string") return null;
   if (!Array.isArray(groups) || !Array.isArray(settings) || !Array.isArray(starters)) return null;
-  return { updated, groups, settings, starters } as MediaCatalog;
+  return { updated, groups, settings, starters, ...(recipes ? { recipes } : {}) } as MediaCatalog;
 }
 
 const union = (left: readonly string[] | undefined, right: readonly string[] | undefined): string[] => [
@@ -194,6 +228,7 @@ export interface MergedMediaCatalog {
   video: CatalogGroup[];
   settings: readonly RemoteSettings[];
   starters: readonly StarterEntry[];
+  recipes?: BuiltInRecipes;
 }
 
 export function mergeMediaCatalog(remote: MediaCatalog): MergedMediaCatalog {
@@ -202,6 +237,7 @@ export function mergeMediaCatalog(remote: MediaCatalog): MergedMediaCatalog {
     video: mergeCatalog(VIDEO_CATALOG, remote.groups, "video"),
     settings: remote.settings,
     starters: remote.starters,
+    recipes: remote.recipes,
   };
 }
 

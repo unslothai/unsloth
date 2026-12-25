@@ -1,45 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Video page seeds steps and guidance from a repo-id substring table before backend status
-// answers; the test lifts the table and matcher out of the page and runs them on real checkpoint
-// names, including separator spellings the backend family matcher already folds.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
+import { videoDefaultsFor as defaultsFor } from "../src/features/media-catalog/recipes.ts";
 import { readText } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
 
-const VIDEO = readText("../src/features/video/video-page.tsx");
-
-function sliceFrom(start: string, end: string): string {
-  const from = VIDEO.indexOf(start);
-  assert.ok(from >= 0, `${start} must exist`);
-  const to = VIDEO.indexOf(end, from);
-  assert.ok(to > from, `${end} must follow ${start}`);
-  return VIDEO.slice(from, to);
-}
-
-const defaultsFor = (() => {
-  const source = [
-    sliceFrom("const DEFAULT_GEN", "\n"),
-    sliceFrom("const MODEL_DEFAULTS", "];") + "];",
-    sliceFrom("function defaultsFor", "\n}\n") + "\n}",
-  ]
-    .join("\n")
-    .replace(/: Array<\{[^}]*\}>/, "")
-    .replace(/\(repoId: string, family\?: string\): \{[^}]*\}/, "(repoId, family)")
-    .replace(/\((\w+): string\)/g, "($1)");
-  const pick = new Function("modelPathIdentity", `${source}\nreturn defaultsFor;`)(modelPathIdentity) as (
-    repoId: string,
-    family?: string,
-  ) => { steps: number; guidance: number };
-  return (repoId: string, family?: string) => {
-    const { steps, guidance } = pick(repoId, family);
-    return { steps, guidance };
-  };
-})();
+seedServerRecipes();
 
 test("every Wan2.1 14B spelling seeds the 14B recipe, every 1.3B spelling the 1.3B one", () => {
   for (const id of [

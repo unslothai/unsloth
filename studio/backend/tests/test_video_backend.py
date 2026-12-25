@@ -2432,7 +2432,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
         family_override = "ltx-2",
     )
 
-    assert status["gguf_variant"] == "Q4_K_M"
+    assert (status["gguf_variant"], status["gguf_filename"]) == ("Q4_K_M", filename)
     # The DiT is the GGUF's own quantized weights, not a dense bf16 one.
     quant = status["resolved"]["transformer_quant"]
     assert (quant["value"], quant["source"]) == ("off", "auto")

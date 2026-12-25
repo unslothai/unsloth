@@ -19,10 +19,12 @@ export function DescribeImageButton({
   active,
   stageImage,
   onUse,
+  iconOnly = false,
 }: {
   active: boolean;
   stageImage: (() => Promise<string>) | null;
   onUse: (prompt: string) => void;
+  iconOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [image, setImage] = useState<string | null>(null);
@@ -79,11 +81,16 @@ export function DescribeImageButton({
           type="button"
           size="sm"
           variant="ghost"
-          className="-my-1 h-7 gap-1 px-2 text-xs text-muted-foreground"
+          className={
+            iconOnly
+              ? "size-8 shrink-0 rounded-full p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
+              : "-my-1 h-7 gap-1 px-2 text-xs text-muted-foreground"
+          }
+          aria-label="Write a prompt from a picture"
           title="Write a prompt from a picture"
         >
-          <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className="size-3.5" />
-          From image
+          <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className={iconOnly ? "size-icon" : "size-3.5"} />
+          {!iconOnly && "From image"}
         </Button>
       </PopoverTrigger>
       <PopoverContent

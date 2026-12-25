@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  ArrowLeft02Icon,
+  Cancel01Icon,
+  FlimSlateIcon,
+  ImageIcon,
+  Search01Icon,
+  SlidersHorizontalIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  type ReactNode,
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+
+import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
+import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
+import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { useSidebar } from "@/components/ui/sidebar";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import {
+  MEDIA_RAIL_ROOT_ATTR,
+  MEDIA_RAIL_WIDTH_MIN,
+  type MediaRailKind,
+  useMediaRailWidth,
+} from "@/hooks/use-media-rail-width";
+import { isTauri } from "@/lib/api-base";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
+
+import { type SettingsLevel, TILE_HEIGHT, useCreateView } from "./create-store";
+import type { WallFilter } from "./wall-items";
+
+const FILTERS: { value: WallFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "image", label: "Images" },
+  { value: "video", label: "Videos" },
+  { value: "audio", label: "Audio" },
+  { value: "favorites", label: "Favorites" },
+];
+
+const TAB =
+  "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full px-3 font-heading text-ui-14 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
+
+/** What the wall shows, its search and its tile size; `back` replaces the tabs while one result is open. */
+export function CreateHeader({
+  back,
+  children,
+}: {
+  back?: { label: string; onClick: () => void };
+  children?: ReactNode;
+}) {
+  const { isMobile, pinned } = useSidebar();
+  const filter = useCreateView((s) => s.filter);
+  const setFilter = useCreateView((s) => s.setFilter);
+  const query = useCreateView((s) => s.query);
+  const setQuery = useCreateView((s) => s.setQuery);
+  const tileHeight = useCreateView((s) => s.tileHeight);
+  const setTileHeight = useCreateView((s) => s.setTileHeight);
+  const [searching, setSearching] = useState(query !== "");
+  return (
+    <div
+      className={cn(
+        "pointer-events-none relative z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pt-[var(--studio-chat-header-padding-top,11px)]",
+        "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+        isMobile
+          ? "pl-12"
+          : !pinned && isTauri
+            ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+            : "pl-4",
+      )}
+    >
+      {back ? (
+        <button
+          type="button"
+          onClick={back.onClick}
+          className={cn(
+            TAB,
+            "pointer-events-auto flex items-center gap-2 text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+        >
+          <HugeiconsIcon
+            icon={ArrowLeft02Icon}
+            strokeWidth={1.75}
+            className="size-icon"
+          />
+          {back.label}
+        </button>
+      ) : (
+        <nav
+          aria-label="Show"
+          className="pointer-events-auto flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        >
+          {FILTERS.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+              className={cn(
+                TAB,
+                filter === value
+                  ? "bg-muted text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      <div className="pointer-events-auto ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1">
+        {!back && (
+          <>
+            {searching ? (
+              <span className="flex h-full items-center gap-1.5 rounded-full bg-muted pl-3 pr-1 text-ui-13">
+                <HugeiconsIcon
+                  icon={Search01Icon}
+                  className="size-3.5 text-muted-foreground"
+                />
+                <input
+                  // biome-ignore lint/a11y/noAutofocus: opened by the search button
+                  autoFocus={query === ""}
+                  aria-label="Search results"
+                  placeholder="Search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    setQuery("");
+                    setSearching(false);
+                  }}
+                  className="w-36 bg-transparent outline-none placeholder:text-muted-foreground"
+                />
+                <button
+                  type="button"
+                  aria-label="Close search"
+                  onClick={() => {
+                    setQuery("");
+                    setSearching(false);
+                  }}
+                  className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+                </button>
+              </span>
+            ) : (
+              <HeaderButton
+                label="Search"
+                icon={Search01Icon}
+                onClick={() => setSearching(true)}
+              />
+            )}
+            <input
+              type="range"
+              aria-label="Tile size"
+              title="Tile size"
+              min={TILE_HEIGHT.min}
+              max={TILE_HEIGHT.max}
+              value={tileHeight}
+              onChange={(event) => setTileHeight(Number(event.target.value))}
+              className="mx-2 h-1 w-20 cursor-pointer accent-foreground @max-[56rem]:hidden"
+            />
+          </>
+        )}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function HeaderButton({
+  label,
+  icon,
+  onClick,
+  pressed,
+}: {
+  label: string;
+  icon: IconSvgElement;
+  onClick: () => void;
+  pressed?: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={pressed}
+          onClick={onClick}
+          className={cn(HEADER_ICON_BUTTON, pressed && "bg-nav-surface-hover")}
+        >
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The prompt bar's place, floating over the wall. Paints its height so what scrolls under it can clear it. */
+export function CreateDock({
+  children,
+  className,
+}: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const dock = ref.current;
+    const stage = dock?.parentElement;
+    if (!dock || !stage) return;
+    const paint = () =>
+      stage.style.setProperty("--create-dock-height", `${dock.offsetHeight}px`);
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(var(--create-dock-height,180px)*0.8)] bg-gradient-to-t from-background to-transparent"
+      />
+      <div
+        ref={ref}
+        className={cn(
+          "pointer-events-none absolute bottom-0 left-1/2 z-20 flex w-[min(880px,100%-2rem)] -translate-x-1/2 flex-col items-center gap-2.5 pb-5 max-sm:w-[calc(100%-1rem)] max-sm:pb-2 [&>*]:pointer-events-auto",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+export const COMPOSER_CARD =
+  "@container/composer w-full rounded-[28px] bg-card/95 p-3 shadow-[0_12px_40px_rgb(0_0_0/0.18)] ring-1 ring-border/70 backdrop-blur-xl dark:shadow-[0_12px_40px_rgb(0_0_0/0.5)]";
+export const COMPOSER_INPUT =
+  "block max-h-48 min-h-7 w-full resize-none overflow-y-auto border-0 bg-transparent px-2.5 py-1 text-ui-15 leading-snug shadow-none outline-none focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
+// On a phone the chips take a line of their own above the buttons.
+export const COMPOSER_ROW =
+  "mt-2 flex items-center gap-1 @max-[34rem]/composer:flex-wrap @max-[34rem]/composer:justify-end";
+export const COMPOSER_CHIPS =
+  "flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:basis-full";
+export const COMPOSER_CHIP =
+  "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-foreground hover:bg-accent aria-expanded:bg-accent dark:hover:bg-accent";
+
+/** The prompt, with the loaded model's writing tip at its end. */
+export function ComposerPrompt({
+  hint,
+  children,
+}: { hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-1">
+      {children}
+      {hint && (
+        <span className="grid h-7 w-8 shrink-0 place-items-center">
+          <InfoHint>{hint}</InfoHint>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** A prompt bar control that opens its settings above it. */
+export function ComposerChip({
+  icon,
+  label,
+  children,
+  popover,
+  open,
+  onOpenChange,
+  className,
+}: {
+  icon: ReactNode;
+  /** Names the control; the chip itself shows only its value. */
+  label: string;
+  children: ReactNode;
+  popover: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  className?: string;
+}) {
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild={true}>
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={label}
+          title={label}
+          className={COMPOSER_CHIP}
+        >
+          {icon}
+          <span className="tabular-nums">{children}</span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className="size-3.5 text-muted-foreground"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={10}
+        // Focusing the first field would open its hint.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus();
+        }}
+        className={cn("flex w-80 flex-col gap-4 rounded-3xl p-4", className)}
+      >
+        {children !== null && popover}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function RatioGlyph({
+  ratio,
+  className,
+}: { ratio: number; className?: string }) {
+  const wide = ratio >= 1;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("grid size-4 shrink-0 place-items-center", className)}
+    >
+      <span
+        className="rounded-[3px] border-[1.5px] border-current"
+        style={{
+          width: wide ? "100%" : `${Math.max(34, ratio * 100)}%`,
+          height: wide ? `${Math.max(34, 100 / ratio)}%` : "100%",
+        }}
+      />
+    </span>
+  );
+}
+
+const TILE_RATIOS: { key: string; portrait: boolean; ratio: number }[] = [
+  ...Object.entries(ASPECT_RATIOS).map(([key, [a, b]]) => ({
+    key,
+    portrait: false,
+    ratio: a / b,
+  })),
+  ...["4:3", "3:2", "16:9"].map((key) => {
+    const [a, b] = ASPECT_RATIOS[key];
+    return { key, portrait: true, ratio: b / a };
+  }),
+].sort((a, b) => a.ratio - b.ratio);
+
+/** The common shapes, drawn. */
+export function RatioTiles({
+  value,
+  portrait,
+  onPick,
+}: {
+  value: string;
+  portrait: boolean;
+  onPick: (key: string, portrait: boolean) => void;
+}) {
+  return (
+    <fieldset aria-label="Shape" className="grid min-w-0 grid-cols-4 gap-1">
+      {TILE_RATIOS.map((tile) => {
+        const label = tile.portrait
+          ? tile.key.split(":").reverse().join(":")
+          : tile.key;
+        const on =
+          value === tile.key &&
+          (tile.key === "1:1" || portrait === tile.portrait);
+        return (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onPick(tile.key, tile.portrait)}
+            className={cn(
+              "grid justify-items-center gap-1.5 rounded-xl pb-1.5 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              on
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <RatioGlyph ratio={tile.ratio} className="size-6" />
+            {label}
+          </button>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+const MEDIA: {
+  value: MediaRailKind;
+  label: string;
+  icon: IconSvgElement;
+  to: "/images" | "/video" | "/audio";
+}[] = [
+  { value: "images", label: "Image", icon: ImageIcon, to: "/images" },
+  { value: "video", label: "Video", icon: FlimSlateIcon, to: "/video" },
+  { value: "audio", label: "Audio", icon: AiSpeechIcon, to: "/audio" },
+];
+
+/** Picks what the prompt bar makes. Each kind keeps its own page, prompt and settings. */
+export function MediaSwitch({ kind }: { kind: MediaRailKind }) {
+  const navigate = useNavigate();
+  return (
+    <PillTabs
+      ariaLabel="What to make"
+      value={kind}
+      onValueChange={(next) => {
+        const target = MEDIA.find((entry) => entry.value === next);
+        if (target && target.value !== kind) void navigate({ to: target.to });
+      }}
+      fit={true}
+      className="self-center h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[46rem]/composer:[&>button>[data-pill-tab-label]]:sr-only"
+      tabs={MEDIA.map(({ value, label, icon }) => ({
+        value,
+        label,
+        icon: (
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+        ),
+      }))}
+    />
+  );
+}
+
+export interface CreateTool {
+  id: string;
+  label: string;
+  icon: IconSvgElement;
+  /** Why it cannot run now; the button stays visible and says so. */
+  blocked?: string;
+}
+
+/** What can be done to the open result. */
+export function CreateTools({
+  tools,
+  value,
+  onPick,
+  label,
+}: {
+  tools: readonly CreateTool[];
+  value: string | null;
+  onPick: (id: string) => void;
+  label: string;
+}) {
+  return (
+    <div
+      role="toolbar"
+      aria-label={label}
+      className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-card/90 p-1 shadow-lg ring-1 ring-border/70 backdrop-blur-xl [scrollbar-width:none]"
+    >
+      {tools.map((tool) => (
+        <button
+          key={tool.id}
+          type="button"
+          aria-pressed={value === tool.id}
+          aria-disabled={tool.blocked ? true : undefined}
+          title={tool.blocked}
+          onClick={() => !tool.blocked && onPick(tool.id)}
+          className={cn(
+            "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+            value === tool.id
+              ? "bg-accent text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+            tool.blocked &&
+              "cursor-not-allowed opacity-45 hover:text-muted-foreground",
+          )}
+        >
+          <HugeiconsIcon
+            icon={tool.icon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+          {tool.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const LEVELS: { value: SettingsLevel; label: string }[] = [
+  { value: "basic", label: "Basic" },
+  { value: "advanced", label: "Advanced" },
+  { value: "all", label: "All" },
+];
+const LevelContext = createContext<SettingsLevel>("all");
+
+/** Settings from this level up. `inUse` keeps a changed one in sight on a lower level. */
+export function AtLevel({
+  level,
+  inUse = false,
+  children,
+}: {
+  level: Exclude<SettingsLevel, "basic">;
+  inUse?: boolean;
+  children: ReactNode;
+}) {
+  const current = useContext(LevelContext);
+  const rank = (value: SettingsLevel) =>
+    LEVELS.findIndex((entry) => entry.value === value);
+  return inUse || rank(current) >= rank(level) ? children : null;
+}
+
+export function SettingsToggle() {
+  const open = useCreateView((s) => s.panelOpen);
+  const setOpen = useCreateView((s) => s.setPanelOpen);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={open ? "Hide settings" : "All settings"}
+          aria-pressed={open}
+          onClick={() => setOpen(!open)}
+          className="shrink-0 rounded-full text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+        >
+          <HugeiconsIcon
+            icon={SlidersHorizontalIcon}
+            strokeWidth={1.75}
+            className="size-icon"
+          />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{open ? "Hide settings" : "All settings"}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The settings below the panel's title. A classic scrollbar comes out of the padding, not the content. */
+export const CREATE_PANEL_BODY =
+  "hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-8 [scrollbar-gutter:stable] max-sm:px-4 @[56rem]:pr-[calc(var(--spacing)*6-var(--classic-scrollbar-width,0px))]";
+
+const MAIN_MIN = 440;
+
+/** Every setting, beside the wall. Stays mounted while closed so half-typed fields survive. */
+export function CreatePanel({
+  kind,
+  title,
+  action,
+  children,
+  tour,
+  levels = true,
+}: {
+  kind: MediaRailKind;
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+  tour?: string;
+  /** Off for a page whose settings are few enough to show at once. */
+  levels?: boolean;
+}) {
+  const open = useCreateView((s) => s.panelOpen);
+  const setOpen = useCreateView((s) => s.setPanelOpen);
+  const level = useCreateView((s) => s.level);
+  const setLevel = useCreateView((s) => s.setLevel);
+  const rail = useMediaRailWidth(kind);
+  const ref = useRef<HTMLElement>(null);
+  const [cap, setCap] = useState(rail.max);
+  useLayoutEffect(() => {
+    const row = ref.current?.parentElement;
+    if (!row) return;
+    const update = () =>
+      setCap(
+        Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [rail.scale]);
+  const max = Math.min(rail.max, cap);
+  const width = Math.min(rail.width, max);
+  return (
+    <aside
+      ref={ref}
+      aria-label={title}
+      data-tour={tour}
+      data-testid="create-panel"
+      hidden={!open}
+      style={{ maxWidth: `${max * rail.scale}px` }}
+      className={cn(
+        "relative w-[var(--media-rail-width,408px)] shrink-0 flex-col border-l border-border/60 bg-background @max-[56rem]:absolute @max-[56rem]:inset-0 @max-[56rem]:z-30 @max-[56rem]:w-full @max-[56rem]:!max-w-none @max-[56rem]:border-l-0",
+        open ? "flex" : "hidden",
+      )}
+    >
+      <PanelResizeHandle
+        edge="left"
+        open={true}
+        width={width}
+        stored={rail.stored}
+        min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
+        max={max}
+        scale={rail.scale}
+        clamp={(px) => Math.min(rail.clamp(px), max)}
+        setWidth={(px) => rail.setWidth(Math.min(px, max))}
+        resetWidth={rail.resetWidth}
+        onToggle={() => {}}
+        target={() =>
+          ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ?? null
+        }
+        cssVar="--media-rail-width"
+        measure={() => width}
+        label="Resize settings panel"
+        toggleLabel="Resize settings panel"
+        hideTooltip={true}
+        dataSlot="media-rail-resize-handle"
+        className="@max-[56rem]:hidden"
+      />
+      <div className="flex shrink-0 items-center gap-2 px-6 pt-1 pb-3 max-sm:px-4">
+        <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
+          {title}
+        </h2>
+        {action}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Close settings"
+          onClick={() => setOpen(false)}
+          className="-mr-2 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+        >
+          <HugeiconsIcon
+            icon={Cancel01Icon}
+            strokeWidth={1.75}
+            className="size-icon"
+          />
+        </Button>
+      </div>
+      {levels && (
+        <div className="px-6 pb-4 max-sm:px-4">
+          <PillTabs
+            compact={true}
+            ariaLabel="How many settings to show"
+            className="w-full"
+            value={level}
+            onValueChange={(next) => setLevel(next as SettingsLevel)}
+            tabs={LEVELS}
+          />
+        </div>
+      )}
+      <LevelContext.Provider value={level}>{children}</LevelContext.Provider>
+    </aside>
+  );
+}

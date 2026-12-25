@@ -60899,6 +60899,7 @@ async def _generate_diffusion_image_run(
                         "strength": request.strength,
                         "upscale": request.upscale,
                         "upscale_model": result.get("upscale_model"),
+                        **({"draft": request.draft.model_dump()} if request.draft else {}),
                         **hires_record_fields(result.get("hires")),
                         "controlnet_guidance": (
                             f"{request.controlnet.guidance_start:g}:{request.controlnet.guidance_end:g}"

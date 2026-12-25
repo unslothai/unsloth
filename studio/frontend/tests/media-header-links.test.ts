@@ -91,7 +91,7 @@ test("media headers keep their links beside Create / Train, hiding them only whe
   // The label outlasts the compact tabs: it goes one step after them, so Video's three tabs keep "Images".
   assert.match(actions, /grid\.toggleAttribute\(MEDIA_HEADER_ICONS_ATTR, step > 1\)/);
   assert.match(actions, /@max-\[40rem\]:hidden/);
-  for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")]) {
+  for (const page of [IMAGES, VIDEO]) {
     assert.match(
       page,
       /<div className="grid h-full min-w-0 grid-cols-\[minmax\(0,1fr\)_auto_minmax\(max-content,1fr\)\]">/,

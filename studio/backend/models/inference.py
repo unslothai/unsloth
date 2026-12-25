@@ -5892,6 +5892,14 @@ MediaSeed = Annotated[
 ]
 
 
+class DraftSpec(BaseModel):
+    """The full settings a quick, small render stands for, so it can be enhanced to them later."""
+
+    width: int = Field(..., ge = 64, le = 8192)
+    height: int = Field(..., ge = 64, le = 8192)
+    steps: int = Field(..., ge = 1, le = 100)
+
+
 class DiffusionGenerateRequest(BaseModel):
     """Request to generate one image from the loaded diffusion model."""
 
@@ -6198,6 +6206,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Hires fix for text to image: upscale the render and refine it in the same request. "
         "Requires status `hires` to be non-null; omitted = off.",
     )
+    draft: Optional[DraftSpec] = Field(
+        None,
+        description = "Marks this render as a draft and records the full size and steps it stands for. "
+        "It does not change the render.",
+    )
     upscale_model: Optional[str] = Field(
         None,
         max_length = 160,
@@ -6433,6 +6446,9 @@ class GalleryImage(BaseModel):
         None, description = "img2img/inpaint denoise strength, when the workflow used one"
     )
     upscale: Optional[float] = Field(None, description = "Upscale factor, for the upscale workflow")
+    draft: Optional[DraftSpec] = Field(
+        None, description = "Set on a draft: the full size and steps it stands for"
+    )
     upscale_model: Optional[str] = Field(
         None, description = "Model upscaler id the upscale workflow used; null = Lanczos"
     )
@@ -9242,6 +9258,7 @@ class VideoStatusResponse(BaseModel):
         None, description = "Resolved load kind: gguf | single_file | pipeline (gates GGUF-only UI)"
     )
     engine: Optional[str] = Field(None, description = "Active video engine: diffusers | sd_cpp")
+    gguf_filename: Optional[str] = Field(None, description = "The loaded transformer file, or null")
     gguf_variant: Optional[str] = Field(
         None, description = "Selected GGUF quantisation variant (for example Q8_0)"
     )

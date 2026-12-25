@@ -26,18 +26,15 @@ export function WorkflowTitleMenu({
   const current =
     AUDIO_WORKFLOWS.find((tab) => tab.id === workflow) ?? AUDIO_WORKFLOWS[0];
   return (
-    <h2 className="font-heading text-xl font-medium leading-none text-foreground">
+    <h2 className="text-ui-13 font-medium text-foreground">
       <DropdownMenu>
         <DropdownMenuTrigger
           data-tour="audio-mode"
           aria-label={`${current.heading}, switch Audio page`}
-          className="-mx-2 -my-1 flex max-w-full items-center gap-2 rounded-full px-2 py-1 outline-none transition-colors duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent"
+          className="flex h-[calc(34px*var(--ui-space-scale,1))] max-w-full items-center gap-1.5 rounded-full px-3 outline-none transition-colors duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent"
         >
-          <HugeiconsIcon
-            icon={current.icon}
-            className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0"
-          />
-          <span className="truncate">{current.heading}</span>
+          <HugeiconsIcon icon={current.icon} className="size-4 shrink-0" />
+          <span className="truncate">{current.label}</span>
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.5}

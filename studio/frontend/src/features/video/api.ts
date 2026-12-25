@@ -88,6 +88,7 @@ export interface VideoStatus {
   engine?: "diffusers" | "sd_cpp" | null;
   // Selected GGUF quant; newer backends report it separately from the compute dtype.
   gguf_variant?: string | null;
+  gguf_filename?: string | null;
   offload_policy?: string | null;
   vae_tiling: boolean;
   memory_mode?: string | null;

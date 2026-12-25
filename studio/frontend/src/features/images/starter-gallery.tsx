@@ -117,15 +117,11 @@ export function StarterGallery({
   const sizes = useStarterSizes(scope, cards);
   if (!cards.length) return fallback;
   return (
-    // The stage centres its child, which would clip the top of a list taller than it.
-    <section aria-labelledby={headingId} className="@container my-auto w-full max-w-4xl self-start">
-      <h2 id={headingId} className="text-center text-base font-medium">
-        {scope === "video" ? "What do you want to film?" : "What do you want to make?"}
-      </h2>
-      <p className="mt-1 text-center text-ui-12 text-muted-foreground">
+    <section aria-labelledby={headingId} className="@container w-full max-w-4xl">
+      <p id={headingId} className="text-center text-ui-13 text-muted-foreground">
         Pick one to set up the model and fill in an example. You see the download size first.
       </p>
-      <ul className="mt-5 grid grid-cols-1 gap-3 @[36rem]:grid-cols-2 @[56rem]:grid-cols-3">
+      <ul className="mt-5 flex flex-wrap justify-center gap-3 text-left [&>*]:w-full @[36rem]:[&>*]:w-[calc(50%-0.375rem)] @[56rem]:[&>*]:w-[calc((100%-1.5rem)/3)]">
         {cards.map((card) => (
           <Card key={card.entry.id} card={card} planned={sizes[card.entry.id]} disabled={disabled} onStart={onStart} />
         ))}

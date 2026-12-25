@@ -62,19 +62,18 @@ export function buildImagesTourSteps({
       body: (
         <>
           Image models you have downloaded, plus anything on Hugging Face. The
-          model decides which controls appear below, such as LoRAs and
-          ControlNet.
+          model decides which settings appear, such as LoRAs and ControlNet.
         </>
       ),
     },
     {
       id: "settings",
       target: "images-settings",
-      title: "Settings",
+      title: "Say what to make",
       body: (
         <>
-          Prompt, aspect ratio, steps, guidance, batch size and seed. Save a
-          setup as a preset, and reuse a seed to repeat a result exactly.
+          Type a prompt, add a picture, and pick a size and how many. The
+          sliders button opens every other setting, on Basic, Advanced or All.
         </>
       ),
     },
@@ -84,8 +83,8 @@ export function buildImagesTourSteps({
       title: "Results",
       body: (
         <>
-          The selected image fills this pane and everything you make lines up
-          below. Save it here, or send it into another workflow like upscale.
+          Everything you make lands here. Open an image to save it, edit it,
+          upscale it, or go back to an earlier version.
         </>
       ),
     },

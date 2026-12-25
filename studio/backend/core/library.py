@@ -90,6 +90,7 @@ def _item(
     project_id: Optional[str] = None,
     run_id: Optional[str] = None,
     audio: Optional[dict] = None,
+    media: Optional[dict] = None,
 ) -> dict:
     return {
         "id": item_id,
@@ -110,6 +111,7 @@ def _item(
         "textOnly": text_only,
         "model": model,
         "audio": audio,
+        "media": media,
         "archived": archived,
         "_fingerprint": fingerprint,
     }
@@ -526,6 +528,21 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
     return gallery.resolve(record_id) if stat.S_ISLNK(mode) else None
 
 
+_MEDIA_PROMPT_CHARS = 500
+
+
+def _media_details(record: dict) -> dict:
+    """What a wall of mixed media needs to lay a tile out before its thumbnail arrives."""
+    prompt = " ".join(str(record.get("prompt") or record.get("text") or "").split())
+    return {
+        "width": record.get("width"),
+        "height": record.get("height"),
+        "durationS": record.get("duration_s"),
+        "prompt": prompt[:_MEDIA_PROMPT_CHARS],
+        "draft": bool(record.get("draft")),
+    }
+
+
 def _gallery_items(kind: str) -> list[dict]:
     gallery = _gallery(kind)
     items = []
@@ -569,6 +586,7 @@ def _gallery_items(kind: str) -> list[dict]:
                     file_url = record["url"],
                     archived = archived,
                     audio = _audio_details(record) if kind == "audio" else None,
+                    media = _media_details(record),
                 )
             )
             if sidecar is not None:

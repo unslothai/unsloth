@@ -215,9 +215,9 @@ test("the page applies the first-render size when the family loads, behind the m
   const apply = effect.slice(gate);
   assert.match(
     apply,
-    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,\s*\)/,
+    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,?\s*\)/,
   );
-  assert.match(apply, /setResolutionIntent\(firstSize\)/);
+  assert.match(apply, /showResolution\(firstSize\)/);
   // before the clip-length branch, which returns early
   assert.ok(gate < effect.indexOf("familyDefaultFrames && applyFamilyDefault"));
   // a picked size and a restored clip's size both count as chosen, so a reload or family switch keeps them

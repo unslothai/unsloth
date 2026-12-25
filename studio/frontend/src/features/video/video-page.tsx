@@ -26,6 +26,7 @@ import {
   ArrowLeftRightIcon,
   ArrowRight02Icon,
   ArrowUpDownIcon,
+  Clock01Icon,
   Cancel01Icon,
   Download01Icon,
   FlimSlateIcon,
@@ -40,9 +41,43 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 
-import { AdvancedDisclosure } from "@/components/advanced-disclosure";
+import {
+  AddPictureButton,
+  AtLevel,
+  COMPOSER_CARD,
+  COMPOSER_CHIPS,
+  COMPOSER_INPUT,
+  COMPOSER_ROW,
+  ComposerChip,
+  ComposerPictures,
+  CreateDock,
+  CreateHeader,
+  CreatePanel,
+  HeaderButton,
+  MediaSwitch,
+  MediaWall,
+  RatioGlyph,
+  SettingsToggle,
+  type WallPending,
+  readPicture,
+  wallMedia,
+  wallPrompt,
+  ModelSettingsBar,
+  ResetValue,
+  announceModelSettings,
+  dismissModelSettings,
+  loadedModelRef,
+  modelSettings,
+  sameSettings,
+  useModelSettings,
+  CREATE_PANEL_BODY,
+  ComposerPrompt,
+} from "@/features/create";
+import type { LibraryItem } from "@/features/library";
+import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+import { flushSync } from "react-dom";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
-import { MEDIA_GENERATE_BAR_CLASS, ReloadPendingNote } from "@/components/media-generate-bar";
+import { ReloadPendingNote } from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -114,7 +149,13 @@ import { StarterGallery } from "@/features/images/starter-gallery";
 import {
   currentMediaCatalog,
   promptAfterStarter,
+  type ModelRef,
+  type Recipe,
+  VIDEO_DEFAULT_GEN,
   recommendedSettingsFor,
+  savedSettingsFor,
+  videoDefaultsFor,
+  videoDefaultsKeyFor,
   type StarterEntry,
   type StarterOption,
   useVideoCatalog,
@@ -188,7 +229,6 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { readAfterUnload } from "@/lib/read-after-unload";
 import { DeferredTextarea } from "@/components/deferred-textarea";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Tooltip,
   TooltipContent,
@@ -197,7 +237,7 @@ import {
 import { InfoHint } from "@/components/ui/info-hint";
 import { Switch } from "@/components/ui/switch";
 import { useSidebar } from "@/components/ui/sidebar";
-import { NegativePromptField, PROMPT_BOX_CLASS } from "@/components/negative-prompt-field";
+import { NegativePromptField } from "@/components/negative-prompt-field";
 import {
   ASPECT_RATIOS,
   AspectRatioSelect,
@@ -227,7 +267,6 @@ import {
   videoFpsOptions,
 } from "./video-fps";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
-import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
   explicitFamily,
@@ -292,7 +331,6 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
-import { modelPathIdentity } from "@/lib/model-path-identity";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
@@ -488,91 +526,10 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
   return true;
 }
 
-// Per-model generation defaults (steps + guidance), matched by repo-id substring, most specific first. The id is
-// normalized like the backend's family matcher (separator runs become "-", plus a trailing "-"), so "Wan2_1-T2V-14B"
-// and "wan2.1_t2v_14b" hit the same row.
-const DEFAULT_GEN = { steps: 8, guidance: 1 };
-
 const RUNS_MAX = 16;
 
 const IMPORT_VIDEO_NAME = /\.(mp4|m4v|mov|webm)$/i;
 const IMPORT_VIDEO_REFUSAL = "Drop an MP4, MOV or WebM video to load its settings";
-
-const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> = [
-  { match: "minimax-h3", steps: 20, guidance: 1 },
-  { match: "cosmos3-nano", steps: 35, guidance: 6 },
-  { match: "cosmos3-edge", steps: 20, guidance: 6 },
-  // "distilled" before the generic "ltx": the distilled model runs at 8 steps, guidance 1.
-  { match: "distilled", steps: 8, guidance: 1 },
-  // Wan2.1 14B FusionX merge (CausVid / AccVideo distilled): its card asks for CFG 1 and 8-10 steps.
-  { match: "fusionx", steps: 8, guidance: 1 },
-  { match: "ltx", steps: 40, guidance: 4 },
-  { match: "a14b", steps: 20, guidance: 3.5 },
-  { match: "wan2-2-14b", steps: 20, guidance: 3.5 },
-  // Before the generic Wan key; the 14B reference workflow runs 20 steps, the 1.3B 30.
-  { match: "wan2-1-t2v-14b-", steps: 20, guidance: 6 },
-  { match: "wan2-1-14b-", steps: 20, guidance: 6 },
-  { match: "wan21-t2v-14b-", steps: 20, guidance: 6 },
-  { match: "wan21-14b-", steps: 20, guidance: 6 },
-  { match: "wan2-1-", steps: 30, guidance: 6 },
-  { match: "wan21-", steps: 30, guidance: 6 },
-  // The backend supplies the fps per family.
-  { match: "wan", steps: 20, guidance: 5 },
-  { match: "hunyuanvideo", steps: 20, guidance: 6 },
-];
-
-function defaultsFor(repoId: string, family?: string): { steps: number; guidance: number } {
-  const fold = (text: string) => `${text.toLowerCase().replace(/[-_.\s]+/g, "-")}-`;
-  const id = fold(modelPathIdentity(repoId));
-  // The Wan and FusionX rows count only in the model / file name, as on the backend.
-  const name = fold(repoId.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "");
-  // LTX-2.5 (and pre-release 2.4) is read from the file and repo last path segments as the backend
-  // does; the first name naming a variant decides, distill before a dev, full or sft token (or
-  // transformer_full); dev runs 30 steps at guidance 3, else distilled 8 at guidance 1.
-  const segments = repoId.replace(/[\\/]+$/, "").split(/[\\/]/);
-  const local = /^([\\/~.]|[a-z]:)/i.test(repoId);
-  const fileLeaf = segments[segments.length - 1] ?? "";
-  const repoLeaf = local ? segments[segments.length - 2] : segments.length >= 3 ? segments[1] : undefined;
-  const names = [fileLeaf, ...(repoLeaf ? [repoLeaf] : [])].map((n) => n.toLowerCase());
-  const ltxMinor = (text: string) => {
-    for (const found of text.matchAll(
-      /(?<![a-z0-9])ltx(?:v|[-_ ]?video)?[-_ ]?2(?:[._]([0-9]+)(?![0-9])|([0-9])(?![0-9a-z])|(?![0-9a-z]|[._][0-9]))/g,
-    )) {
-      if (found[2] === undefined || Number(found[2]) >= 4) return Number(found[1] ?? found[2] ?? 0);
-    }
-    return undefined;
-  };
-  // The family itself comes from the weights, so a name-less pair falls back to the nearest folder naming a release.
-  const minor = [...names, ...segments.slice(0, -1).reverse().map((n) => n.toLowerCase())]
-    .map(ltxMinor)
-    .find((m) => m !== undefined);
-  if (family?.toLowerCase() === "ltx-2.5" || minor === 4 || minor === 5) {
-    for (const n of names) {
-      if (/(?<![a-z0-9])distill/.test(n)) break;
-      if (/(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full/.test(n)) return { steps: 30, guidance: 3 };
-    }
-    return { steps: 8, guidance: 1 };
-  }
-  // An HF-cache snapshot path ends in a commit hash, so its name is the models--<owner>--<name> folder.
-  const snapshot = repoId.replace(/\\/g, "/").match(/models--[^/]+?--([^/]+)\/snapshots\/[^/]+\/?$/);
-  const modelName = snapshot ? fold(snapshot[1]) : name;
-  return (
-    MODEL_DEFAULTS.find((d) =>
-      (d.match.startsWith("wan") || d.match === "fusionx"
-        ? name
-        : d.match.startsWith("cosmos3")
-          ? modelName
-          : id
-      ).includes(d.match),
-    ) ?? DEFAULT_GEN
-  );
-}
-
-function defaultsKeyFor(repoId: string, familyOverride: string): string {
-  // An explicit LTX-2.5 family keeps the id: its file and repo names still pick dev or distilled.
-  if (explicitFamily(familyOverride)?.toLowerCase() === "ltx-2.5") return repoId;
-  return defaultsFor(repoId) !== DEFAULT_GEN ? repoId : (explicitFamily(familyOverride) ?? repoId);
-}
 
 // Replaced by status.defaults.resolution_presets once loaded.
 const FALLBACK_RESOLUTION_PRESETS: Array<[number, number]> = [
@@ -786,6 +743,7 @@ function SliderField({
   max,
   step,
   onChange,
+  initial,
 }: {
   label: string;
   hint?: ReactNode;
@@ -794,6 +752,8 @@ function SliderField({
   max: number;
   step: number;
   onChange: (v: number) => void;
+  /** The model's own value: a reset button shows while `value` differs. */
+  initial?: number;
 }) {
   return (
     <ParamSlider
@@ -805,6 +765,10 @@ function SliderField({
       max={max}
       step={step}
       onChange={onChange}
+      labelAction={
+        initial !== undefined &&
+        value !== initial && <ResetValue label={label} value={initial} onReset={() => onChange(initial)} />
+      }
     />
   );
 }
@@ -1129,7 +1093,7 @@ const VideoStripTile = memo(function VideoStripTile({
       onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => actions.get().tileProps(id).onKeyDown(event)}
       className={cn("group relative h-16 w-24 shrink-0", dragging && "opacity-40")}
     >
-      {cueEdge && <StripDropLine edge={cueEdge} />}
+      {cueEdge && <StripDropLine edge={cueEdge} axis="y" />}
       <Tooltip>
       <TooltipTrigger asChild={true}>
       <button
@@ -1163,7 +1127,7 @@ const VideoStripTile = memo(function VideoStripTile({
           {clipMeta(video)}
         </span>
         {selected && (
-          <span className="pointer-events-none absolute inset-0 z-20 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
+          <span className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] ring-[2.5px] ring-inset ring-foreground" />
         )}
       </button>
       </TooltipTrigger>
@@ -1557,8 +1521,8 @@ function VideoGenerator({
   const [exampleDismissed, setExampleDismissed] = useState(() => isExampleDismissed("video"));
   const [negativePrompt, setNegativePrompt] = useState("");
   const [negativeOpen, setNegativeOpen] = useState(false);
-  const [steps, setSteps] = useState(DEFAULT_GEN.steps);
-  const [guidance, setGuidance] = useState(DEFAULT_GEN.guidance);
+  const [steps, setSteps] = useState(VIDEO_DEFAULT_GEN.steps);
+  const [guidance, setGuidance] = useState(VIDEO_DEFAULT_GEN.guidance);
   const modelSeeded = useRef(false);
   const familySeeded = useRef(false);
   // A preset chosen during the download is newer, so the pick's defaults and rollback must not land.
@@ -1574,6 +1538,7 @@ function VideoGenerator({
     if (r.modelSeeded != null) modelSeeded.current = r.modelSeeded;
     if (r.familySeeded != null) familySeeded.current = r.familySeeded;
     pickRecipeSuperseded.current = null;
+    dismissModelSettings("video");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
   }, []);
@@ -1581,6 +1546,7 @@ function VideoGenerator({
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
+    model: ModelRef;
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [runs, setRuns] = useState(1);
@@ -1663,9 +1629,8 @@ function VideoGenerator({
   const [pendingPresetFps, setPendingPresetFps] = useState<{ fps: number | null } | null>(null);
   const [loadProbed, setLoadProbed] = useState(false);
   const [recoveringVideo, setRecoveringVideo] = useState(true);
-  const [advancedOpen, setAdvancedOpen] = usePersistedToggle(
-    "unsloth_video_advanced_open",
-  );
+  // One clip open over the wall.
+  const [stageOpen, setStageOpen] = useState(false);
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_video_live_preview_off");
   const livePreview = !livePreviewOff;
   const [memoryMode, setMemoryMode] = useState<"auto" | "fast" | "balanced" | "low_vram">("auto");
@@ -1746,11 +1711,6 @@ function VideoGenerator({
     steps: tourSteps,
     enabled: active,
   });
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
   const [videos, setVideos] = useState<GalleryVideo[]>(() => galleryCache.videos);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
@@ -2123,7 +2083,6 @@ function VideoGenerator({
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
-  const presetRepoId = status?.repo_id ?? "";
   const familyFps = status?.defaults?.fps ?? FALLBACK_FPS;
   const statusKnown = presetFamilyKnown(status?.defaults, busy === "loading" || !loadProbed);
   // Null where the rate is fixed; kept as stored until the family is known.
@@ -2149,13 +2108,28 @@ function VideoGenerator({
         : videoDurationOptions(durationTargets, rate, frameStep, frameOffset, minFrames, maxFrames),
     [durationOptions, durationTargets, fps, frameOffset, frameStep, maxFrames, minFrames],
   );
+  const reportedSettings =
+    defaultSteps != null && defaultGuidance != null ? { steps: defaultSteps, guidance: defaultGuidance } : null;
+  const residentModel = loadedModelRef(
+    status,
+    explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
+  );
+  // What the resident model starts from, even while a pick is pending.
+  const {
+    steps: residentSteps,
+    guidance: residentGuidance,
+    width: residentWidth,
+    height: residentHeight,
+  } = (residentModel ? modelSettings("video", residentModel, reportedSettings).start : {}) as Partial<Recipe>;
+  const shownModel = pendingModelDefaults?.model ?? residentModel;
+  const shownSettings = useModelSettings("video", shownModel, pendingModelDefaults ?? reportedSettings);
+  const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
+    shownSettings?.start ?? (VIDEO_DEFAULT_GEN as Partial<Recipe> & typeof VIDEO_DEFAULT_GEN);
   const videoDefaultRecipe = useMemo<VideoGenerationPresetParams>(() => {
-    const resolution = defaultVideoResolution(status?.defaults, resolutionPresets) ?? [768, 512];
-    const recommended =
-      pendingModelDefaults ??
-      (defaultSteps != null && defaultGuidance != null
-        ? { steps: defaultSteps, guidance: defaultGuidance }
-        : defaultsFor(presetRepoId));
+    const resolution =
+      startWidth && startHeight
+        ? [startWidth, startHeight]
+        : (defaultVideoResolution(status?.defaults, resolutionPresets) ?? [768, 512]);
     const defaultOptions = presetDurationOptions(fpsOptions ? familyFps : null);
     const defaultDuration = familyDefaultFrames
       ? defaultOptions[
@@ -2169,13 +2143,13 @@ function VideoGenerator({
       width: resolution[0],
       height: resolution[1],
       durationSeconds: defaultDuration,
-      steps: recommended.steps,
-      guidance: recommended.guidance,
+      steps: startSteps,
+      guidance: startGuidance,
       flowShift: defaultFlowShift,
       audioFlowShift: defaultAudioFlowShift,
       fps: presetFps(null),
     };
-  }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, defaultGuidance, defaultSteps, durationOptions, familyDefaultFrames, fps, pendingModelDefaults, presetRepoId, resolutionPresets, status?.defaults, status?.loaded]);
+  }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
       const size = fitVideoSize(params.width, params.height, sizeLimits);
@@ -2229,6 +2203,19 @@ function VideoGenerator({
   });
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
+  const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
+  useLayoutEffect(() => {
+    formSettings.current = { steps, guidance };
+  }, [steps, guidance]);
+  const showResolution = useCallback(
+    (size: [number, number]) => {
+      setResolutionIntent(size);
+      const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
+      setAspect(matched.key);
+      setPortrait(matched.portrait);
+    },
+    [sizeLimits],
+  );
   const applyVideoModelDefaults = useCallback(
     (repoId: string, effectiveFamilyOverride = familyOverride) => {
       const revert = quantRevert.current;
@@ -2241,12 +2228,16 @@ function VideoGenerator({
       const claimedAt = videoFormClaimId();
       pickRecipeSuperseded.current = () => videoFormClaimId() !== claimedAt;
       const forcedFamily = explicitFamily(effectiveFamilyOverride);
-      const recommended =
-        (forcedFamily ? null : recommendedSettingsFor(repoId, "video")) ??
-        defaultsFor(defaultsKeyFor(repoId, effectiveFamilyOverride), forcedFamily);
-      setPendingModelDefaults(recommended);
+      const saved = savedSettingsFor("video", repoId);
+      const builtIn = videoDefaultsFor(videoDefaultsKeyFor(repoId, effectiveFamilyOverride), forcedFamily);
+      const recommended = saved ?? (forcedFamily ? null : recommendedSettingsFor(repoId, "video")) ?? builtIn;
+      const model = { repoId, family: effectiveFamilyOverride };
+      setPendingModelDefaults({ ...builtIn, model });
       setSteps(recommended.steps);
       setGuidance(recommended.guidance);
+      const savedSize: [number, number] | null =
+        saved?.width && saved.height ? [saved.width, saved.height] : null;
+      if (savedSize) showResolution(savedSize);
       if (revert) {
         revert.modelSeeded ??= modelSeeded.current;
         revert.familySeeded ??= familySeeded.current;
@@ -2256,8 +2247,16 @@ function VideoGenerator({
       // revertPick restores both markers so a saved recipe can still outrank a discovered resident.
       modelSeeded.current = true;
       familySeeded.current = true;
+      const before = formSettings.current;
+      const after = { steps: recommended.steps, guidance: recommended.guidance };
+      if (sameSettings(before, after) || sameSettings(before, VIDEO_DEFAULT_GEN)) return;
+      announceModelSettings("video", model, after, () => {
+        claimVideoRecipe().commit();
+        setSteps(before.steps);
+        setGuidance(before.guidance);
+      });
     },
-    [claimVideoRecipe, familyOverride, videoFormClaimId],
+    [claimVideoRecipe, familyOverride, showResolution, videoFormClaimId],
   );
 
   // Select "match source" only after the staged keyframe passes the aspect-ratio check, and only for a family
@@ -2292,17 +2291,11 @@ function VideoGenerator({
     );
     if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
       // The family's first-render size (MiniMax-H3: the templates' 864x480), so a fresh page renders it.
-      const firstSize = familyFirstRenderResolution(
-        status?.defaults,
-        resolutionPresets,
-        resolutionIntentRef.current,
-      );
-      if (firstSize) {
-        setResolutionIntent(firstSize);
-        const matched = videoSizeAspect(firstSize[0], firstSize[1], sizeLimits, ASPECT_RATIOS);
-        setAspect(matched.key);
-        setPortrait(matched.portrait);
-      }
+      const firstSize: [number, number] | null | undefined =
+        residentWidth && residentHeight
+          ? [residentWidth, residentHeight]
+          : familyFirstRenderResolution(status?.defaults, resolutionPresets, resolutionIntentRef.current);
+      if (firstSize) showResolution(firstSize);
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
     if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault) {
@@ -2325,8 +2318,10 @@ function VideoGenerator({
     familyDefaultFrames,
     fps,
     loadedFamily,
+    residentHeight,
+    residentWidth,
     resolutionPresets,
-    sizeLimits,
+    showResolution,
     status?.defaults,
     videoPresets.storedRecipe,
   ]);
@@ -2352,8 +2347,8 @@ function VideoGenerator({
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
       if (!applyDefaults) return;
-      setSteps(defaultSteps);
-      setGuidance(defaultGuidance);
+      setSteps(residentSteps ?? defaultSteps);
+      setGuidance(residentGuidance ?? defaultGuidance);
       setFlowShift(defaultFlowShift);
       setAudioFlowShift(defaultAudioFlowShift);
     }
@@ -2362,6 +2357,8 @@ function VideoGenerator({
     defaultFlowShift,
     defaultGuidance,
     defaultSteps,
+    residentGuidance,
+    residentSteps,
     loadedModelKey,
     videoPresets.storedRecipe,
   ]);
@@ -2588,7 +2585,7 @@ function VideoGenerator({
         if (left) pruneThumbnails();
       },
       // rootMargin applies to the root box, so the root must be the horizontally scrolling strip.
-      { root, rootMargin: "0px 600px" },
+      { root, rootMargin: "600px 0px" },
     );
     for (const card of root.querySelectorAll("[data-clip-id]")) io.observe(card);
     return () => io.disconnect();
@@ -2906,7 +2903,7 @@ function VideoGenerator({
     },
     [resyncWindow, loadGallery],
   );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId));
+  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId), { axis: "y" });
 
   const handleArchive = useCallback(
     async (id: string) => {
@@ -4300,6 +4297,7 @@ function VideoGenerator({
       if (lookup !== routedLookup.current) return;
       if (found) {
         setSelectedId(routedItem);
+        setStageOpen(true);
       } else {
         toast(translate("library.toast.clipNotFound"), {
           description: translate("library.toast.notFoundDescription"),
@@ -4768,6 +4766,14 @@ function VideoGenerator({
     setAspect(matched.key);
     setPortrait(matched.portrait);
   };
+  const settingsChanged =
+    shownSettings !== null &&
+    (steps !== shownSettings.start.steps ||
+      guidance !== shownSettings.start.guidance ||
+      (shownSettings.start.source === "saved" &&
+        startWidth !== undefined &&
+        startHeight !== undefined &&
+        (videoSize[0] !== startWidth || videoSize[1] !== startHeight)));
   const ratioHW = (key: string, isPortrait: boolean) => {
     const [a, b] = ASPECT_RATIOS[key] ?? [1, 1];
     return isPortrait ? a / b : b / a;
@@ -5243,6 +5249,200 @@ function VideoGenerator({
     </>
   );
 
+  const showWall = () => setStageOpen(false);
+  const openWallItem = (item: LibraryItem) => {
+    const media = wallMedia(item.id);
+    const id = item.id.slice(item.id.indexOf(":") + 1);
+    if (media === "image") void navigateToChat({ to: "/images", search: { item: id } });
+    else if (media === "audio") void navigateToChat({ to: "/audio", search: { item: id } });
+    else if (videos.some((video) => video.id === id)) {
+      pickVideo(id);
+      setStageOpen(true);
+    } else void navigateSelf({ to: "/video", search: { item: id } });
+  };
+  const wallMenu = (item: LibraryItem) => {
+    const video = videos.find((entry) => `video:${entry.id}` === item.id);
+    if (!video) return null;
+    return (
+      <GalleryItemMenu
+        variant="overlay"
+        noun="video"
+        active={active}
+        pinned={Boolean(video.pinned)}
+        archived={Boolean(video.archived)}
+        favorite={isFavorite(item.id)}
+        onToggleFavorite={() => toggleFavorite(item.id)}
+        onTogglePin={() => void handleTogglePin(video.id, !video.pinned)}
+        onToggleArchive={() => void handleArchive(video.id)}
+        onDelete={() => void handleDelete(video.id)}
+        onDownload={() => void handleQuickDownload(video)}
+        onAddToProject={(projectId) => addGalleryVideoToProject(video.id, projectId)}
+      />
+    );
+  };
+  const counting = !queuedVideo && (genStep?.phase === "denoise" || genStep?.provider) && genStep.total > 0;
+  const wallPending: WallPending[] = generating
+    ? [
+        {
+          id: "pending-video",
+          ratio: shownSize ? shownSize[0] / shownSize[1] : 16 / 9,
+          label: queuedVideo
+            ? queuedVideoLabel(queuedVideo.position, queuedVideo.etaSeconds)
+            : genStep
+              ? genStepLabel(genStep, Boolean(status?.has_audio))
+              : "Starting…",
+          progress: counting && genStep ? genStep.step / genStep.total : null,
+          preview: livePreviewSrc,
+        },
+      ]
+    : [];
+  const addPicture = async (file: File) => {
+    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
+    if (!dataUrl) return;
+    if (supportsReferences) setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
+    else if (supportsLastFrame && firstFrame && !lastFrame) {
+      setLastFrame(dataUrl);
+      dropContinuationClip("an end frame replaces it");
+    } else if (supportsFirstFrame) {
+      setFirstFrame(dataUrl);
+      dropContinuationClip("a start frame replaces it");
+    } else useVideoStartHandoffStore.getState().offer({ dataUrl });
+  };
+  const frames = [
+    { src: supportsFirstFrame ? firstFrame : null, label: "Start frame", clear: () => setFirstFrame(null) },
+    { src: supportsLastFrame ? lastFrame : null, label: "End frame", clear: () => setLastFrame(null) },
+    ...(supportsReferences
+      ? referenceImages.map((picture, index) => ({
+          src: picture.dataUrl as string | null,
+          label: `Picture ${index + 1}`,
+          clear: () => setReferenceImages((prev) => prev.filter((_, i) => i !== index)),
+        }))
+      : []),
+  ].filter((frame) => frame.src);
+  const generateNow = () => {
+    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate) return;
+    void handleGenerate();
+  };
+  // Enter flushes the typed prompt first; the run starts from the render that has it.
+  const [submitAsk, setSubmitAsk] = useState(0);
+  const submitDone = useRef(0);
+  useEffect(() => {
+    if (submitAsk === submitDone.current) return;
+    submitDone.current = submitAsk;
+    generateNow();
+  });
+  const durationField = (
+    <Field
+      label="Duration"
+      hint="Clip length in seconds at the current frame rate. Valid lengths are set by the model's temporal lattice."
+    >
+      <Select
+        value={String(numFrames)}
+        onValueChange={(v) => {
+          const frames = Number(v);
+          setDurationIntentSeconds(frames / fps);
+          setNumFrames(frames);
+        }}
+      >
+        <SelectTrigger>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {durationOptions.map((o) => (
+            <SelectItem key={o.frames} value={String(o.frames)}>
+              {o.seconds.toFixed(1)}s · {o.frames} frames
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+  const runsField = (
+    <SliderField
+      label="Runs"
+      hint="How many clips to make, one after another. Each run uses the next seed, so the clips differ and can be reproduced."
+      value={runs}
+      min={1}
+      max={RUNS_MAX}
+      step={1}
+      onChange={setRuns}
+    />
+  );
+  const sizeFields = (
+    <>
+      <Field
+        label="Aspect ratio"
+        hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height. With a keyframe or a clip to continue staged, Match source keeps its own shape."
+      >
+        <AspectRatioSelect
+          value={sourceSized ? MATCH_SOURCE : aspect}
+          onValueChange={changeAspect}
+          portrait={sourceSized ? shownSize[1] > shownSize[0] : portrait}
+          onFlip={flipDimensions}
+          extraItems={
+            canvasSource && matchedResolution ? (
+              <SelectItem value={MATCH_SOURCE}>Match source</SelectItem>
+            ) : null
+          }
+        />
+      </Field>
+
+      <Field
+        label="Resolution"
+        hint={`Width and height in pixels, in steps of ${sizeLimits.multiple}. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes keep about the same pixel count and may lower quality.`}
+      >
+        <div className="flex items-center gap-2">
+          <DimensionSelect
+            icon={ArrowLeftRightIcon}
+            label="Width"
+            value={shownSize[0]}
+            onChange={changeWidth}
+            options={dimOptions}
+            snap={(n) => snapVideoDim(n, sizeLimits)}
+          />
+          <DimensionSelect
+            icon={ArrowUpDownIcon}
+            label="Height"
+            value={shownSize[1]}
+            onChange={changeHeight}
+            options={dimOptions}
+            snap={(n) => snapVideoDim(n, sizeLimits)}
+          />
+        </div>
+        {!sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
+          <p className="text-ui-11 leading-snug text-muted-foreground">
+            Not one of the model's trained sizes, so quality may be lower.
+          </p>
+        )}
+      </Field>
+
+      <Field
+        label="Trained sizes"
+        hint="The sizes the loaded model was trained at, which give the best quality. Portrait sizes are marked."
+      >
+        <Select
+          value={trainedSizeValue(videoSize, sizeLimits, sourceSized)}
+          onValueChange={(v) => {
+            const preset = resolutionPresets.find(([w, h]) => `${w}x${h}` === v);
+            if (preset) applySize(preset[0], preset[1]);
+          }}
+        >
+          <SelectTrigger aria-label="Trained sizes">
+            <SelectValue placeholder="Choose a trained size" />
+          </SelectTrigger>
+          <SelectContent>
+            {resolutionPresets.map(([w, h]) => (
+              <SelectItem key={`${w}x${h}`} value={`${w}x${h}`}>
+                {w} × {h}
+                {h > w ? " (portrait)" : ""}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+    </>
+  );
+
   return (
     // The chat-style layout has no outer top inset, so apply the content inset here, as chat does.
     <div
@@ -5250,7 +5450,6 @@ function VideoGenerator({
       style={railRootStyle}
       className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
       <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
@@ -5326,133 +5525,84 @@ function VideoGenerator({
         </DialogContent>
       </Dialog>
       {cpuExperimental ? <VideoCpuExperimentalBanner /> : null}
-      {/* Header: selector over the rail, Library link over the preview, as on Images and Audio. */}
-      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-        <div
-          className={cn(
-            "pointer-events-none flex h-full min-w-0 items-start overflow-hidden @[50rem]:border-r @[50rem]:border-border/60",
-            isMobileShell
-              ? "pl-12"
-              : // Collapsed desktop sidebar: clear the titlebar buttons, as Chat does.
-                !pinned && isTauri
-                ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-                : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
+      {pageMode !== "create" ? (
+        <>
+          <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
+          <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
+            <div
+              className={cn(
+                "pointer-events-none flex h-full min-w-0 items-start overflow-hidden @[50rem]:border-r @[50rem]:border-border/60",
+                isMobileShell
+                  ? "pl-12"
+                  : // Collapsed desktop sidebar: clear the titlebar buttons, as Chat does.
+                    !pinned && isTauri
+                    ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+                    : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
+              )}
+            >
+              {/* min-w-0: without it a long resident model name pushes the Library link off a phone screen. */}
+              <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
+                {pageMode === "train" ? (
+                  <TrainBaseSelector
+                    families={trainFamilies}
+                    familyName={trainFamilyName}
+                    base={trainBaseChoice}
+                    onSelect={(family, repo) => {
+                      setTrainFamilyName(family);
+                      setTrainBaseChoice(repo);
+                    }}
+                  />
+                ) : pageMode === "restyle" ? (
+                  <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
+                    Cosmos3-Nano-Sim-Transfer
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
+              <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
+                            <PillTabs
+                  dataTour="video-mode"
+                  ariaLabel="Page mode"
+                  value={pageMode}
+                  onValueChange={(v) => setPageMode(v as "create" | "restyle" | "train")}
+                  fit={true}
+                  className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
+                  tabs={[
+                    { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
+                    { value: "restyle", label: "Restyle", icon: <HugeiconsIcon icon={PaintBrush02Icon} className="size-3.5" /> },
+                    { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
+                  ]}
+                />
+              </div>
+              {/* The chat header's right inset. */}
+              <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
+                <MediaApiButton
+                  kind="video"
+                  model={status?.loaded ? (status.repo_id ?? null) : null}
+                />
+                <LibraryPageLink tab="videos" iconOnly={true} />
+                <SiblingMediaPageLink to="/images" />
+              </MediaHeaderActions>
+            </div>
+          </div>
+        </>
+      ) : (
+        <CreateHeader back={stageOpen ? { label: "All results", onClick: showWall } : undefined}>
+          {status?.loaded && !hosted && <LoadedModelDetails status={status} />}
+          <MediaApiButton
+            kind="video"
+            model={status?.loaded ? (status.repo_id ?? null) : null}
+          />
+          <LibraryPageLink tab="videos" iconOnly={true} />
+          {!nativeOnly && localRefusal === null && (
+            <span data-tour="video-mode" className="flex items-center gap-1">
+              <HeaderButton label="Restyle a video" icon={PaintBrush02Icon} onClick={() => setPageMode("restyle")} />
+              <HeaderButton label="Train on your own pictures" icon={TestTubeOutlineIcon} onClick={() => setPageMode("train")} />
+            </span>
           )}
-        >
-          {/* min-w-0: without it a long resident model name pushes the Library link off a phone screen. */}
-          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-            {pageMode === "train" ? (
-              <TrainBaseSelector
-                families={trainFamilies}
-                familyName={trainFamilyName}
-                base={trainBaseChoice}
-                onSelect={(family, repo) => {
-                  setTrainFamilyName(family);
-                  setTrainBaseChoice(repo);
-                }}
-              />
-            ) : pageMode === "restyle" ? (
-              <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
-                Cosmos3-Nano-Sim-Transfer
-              </span>
-            ) : localRefusal !== null ? (
-              hosted && (
-                <span className="ml-1.5 flex h-[var(--studio-chat-control-height,34px)] items-center truncate px-2.5 text-sm font-medium text-foreground">
-                  {hosted.label}
-                </span>
-              )
-            ) : (
-            <ModelSelector
-              triggerDataTour="video-model"
-              models={videoModels}
-              externalModels={externalModels}
-              value={hosted ? generator : selectorModelId}
-              loadedModelIdOverride={selectorModelId}
-              // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
-              loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
-              activeGgufVariant={quant}
-              onValueChange={handleModelSelect}
-              resolveDownloadFootprint={resolveDownloadFootprint}
-              loaded={busy === "unloading" ? false : undefined}
-              onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
-              variant="ghost"
-              className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
-              task={VIDEO_GEN_TASKS}
-              catalog={videoCatalog}
-              opaqueKind={opaqueKind}
-              hubCapability="video-gen"
-              placeholder="Select video model"
-              open={active && selectorOpen}
-              onOpenChange={(o) => setSelectorOpen(active && o)}
-            />
-            )}
-            {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
-                a resident model, so it is hidden for exactly the span a first load runs. A real button,
-                so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
-            {pageMode !== "train" && stoppingLoad && busy === "unloading" && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={true}
-                className={LOAD_BUTTON_CLASS}
-              >
-                Stopping load…
-              </Button>
-            )}
-            {pageMode !== "train" && busy === "loading" && (
-              <Tooltip>
-                <TooltipTrigger asChild={true}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label="Cancel load"
-                    className={LOAD_BUTTON_CLASS}
-                    onClick={() => void handleCancelLoad()}
-                  >
-                    Cancel load
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Stop loading this model</TooltipContent>
-              </Tooltip>
-            )}
-            {pageMode !== "train" && busy === "loading" && closedLoad && (
-              <LoadInlineStatus p={closedLoad} />
-            )}
-          </div>
-        </div>
-        <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          {pageMode !== "train" && status?.loaded && <LoadedModelDetails status={status} />}
-          <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-            {((!nativeOnly && localRefusal === null) || pageMode !== "create") && (
-            <PillTabs
-              dataTour="video-mode"
-              ariaLabel="Page mode"
-              value={pageMode}
-              onValueChange={(v) => setPageMode(v as "create" | "restyle" | "train")}
-              fit={true}
-              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-              tabs={[
-                { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
-                { value: "restyle", label: "Restyle", icon: <HugeiconsIcon icon={PaintBrush02Icon} className="size-3.5" /> },
-                { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
-              ]}
-            />
-            )}
-          </div>
-          {/* The chat header's right inset. */}
-          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-            <MediaApiButton
-              kind="video"
-              model={status?.loaded ? (status.repo_id ?? null) : null}
-            />
-            <LibraryPageLink tab="videos" iconOnly={true} />
-            <SiblingMediaPageLink to="/images" />
-          </MediaHeaderActions>
-        </div>
-      </div>
-
+        </CreateHeader>
+      )}
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
@@ -5479,42 +5629,543 @@ function VideoGenerator({
         </div>
       )}
       {pageMode === "create" && (
-      /* overflow-x-hidden: an unset overflow-x computes to auto beside overflow-y-auto, letting a
-          wide row pan the page sideways on a phone. */
-      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden @[50rem]:flex-row @[50rem]:overflow-hidden">
-        <div
-          data-tour="video-settings"
-          className="flex w-full shrink-0 flex-col border-b border-border/60 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0"
-        >
+        <div className="relative flex min-h-0 w-full min-w-0 flex-1">
           <div
-            ref={attachSettingsScroll}
-            onScroll={onSettingsScroll}
-            className={cn(
-              "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0px))]",
-              settingsFadeClass,
-            )}
+            ref={stageDropRef}
+            onDragOver={onImportDragOver}
+            onDrop={onImportDrop}
+            data-tour="video-preview"
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
           >
-          <div className="mb-2 flex items-start justify-between gap-3">
-            <div className="min-w-0 grid gap-1.5">
-              <h2 className="flex items-center gap-2 font-heading text-xl font-medium leading-none text-foreground">
-                <HugeiconsIcon icon={FlimSlateIcon} className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0" />
-                Create videos
-              </h2>
-              <p className="text-xs leading-snug text-muted-foreground">
-                {supportsReferences
-                  ? "Generate a video from a prompt and reference pictures, videos or audio"
-                  : supportsContinuation
-                    ? "Generate a video from a prompt, animate a start frame, or continue a clip"
-                  : supportsLastFrame
-                    ? "Generate a video from a prompt, or from a start and end frame"
-                    : supportsFirstFrame
-                      ? "Generate a video from a prompt, or animate a start frame"
-                      : "Generate videos from prompts"}
-              </p>
+            <input
+              ref={importFileRef}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.m4v"
+              className="hidden"
+              data-testid="video-import-settings-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importSettings(file);
+              }}
+            />
+            {viewer && viewerVideo && viewerSrc && (
+              <MediaViewer
+                open={true}
+                onOpenChange={(open) => !open && closeViewer()}
+                title={viewerVideo.prompt || t("library.viewer.untitledVideo")}
+                meta={`Generated · ${viewerVideo.width} × ${viewerVideo.height} · ${Math.round(viewerVideo.duration_s)}s`}
+                media={true}
+                noun="video"
+                actions={{
+                  primary: {
+                    label: t("library.menu.chatAboutThis"),
+                    icon: MessageCircleIcon,
+                    onClick: () =>
+                      void chatAboutMedia(
+                        navigateToChat,
+                        () => fetchWithFreshLink(viewerSrc, () => fetchGalleryVideoSignedUrl(viewerVideo.id)),
+                        viewerVideo.prompt,
+                        "video",
+                      ),
+                  },
+                  onDownload: () => void handleQuickDownload(viewerVideo),
+                  reveal: revealLabel
+                    ? { label: revealLabel, onClick: () => revealInFolder(`video:${viewerVideo.id}`) }
+                    : undefined,
+                  favorite: isFavorite(`video:${viewerVideo.id}`),
+                  onToggleFavorite: () => toggleFavorite(`video:${viewerVideo.id}`),
+                  onAddToProject: (projectId) => addGalleryVideoToProject(viewerVideo.id, projectId),
+                  onDelete: () => {
+                    viewerVideoRef.current?.pause();
+                    handback.current = null;
+                    setViewer(null);
+                    void handleDelete(viewerVideo.id);
+                  },
+                }}
+              >
+                <video
+                  ref={viewerVideoRef}
+                  src={viewerSrc}
+                  controls
+                  playsInline
+                  muted={viewer.from.muted}
+                  onLoadedMetadata={(event) => {
+                    const video = event.currentTarget;
+                    if (viewer.from.time) video.currentTime = viewer.from.time;
+                    video.volume = viewer.from.volume;
+                    viewerPositioned.current = true;
+                    if (viewer.from.playing) void playWithMutedFallback(video);
+                  }}
+                  onTimeUpdate={(event) => recordViewer(event.currentTarget)}
+                  onVolumeChange={(event) => recordViewer(event.currentTarget)}
+                  onError={(event) => {
+                    const from = readPlayback(event.currentTarget, viewer.from, viewerPositioned.current);
+                    viewerPositioned.current = false;
+                    setViewer((current) => current && { ...current, from });
+                    remintSrc(viewerVideo);
+                  }}
+                  className="size-full object-contain"
+                />
+              </MediaViewer>
+            )}
+            <div className={cn("flex min-h-0 flex-1 flex-col", stageOpen && "hidden")} inert={stageOpen || undefined}>
+              <MediaWall
+                active={active && !stageOpen}
+                pending={wallPending}
+                onOpen={openWallItem}
+                onUsePrompt={(item) => setPrompt(wallPrompt(item))}
+                tileMenu={wallMenu}
+                empty={
+                  <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
+                    <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
+                    {generating ? null : emptyStage}
+                  </div>
+                }
+              />
             </div>
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)]",
+                !stageOpen && "hidden",
+              )}
+            >
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))] @[70rem]:pl-[calc(128px*var(--ui-space-scale,1))]">
+                  {stagePreviewSrc ? (
+                    // Scaled to clip size from the preview's own aspect; the finished clip replaces it.
+                    <img
+                      src={stagePreviewSrc}
+                      alt="Live preview of the first frame being generated"
+                      data-testid="video-live-preview"
+                      style={livePreviewBox}
+                      className="media-stage-shadow size-full object-contain shadow-sm"
+                    />
+                  ) : selected && selectedSrc ? (
+                    <>
+                      {/* autoPlay + muted + playsInline so it plays inline without a gesture; controls let the user
+                          scrub. onEnded replays up to 3 total plays, reset per selection. */}
+                      <video
+                        key={selected.id}
+                        ref={previewRef}
+                        src={selectedSrc}
+                        controls
+                        // A clip finishing behind the open viewer must not play under it.
+                        autoPlay={viewer === null}
+                        muted
+                        playsInline
+                        onPlay={() => {
+                          playCountRef.current += 1;
+                        }}
+                        onEnded={(e) => {
+                          // Not while hidden: a replay would restart audio on another page.
+                          if (activeRef.current && playCountRef.current < 3) {
+                            e.currentTarget.currentTime = 0;
+                            void e.currentTarget.play();
+                          }
+                        }}
+                        onError={() => remintSrc(selected)}
+                        className="media-stage-shadow max-h-full max-w-full object-contain shadow-sm"
+                      />
+                      {selected.has_audio && (
+                        <div className="absolute left-4 top-4 flex items-center gap-1 rounded-full bg-background/80 px-2 py-1 text-ui-11 font-medium shadow-lg ring-1 ring-border backdrop-blur">
+                          <HugeiconsIcon icon={Volume02Icon} className="size-3.5" />
+                          Audio
+                        </div>
+                      )}
+                      {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
+                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                        {/* Not a click on the clip itself: Chrome's ⋮ menu, WebKit's centred play button and the
+                            first click of a double-click to fullscreen all land on the frame, above the controls. */}
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t("library.viewer.openVideo")}
+                          title={t("library.viewer.openVideo")}
+                          onClick={(event) => {
+                            // Safari does not focus a clicked button, and the viewer returns focus to what had it.
+                            event.currentTarget.focus();
+                            openViewer();
+                          }}
+                        >
+                          <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
+                        </Button>
+                        <RecipePopover video={selected} onRestore={restoreSettings} active={active} />
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="gap-1.5"
+                          title="Start a new clip from this one's last frame"
+                          onClick={() => void continueClip(selected)}
+                        >
+                          <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" />
+                          Continue
+                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild={true}>
+                            <Button size="sm" variant="ghost" className="gap-1.5">
+                              <HugeiconsIcon icon={Download01Icon} className="size-4" />
+                              Download
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onClick={() => void handleDownload(selectedSrc, selected, "mp4")}
+                            >
+                              MP4 (original{selected.has_audio ? ", keeps audio" : ""})
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void handleDownload(selectedSrc, selected, "webm")}
+                            >
+                              WebM (web embeds)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void handleDownload(selectedSrc, selected, "gif")}
+                            >
+                              GIF (preview, no audio)
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                        <GalleryItemMenu
+                          noun="video"
+                          active={active}
+                          pinned={Boolean(selected.pinned)}
+                          archived={Boolean(selected.archived)}
+                          favorite={isFavorite(`video:${selected.id}`)}
+                          onToggleFavorite={() => toggleFavorite(`video:${selected.id}`)}
+                          onTogglePin={() =>
+                            void handleTogglePin(selected.id, !selected.pinned)
+                          }
+                          onToggleArchive={() => void handleArchive(selected.id)}
+                          onDelete={() => void handleDelete(selected.id)}
+                          onDownload={() => void handleQuickDownload(selected)}
+                          onAddToProject={(projectId) => addGalleryVideoToProject(selected.id, projectId)}
+                        />
+                      </div>
+                    </>
+                  ) : selected ? (
+                    <div className="flex flex-col items-center gap-3 text-muted-foreground">
+                      <Spinner className="size-8" />
+                      <p className="text-sm">Loading…</p>
+                    </div>
+                  ) : generating ? null : (
+                    emptyStage
+                  )}
 
-            {/* Top edge on the icon's drawn top (its stroke starts 1.25/24 into the glyph). */}
-            <div className="mt-[calc((var(--text-xl)-18px*var(--ui-space-scale,1))/2+18px*var(--ui-space-scale,1)*0.052)]">
+                  {/* Live generation progress (or the queued place): a per-step bar with the phase label and ETA,
+                      centered when there is nothing else to show, stacked above the shown clip's action bar
+                      (bottom-4, ~40px tall) so it never covers Recipe / Download. */}
+                  {generating && (
+                    <div
+                      className={cn(
+                        "pointer-events-none absolute flex justify-center px-4",
+                        stagePreviewSrc
+                          ? "inset-x-0 bottom-4"
+                          : selectedSrc
+                            ? "inset-x-0 bottom-16"
+                            : "inset-0 items-center",
+                      )}
+                    >
+                      <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
+                        <ModelLoadDescription
+                          className="min-h-0"
+                          title={null}
+                          message={
+                            queuedVideo
+                              ? queuedVideoLabel(queuedVideo.position, queuedVideo.etaSeconds)
+                              : "Starting…"
+                          }
+                          progressPercent={
+                            !queuedVideo && (genStep?.phase === "denoise" || genStep?.provider) && genStep.total > 0
+                              ? (genStep.step / genStep.total) * 100
+                              : null
+                          }
+                          progressLabel={
+                            !queuedVideo && genStep ? genStepLabel(genStep, Boolean(status?.has_audio)) : null
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {(videos.length > 0 || generating) && (
+                <div
+                  ref={stripRef}
+                  {...stripReorder.stripProps}
+                  aria-label="History"
+                className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 [scrollbar-width:none] @max-[40rem]:hidden"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) void loadMore();
+                  }}
+                >
+                  {/* In-progress generation: a placeholder tile at the front so past clips stay browsable while
+                      the new one renders. */}
+                  {generating && (
+                    <button
+                      type="button"
+                      data-testid="video-live-tile"
+                      aria-label="Follow the running generation"
+                      title="Follow the running generation"
+                      onClick={() => setPickedDuringRun(false)}
+                      className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
+                    >
+                      {livePreviewSrc ? (
+                        <img src={livePreviewSrc} alt="" className="size-full object-cover" />
+                      ) : (
+                        <Spinner className="size-5 text-muted-foreground" />
+                      )}
+                    </button>
+                  )}
+                  {/* The card is a wrapper, not a button: the actions menu must be the select button's SIBLING,
+                      since a button inside a button is invalid. data-clip-id rides the wrapper so the observer
+                      still sees it. */}
+                  {videos.map((video) => (
+                    <VideoStripTile
+                      key={video.id}
+                      video={video}
+                      thumbnail={thumbnailById[video.id]}
+                      thumbnailFailed={thumbnailFailedIds.has(video.id)}
+                      selected={video.id === selected?.id}
+                      active={active}
+                      favorite={isFavorite(`video:${video.id}`)}
+                      dragging={stripReorder.draggingId === video.id}
+                      cueEdge={stripReorder.cue?.id === video.id ? stripReorder.cue.edge : null}
+                      actions={stripTileActions}
+                    />
+                  ))}
+                  {/* Tail spinner while older pages stream in on scroll. */}
+                  {hasMore && (
+                    <div className="flex size-16 shrink-0 items-center justify-center">
+                      <Spinner className="size-4 text-muted-foreground" />
+                    </div>
+                  )}
+                  {/* Clear-all, tucked at the end so it never sits under a hover. */}
+                  {videos.length > 0 && (
+                    <Tooltip>
+                      <TooltipTrigger asChild={true}>
+                        <button
+                          type="button"
+                          onClick={() => setClearConfirmOpen(true)}
+                          className="btn-fill flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-1 rounded-lg text-muted-foreground transition-colors hover:text-destructive"
+                        >
+                          <HugeiconsIcon icon={TrashIcon} className="size-4" />
+                          <span className="text-ui-9 font-medium">Clear all</span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>Clear all videos</TooltipContent>
+                    </Tooltip>
+                  )}
+                </div>
+              )}
+            </div>
+            <CreateDock>
+              <VideoQueuePanel
+                clips={moreClips}
+                onCancel={(clip) => handleCancelMore([clip])}
+                onCancelAll={() => handleCancelMore(moreClips)}
+              />
+              <form
+                data-tour="video-settings"
+                data-testid="video-composer"
+                className={COMPOSER_CARD}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  generateNow();
+                }}
+              >
+                {frames.length > 0 && (
+                  <ComposerPictures
+                    pictures={frames.map((frame) => ({ src: frame.src ?? "", label: frame.label }))}
+                    onRemove={(index) => frames[index]?.clear()}
+                  />
+                )}
+                <ComposerPrompt hint={(hosted ? null : status)?.prompt_hint || undefined}>
+                  <DeferredTextarea
+                    data-type-to-activate="prompt"
+                    rows={1}
+                    aria-label="Prompt"
+                    className={COMPOSER_INPUT}
+                    placeholder={exampleDismissed ? undefined : VIDEO_EXAMPLE_PROMPT}
+                    value={prompt}
+                    onFocus={() => {
+                      if (exampleDismissed) return;
+                      dismissExample("video");
+                      setExampleDismissed(true);
+                    }}
+                    onValueChange={setPrompt}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      const typed = e.currentTarget.value;
+                      flushSync(() => setPrompt(typed));
+                      setSubmitAsk((n) => n + 1);
+                    }}
+                    onPaste={(e) => {
+                      const picture = e.clipboardData.files[0];
+                      if (!picture?.type.startsWith("image/")) return;
+                      e.preventDefault();
+                      void addPicture(picture);
+                    }}
+                  />
+                </ComposerPrompt>
+                <div className={COMPOSER_ROW}>
+                  <AddPictureButton onFile={(file) => void addPicture(file)} />
+                  {!stageOpen && <MediaSwitch kind="video" />}
+                  <div className={COMPOSER_CHIPS}>
+                    {localRefusal !== null ? (
+                      hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>
+                    ) : (
+                      <ModelSelector
+                        triggerDataTour="video-model"
+                        models={videoModels}
+                        externalModels={externalModels}
+                        value={hosted ? generator : selectorModelId}
+                        loadedModelIdOverride={selectorModelId}
+                        // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
+                        loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
+                        activeGgufVariant={quant}
+                        onValueChange={handleModelSelect}
+                        resolveDownloadFootprint={resolveDownloadFootprint}
+                        loaded={busy === "unloading" ? false : undefined}
+                        onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
+                        variant="ghost"
+                        className="min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13"
+                        task={VIDEO_GEN_TASKS}
+                        catalog={videoCatalog}
+                        opaqueKind={opaqueKind}
+                        hubCapability="video-gen"
+                        placeholder="Select video model"
+                        open={active && selectorOpen}
+                        onOpenChange={(o) => setSelectorOpen(active && o)}
+                      />
+                    )}
+                    {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
+                        a resident model, so it is hidden for exactly the span a first load runs. A real button,
+                        so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+                    {stoppingLoad && busy === "unloading" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={true}
+                        className={LOAD_BUTTON_CLASS}
+                      >
+                        Stopping load…
+                      </Button>
+                    )}
+                    {busy === "loading" && (
+                      <Tooltip>
+                        <TooltipTrigger asChild={true}>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-label="Cancel load"
+                            className={LOAD_BUTTON_CLASS}
+                            onClick={() => void handleCancelLoad()}
+                          >
+                            Cancel load
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Stop loading this model</TooltipContent>
+                      </Tooltip>
+                    )}
+                    {busy === "loading" && closedLoad && (
+                      <LoadInlineStatus p={closedLoad} />
+                    )}
+                    {!hosted && (
+                      <>
+                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeFields}>
+                          {shownSize[0]} × {shownSize[1]}
+                        </ComposerChip>
+                        <ComposerChip
+                          icon={<HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4" />}
+                          label="Length"
+                          popover={
+                            <>
+                              {durationField}
+                              {runsField}
+                            </>
+                          }
+                        >
+                          {(numFrames / fps).toFixed(1)} s
+                        </ComposerChip>
+                      </>
+                    )}
+                  </div>
+                  <SettingsToggle />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {generating ? (
+                      <>
+                      <Button
+                        // Kept in step with the Images Stop control, which uses the same fill.
+                        className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
+                        variant="outline"
+                        onClick={handleCancelGenerate}
+                      >
+                        <Spinner className="mr-2 size-4" />
+                        {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
+                      </Button>
+                      <Button
+                        className="relative z-10 text-ui-13"
+                        variant="secondary"
+                        disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
+                        onClick={() => void handleGenerate()}
+                      >
+                        {runs > 1 ? `Queue ${runs} more` : "Add to queue"}
+                      </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          variant="primary"
+                          type="submit"
+                          className="h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+                          disabled={recoveringVideo || (!hosted && busy !== null) || !readyToGenerate}
+                        >
+                          Generate
+                        </Button>
+                        {!hosted && reloadPending && status?.loaded && canReapply && (
+                          <Tooltip>
+                            <TooltipTrigger asChild={true}>
+                              <Button
+                                className="relative z-10 text-ui-13"
+                                variant="secondary"
+                                disabled={busy !== null || clipHere}
+                                onClick={handleReapply}
+                              >
+                                <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                                Reapply
+                                {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Reload the current model with the advanced options</TooltipContent>
+                          </Tooltip>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 empty:hidden [&>*]:pt-2">
+                  {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}
+                  {hosted && (
+                    <p
+                      data-testid="video-order-notice"
+                      className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
+                    >
+                      {orderNotice(hosted, connectedSettings, runs)}
+                    </p>
+                  )}
+                </div>
+              </form>
+            </CreateDock>
+          </div>
+          <CreatePanel
+            kind="video"
+            title="Video settings"
+            action={
               <MediaGenerationPresetControl
                 kind="video"
                 presets={videoPresets.presets}
@@ -5527,1123 +6178,673 @@ function VideoGenerator({
                 onImportFromFile={() => importFileRef.current?.click()}
                 importLabel="Load settings from a video"
               />
-            </div>
-          </div>
-
-          <VideoRunOn
-            models={connectedModels}
-            hosted={hosted}
-            localReason={
-              localRefusal && (
-                <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-snug text-muted-foreground">
-                  {localRefusal}
-                </p>
-              )
             }
-            onPick={setGenerator}
-            onLocal={() => setGenerator("")}
-          />
-
-          <Field label="Prompt" hint={(!hosted && status?.prompt_hint) || undefined}>
-            <DeferredTextarea
-              data-type-to-activate="prompt"
-              rows={4}
-              className={cn(PROMPT_BOX_CLASS, "min-h-32")}
-              placeholder={exampleDismissed ? undefined : VIDEO_EXAMPLE_PROMPT}
-              value={prompt}
-              onFocus={() => {
-                if (exampleDismissed) return;
-                dismissExample("video");
-                setExampleDismissed(true);
-              }}
-              onValueChange={setPrompt}
-            />
-          </Field>
-          {supportsNegative && (
-            <NegativePromptField
-              value={negativePrompt}
-              onChange={setNegativePrompt}
-              open={negativeOpen}
-              onOpenChange={setNegativeOpen}
-              hint={
-                hosted
-                  ? "What to steer the video away from."
-                  : "What to steer the video away from. Only used when guidance is above 0."
-              }
-            />
-          )}
-
-          {heldStart && !supportsFirstFrame && (
-            <div
-              data-testid="video-held-start"
-              className="flex items-center gap-3 rounded-lg border border-dashed border-border p-2 text-xs text-muted-foreground"
-            >
-              <img src={heldStart.dataUrl} alt="" className="size-12 shrink-0 rounded-md object-cover" />
-              <p className="min-w-0 flex-1 leading-snug">
-                {modelKnown
-                  ? "This model cannot start from a picture. Pick one that can and it will be used."
-                  : "Ready to animate this picture. Pick a video model that can start from one."}
-              </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7 shrink-0 rounded-full"
-                aria-label="Remove picture"
-                onClick={() => setHeldStart(null)}
-              >
-                <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-              </Button>
-            </div>
-          )}
-          {supportsKeyframes && (
-            <div className="grid gap-2" data-testid="video-keyframes">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                {supportsLastFrame ? "Start and end frame" : "Start frame"}
-                <InfoHint>
-                  {supportsLastFrame
-                    ? "Optional. A start frame animates that picture; an end frame makes the clip land on one; both make it travel between them. Text-to-video is what you get with neither. The start frame is stretched onto the canvas and the end frame is centre-cropped, which is how the model was conditioned."
-                    : "Optional. The clip starts on this picture and animates it (image-to-video); without one it is text-to-video. Match source picks the resolution preset closest to the picture's shape, and the picture is centre-cropped onto it."}
-                </InfoHint>
-              </span>
-              <div className={supportsLastFrame ? "grid grid-cols-2 gap-2" : "grid gap-2"}>
-                {supportsFirstFrame && (
-                  <div className="grid gap-1.5">
-                    <span className="text-ui-11 text-muted-foreground/70">Start frame</span>
-                    <ImageDropzone
-                      key={restoreGeneration}
-                      value={firstFrame}
-                      onChange={(next) => {
-                        setFirstFrame(next);
-                        if (next) dropContinuationClip("a start frame replaces it");
-                      }}
-                      label="Click or drop"
-                      removeLabel="Remove start frame"
-                    />
-                  </div>
-                )}
-                {supportsLastFrame && (
-                  <div className="grid gap-1.5">
-                    <span className="text-ui-11 text-muted-foreground/70">End frame</span>
-                    <ImageDropzone
-                      key={restoreGeneration}
-                      value={lastFrame}
-                      onChange={(next) => {
-                        setLastFrame(next);
-                        if (next) dropContinuationClip("an end frame replaces it");
-                      }}
-                      label="Click or drop"
-                      removeLabel="Remove end frame"
-                    />
-                  </div>
-                )}
-              </div>
-              {canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && (
-                // Surface the same aspect-ratio rejection before Generate.
-                <p className="text-ui-11 leading-snug text-destructive">
-                  This picture is too far from square for MiniMax-H3, which was trained between
-                  1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
-                </p>
+          >
+            <div className={CREATE_PANEL_BODY}>
+              <VideoRunOn
+                models={connectedModels}
+                hosted={hosted}
+                localReason={
+                  localRefusal && (
+                    <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-snug text-muted-foreground">
+                      {localRefusal}
+                    </p>
+                  )
+                }
+                onPick={setGenerator}
+                onLocal={() => setGenerator("")}
+              />
+              {!hosted && shownModel && shownSettings && (
+                <ModelSettingsBar
+                  kind="video"
+                  model={shownModel}
+                  settings={shownSettings}
+                  current={{
+                    steps,
+                    guidance,
+                    ...(sourceSized ? {} : { width: videoSize[0], height: videoSize[1] }),
+                  }}
+                  changed={settingsChanged}
+                  onApply={(recipe) => {
+                    setSteps(recipe.steps);
+                    setGuidance(recipe.guidance);
+                    if (recipe.source === "saved" && recipe.width && recipe.height) {
+                      applySize(recipe.width, recipe.height);
+                    }
+                  }}
+                />
               )}
-            </div>
-          )}
-
-          {supportsReferences && (
-            <div className="grid gap-2">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                References
-                <InfoHint>
-                  Lock the clip to a character, style, motion, camera move or voice. Name them in
-                  the prompt by the tags below -- "use the cat from &lt;Picture 1&gt;, match the
-                  shot rhythm of &lt;Video 1&gt;" -- since order is what the model reads them by.
-                  At most 9 pictures, 3 videos and 3 audio clips, 12 in all. Audio needs a picture
-                  or a video to go with it.
-                </InfoHint>
-              </span>
-
-              <div className="grid grid-cols-3 gap-2">
-                {referenceImages.map((image, index) => (
-                  // The tag in the prompt is the position.
-                  // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
-                  <div key={`picture-${index}`} className="grid gap-1">
-                    <span className="text-ui-11 text-muted-foreground/70">
-                      Picture {index + 1}
-                    </span>
-                    <div className="relative h-24 overflow-hidden rounded-lg border border-border bg-muted/30">
-                      <button
-                        type="button"
-                        aria-label={`Edit crop for picture ${index + 1}`}
-                        className="group h-full w-full overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
-                        onClick={() => setCropPictureIndex(index)}
-                      >
-                        <img
-                          src={image.dataUrl}
-                          alt=""
-                          className="h-full w-full object-cover transition-transform group-hover:scale-[1.02]"
+              {heldStart && !supportsFirstFrame && (
+                <div
+                  data-testid="video-held-start"
+                  className="flex items-center gap-3 rounded-lg border border-dashed border-border p-2 text-xs text-muted-foreground"
+                >
+                  <img src={heldStart.dataUrl} alt="" className="size-12 shrink-0 rounded-md object-cover" />
+                  <p className="min-w-0 flex-1 leading-snug">
+                    {modelKnown
+                      ? "This model cannot start from a picture. Pick one that can and it will be used."
+                      : "Ready to animate this picture. Pick a video model that can start from one."}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 shrink-0 rounded-full"
+                    aria-label="Remove picture"
+                    onClick={() => setHeldStart(null)}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+                  </Button>
+                </div>
+              )}
+              {supportsKeyframes && (
+                <div className="grid gap-2" data-testid="video-keyframes">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    {supportsLastFrame ? "Start and end frame" : "Start frame"}
+                    <InfoHint>
+                      {supportsLastFrame
+                        ? "Optional. A start frame animates that picture; an end frame makes the clip land on one; both make it travel between them. Text-to-video is what you get with neither. The start frame is stretched onto the canvas and the end frame is centre-cropped, which is how the model was conditioned."
+                        : "Optional. The clip starts on this picture and animates it (image-to-video); without one it is text-to-video. Match source picks the resolution preset closest to the picture's shape, and the picture is centre-cropped onto it."}
+                    </InfoHint>
+                  </span>
+                  <div className={supportsLastFrame ? "grid grid-cols-2 gap-2" : "grid gap-2"}>
+                    {supportsFirstFrame && (
+                      <div className="grid gap-1.5">
+                        <span className="text-ui-11 text-muted-foreground/70">Start frame</span>
+                        <ImageDropzone
+                          key={restoreGeneration}
+                          value={firstFrame}
+                          onChange={(next) => {
+                            setFirstFrame(next);
+                            if (next) dropContinuationClip("a start frame replaces it");
+                          }}
+                          label="Click or drop"
+                          removeLabel="Remove start frame"
                         />
-                        <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-6 text-ui-11 font-medium text-white">
-                          <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
-                          Edit crop
+                      </div>
+                    )}
+                    {supportsLastFrame && (
+                      <div className="grid gap-1.5">
+                        <span className="text-ui-11 text-muted-foreground/70">End frame</span>
+                        <ImageDropzone
+                          key={restoreGeneration}
+                          value={lastFrame}
+                          onChange={(next) => {
+                            setLastFrame(next);
+                            if (next) dropContinuationClip("an end frame replaces it");
+                          }}
+                          label="Click or drop"
+                          removeLabel="Remove end frame"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && (
+                    // Surface the same aspect-ratio rejection before Generate.
+                    <p className="text-ui-11 leading-snug text-destructive">
+                      This picture is too far from square for MiniMax-H3, which was trained between
+                      1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {supportsReferences && (
+                <div className="grid gap-2">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    References
+                    <InfoHint>
+                      Lock the clip to a character, style, motion, camera move or voice. Name them in
+                      the prompt by the tags below -- "use the cat from &lt;Picture 1&gt;, match the
+                      shot rhythm of &lt;Video 1&gt;" -- since order is what the model reads them by.
+                      At most 9 pictures, 3 videos and 3 audio clips, 12 in all. Audio needs a picture
+                      or a video to go with it.
+                    </InfoHint>
+                  </span>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {referenceImages.map((image, index) => (
+                      // The tag in the prompt is the position.
+                      // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
+                      <div key={`picture-${index}`} className="grid gap-1">
+                        <span className="text-ui-11 text-muted-foreground/70">
+                          Picture {index + 1}
                         </span>
-                      </button>
-                      <Tooltip>
-                        <TooltipTrigger asChild={true}>
-                          <Button
+                        <div className="relative h-24 overflow-hidden rounded-lg border border-border bg-muted/30">
+                          <button
                             type="button"
-                            variant="secondary"
-                            size="icon"
-                            aria-label={`Remove picture ${index + 1}`}
-                            className="absolute right-1.5 top-1.5 size-7 bg-background/85 shadow-sm backdrop-blur-sm"
-                            onClick={() =>
-                              setReferenceImages((prev) =>
-                                prev.filter((_, current) => current !== index),
-                              )
-                            }
+                            aria-label={`Edit crop for picture ${index + 1}`}
+                            className="group h-full w-full overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                            onClick={() => setCropPictureIndex(index)}
                           >
-                            <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Remove picture {index + 1}</TooltipContent>
-                      </Tooltip>
-                    </div>
+                            <img
+                              src={image.dataUrl}
+                              alt=""
+                              className="h-full w-full object-cover transition-transform group-hover:scale-[1.02]"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-6 text-ui-11 font-medium text-white">
+                              <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
+                              Edit crop
+                            </span>
+                          </button>
+                          <Tooltip>
+                            <TooltipTrigger asChild={true}>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="icon"
+                                aria-label={`Remove picture ${index + 1}`}
+                                className="absolute right-1.5 top-1.5 size-7 bg-background/85 shadow-sm backdrop-blur-sm"
+                                onClick={() =>
+                                  setReferenceImages((prev) =>
+                                    prev.filter((_, current) => current !== index),
+                                  )
+                                }
+                              >
+                                <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Remove picture {index + 1}</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+                    ))}
+                    {referenceImages.length < 9 && hasReferenceRoom && (
+                      <div className="grid gap-1">
+                        <span className="text-ui-11 text-muted-foreground/70">
+                          Picture {referenceImages.length + 1}
+                        </span>
+                        <ImageDropzone
+                          key={restoreGeneration}
+                          value={null}
+                          onChange={(next) =>
+                            next &&
+                            setReferenceImages((prev) => [...prev, stageReferenceImage(next)])
+                          }
+                          label="Add"
+                          className="h-24"
+                          // MiniMax-H3 references take up to 8192px and have their own crop and fit.
+                          maxSide={null}
+                        />
+                      </div>
+                    )}
                   </div>
-                ))}
-                {referenceImages.length < 9 && hasReferenceRoom && (
-                  <div className="grid gap-1">
-                    <span className="text-ui-11 text-muted-foreground/70">
-                      Picture {referenceImages.length + 1}
-                    </span>
-                    <ImageDropzone
-                      key={restoreGeneration}
-                      value={null}
-                      onChange={(next) =>
-                        next &&
-                        setReferenceImages((prev) => [...prev, stageReferenceImage(next)])
-                      }
-                      label="Add"
-                      className="h-24"
-                      // MiniMax-H3 references take up to 8192px and have their own crop and fit.
-                      maxSide={null}
-                    />
-                  </div>
-                )}
-              </div>
 
-              <div className="grid gap-1.5">
-                {referenceVideos.map((entry, index) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
-                  <div key={`video-${index}`} className="grid gap-1">
-                    <span className="text-ui-11 text-muted-foreground/70">Video {index + 1}</span>
-                    <ReferenceMediaPicker
-                      kind="video"
-                      value={entry.video}
-                      label={`Video ${index + 1}`}
-                      onChange={(next) => {
-                        const trim = defaultReferenceVideoTrim(next?.durationSeconds);
-                        setReferenceVideos((prev) =>
-                          next
-                            ? prev.map((item, i) =>
-                                i === index
-                                  ? {
-                                      ...item,
-                                      video: next,
-                                      trimStartSeconds: trim.start,
-                                      trimEndSeconds: trim.end,
-                                    }
-                                  : item,
-                              )
-                            : prev.filter((_, i) => i !== index),
-                        );
-                      }}
-                    />
-                    <video
-                      controls={true}
-                      muted={true}
-                      preload="metadata"
-                      src={entry.video.dataUrl}
-                      className="max-h-36 w-full rounded-lg bg-black object-contain"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="grid gap-1 text-ui-11 text-muted-foreground">
-                        Trim start (seconds)
-                        <Input
-                          aria-label={`Video ${index + 1} trim start in seconds`}
-                          type="number"
-                          min={0}
-                          max={entry.video.durationSeconds}
-                          step={0.1}
-                          value={entry.trimStartSeconds ?? ""}
-                          placeholder="0"
-                          onChange={(event) =>
+                  <div className="grid gap-1.5">
+                    {referenceVideos.map((entry, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
+                      <div key={`video-${index}`} className="grid gap-1">
+                        <span className="text-ui-11 text-muted-foreground/70">Video {index + 1}</span>
+                        <ReferenceMediaPicker
+                          kind="video"
+                          value={entry.video}
+                          label={`Video ${index + 1}`}
+                          onChange={(next) => {
+                            const trim = defaultReferenceVideoTrim(next?.durationSeconds);
                             setReferenceVideos((prev) =>
-                              prev.map((item, i) =>
-                                i === index
-                                  ? {
-                                      ...item,
-                                      trimStartSeconds:
-                                        event.target.value === ""
-                                          ? null
-                                          : Number(event.target.value),
-                                    }
-                                  : item,
-                              ),
+                              next
+                                ? prev.map((item, i) =>
+                                    i === index
+                                      ? {
+                                          ...item,
+                                          video: next,
+                                          trimStartSeconds: trim.start,
+                                          trimEndSeconds: trim.end,
+                                        }
+                                      : item,
+                                  )
+                                : prev.filter((_, i) => i !== index),
+                            );
+                          }}
+                        />
+                        <video
+                          controls={true}
+                          muted={true}
+                          preload="metadata"
+                          src={entry.video.dataUrl}
+                          className="max-h-36 w-full rounded-lg bg-black object-contain"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="grid gap-1 text-ui-11 text-muted-foreground">
+                            Trim start (seconds)
+                            <Input
+                              aria-label={`Video ${index + 1} trim start in seconds`}
+                              type="number"
+                              min={0}
+                              max={entry.video.durationSeconds}
+                              step={0.1}
+                              value={entry.trimStartSeconds ?? ""}
+                              placeholder="0"
+                              onChange={(event) =>
+                                setReferenceVideos((prev) =>
+                                  prev.map((item, i) =>
+                                    i === index
+                                      ? {
+                                          ...item,
+                                          trimStartSeconds:
+                                            event.target.value === ""
+                                              ? null
+                                              : Number(event.target.value),
+                                        }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="grid gap-1 text-ui-11 text-muted-foreground">
+                            Trim end (seconds)
+                            <Input
+                              aria-label={`Video ${index + 1} trim end in seconds`}
+                              type="number"
+                              min={0}
+                              max={entry.video.durationSeconds}
+                              step={0.1}
+                              value={entry.trimEndSeconds ?? ""}
+                              placeholder={
+                                entry.video.durationSeconds !== undefined
+                                  ? Math.min(
+                                      entry.video.durationSeconds,
+                                      H3_REFERENCE_MAX_SECONDS,
+                                    ).toFixed(1)
+                                  : "15"
+                              }
+                              onChange={(event) =>
+                                setReferenceVideos((prev) =>
+                                  prev.map((item, i) =>
+                                    i === index
+                                      ? {
+                                          ...item,
+                                          trimEndSeconds:
+                                            event.target.value === ""
+                                              ? null
+                                              : Number(event.target.value),
+                                        }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                        <ReferenceVideoTrimStatus
+                          label={`Video ${index + 1}`}
+                          start={entry.trimStartSeconds}
+                          end={entry.trimEndSeconds}
+                          sourceDuration={entry.video.durationSeconds}
+                        />
+                        <ReferenceMediaPicker
+                          kind="audio"
+                          compact={true}
+                          value={entry.audio}
+                          label="Replace its soundtrack (optional)"
+                          onChange={(next) =>
+                            setReferenceVideos((prev) =>
+                              prev.map((item, i) => (i === index ? { ...item, audio: next } : item)),
                             )
                           }
                         />
                       </div>
-                      <div className="grid gap-1 text-ui-11 text-muted-foreground">
-                        Trim end (seconds)
-                        <Input
-                          aria-label={`Video ${index + 1} trim end in seconds`}
-                          type="number"
-                          min={0}
-                          max={entry.video.durationSeconds}
-                          step={0.1}
-                          value={entry.trimEndSeconds ?? ""}
-                          placeholder={
-                            entry.video.durationSeconds !== undefined
-                              ? Math.min(
-                                  entry.video.durationSeconds,
-                                  H3_REFERENCE_MAX_SECONDS,
-                                ).toFixed(1)
-                              : "15"
-                          }
-                          onChange={(event) =>
-                            setReferenceVideos((prev) =>
-                              prev.map((item, i) =>
-                                i === index
-                                  ? {
-                                      ...item,
-                                      trimEndSeconds:
-                                        event.target.value === ""
-                                          ? null
-                                          : Number(event.target.value),
-                                    }
-                                  : item,
-                              ),
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
-                    <ReferenceVideoTrimStatus
-                      label={`Video ${index + 1}`}
-                      start={entry.trimStartSeconds}
-                      end={entry.trimEndSeconds}
-                      sourceDuration={entry.video.durationSeconds}
-                    />
-                    <ReferenceMediaPicker
-                      kind="audio"
-                      compact={true}
-                      value={entry.audio}
-                      label="Replace its soundtrack (optional)"
-                      onChange={(next) =>
-                        setReferenceVideos((prev) =>
-                          prev.map((item, i) => (i === index ? { ...item, audio: next } : item)),
-                        )
-                      }
-                    />
+                    ))}
+                    {referenceVideos.length < 3 && hasReferenceRoom && (
+                      <ReferenceMediaPicker
+                        key={restoreGeneration}
+                        kind="video"
+                        value={null}
+                        label={`Add video ${referenceVideos.length + 1}`}
+                        onChange={(next) => {
+                          if (!next) return;
+                          const trim = defaultReferenceVideoTrim(next.durationSeconds);
+                          setReferenceVideos((prev) => [
+                            ...prev,
+                            {
+                              video: next,
+                              audio: null,
+                              trimStartSeconds: trim.start,
+                              trimEndSeconds: trim.end,
+                            },
+                          ]);
+                        }}
+                      />
+                    )}
                   </div>
-                ))}
-                {referenceVideos.length < 3 && hasReferenceRoom && (
+
+                  <div className="grid gap-1.5">
+                    {referenceAudios.map((audio, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
+                      <div key={`audio-${index}`} className="grid gap-1">
+                        <span className="text-ui-11 text-muted-foreground/70">Audio {index + 1}</span>
+                        <ReferenceMediaPicker
+                          kind="audio"
+                          value={audio}
+                          label={`Audio ${index + 1}`}
+                          onChange={(next) =>
+                            setReferenceAudios((prev) =>
+                              next
+                                ? prev.map((item, i) => (i === index ? next : item))
+                                : prev.filter((_, i) => i !== index),
+                            )
+                          }
+                        />
+                      </div>
+                    ))}
+                    {referenceAudios.length < 3 &&
+                      hasReferenceRoom &&
+                      (referenceImages.length > 0 || referenceVideos.length > 0) && (
+                        <ReferenceMediaPicker
+                          key={restoreGeneration}
+                          kind="audio"
+                          value={null}
+                          label={`Add audio ${referenceAudios.length + 1}`}
+                          onChange={(next) => next && setReferenceAudios((prev) => [...prev, next])}
+                        />
+                      )}
+                  </div>
+
+                  {referenceImages.length === 0 && referenceVideos.length === 0 && (
+                    <p className="text-ui-11 leading-snug text-muted-foreground/70">
+                      This checkpoint generates from references. Add a picture or a video, or load a
+                      first/last-frame checkpoint for plain text-to-video.
+                    </p>
+                  )}
+
+                  {canPickReferenceSize && (
+                    <Field
+                      label="Reference detail"
+                      hint="How reference pictures are sized. Match keeps them at the clip's own pixel area. Max encodes them at 2048px for stronger identity fidelity, and rides every sampling step, so it can be several times slower."
+                    >
+                      <Select
+                        value={referenceImageSize}
+                        onValueChange={(v) => setReferenceImageSize(v as "match" | "max")}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="match">Match the clip</SelectItem>
+                          <SelectItem value="max">Max (2048px, slower)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                </div>
+              )}
+
+              {supportsContinuation && (
+                <div className="grid gap-2" data-testid="video-continuation">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    Continue a clip
+                    <InfoHint>
+                      Optional, and instead of a start frame. The new clip starts on 5 frames of this
+                      one and generates what happens next; describe that in the prompt. Up to 15
+                      seconds. Its frames are matched to the frame rate; Match source sizes the video to
+                      the clip's shape, and any other resolution centre-crops it.
+                    </InfoHint>
+                  </span>
                   <ReferenceMediaPicker
                     key={restoreGeneration}
                     kind="video"
-                    value={null}
-                    label={`Add video ${referenceVideos.length + 1}`}
+                    value={continuationClip}
+                    label="Clip to continue"
                     onChange={(next) => {
-                      if (!next) return;
-                      const trim = defaultReferenceVideoTrim(next.durationSeconds);
-                      setReferenceVideos((prev) => [
-                        ...prev,
-                        {
-                          video: next,
-                          audio: null,
-                          trimStartSeconds: trim.start,
-                          trimEndSeconds: trim.end,
-                        },
-                      ]);
+                      setContinuationClip(next);
+                      // Live values, not the closure: an upload that finishes late holds stale ones.
+                      if (next && (liveInputs.current.firstFrame || liveInputs.current.lastFrame)) {
+                        setFirstFrame(null);
+                        setLastFrame(null);
+                        toast.info("Removed the start frame: the clip to continue replaces it");
+                      }
                     }}
                   />
-                )}
-              </div>
-
-              <div className="grid gap-1.5">
-                {referenceAudios.map((audio, index) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
-                  <div key={`audio-${index}`} className="grid gap-1">
-                    <span className="text-ui-11 text-muted-foreground/70">Audio {index + 1}</span>
-                    <ReferenceMediaPicker
-                      kind="audio"
-                      value={audio}
-                      label={`Audio ${index + 1}`}
-                      onChange={(next) =>
-                        setReferenceAudios((prev) =>
-                          next
-                            ? prev.map((item, i) => (i === index ? next : item))
-                            : prev.filter((_, i) => i !== index),
-                        )
-                      }
-                    />
-                  </div>
-                ))}
-                {referenceAudios.length < 3 &&
-                  hasReferenceRoom &&
-                  (referenceImages.length > 0 || referenceVideos.length > 0) && (
-                    <ReferenceMediaPicker
-                      key={restoreGeneration}
-                      kind="audio"
-                      value={null}
-                      label={`Add audio ${referenceAudios.length + 1}`}
-                      onChange={(next) => next && setReferenceAudios((prev) => [...prev, next])}
-                    />
+                  {continuationClip && (
+                    <>
+                      <video
+                        controls={true}
+                        muted={true}
+                        preload="metadata"
+                        src={continuationClip.dataUrl}
+                        className="max-h-36 w-full rounded-lg bg-black object-contain"
+                      />
+                      {continuationDurationWarning(continuationClip.durationSeconds) && (
+                        <p className="text-ui-11 leading-snug text-destructive">
+                          {continuationDurationWarning(continuationClip.durationSeconds)}
+                        </p>
+                      )}
+                      <Field
+                        label="Continue"
+                        hint="From its last frames picks up where the clip ends. From its first frames keeps its opening 5 frames and generates a new version of what follows."
+                      >
+                        <Select
+                          value={continuationKeep}
+                          onValueChange={(v) => setContinuationKeep(v as VideoContinuationKeep)}
+                        >
+                          <SelectTrigger aria-label="Which end of the clip to continue from">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {CONTINUATION_KEEP_OPTIONS.map((option) => (
+                              <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                    </>
                   )}
-              </div>
-
-              {referenceImages.length === 0 && referenceVideos.length === 0 && (
-                <p className="text-ui-11 leading-snug text-muted-foreground/70">
-                  This checkpoint generates from references. Add a picture or a video, or load a
-                  first/last-frame checkpoint for plain text-to-video.
-                </p>
+                </div>
               )}
 
-              {canPickReferenceSize && (
-                <Field
-                  label="Reference detail"
-                  hint="How reference pictures are sized. Match keeps them at the clip's own pixel area. Max encodes them at 2048px for stronger identity fidelity, and rides every sampling step, so it can be several times slower."
-                >
-                  <Select
-                    value={referenceImageSize}
-                    onValueChange={(v) => setReferenceImageSize(v as "match" | "max")}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="match">Match the clip</SelectItem>
-                      <SelectItem value="max">Max (2048px, slower)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-            </div>
-          )}
-
-          {supportsContinuation && (
-            <div className="grid gap-2" data-testid="video-continuation">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                Continue a clip
-                <InfoHint>
-                  Optional, and instead of a start frame. The new clip starts on 5 frames of this
-                  one and generates what happens next; describe that in the prompt. Up to 15
-                  seconds. Its frames are matched to the frame rate; Match source sizes the video to
-                  the clip's shape, and any other resolution centre-crops it.
-                </InfoHint>
-              </span>
-              <ReferenceMediaPicker
-                key={restoreGeneration}
-                kind="video"
-                value={continuationClip}
-                label="Clip to continue"
-                onChange={(next) => {
-                  setContinuationClip(next);
-                  // Live values, not the closure: an upload that finishes late holds stale ones.
-                  if (next && (liveInputs.current.firstFrame || liveInputs.current.lastFrame)) {
-                    setFirstFrame(null);
-                    setLastFrame(null);
-                    toast.info("Removed the start frame: the clip to continue replaces it");
+              {cropPictureIndex !== null && referenceImages[cropPictureIndex] && (
+                <ReferenceImageEditor
+                  key={cropPictureIndex}
+                  open={true}
+                  picture={referenceImages[cropPictureIndex]}
+                  pictureNumber={cropPictureIndex + 1}
+                  onOpenChange={(open) => {
+                    if (!open) setCropPictureIndex(null);
+                  }}
+                  onApply={(dataUrl, crop) =>
+                    setReferenceImages((prev) =>
+                      applyReferenceImageCrop(prev, cropPictureIndex, dataUrl, crop),
+                    )
                   }
-                }}
-              />
-              {continuationClip && (
+                />
+              )}
+
+              {hosted ? (
+                <ConnectedVideoFields model={hosted} kept={connectedSettings} onChange={setConnectedSettings} />
+              ) : (
                 <>
-                  <video
-                    controls={true}
-                    muted={true}
-                    preload="metadata"
-                    src={continuationClip.dataUrl}
-                    className="max-h-36 w-full rounded-lg bg-black object-contain"
-                  />
-                  {continuationDurationWarning(continuationClip.durationSeconds) && (
-                    <p className="text-ui-11 leading-snug text-destructive">
-                      {continuationDurationWarning(continuationClip.durationSeconds)}
-                    </p>
-                  )}
-                  <Field
-                    label="Continue"
-                    hint="From its last frames picks up where the clip ends. From its first frames keeps its opening 5 frames and generates a new version of what follows."
-                  >
-                    <Select
-                      value={continuationKeep}
-                      onValueChange={(v) => setContinuationKeep(v as VideoContinuationKeep)}
-                    >
-                      <SelectTrigger aria-label="Which end of the clip to continue from">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {CONTINUATION_KEEP_OPTIONS.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
+                  {sizeFields}
+                  {durationField}
                 </>
               )}
-            </div>
-          )}
-
-          {cropPictureIndex !== null && referenceImages[cropPictureIndex] && (
-            <ReferenceImageEditor
-              key={cropPictureIndex}
-              open={true}
-              picture={referenceImages[cropPictureIndex]}
-              pictureNumber={cropPictureIndex + 1}
-              onOpenChange={(open) => {
-                if (!open) setCropPictureIndex(null);
-              }}
-              onApply={(dataUrl, crop) =>
-                setReferenceImages((prev) =>
-                  applyReferenceImageCrop(prev, cropPictureIndex, dataUrl, crop),
-                )
-              }
-            />
-          )}
-
-          {hosted ? (
-            <ConnectedVideoFields model={hosted} kept={connectedSettings} onChange={setConnectedSettings} />
-          ) : (
-          <>
-          <Field
-            label="Aspect ratio"
-            hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height. With a keyframe or a clip to continue staged, Match source keeps its own shape."
-          >
-            <AspectRatioSelect
-              value={sourceSized ? MATCH_SOURCE : aspect}
-              onValueChange={changeAspect}
-              portrait={sourceSized ? shownSize[1] > shownSize[0] : portrait}
-              onFlip={flipDimensions}
-              extraItems={
-                canvasSource && matchedResolution ? (
-                  <SelectItem value={MATCH_SOURCE}>Match source</SelectItem>
-                ) : null
-              }
-            />
-          </Field>
-
-          <Field
-            label="Resolution"
-            hint={`Width and height in pixels, in steps of ${sizeLimits.multiple}. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes keep about the same pixel count and may lower quality.`}
-          >
-            <div className="flex items-center gap-2">
-              <DimensionSelect
-                icon={ArrowLeftRightIcon}
-                label="Width"
-                value={shownSize[0]}
-                onChange={changeWidth}
-                options={dimOptions}
-                snap={(n) => snapVideoDim(n, sizeLimits)}
-              />
-              <DimensionSelect
-                icon={ArrowUpDownIcon}
-                label="Height"
-                value={shownSize[1]}
-                onChange={changeHeight}
-                options={dimOptions}
-                snap={(n) => snapVideoDim(n, sizeLimits)}
-              />
-            </div>
-            {!sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
-              <p className="text-ui-11 leading-snug text-muted-foreground">
-                Not one of the model's trained sizes, so quality may be lower.
-              </p>
-            )}
-          </Field>
-
-          <Field
-            label="Trained sizes"
-            hint="The sizes the loaded model was trained at, which give the best quality. Portrait sizes are marked."
-          >
-            <Select
-              value={trainedSizeValue(videoSize, sizeLimits, sourceSized)}
-              onValueChange={(v) => {
-                const preset = resolutionPresets.find(([w, h]) => `${w}x${h}` === v);
-                if (preset) applySize(preset[0], preset[1]);
-              }}
-            >
-              <SelectTrigger aria-label="Trained sizes">
-                <SelectValue placeholder="Choose a trained size" />
-              </SelectTrigger>
-              <SelectContent>
-                {resolutionPresets.map(([w, h]) => (
-                  <SelectItem key={`${w}x${h}`} value={`${w}x${h}`}>
-                    {w} × {h}
-                    {h > w ? " (portrait)" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-
-          <Field
-            label="Duration"
-            hint="Clip length in seconds at the current frame rate. Valid lengths are set by the model's temporal lattice."
-          >
-            <Select
-              value={String(numFrames)}
-              onValueChange={(v) => {
-                const frames = Number(v);
-                setDurationIntentSeconds(frames / fps);
-                setNumFrames(frames);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {durationOptions.map((o) => (
-                  <SelectItem key={o.frames} value={String(o.frames)}>
-                    {o.seconds.toFixed(1)}s · {o.frames} frames
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-
-          {fpsOptions == null ? (
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                Frame rate
-                <InfoHint>Playback frame rate, fixed per model.</InfoHint>
-              </span>
-              <span className="font-mono text-xs font-medium text-foreground">{fps} fps</span>
-            </div>
-          ) : status?.defaults?.fps_choices?.length ? (
-            <Field
-              label="Frame rate"
-              hint="Frames per second the model generates and the clip plays at. Durations above follow it."
-            >
-              <Select value={String(fps)} onValueChange={(v) => setPickedFps(Number(v))}>
-                <SelectTrigger aria-label="Frame rate">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {fpsOptions.map((f) => (
-                    <SelectItem key={f} value={String(f)}>
-                      {f} fps
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          ) : (
-            <SliderField
-              label="Frame rate"
-              hint={`Frames per second the model generates and the clip plays at (${fpsOptions[0]} to ${fpsOptions[fpsOptions.length - 1]}). Durations above follow it.`}
-              value={fps}
-              min={fpsOptions[0]}
-              max={fpsOptions[fpsOptions.length - 1]}
-              step={1}
-              onChange={(v) => setPickedFps(Math.round(v))}
-            />
-          )}
-
-          <SliderField
-            label="Steps"
-            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
-            value={steps}
-            min={1}
-            max={100}
-            step={1}
-            onChange={setSteps}
-          />
-          {status?.supports_cfg !== false && (
-            <SliderField
-              label="Guidance"
-              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
-              value={guidance}
-              min={0}
-              max={20}
-              step={0.5}
-              onChange={setGuidance}
-            />
-          )}
-          {defaultFlowShift != null && (
-            <SliderField
-              label="Motion shift"
-              hint="Sigma shift of the video schedule. Higher spends more of the schedule at high noise, which reads as more motion and less fine detail. MiniMax-H3 ships 12."
-              value={flowShift ?? defaultFlowShift}
-              min={1}
-              max={30}
-              step={0.5}
-              onChange={setFlowShift}
-            />
-          )}
-          {canPickAudioFlowShift && defaultAudioFlowShift != null && (
-            <SliderField
-              label="Audio shift"
-              hint="Sigma shift of the audio schedule, which MiniMax-H3 runs alongside the video one. Ships at 3."
-              value={audioFlowShift ?? defaultAudioFlowShift}
-              min={1}
-              max={30}
-              step={0.5}
-              onChange={setAudioFlowShift}
-            />
-          )}
-          </>
-          )}
-          <SliderField
-            label="Runs"
-            hint="How many clips to make, one after another. Each run uses the next seed, so the clips differ and can be reproduced."
-            value={runs}
-            min={1}
-            max={RUNS_MAX}
-            step={1}
-            onChange={setRuns}
-          />
-          {(!hosted || hosted.supports_seed) && (
-          <Field
-            label="Seed"
-            hint="Leave empty for a fresh random seed each run."
-            className="pt-2"
-          >
-            <div className="flex items-center gap-2">
-              <Input
-                placeholder="Random if empty"
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
-                className="flex-1"
-              />
-              <div className="flex shrink-0 items-center">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                  aria-label="Random seed"
-                  title="Random seed each run"
-                  disabled={seed === ""}
-                  onClick={() => setSeed("")}
-                >
-                  <Shuffle className="size-4" strokeWidth={1.5} />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                  aria-label="Reuse last seed"
-                  title={lastSeed === null ? "No clip generated yet" : `Reuse last seed (${lastSeed})`}
-                  disabled={lastSeed === null}
-                  onClick={() => {
-                    if (lastSeed !== null) setSeed(String(lastSeed));
-                  }}
-                >
-                  <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
-                </Button>
-              </div>
-            </div>
-          </Field>
-          )}
-
-          {!hosted && loraCapable && (
-            <VideoLoraField
-              catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
-              selection={loraSelection}
-              onSelectionChange={setLoraSelection}
-              baked={status?.baked_loras ?? []}
-              reloadNeeded={loraReloadNeeded}
-              strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
-              reloadDisabled={busy !== null || clipHere || !canReapply}
-              onReload={handleReapply}
-            />
-          )}
-
-          {!hosted && localRefusal === null && (
-            <AdvancedDisclosure open={advancedOpen} onOpenChange={setAdvancedOpen}>
-              {advancedControls}
-            </AdvancedDisclosure>
-          )}
-
-          </div>
-          {/* The scroll mask provides the fade; leave the footer unpainted to avoid dark-mode banding. */}
-          <VideoQueuePanel
-            clips={moreClips}
-            onCancel={(clip) => handleCancelMore([clip])}
-            onCancelAll={() => handleCancelMore(moreClips)}
-          />
-          <div className={MEDIA_GENERATE_BAR_CLASS}>
-            {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}
-            {hosted && (
-              <p
-                data-testid="video-order-notice"
-                className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
+              {runsField}
+              {(!hosted || hosted.supports_seed) && (
+              <Field
+                label="Seed"
+                hint="Leave empty for a fresh random seed each run."
+                className="pt-2"
               >
-                {orderNotice(hosted, connectedSettings, runs)}
-              </p>
-            )}
-            {generating ? (
-              <>
-              <Button
-                // Kept in step with the Images Stop control, which uses the same fill.
-                className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
-                variant="outline"
-                onClick={handleCancelGenerate}
-              >
-                <Spinner className="mr-2 size-4" />
-                {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
-              </Button>
-              <Button
-                className="relative z-10 text-ui-13"
-                variant="secondary"
-                disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
-                onClick={() => void handleGenerate()}
-              >
-                {runs > 1 ? `Queue ${runs} more` : "Add to queue"}
-              </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  variant="primary"
-                  className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                  onClick={() => void handleGenerate()}
-                  disabled={recoveringVideo || (!hosted && busy !== null) || !readyToGenerate}
-                >
-                  Generate
-                </Button>
-                {!hosted && status?.loaded && canReapply && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      <Button
-                        className="relative z-10 text-ui-13"
-                        variant="secondary"
-                        disabled={busy !== null || clipHere}
-                        onClick={handleReapply}
+                <div className="flex items-center gap-2">
+                  <Input
+                    placeholder="Random if empty"
+                    value={seed}
+                    onChange={(e) => setSeed(e.target.value)}
+                    className="flex-1"
+                  />
+                  <div className="flex shrink-0 items-center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+                      aria-label="Random seed"
+                      title="Random seed each run"
+                      disabled={seed === ""}
+                      onClick={() => setSeed("")}
+                    >
+                      <Shuffle className="size-4" strokeWidth={1.5} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+                      aria-label="Reuse last seed"
+                      title={lastSeed === null ? "No clip generated yet" : `Reuse last seed (${lastSeed})`}
+                      disabled={lastSeed === null}
+                      onClick={() => {
+                        if (lastSeed !== null) setSeed(String(lastSeed));
+                      }}
+                    >
+                      <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
+                    </Button>
+                  </div>
+                </div>
+              </Field>
+              )}
+              <AtLevel level="advanced" inUse={negativePrompt.trim() !== ""}>
+                {supportsNegative && (
+                  <NegativePromptField
+                    value={negativePrompt}
+                    onChange={setNegativePrompt}
+                    open={negativeOpen}
+                    onOpenChange={setNegativeOpen}
+                    hint={
+                      hosted
+                        ? "What to steer the video away from."
+                        : "What to steer the video away from. Only used when guidance is above 0."
+                    }
+                  />
+                )}
+              </AtLevel>
+              <AtLevel level="advanced" inUse={settingsChanged}>
+                {!hosted && (
+                  <>
+                    {fpsOptions == null ? (
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                          Frame rate
+                          <InfoHint>Playback frame rate, fixed per model.</InfoHint>
+                        </span>
+                        <span className="font-mono text-xs font-medium text-foreground">{fps} fps</span>
+                      </div>
+                    ) : status?.defaults?.fps_choices?.length ? (
+                      <Field
+                        label="Frame rate"
+                        hint="Frames per second the model generates and the clip plays at. Durations above follow it."
                       >
+                        <Select value={String(fps)} onValueChange={(v) => setPickedFps(Number(v))}>
+                          <SelectTrigger aria-label="Frame rate">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {fpsOptions.map((f) => (
+                              <SelectItem key={f} value={String(f)}>
+                                {f} fps
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                    ) : (
+                      <SliderField
+                        label="Frame rate"
+                        hint={`Frames per second the model generates and the clip plays at (${fpsOptions[0]} to ${fpsOptions[fpsOptions.length - 1]}). Durations above follow it.`}
+                        value={fps}
+                        min={fpsOptions[0]}
+                        max={fpsOptions[fpsOptions.length - 1]}
+                        step={1}
+                        onChange={(v) => setPickedFps(Math.round(v))}
+                      />
+                    )}
+
+                    <SliderField
+                      label="Steps"
+                      hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+                      value={steps}
+                      min={1}
+                      max={100}
+                      step={1}
+                      onChange={setSteps}
+                      initial={shownSettings?.start.steps}
+                    />
+                    {status?.supports_cfg !== false && (
+                      <SliderField
+                        label="Guidance"
+                        hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+                        value={guidance}
+                        min={0}
+                        max={20}
+                        step={0.5}
+                        onChange={setGuidance}
+                        initial={shownSettings?.start.guidance}
+                      />
+                    )}
+                  </>
+                )}
+              </AtLevel>
+              <AtLevel level="advanced" inUse={flowShift !== null || audioFlowShift !== null}>
+                {!hosted && (
+                  <>
+                    {defaultFlowShift != null && (
+                      <SliderField
+                        label="Motion shift"
+                        hint="Sigma shift of the video schedule. Higher spends more of the schedule at high noise, which reads as more motion and less fine detail. MiniMax-H3 ships 12."
+                        value={flowShift ?? defaultFlowShift}
+                        min={1}
+                        max={30}
+                        step={0.5}
+                        onChange={setFlowShift}
+                      />
+                    )}
+                    {canPickAudioFlowShift && defaultAudioFlowShift != null && (
+                      <SliderField
+                        label="Audio shift"
+                        hint="Sigma shift of the audio schedule, which MiniMax-H3 runs alongside the video one. Ships at 3."
+                        value={audioFlowShift ?? defaultAudioFlowShift}
+                        min={1}
+                        max={30}
+                        step={0.5}
+                        onChange={setAudioFlowShift}
+                      />
+                    )}
+                  </>
+                )}
+              </AtLevel>
+              <AtLevel level="advanced" inUse={loraSelection.length > 0}>
+                {!hosted && loraCapable && (
+                  <VideoLoraField
+                    catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
+                    selection={loraSelection}
+                    onSelectionChange={setLoraSelection}
+                    baked={status?.baked_loras ?? []}
+                    reloadNeeded={loraReloadNeeded}
+                    strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
+                    reloadDisabled={busy !== null || clipHere || !canReapply}
+                    onReload={handleReapply}
+                  />
+                )}
+              </AtLevel>
+              {!hosted && localRefusal === null && (
+                <AtLevel level="all">
+                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4">
+                    <h3 className="font-heading text-sm font-medium">How the model loads</h3>
+                    {advancedControls}
+                    {status?.loaded && canReapply && (
+                      <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null || clipHere} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
-                        {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                       </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Reload the current model with the advanced options</TooltipContent>
-                  </Tooltip>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <div
-          ref={stageDropRef}
-          onDragOver={onImportDragOver}
-          onDrop={onImportDrop}
-          data-tour="video-preview"
-          className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
-        >
-          <input
-            ref={importFileRef}
-            type="file"
-            accept="video/mp4,video/webm,video/quicktime,.m4v"
-            className="hidden"
-            data-testid="video-import-settings-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importSettings(file);
-            }}
-          />
-          {viewer && viewerVideo && viewerSrc && (
-            <MediaViewer
-              open={true}
-              onOpenChange={(open) => !open && closeViewer()}
-              title={viewerVideo.prompt || t("library.viewer.untitledVideo")}
-              meta={`Generated · ${viewerVideo.width} × ${viewerVideo.height} · ${Math.round(viewerVideo.duration_s)}s`}
-              media={true}
-              noun="video"
-              actions={{
-                primary: {
-                  label: t("library.menu.chatAboutThis"),
-                  icon: MessageCircleIcon,
-                  onClick: () =>
-                    void chatAboutMedia(
-                      navigateToChat,
-                      () => fetchWithFreshLink(viewerSrc, () => fetchGalleryVideoSignedUrl(viewerVideo.id)),
-                      viewerVideo.prompt,
-                      "video",
-                    ),
-                },
-                onDownload: () => void handleQuickDownload(viewerVideo),
-                reveal: revealLabel
-                  ? { label: revealLabel, onClick: () => revealInFolder(`video:${viewerVideo.id}`) }
-                  : undefined,
-                favorite: isFavorite(`video:${viewerVideo.id}`),
-                onToggleFavorite: () => toggleFavorite(`video:${viewerVideo.id}`),
-                onAddToProject: (projectId) => addGalleryVideoToProject(viewerVideo.id, projectId),
-                onDelete: () => {
-                  viewerVideoRef.current?.pause();
-                  handback.current = null;
-                  setViewer(null);
-                  void handleDelete(viewerVideo.id);
-                },
-              }}
-            >
-              <video
-                ref={viewerVideoRef}
-                src={viewerSrc}
-                controls
-                playsInline
-                muted={viewer.from.muted}
-                onLoadedMetadata={(event) => {
-                  const video = event.currentTarget;
-                  if (viewer.from.time) video.currentTime = viewer.from.time;
-                  video.volume = viewer.from.volume;
-                  viewerPositioned.current = true;
-                  if (viewer.from.playing) void playWithMutedFallback(video);
-                }}
-                onTimeUpdate={(event) => recordViewer(event.currentTarget)}
-                onVolumeChange={(event) => recordViewer(event.currentTarget)}
-                onError={(event) => {
-                  const from = readPlayback(event.currentTarget, viewer.from, viewerPositioned.current);
-                  viewerPositioned.current = false;
-                  setViewer((current) => current && { ...current, from });
-                  remintSrc(viewerVideo);
-                }}
-                className="size-full object-contain"
-              />
-            </MediaViewer>
-          )}
-          <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6">
-            {stagePreviewSrc ? (
-              // Scaled to clip size from the preview's own aspect; the finished clip replaces it.
-              <img
-                src={stagePreviewSrc}
-                alt="Live preview of the first frame being generated"
-                data-testid="video-live-preview"
-                style={livePreviewBox}
-                className="media-stage-shadow size-full object-contain shadow-sm"
-              />
-            ) : selected && selectedSrc ? (
-              <>
-                {/* autoPlay + muted + playsInline so it plays inline without a gesture; controls let the user
-                    scrub. onEnded replays up to 3 total plays, reset per selection. */}
-                <video
-                  key={selected.id}
-                  ref={previewRef}
-                  src={selectedSrc}
-                  controls
-                  // A clip finishing behind the open viewer must not play under it.
-                  autoPlay={viewer === null}
-                  muted
-                  playsInline
-                  onPlay={() => {
-                    playCountRef.current += 1;
-                  }}
-                  onEnded={(e) => {
-                    // Not while hidden: a replay would restart audio on another page.
-                    if (activeRef.current && playCountRef.current < 3) {
-                      e.currentTarget.currentTime = 0;
-                      void e.currentTarget.play();
-                    }
-                  }}
-                  onError={() => remintSrc(selected)}
-                  className="media-stage-shadow max-h-full max-w-full object-contain shadow-sm"
-                />
-                {selected.has_audio && (
-                  <div className="absolute left-4 top-4 flex items-center gap-1 rounded-full bg-background/80 px-2 py-1 text-ui-11 font-medium shadow-lg ring-1 ring-border backdrop-blur">
-                    <HugeiconsIcon icon={Volume02Icon} className="size-3.5" />
-                    Audio
-                  </div>
-                )}
-                {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  {/* Not a click on the clip itself: Chrome's ⋮ menu, WebKit's centred play button and the
-                      first click of a double-click to fullscreen all land on the frame, above the controls. */}
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("library.viewer.openVideo")}
-                    title={t("library.viewer.openVideo")}
-                    onClick={(event) => {
-                      // Safari does not focus a clicked button, and the viewer returns focus to what had it.
-                      event.currentTarget.focus();
-                      openViewer();
-                    }}
-                  >
-                    <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
-                  </Button>
-                  <RecipePopover video={selected} onRestore={restoreSettings} active={active} />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="gap-1.5"
-                    title="Start a new clip from this one's last frame"
-                    onClick={() => void continueClip(selected)}
-                  >
-                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" />
-                    Continue
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild={true}>
-                      <Button size="sm" variant="ghost" className="gap-1.5">
-                        <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                        Download
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => void handleDownload(selectedSrc, selected, "mp4")}
-                      >
-                        MP4 (original{selected.has_audio ? ", keeps audio" : ""})
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void handleDownload(selectedSrc, selected, "webm")}
-                      >
-                        WebM (web embeds)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void handleDownload(selectedSrc, selected, "gif")}
-                      >
-                        GIF (preview, no audio)
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <GalleryItemMenu
-                    noun="video"
-                    active={active}
-                    pinned={Boolean(selected.pinned)}
-                    archived={Boolean(selected.archived)}
-                    favorite={isFavorite(`video:${selected.id}`)}
-                    onToggleFavorite={() => toggleFavorite(`video:${selected.id}`)}
-                    onTogglePin={() =>
-                      void handleTogglePin(selected.id, !selected.pinned)
-                    }
-                    onToggleArchive={() => void handleArchive(selected.id)}
-                    onDelete={() => void handleDelete(selected.id)}
-                    onDownload={() => void handleQuickDownload(selected)}
-                    onAddToProject={(projectId) => addGalleryVideoToProject(selected.id, projectId)}
-                  />
-                </div>
-              </>
-            ) : selected ? (
-              <div className="flex flex-col items-center gap-3 text-muted-foreground">
-                <Spinner className="size-8" />
-                <p className="text-sm">Loading…</p>
-              </div>
-            ) : generating ? null : (
-              emptyStage
-            )}
-
-            {/* Live generation progress (or the queued place): a per-step bar with the phase label and ETA,
-                centered when there is nothing else to show, stacked above the shown clip's action bar
-                (bottom-4, ~40px tall) so it never covers Recipe / Download. */}
-            {generating && (
-              <div
-                className={cn(
-                  "pointer-events-none absolute flex justify-center px-4",
-                  stagePreviewSrc
-                    ? "inset-x-0 bottom-4"
-                    : selectedSrc
-                      ? "inset-x-0 bottom-16"
-                      : "inset-0 items-center",
-                )}
-              >
-                <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <ModelLoadDescription
-                    className="min-h-0"
-                    title={null}
-                    message={
-                      queuedVideo
-                        ? queuedVideoLabel(queuedVideo.position, queuedVideo.etaSeconds)
-                        : "Starting…"
-                    }
-                    progressPercent={
-                      !queuedVideo && (genStep?.phase === "denoise" || genStep?.provider) && genStep.total > 0
-                        ? (genStep.step / genStep.total) * 100
-                        : null
-                    }
-                    progressLabel={
-                      !queuedVideo && genStep ? genStepLabel(genStep, Boolean(status?.has_audio)) : null
-                    }
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {(videos.length > 0 || generating) && (
-            <div
-              ref={stripRef}
-              {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 items-stretch gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] p-3"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
-              }}
-            >
-              {/* In-progress generation: a placeholder tile at the front so past clips stay browsable while
-                  the new one renders. */}
-              {generating && (
-                <button
-                  type="button"
-                  data-testid="video-live-tile"
-                  aria-label="Follow the running generation"
-                  title="Follow the running generation"
-                  onClick={() => setPickedDuringRun(false)}
-                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
-                >
-                  {livePreviewSrc ? (
-                    <img src={livePreviewSrc} alt="" className="size-full object-cover" />
-                  ) : (
-                    <Spinner className="size-5 text-muted-foreground" />
-                  )}
-                </button>
-              )}
-              {/* The card is a wrapper, not a button: the actions menu must be the select button's SIBLING,
-                  since a button inside a button is invalid. data-clip-id rides the wrapper so the observer
-                  still sees it. */}
-              {videos.map((video) => (
-                <VideoStripTile
-                  key={video.id}
-                  video={video}
-                  thumbnail={thumbnailById[video.id]}
-                  thumbnailFailed={thumbnailFailedIds.has(video.id)}
-                  selected={video.id === selected?.id}
-                  active={active}
-                  favorite={isFavorite(`video:${video.id}`)}
-                  dragging={stripReorder.draggingId === video.id}
-                  cueEdge={stripReorder.cue?.id === video.id ? stripReorder.cue.edge : null}
-                  actions={stripTileActions}
-                />
-              ))}
-              {/* Tail spinner while older pages stream in on scroll. */}
-              {hasMore && (
-                <div className="flex size-16 shrink-0 items-center justify-center">
-                  <Spinner className="size-4 text-muted-foreground" />
-                </div>
-              )}
-              {/* Clear-all, tucked at the end so it never sits under a hover. */}
-              {videos.length > 0 && (
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      onClick={() => setClearConfirmOpen(true)}
-                      className="btn-fill flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-1 rounded-lg text-muted-foreground transition-colors hover:text-destructive"
-                    >
-                      <HugeiconsIcon icon={TrashIcon} className="size-4" />
-                      <span className="text-ui-9 font-medium">Clear all</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>Clear all videos</TooltipContent>
-                </Tooltip>
+                    )}
+                  </section>
+                </AtLevel>
               )}
             </div>
-          )}
+          </CreatePanel>
         </div>
-
-      </div>
       )}
       {loadAnywayDialog}
       {consentDialog}

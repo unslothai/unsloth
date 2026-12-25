@@ -594,3 +594,51 @@ def test_training_state_accepts_mid_edit_numbers_but_rejects_unknown_fields(monk
         payload = {"currentParams": bad, "activePreset": "Default"}
         response = client.put("/api/settings/generation-presets/training", json = payload)
         assert response.status_code == 422, bad
+
+
+def test_saved_model_settings_replace_and_forget_one_model_in_any_case(monkeypatch):
+    stored = {}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/media-model-settings"
+    recipe = {"steps": 30, "guidance": 5.5, "width": 832, "height": 1216}
+
+    def put(
+        model,
+        settings,
+        kind = "image",
+    ):
+        body = {"kind": kind, "model": model, "settings": settings}
+        return client.put(url, json = body)
+
+    assert client.get(url).json() == {"image": [], "video": []}
+    put("/models/Mine.safetensors", {"steps": 4, "guidance": 0})
+    put("unsloth/Z-Image-GGUF/z-Q4.gguf", {"steps": 9, "guidance": 1}, "video")
+    saved = put("/MODELS/mine.safetensors", recipe).json()
+    assert saved["image"] == [{"model": "/MODELS/mine.safetensors", **recipe}]
+    assert client.get(url).json() == saved
+    assert put("/models/mine.safetensors", None).json()["image"] == []
+    assert len(client.get(url).json()["video"]) == 1
+    # Named presets live under their own keys.
+    assert list(stored) == ["media_model_settings"]
+
+
+@pytest.mark.parametrize(
+    "bad", [{"steps": 0, "guidance": 1}, {"steps": 4, "guidance": 99}, {"steps": 4}]
+)
+def test_saved_model_settings_refuse_values_no_request_takes(monkeypatch, bad):
+    body = {"kind": "image", "model": "a/b", "settings": bad}
+    client = _client(monkeypatch)
+    assert client.put("/api/settings/media-model-settings", json = body).status_code == 422
+
+
+def test_saved_model_settings_survive_a_damaged_store_and_drop_the_oldest(monkeypatch):
+    from utils import media_generation_preset_settings as presets
+
+    stored = {"media_model_settings": {"image": "broken", "video": [1, {"model": "a/b"}]}}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/media-model-settings"
+    assert client.get(url).json() == {"image": [], "video": [{"model": "a/b"}]}
+    monkeypatch.setattr(presets, "_MAX_MODEL_SETTINGS", 2)
+    for name in ("a/1", "a/2", "a/3"):
+        saved = presets.set_media_model_settings("image", name, {"steps": 4, "guidance": 0})
+    assert [row["model"] for row in saved["image"]] == ["a/2", "a/3"]

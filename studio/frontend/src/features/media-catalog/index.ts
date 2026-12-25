@@ -4,6 +4,21 @@
 export type { MediaScope, RecommendedSettings, StarterEntry } from "./media-catalog";
 export type { StarterOption } from "./starter-choice";
 export { promptAfterStarter } from "./starter-choice";
+export type { ModelRef, Recipe } from "./recipes";
+export {
+  VIDEO_DEFAULT_GEN,
+  recipeFor,
+  recommendedRecipe,
+  videoDefaultsFor,
+  videoDefaultsKeyFor,
+} from "./recipes";
+export type { SavedModelSettings } from "./saved-model-settings";
+export {
+  clearModelSettings,
+  saveModelSettings,
+  savedSettingsFor,
+  useSavedModelSettings,
+} from "./saved-model-settings";
 export {
   currentMediaCatalog,
   recommendedSettingsFor,

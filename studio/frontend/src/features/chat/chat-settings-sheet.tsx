@@ -199,6 +199,7 @@ export function ParamSlider({
   onDraft,
   format,
   info,
+  labelAction,
   valueSize,
   disabled,
   inline,
@@ -215,6 +216,8 @@ export function ParamSlider({
   onDraft?: (value: number | null) => void;
   format?: (value: number) => string | undefined;
   info?: ReactNode;
+  /** Beside an inline slider's label. */
+  labelAction?: ReactNode;
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
@@ -245,6 +248,7 @@ export function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <Slider
           min={min}

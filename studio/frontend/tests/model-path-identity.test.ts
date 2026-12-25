@@ -7,6 +7,9 @@ import test from "node:test";
 
 import { defaultsFor, defaultSizeFor, resolutionFor } from "../src/features/images/image-generation-defaults.ts";
 import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 // The backend test reads the same file.
 const CASES: Array<[string, string]> = JSON.parse(

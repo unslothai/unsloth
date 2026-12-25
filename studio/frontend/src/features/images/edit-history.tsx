@@ -71,7 +71,7 @@ export function EditHistory({
       data-testid="images-edit-history"
       role="group"
       aria-label="Edit history"
-      className="hover-scrollbar absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-3rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-2xl bg-background/80 p-1.5 shadow-lg ring-1 ring-border backdrop-blur"
+      className="hover-scrollbar absolute left-4 top-2 z-10 flex max-w-[calc(100%-2rem)] items-center @[50rem]:max-w-[calc(100%-26rem)] gap-1.5 overflow-x-auto rounded-2xl bg-background/80 p-1.5 shadow-lg ring-1 ring-border backdrop-blur"
     >
       {versions.map((version, index) => {
         const label = index === 0 ? "Original" : recipeWorkflowLabel(version.workflow);
