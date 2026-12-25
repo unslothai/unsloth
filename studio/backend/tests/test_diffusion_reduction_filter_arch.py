@@ -25,7 +25,7 @@ from core.inference import diffusion_speed as ds  # noqa: E402
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 _SM120 = (12, 0)
-_MEASURED_ARCHS = ((8, 0), (8, 9), (12, 0))
+_MEASURED_ARCHS = ((8, 0), (8, 6), (8, 9), (12, 0))
 _IMAGE_FAMILIES = ("flux.1", "z-image", "qwen-image", "flux.1-kontext", "qwen-image-edit")
 _QWEN_FAMILIES = ("qwen-image", "qwen-image-edit", "qwen-image-layered")
 _FLUX1_FAMILIES = ("flux.1", "flux.1-kontext")
