@@ -1648,7 +1648,6 @@ export function ChatSettingsPanel({
           }
         >
           {threadScene ? (
-            // Deep Research in a story character's chat still reads this prompt, so show a note rather than hiding it.
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
               {t(
                 threadScene.soloAssistant

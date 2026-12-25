@@ -144,7 +144,6 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
-# Also the limit when a connected model's window is unknown.
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -248,7 +247,6 @@ def _synthesis_needs_recovery(report: str, finish_reason: str | None) -> bool:
 
 
 def _asks_back(content: str) -> bool:
-    """A question to the user instead of a report, as instructions to ask first can bring."""
     return (
         _REPORT_BOUNDARY_MARKER not in content
         and re.search(r"[?？؟]", content) is not None
@@ -1006,7 +1004,6 @@ def _phase_system_prompt(base: str, run: dict) -> str:
     config = run["config"]
     instructions = str(config.get("instructions") or "")
     total = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run))
-    # Whole while the question and sources keep their minimum, else up to half of what the phase's own rules leave.
     whole = _trimmable_budget(
         total,
         len(base) + _MIN_QUESTION_CHARS + _MIN_SYNTHESIS_EVIDENCE_CHARS,
@@ -1014,7 +1011,6 @@ def _phase_system_prompt(base: str, run: dict) -> str:
     )
     room = whole if total is None else max(0, total - len(base)) // 2
     if len(instructions) > max(whole, room):
-        # Both ends stay: an assistant's role and reply language open its text, its last rules close it.
         start, end = instructions[: room // 2], instructions[len(instructions) - room // 2 :]
         config = {**config, "instructions": f"{start}\n[Instructions truncated]\n{end}"}
     return _system_prompt_with_instructions(base, config)
@@ -3676,8 +3672,6 @@ class ResearchSupervisor:
                 recovery_finish_reason, recovery_usage = None, None
             synthesis_reasoning += recovery_reasoning
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
-            # A recovery reaching a natural stop wins, unless the draft was whole too; else the longer draft,
-            # measured post-validation.
             comparable_recovered = _delivered(recovered)
             comparable_report = _delivered(report)
             recovered_whole = (
