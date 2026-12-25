@@ -43,9 +43,9 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
             if compiles:
                 assert res["compiled"] == "block", res["compiled"]
                 [blocks] = res["blocks"].values()
-                [alone] = one["blocks"].values()
-                if alone["fallback"]:
-                    assert blocks["fallback"] == 2, (alone, blocks)
+                # A dense model trains eagerly on one card here: the run is too short to win its compile back.
+                if any(alone["fallback"] for alone in one["blocks"].values()):
+                    assert blocks["fallback"] == 2, (one["blocks"], blocks)
                 else:
                     assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
                     assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
