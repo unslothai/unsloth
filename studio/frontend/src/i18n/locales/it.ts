@@ -8438,8 +8438,6 @@ export const it = {
     loadingSelectedGguf: "Caricamento del modello GGUF locale selezionato.",
     loadingDroppedGguf: "Caricamento del modello GGUF locale rilasciato.",
     replacingWithDroppedGguf: "Sostituzione con il modello GGUF locale rilasciato.",
-    imageSnippet: "Immagine",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nuova chat in {name}",
       chats: "Chat",

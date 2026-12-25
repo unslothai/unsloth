@@ -8,6 +8,7 @@ import random
 import sys
 import threading
 import time
+import types
 
 import pytest
 import torch
@@ -401,10 +402,25 @@ def test_random_numbers_in_evaluation_stay_on_the_main_thread(make):
     assert trainer.data_collator.threads == {True} and prefetch.STATS["ahead"] == 0
 
 
+def _timed_collator(monkeypatch):
+    """A collator on a clock where only batches take time: on the real one a busy machine makes fast batches slow."""
+    clock = [0.0]
+    fake_time = types.SimpleNamespace(perf_counter = lambda: clock[0], monotonic = time.monotonic)
+    monkeypatch.setattr(prefetch, "time", fake_time)
+
+    class Timed(Collator):
+        def __call__(self, rows):
+            clock[0] += self.seconds
+            return super().__call__(rows)
+
+    return Timed
+
+
 def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    for seconds, threads in ((0.0, {True}), (0.06, {True, False})):
-        trainer = make("auto", evaluate = Rows(20), collator = Collator(seconds))
+    Timed = _timed_collator(monkeypatch)
+    for seconds, threads in ((0.001, {True}), (0.02, {True}), (0.03, {True, False})):
+        trainer = make("auto", evaluate = Rows(20), collator = Timed(seconds))
         trainer.args.per_device_eval_batch_size = 2
         trainer.evaluate()
         assert trainer.data_collator.threads == threads
@@ -448,7 +464,8 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
 
 def test_auto_starts_only_when_steps_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    fast, small, slow = Collator(), Collator(0.015), Collator(0.06)
+    Timed = _timed_collator(monkeypatch)
+    fast, small, slow = Timed(0.001), Timed(0.02), Timed(0.03)  # the limit is 0.025 s for a batch
     for collator in (fast, small, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
     assert fast.threads == small.threads == {True}
@@ -512,7 +529,9 @@ def test_an_idle_thread_ends_and_starts_again(monkeypatch):
     ahead = prefetch.BatchesAhead(iter(range(9)), run)
     out = [next(ahead) for _ in range(4)]
     ahead.wait_idle()
-    time.sleep(0.5)
+    until = time.monotonic() + 30  # a busy machine can take long to end the thread
+    while alive() and time.monotonic() < until:
+        time.sleep(0.01)
     assert not alive()
     out += list(ahead)
     assert out == list(range(9))
