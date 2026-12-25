@@ -2870,6 +2870,9 @@ def run_server(
             home = _studio_root()
             if sys.platform == "win32":
                 installer_bin = home / "bin" / "unsloth.exe"
+                if not installer_bin.is_file():
+                    # Only the .cmd where Smart App Control is on, see install.ps1.
+                    installer_bin = installer_bin.with_suffix(".cmd")
             else:
                 installer_bin = home / "unsloth_studio" / "bin" / "unsloth"
             tried_lines = "\n".join(f"  - {p}" for p in attempted) or "  (none)"

@@ -3897,7 +3897,7 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 def _batch_one_by_one(state: Any) -> bool:
     """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
-    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    and decodes them all at the end; a server whose weights stay on their device moves none between requests and keeps the
     encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
         "0",
@@ -3911,8 +3911,7 @@ def _batch_one_by_one(state: Any) -> bool:
     # Short of memory, the engine reads what it dropped or could not place again for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    on_device = getattr(state.server, "weights_on_device", None)
-    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -3961,11 +3960,11 @@ def _vae_tile(
     width: int,
     height: int,
     has_refs: bool = False,
-) -> Optional[tuple[int, int]]:
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
     """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
-    server got a tile of its own, on a Mac, and with references: the engine encodes them in the same tile, and one of
-    another shape than the picture would be cut."""
-    if has_refs or sys.platform == "darwin" or getattr(state, "device", None) == "cpu":
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
         return None
     return sd_cpp_args_mod.vae_tile_for_picture(
         getattr(state, "offload_flags", ()),
@@ -3973,6 +3972,7 @@ def _vae_tile(
         getattr(engine, "binary", None),
         width,
         height,
+        whole = not (has_refs or sys.platform == "darwin"),
     )
 
 
@@ -5977,16 +5977,10 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
-                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
-                    and (
-                        hires_plan is not None
-                        or ref_pngs
-                        or lora_resolved
-                        or not _batch_one_by_one(state)
-                    )
+                    and (hires_plan is not None or ref_pngs or not _batch_one_by_one(state))
                 ):
                     finished = None
 
@@ -6270,8 +6264,8 @@ class SdCppDiffusionBackend:
             while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                # The first image may show that the engine drops the model for each decode: the rest is one request.
-                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                # Asked again per image: a decode may drop the model, a restart may offload it. The rest is then one request.
+                single = on_images is not None and _batch_one_by_one(state)
                 count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(

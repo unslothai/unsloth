@@ -22,6 +22,8 @@ from core.training.training import _build_training_worker_config
 from models.training import TrainingStartRequest
 from utils.hardware import nvidia
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def _request(**kwargs) -> TrainingStartRequest:
     kwargs.setdefault("training_type", "Full Finetuning")
@@ -118,7 +120,8 @@ def core(monkeypatch):
     """A stub Core whose resolve_float8_training knows 'int8' when ``has_int8`` is set."""
 
     # The trainer imports the real Core first; only the lazy float8_training lookup sees the stub.
-    import core.training.trainer  # noqa: F401
+    with stubbed_unsloth():
+        import core.training.trainer  # noqa: F401
 
     def install(has_int8: bool):
         def resolve_float8_training(value, dtype = None):

@@ -64,7 +64,13 @@ import {
   editsOfMessage,
   unifiedDiff,
 } from "../lib/chat-edits";
-import { commitChoice, gitErrorText, stillUnticked } from "../lib/git-actions";
+import {
+  type FolderRead,
+  afterFailedRead,
+  commitChoice,
+  gitErrorText,
+  stillUnticked,
+} from "../lib/git-actions";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { splitProjectPath } from "../utils/project-files";
@@ -81,6 +87,7 @@ import { Counts, MenuIcon, MoreMenu, RowAction } from "./edits";
 import {
   GitConfirm,
   type GitQuestion,
+  LoadFailed,
   useAskedChanges,
   useGitAction,
   useGitState,
@@ -155,12 +162,7 @@ function useFolderChanges(
   scope: ProjectChangeScope,
   refresh: string,
 ) {
-  const [state, setState] = useState<{
-    projectId: string;
-    scope: ProjectChangeScope;
-    refresh: string;
-    data: ProjectChanges;
-  } | null>(null);
+  const [state, setState] = useState<FolderRead | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
   useEffect(() => {
     if (!projectId) return;
@@ -169,17 +171,7 @@ function useFolderChanges(
       (data) => setState({ projectId, scope, refresh, data }),
       () => {
         if (controller.signal.aborted) return;
-        const data = {
-          repo: false,
-          branch: null,
-          changes: [],
-          truncated: false,
-        };
-        setState((last) =>
-          last?.projectId === projectId && last.scope === scope
-            ? last
-            : { projectId, scope, refresh, data },
-        );
+        setState((last) => afterFailedRead(last, projectId, scope));
       },
     );
     return () => controller.abort();
@@ -874,7 +866,7 @@ export function EditsPanel() {
   if (edits.length === 0 && (!projectId || (changes && !changes.repo)))
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        {t("browser.surfaces.editsEmpty")}
+        {folder?.failed ? <LoadFailed /> : t("browser.surfaces.editsEmpty")}
       </div>
     );
   const project = projects.find(({ id }) => id === projectId);
@@ -1025,6 +1017,8 @@ export function EditsPanel() {
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {loading ? (
             <Spinner className="size-5" />
+          ) : ofFolder && folder?.failed ? (
+            <LoadFailed />
           ) : (
             t("chatExtras.edits.noChanges")
           )}

@@ -150,9 +150,9 @@ def _is_win_arm64_interpreter() -> bool:
     for the machine, and is true even under an emulated x64 Python -- which is what
     every install predating native ARM64 support is running, because install.ps1
     deliberately fetched an x64 interpreter there. Such a venv wants the x64 wheels
-    and gets them: ``platform_machine == "ARM64"`` in a requirement marker is the
-    INTERPRETER's arch, so the marker rows and this predicate have to agree or the
-    same machine is served two different answers.
+    and gets them. Before Python 3.12 ``platform_machine`` in a requirement marker is the
+    INTERPRETER's arch as well; since then it is the processor's, so an x64 Python takes the
+    ARM64 rows there (``_x64_pins``).
 
     ``sysconfig.get_platform()`` is what pip and uv tag wheels with, so it is the
     same authority; ``platform.machine()`` is the fallback and reports AMD64 under
@@ -8577,8 +8577,10 @@ def _datasets_pin_for_torchvision(
             line = _DATASETS_VIDEOREADER_SAFE_SPEC + (f"; {_marker}" if _marker else "") + "\n"
             changed = True
         out.append(line)
-    if not changed:
-        return None
+    return _write_filtered(req, out) if changed else None
+
+
+def _write_filtered(req: Path, lines: "list[str]") -> Path:
     kwargs = dict(
         mode = "w",
         prefix = f".{req.stem}-filtered-",
@@ -8590,18 +8592,41 @@ def _datasets_pin_for_torchvision(
         tmp = tempfile.NamedTemporaryFile(dir = req.parent, **kwargs)
     except OSError:
         tmp = tempfile.NamedTemporaryFile(**kwargs)
-    tmp.writelines(out)
+    tmp.writelines(lines)
     tmp.close()
     return Path(tmp.name)
 
 
+_X64_ROW = re.compile(r"^((?:pandas|pyarrow)[^;\n]*);.*platform_machine != \"ARM64\".*$", re.M)
+
+
+def _x64_pins(req: Path) -> "Path | None":
+    """A temp copy of *req* with the x64 pandas and pyarrow pins for x64 Python on an ARM64 PC, or None elsewhere.
+    Python 3.12+ asks the processor there, so platform_machine says ARM64 and the open ARM64 rows take the newest
+    releases. Smart App Control may not know those yet and refuse their files, and then nothing can train."""
+    if _is_win_arm64_interpreter() or not _is_windows_arm64():
+        return None
+    text = req.read_text(encoding = "utf-8")
+    pins = [row.rstrip() for row in _X64_ROW.findall(text)]
+    if not pins:
+        return None
+    names = tuple(re.split(r"[<>=!~ ]", pin, maxsplit = 1)[0] for pin in pins)
+    lines = [line for line in text.splitlines(keepends = True) if not line.startswith(names)]
+    return _write_filtered(req, [*lines, *(f"{pin}\n" for pin in pins)])
+
+
 def _effective_constraints() -> "tuple[Path, list[Path]]":
     """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
-    later constrained step cannot drag it back to 4.3.0. Second item: temp files to delete."""
-    rewritten = _datasets_pin_for_torchvision(CONSTRAINTS) if CONSTRAINTS.is_file() else None
-    if rewritten is None:
-        return CONSTRAINTS, []
-    return rewritten, [rewritten]
+    later constrained step cannot drag it back to 4.3.0, and the x64 pandas and pyarrow for x64
+    Python on an ARM64 PC. Second item: temp files to delete."""
+    path, temps = CONSTRAINTS, []
+    if CONSTRAINTS.is_file():
+        for rewrite in (_x64_pins, _datasets_pin_for_torchvision):
+            rewritten = rewrite(path)
+            if rewritten is not None:
+                path = rewritten
+                temps.append(rewritten)
+    return path, temps
 
 
 def _ensure_datasets_tolerates_torchvision() -> None:
@@ -12683,6 +12708,7 @@ def install_python_stack() -> int:
             "Installing extras (no-deps)",
             "--no-deps",
             "--no-cache-dir",
+            *(_sdist_only_build_args("openai-whisper") if IS_WINDOWS else ()),
             req = REQ_ROOT / "extras-no-deps.txt",
         )
 

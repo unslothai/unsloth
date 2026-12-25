@@ -84,6 +84,7 @@ from .models.loader_utils import (
     checkpoint_folder_quant_method,
     get_16bit_model_name,
     prequantized_snapshot_original,
+    keep_compile_settings,
     sync_load_when_quantizing,
     _resolve_hub_repo_cached_file,
     _tokenizer_cache_dir,
@@ -1734,6 +1735,48 @@ def _refuse_tp_in_place_merge(fn, method, args, kwargs):
             "model, so it is not supported there. Save the adapter (model.save_pretrained) or use "
             'save_method = "merged_16bit", or load the adapter on one GPU and run merged_4bit there.'
         )
+
+
+_MOVED_ADAPTERS = contextvars.ContextVar("unsloth_moved_adapters", default = None)
+
+
+def _weight_files(directory):
+    stats = {}
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name.endswith((".safetensors", ".bin", ".gguf")) and entry.is_file():
+                stat = entry.stat()
+                stats[entry.name] = (stat.st_size, stat.st_mtime_ns)
+    return stats
+
+
+def _adapter_returns_if_no_weights_were_saved(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        calls = []
+        reset = _MOVED_ADAPTERS.set(calls)
+        try:
+            return function(*args, **kwargs)
+        except BaseException:
+            for directory, target, moved, before in calls:
+                try:
+                    if _weight_files(directory) != before or any(
+                        os.path.lexists(os.path.join(directory, name)) for name in moved
+                    ):
+                        continue
+                    for name in moved:
+                        os.replace(os.path.join(target, name), os.path.join(directory, name))
+                    os.rmdir(target)
+                    print(
+                        f"Unsloth: no merged weights were saved, so the LoRA adapter is back in {directory}."
+                    )
+                except OSError as error:
+                    logger.warning_once(f"Unsloth: the LoRA adapter stays in {target} ({error}).")
+            raise
+        finally:
+            _MOVED_ADAPTERS.reset(reset)
+
+    return wrapper
 
 
 def _model_parallel_refuses_save(method):
@@ -5766,6 +5809,7 @@ _GGUF_PACKED_STATE_DICT_REFUSAL = (
 @_model_parallel_refuses_save("save_pretrained_gguf")
 @_fsdp2_export_on_rank0("save_pretrained_gguf", adapter_only = _gguf_lora_only)
 @_normalize_tied_weights_keys_for_save
+@_adapter_returns_if_no_weights_were_saved
 def unsloth_save_pretrained_gguf(
     self,
     save_directory: Union[str, os.PathLike],
@@ -6305,6 +6349,9 @@ def _move_aside_lora_adapter(save_directory):
         f"Unsloth: {directory} held a LoRA adapter ({', '.join(moved)}), which a reload would apply on top of the "
         f"merged weights. Moved it to {target}."
     )
+    calls = _MOVED_ADAPTERS.get()
+    if calls is not None:
+        calls.append((directory, target, moved, _weight_files(directory)))
     return target
 
 
@@ -8626,6 +8673,9 @@ def _push_merged_to_hub_revision(save_kwargs):
     token = save_kwargs["token"]
     if token is None:
         token = get_token()
+    from unsloth.models.quantized_base_export import refuse_packed_merge
+
+    refuse_packed_merge(save_kwargs["model"], save_kwargs["save_method"], token)
     repo_id, username = _determine_username(save_kwargs["save_directory"], None, token)
     api = HfApi(token = token)
     api.create_repo(
@@ -9042,6 +9092,7 @@ def _write_trained_gemma_rope(model, save_directory, factor):
 @_model_parallel_refuses_save("save_pretrained_merged")
 @_normalize_tied_weights_keys_for_save
 @torch.inference_mode
+@_adapter_returns_if_no_weights_were_saved
 def unsloth_generic_save(
     model,
     tokenizer,
@@ -9253,6 +9304,12 @@ def unsloth_generic_save(
             _dense = nullcontext()
         if ("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None:
             state_dict = model.state_dict()
+        if "16bit" in save_method and getattr(model, "_unsloth_onthefly_fp4", 0):
+            # Decode before any cast: an FP4 global scale above 65504 is inf in float16, which decodes to zeros.
+            from unsloth.models.onthefly_quant import _dense_state_dict
+            state_dict = _dense_state_dict(
+                model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
+            )
         _cast_shards = None
         if "16bit" in save_method:
             # The model's own 16-bit dtype is what its saved config names: fp16 cast to bf16 rounds
@@ -10067,7 +10124,8 @@ def _unsloth_save_torchao_with_attached_config(
         )
         return
 
-    _convert_torchao_model(model)
+    with keep_compile_settings():
+        _convert_torchao_model(model)
 
     # TorchAO does not support safe_serialization reliably.
     safe_serialization = False
@@ -10877,7 +10935,9 @@ def _unsloth_save_compressed_tensors(
         # Validate Hub access up front, so a bad token or denied repo fails before the expensive merge and quantization; create_repo is idempotent.
         if push_to_hub:
             from huggingface_hub import HfApi
+            from unsloth.models.quantized_base_export import refuse_packed_merge
 
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(
                 repo_id = repo_id,
@@ -11145,7 +11205,9 @@ def _unsloth_save_torchao(
     try:
         if push_to_hub:
             from huggingface_hub import HfApi
+            from unsloth.models.quantized_base_export import refuse_packed_merge
 
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(
                 repo_id = repo_id,
@@ -11628,6 +11690,9 @@ def _unsloth_save_openvino(
         # Validate Hub access before the merge; create_repo is idempotent.
         api = None
         if push_to_hub:
+            from unsloth.models.quantized_base_export import refuse_packed_merge
+
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(repo_id = repo_id, repo_type = "model", private = private, exist_ok = True)
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
