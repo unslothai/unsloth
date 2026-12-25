@@ -2021,12 +2021,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             kwargs["config"] = deepcopy(kwargs["config"])
         if released and not released_needs_conversion():
             from . import _register_conversions
+
             if not _register_conversions():
                 raise RuntimeError(
                     "Unsloth: could not register the DeepSeek-V4.1 checkpoint conversions with transformers."
                 )
             # A passed-in config lacks the release's FP8 quantization_config: take the checkpoint's.
             _attach_release_quantization_config(cls, pretrained_model_name_or_path, kwargs, hub)
+            from ..nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
+            install_nvfp4_experts_as_mxfp4()
         if released and released_needs_conversion():
             # the conversion consumes the subfolder
             pretrained_model_name_or_path = convert_released_checkpoint(
