@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Layout that plain text cannot show: x² would read as x2.
+// What plain text cannot show: x² would read as x2, a bold vector as a number.
 const SHAPED =
   "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom, menclose, " +
-  '[mathvariant="double-struck"], [mathvariant="script"], [mathvariant="fraktur"]';
+  '[mathvariant="double-struck"], [mathvariant="script"], [mathvariant="fraktur"], mi[mathvariant*="bold"]';
 
 export function formulaText(formula: Element, mark = ""): string {
   const math = formula.querySelector("math")?.cloneNode(true) as Element | undefined;

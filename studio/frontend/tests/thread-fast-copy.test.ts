@@ -498,6 +498,9 @@ function matchesSelector(node: FakeElement, selectors: string): boolean {
     if (/^[a-z]+$/.test(one)) return node.tagName === one;
     const exact = /^\[(contenteditable|mathvariant)="(.*)"\]$/.exec(one);
     if (exact) return node.attrs.get(exact[1]!) === exact[2];
+    if (one === 'mi[mathvariant*="bold"]') {
+      return node.tagName === "mi" && (node.attrs.get("mathvariant")?.includes("bold") ?? false);
+    }
     if (one === '[style*="content-visibility"]') {
       return node.styleEntries.has("content-visibility");
     }
@@ -539,13 +542,14 @@ function el(
   options: {
     alt?: string;
     class?: string;
+    math?: ReadonlyArray<readonly [string, string]>;
     ruleVisibility?: string;
     inline?: ReadonlyArray<readonly [string, string, string?]>;
     rule?: string;
     children?: ReadonlyArray<FakeNode | string>;
   } = {},
 ): FakeElement {
-  const attrs = new Map<string, string>();
+  const attrs = new Map<string, string>(options.math);
   if (options.alt !== undefined) attrs.set("alt", options.alt);
   if (options.class !== undefined) attrs.set("class", options.class);
   const styleEntries = new Map<string, StyleEntry>();
@@ -1490,6 +1494,9 @@ function fromMarkup(node: DefaultTreeAdapterMap["childNode"]): FakeNode | string
   if (!("tagName" in node)) return "";
   return el(node.tagName, {
     class: node.attrs.find(({ name }) => name === "class")?.value,
+    math: node.attrs
+      .filter(({ name }) => name === "mathvariant" || name === "width")
+      .map(({ name, value }) => [name, value] as const),
     inline: [
       ...(node.tagName === "annotation" ? ([["display", "none"]] as const) : []),
       ...(node.attrs.find(({ name }) => name === "style")?.value ?? "")
@@ -1542,6 +1549,12 @@ test("a simple formula is copied as shown, any other as its source", () => {
     ["x^2", "$x^2$"],
     ["\\sqrt{64}", "$\\sqrt{64}$"],
     ["\\phantom{0}5", "$\\phantom{0}5$"],
+    ["{\\frac{1}{2}}^\\circ", "${\\frac{1}{2}}^\\circ$"],
+    ["x\\in\\mathbb{R}", "$x\\in\\mathbb{R}$"],
+    ["\\boldsymbol{v}", "$\\boldsymbol{v}$"],
+    ["\\mathbf{42}\\text{ mg}", "42 mg"],
+    ["3\\hspace{-1pt}.14", "3.14"],
+    ["1\\quad 2", "1 2"],
   ]) {
     const { viewport, dispatch } = fakeViewport({
       root: el("p", { children: [formula(source)] }),
