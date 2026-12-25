@@ -116,7 +116,9 @@ Unsloth resolves the attention implementation with Unsloth's
 `resolve_attention_implementation` helper. Some families resolve to `eager` but
 train with Unsloth's own FlexAttention or SDPA code (gpt-oss, and Gemma 3 on GPUs
 without FlexAttention): `attention_used_in_training` names what really runs. Both
-live in Unsloth, so the estimator does not duplicate model-family attention policy.
+live in Unsloth. `_attention_impl_without_core` answers the common families first, so
+the server does not import Unsloth to size a run; a test compares its answers with
+Unsloth's for every model type, and what it cannot tell is still asked of Unsloth.
 
 | GC Mode | Full FT | LoRA/QLoRA |
 |---------|---------|------------|
