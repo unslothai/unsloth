@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refresh release.json from the latest llama.cpp release, or TAG (Linux x86-64 only). Then renew golden.txt: _launch_plan_harness.py --regen."""
+"""Refresh release.json from the latest llama.cpp release, or TAG (1.3 GB download, Linux x86-64 only). Then renew golden.txt: _launch_plan_harness.py --regen."""
 
 from __future__ import annotations
 

@@ -1322,6 +1322,7 @@ _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
 def load_release():
+    """LAUNCH_PLAN_RELEASE names the file of another release; 1 is the stored one."""
     path = os.environ.get("LAUNCH_PLAN_RELEASE")
     path = RELEASE if path in (None, "", "0", "1") else path
     if path not in _RELEASES:
@@ -1331,7 +1332,7 @@ def load_release():
 
 
 _RELEASES = {}
-# Keys that fake a build keep the stub libraries. "lib_names" does not: it only adds names that a later release must have too.
+# Keys that fake a build keep the stub libraries. "lib_names" does not: it adds names to the published release.
 _BUILD_PROFILE = re.compile(
     r"\w+_lib|pin_oi_\w+|prebuilt|release_tag|help_extra|qsa_rows|no_lazy_mode"
 )
