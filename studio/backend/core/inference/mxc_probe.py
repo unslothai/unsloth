@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 # No TTL, as in sandbox_probe: the key and invalidate_cache() decide; a timer only re-ran the container.
 _cache: dict[tuple, tuple[bool, str]] = {}
+# An UncleanProbe is no verdict: (when to check again, misses in a row).
 _recheck: dict[tuple, tuple[float, int]] = {}
 _RECHECK_SECONDS = (60.0, 120.0, 300.0, 900.0)
 # A new Python's first start is slow: a virus scanner reads every DLL, and no .pyc exists yet.
@@ -60,6 +61,7 @@ def _unclean(
 
 
 def _has_desktop() -> bool:
+    """Whether the window station is visible (WSF_VISIBLE); a service's is not."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -76,7 +78,7 @@ def _has_desktop() -> bool:
         ]
         flags, needed = (wintypes.DWORD * 3)(), wintypes.DWORD()
         station = user32.GetProcessWindowStation()
-        if not read(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(needed)):
+        if not read(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(needed)):  # UOI_FLAGS
             return True
         return bool(flags[2] & 1)
     except (AttributeError, OSError, ValueError):
@@ -378,6 +380,7 @@ def _probe(
             code = int(proc.returncode) & 0xFFFFFFFF
             if code == _DLL_INIT_FAILED and not _has_desktop():
                 return False, NO_DESKTOP_REASON
+            # The container ends a stuck workload itself, with an exit code of its own.
             slow = seconds >= timeout - 1
             return False, _unclean(
                 (
@@ -509,6 +512,7 @@ def probe(
                     _recheck[key] = (time.monotonic() + wait, misses + 1)
                 else:
                     _recheck.pop(key, None)
+        # Chats are told which shell runs, and that just changed.
         tools = sys.modules.get(f"{__package__}.tools") if moved else None
         if tools is not None:
             tools.reset_terminal_profile_cache()

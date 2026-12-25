@@ -58,7 +58,7 @@ def test_a_check_that_never_answers_is_asked_less_and_less(host, tmp_path):
     for _ in range(3600):
         mxc_probe.probe(python)
         host.now += 1
-    assert host.calls == 7
+    assert host.calls == 7  # 0, 60, 180, 480, 1380, 2280 and 3180 s
 
 
 def test_a_verdict_of_the_controls_is_never_asked_again(host, tmp_path):
