@@ -368,6 +368,22 @@ test("a short paste counts as typing", async () => {
   assert.equal(requests[0].draft, "a table of 12 folding chairs");
 });
 
+test("own words moved within the message box count as typing, a paste moved with them does not", async () => {
+  const own = "pleese also make shure the tabel has a colum for the price and one for the wieght of each item";
+  const list = "Apples 1.20 per kg, pears 2.10 per kg, plums 3.40 per kg, cherries 7.90 per kg, all from the market.";
+  pastedText.rememberInlinePaste?.(list);
+  const value = `write a tabel\n${own}\n${list}\nthanks`;
+  for (const moved of [own, value]) {
+    const selectionStart = value.indexOf(moved);
+    pastedText.noteComposerCopy({ value, selectionStart, selectionEnd: selectionStart + moved.length } as never);
+    pastedText.noteComposerCopy({ value, selectionStart: 3, selectionEnd: 3 } as never);
+    pastedText.rememberInlinePaste?.(moved.replace(/\n/g, "\r\n"));
+    const { requests } = await enhance(value, ["Table:\n[pasted text 1]\nThanks."]);
+    assert.equal(requests[0].draft, `write a tabel\n${own}\n[pasted text 1]\nthanks`);
+  }
+  for (const on of ["onCopy", "onCut"]) assert.ok(THREAD.includes(`${on}={(event) => noteComposerCopy(event.currentTarget)}`));
+});
+
 test("the composer notes what a paste really inserts, and the built-in options hold it out", () => {
   const paste = THREAD.slice(THREAD.indexOf("const handleFilePaste = useCallback("));
   const note = paste.indexOf("rememberInlinePaste(markdown ?? pastedText);");

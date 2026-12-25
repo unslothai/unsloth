@@ -211,11 +211,19 @@ const MIN_INLINE_PASTE_CHARS = 80;
 const INLINE_PASTE_EDGE_CHARS = 40;
 const MAX_INLINE_PASTES = 20;
 const inlinePastes: string[] = [];
+let composerCopy = "";
+
+const inlinePasteText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
+
+/** Words moved within the message box stay typed. */
+export function noteComposerCopy({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): void {
+  if (selectionStart !== selectionEnd) composerCopy = inlinePasteText(value.slice(selectionStart, selectionEnd));
+}
 
 /** Below the chip size a paste lands in the message text, where only this list tells it from typing. */
 export function rememberInlinePaste(text: string): void {
-  const paste = text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
-  if (paste.trimStart().length < MIN_INLINE_PASTE_CHARS) return;
+  const paste = inlinePasteText(text);
+  if (paste.trimStart().length < MIN_INLINE_PASTE_CHARS || paste === composerCopy) return;
   inlinePastes.push(paste);
   if (inlinePastes.length > MAX_INLINE_PASTES) inlinePastes.shift();
 }
