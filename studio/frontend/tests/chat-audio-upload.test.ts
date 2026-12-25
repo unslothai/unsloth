@@ -633,7 +633,7 @@ for (const [how, end] of [
   ["cancelled", async ({ upload }) => upload().cancel()],
   ["failed", async ({ fail }) => fail(new Error("boom"))],
   ["silent", async ({ finish }) => finish("  ")],
-  ["left behind", async ({ options }) => void (options.owner = "new-chat:temporary")],
+  ["left behind", async ({ options }) => void (options.owner = "another-chat")],
 ] as [string, (recording: Awaited<ReturnType<typeof transcribing>>) => Promise<void>][]) {
   test(`a waiting message is dropped, not sent alone, when the recording is ${how}`, async () => {
     const recording = await transcribing();
@@ -644,8 +644,43 @@ for (const [how, end] of [
   });
 }
 
-test("the composer drops the held send of a new chat only, and Temporary chat counts as another chat", () => {
+const NEW_CHAT = { thread: "local", nonce: "a" as string | null, temporary: false, empty: true };
+for (const [what, was, next, dropped] of [
+  ["New chat again, on the same blank thread", {}, { nonce: "b" }, true],
+  ["New chat from a bare /chat", { nonce: null }, { nonce: "b" }, true],
+  ["Temporary chat turned on", {}, { temporary: true }, true],
+  ["Temporary chat turned off", { temporary: true }, { temporary: false }, true],
+  ["a chat with messages opened", {}, { thread: "saved", nonce: null, empty: false }, true],
+  ["another empty chat opened", {}, { thread: "saved", nonce: null }, true],
+  ["its folder chosen", { nonce: null }, { nonce: "carried" }, false],
+  ["its thread saved for an attached file", {}, { nonce: null }, false],
+  ["its first message sent", {}, { empty: false }, false],
+  ["a Temporary chat with messages saved", { temporary: true, empty: false }, { temporary: false }, false],
+] as [string, Partial<typeof NEW_CHAT>, Partial<typeof NEW_CHAT>, boolean][]) {
+  test(`a held first message is ${dropped ? "dropped" : "kept"}: ${what}`, async () => {
+    const { useDraftReplaced } = loadWithStubs<{ useDraftReplaced: (draft: object, onReplaced: () => void) => void }>(
+      new URL("../src/features/chat/hooks/use-draft-replaced.ts", import.meta.url),
+      { react, "../utils/draft-project-pick": { isCarriedDraftChat: (key: string) => key === "single:carried" } },
+    );
+    let draft = { ...NEW_CHAT, ...was };
+    let drops = 0;
+    const onReplaced = () => void drops++;
+    const view = open(() => (useDraftReplaced(draft, onReplaced), null));
+    await view.settle();
+    assert.equal(drops, 0);
+    draft = { ...draft, ...next };
+    await view.settle();
+    assert.equal(drops, dropped ? 1 : 0);
+  });
+}
+
+test("the composer drops the held send of a new chat only, and Temporary chat does not stop a recording", () => {
   assert.match(threadSource, /onRecordingLost: threadEmpty \? cancelHeldSend : undefined,/);
   assert.match(threadSource, /const cancelHeldSend = useCallback\(\(\) => cancelQueuedSendRef\.current\?\.\(\), \[\]\);/);
-  assert.match(threadSource, /owner: temporary \? `\$\{composerIdentity\}:temporary` : composerIdentity,/);
+  assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: composerIdentity,/);
+  assert.match(
+    threadSource,
+    /useDraftReplaced\(\s*\{ thread: composerIdentity, nonce: newChatNonce, temporary: incognito, empty: threadEmpty \},\s*cancelQueuedSend,/,
+  );
+  assert.match(threadSource, /if \(text !== composer\.getState\(\)\.text\) cancelHeldSend\(\);\s*composer\.setText\(text\);/);
 });

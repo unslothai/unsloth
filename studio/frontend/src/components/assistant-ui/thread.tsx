@@ -624,6 +624,7 @@ import {
   clearTemporaryQueryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
+import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
 import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
@@ -4129,10 +4130,8 @@ const Composer: FC<{
   );
   const cancelHeldSend = useCallback(() => cancelQueuedSendRef.current?.(), []);
   const dictationEntryDisabled = !chatActive;
-  const temporary = useChatRuntimeStore((s) => s.incognito);
   const audioUpload = useChatAudioUpload({
-    // Turning Temporary chat on or off empties a new chat but keeps its identity.
-    owner: temporary ? `${composerIdentity}:temporary` : composerIdentity,
+    owner: composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4347,9 +4346,11 @@ const Composer: FC<{
       const composer = aui.composer();
       if (!composer.getState().isEditing) return;
       remoteDraftRef.current = text;
+      // Edited in Compare: a held send must not go out with it.
+      if (text !== composer.getState().text) cancelHeldSend();
       composer.setText(text);
     });
-  }, [draftScope, draftSource, shareDraft, aui]);
+  }, [draftScope, draftSource, shareDraft, aui, cancelHeldSend]);
   // The saved-prompt menu and the prompt storage dialog fill the composer
   // directly, bypassing the guard. Text appearing after the send was put there
   // deliberately, so retire. Read live, or a
@@ -5354,6 +5355,10 @@ const Composer: FC<{
     dismissWaitToast();
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
+  useDraftReplaced(
+    { thread: composerIdentity, nonce: newChatNonce, temporary: incognito, empty: threadEmpty },
+    cancelQueuedSend,
+  );
 
   // Cancel before removing a failed photo so a parked prompt cannot go out without it.
   useEffect(() => {
