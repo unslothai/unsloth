@@ -153,23 +153,16 @@ def _program(command: str) -> str:
     return os.path.basename(words[0]).casefold() if words else ""
 
 
-class _Connection:
-    """The lock on the X connection. Xlib never returns from a call made after the server went away, so a
-    thread that waited here meanwhile is turned back."""
+class _Library:
+    """Xlib ends or hangs the process on a call made after the server went away, so none is handed out."""
 
-    def __init__(self, backend: Any) -> None:
-        self._held = threading.RLock()
+    def __init__(self, backend: Any, library: Any) -> None:
         self._backend = backend
+        self._library = library
 
-    def __enter__(self) -> None:
-        self._held.acquire()
-        problem = self._backend._problem
-        if problem:
-            self._held.release()
-            raise BackendError(problem)
-
-    def __exit__(self, *_exc: Any) -> None:
-        self._held.release()
+    def __getattr__(self, name: str) -> Any:
+        self._backend._ready()
+        return getattr(self._library, name)
 
 
 class LinuxBackend(Backend):
@@ -178,7 +171,7 @@ class LinuxBackend(Backend):
     os_name = "Linux"
 
     def __init__(self) -> None:
-        self._lock = _Connection(self)
+        self._lock = threading.RLock()
         self._launcher: Optional[tuple[float, list]] = None
         self._x11: Any = None
         self._xtst: Any = None
@@ -291,12 +284,13 @@ class LinuxBackend(Backend):
             self._on_io_error = ctypes.CFUNCTYPE(cint, ref)(lambda _display: 0)
             x11.XSetIOErrorHandler.argtypes = [ctypes.c_void_p]
             x11.XSetIOErrorHandler(ctypes.cast(self._on_io_error, ctypes.c_void_p))
-        self._x11, self._xtst, self._display = x11, xtst, display
+        self._x11, self._xtst = _Library(self, x11), _Library(self, xtst)
+        self._display = display
         try:
             xrandr = ctypes.CDLL(ctypes.util.find_library("Xrandr") or "libXrandr.so.2")
             sig(xrandr, "XRRGetMonitors", pointer(_MonitorInfo), ref, ulong, cint, pointer(cint))
             sig(xrandr, "XRRFreeMonitors", None, pointer(_MonitorInfo))
-            self._xrandr = xrandr
+            self._xrandr = _Library(self, xrandr)
         except (OSError, AttributeError):
             pass  # Without RandR 1.5 the whole X screen is the one display.
         atexit.register(self._give_back)
@@ -328,7 +322,7 @@ class LinuxBackend(Backend):
                 ctypes.c_ulong,
                 ctypes.POINTER(_ScreenSaverInfo),
             ]
-            self._xss = xss
+            self._xss = xss = _Library(self, xss)
         info = _ScreenSaverInfo()
         with self._lock:
             root = self._x11.XDefaultRootWindow(self._display)

@@ -214,7 +214,8 @@ def test_x11_a_modifier_the_layout_lacks_leaves_none_down(xvfb):  # noqa: F811
         assert not any(down.raw)
 
 
-def test_x11_a_lost_display_does_not_end_the_process(xvfb):  # noqa: F811
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_x11_a_lost_display_does_not_end_the_process(xvfb, meanwhile):  # noqa: F811
     # Its own process and server: Xlib would end this one.
     script = (
         "import os, subprocess\n"
@@ -227,8 +228,15 @@ def test_x11_a_lost_display_does_not_end_the_process(xvfb):  # noqa: F811
         "backend = LinuxBackend()\n"
         "if not hasattr(backend, '_on_lost'): print('old Xlib')\n"
         "backend.type_text('日本')\n"
-        "server.terminate()\n"
-        "server.wait()\n"
+        + (
+            "import threading\n"
+            "threading.Timer(0.3, server.kill).start()\n"
+            "try: backend.type_text('Hello ' * 5000)\n"
+            "except Exception as error: print(type(error).__name__)\n"
+            if meanwhile
+            else "server.terminate()\n"
+        )
+        + "server.wait()\n"
         "backend._give_back()\n"
         "print(backend.unavailable_reason())\n"
     )
@@ -236,6 +244,7 @@ def test_x11_a_lost_display_does_not_end_the_process(xvfb):  # noqa: F811
     if "old Xlib" in done.stdout:
         pytest.skip("this Xlib always exits")
     assert done.returncode == 0 and "went away" in done.stdout, done.stderr
+    assert ("BackendError" in done.stdout) == meanwhile
 
 
 def _split_screen(backend, monitors):
