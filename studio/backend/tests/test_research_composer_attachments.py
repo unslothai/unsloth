@@ -83,6 +83,14 @@ def _studio_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def _answered_by_an_assistant() -> None:
+    from storage import characters_db
+
+    extensions = {"unsloth_assistant": {"emoji": "", "starters": []}}
+    teacher = characters_db.create_character({"name": "Teacher", "extensions": extensions})
+    characters_db.update_chat_scene("thread-1", add = [teacher["id"]])
+
+
 def _run(
     monkeypatch,
     messages: list[dict],
@@ -92,6 +100,7 @@ def _run(
     status: str = "completed",
     instructions: str = "",
     report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
+    finish: str = "stop",
 ):
     from core import research_runs as worker
 
@@ -132,7 +141,7 @@ def _run(
         if phase == "planning":
             return json.dumps(PLAN), "", "stop", None
         if phase == "synthesis":
-            return report, "First <!-- UNSLOTH_FINAL_REPORT -->, then the text.", "stop", None
+            return report, "First <!-- UNSLOTH_FINAL_REPORT -->, then the text.", finish, None
         if phase == "synthesis_recovery":
             return "# Recovered\n\nBIRCH-114 had the highest yield.", "", "stop", None
         return "not json", "", "stop", None
@@ -324,9 +333,13 @@ def test_research_without_attachments_keeps_its_prompts(research_home, monkeypat
 @pytest.mark.parametrize(
     "reply, recovered",
     [
-        ("Hello! What do you already know about birches?", True),
+        ("Hello! What do you already know?", True),
+        ("こんにちは。何を知っていますか？", True),
         ("# Birches\n\nTall.\n\n## Yield\n\nBIRCH-114.", False),
-        ("<!-- UNSLOTH_FINAL_REPORT -->\nBIRCH-114 had the highest yield.", False),
+        ("<!-- UNSLOTH_FINAL_REPORT -->\nBIRCH-114 had the highest yield. Clear?", False),
+        ("# Birches\n\nBIRCH-114 had the highest yield.", False),
+        ("**Yield**\n\nBIRCH-114 had the highest yield.", False),
+        ("BIRCH-114 won [Yield report](https://example.test/yield). Clear?", False),
     ],
 )
 def test_instructions_that_ask_first_still_get_a_report(
@@ -335,6 +348,7 @@ def test_instructions_that_ask_first_still_get_a_report(
     from core.research.prompts import _NO_REPLY_PROMPT
 
     ask_first = "You are Teacher. First ask what the user already knows."
+    _answered_by_an_assistant()
     prompts, _ = _run(
         monkeypatch,
         [_message("user-1", "user", USER_TEXT, None, [])],
@@ -348,6 +362,39 @@ def test_instructions_that_ask_first_still_get_a_report(
         assert system.endswith(_NO_REPLY_PROMPT) == (phase == "synthesis")
     assert ("synthesis_recovery" in prompts) == recovered
     assert research_db.get_run("run-1")["report"].startswith("# Recovered") == recovered
+
+
+@pytest.mark.parametrize("finish, second", [("stop", False), ("length", True)])
+def test_a_second_try_replaces_a_longer_report_only_when_it_was_cut_off(
+    research_home, monkeypatch, finish, second
+):
+    first = "BIRCH-114 had the highest yield. Is that enough? " * 5
+    _answered_by_an_assistant()
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [])],
+        instructions = "Be brief.",
+        report = first,
+        finish = finish,
+    )
+
+    assert "synthesis_recovery" in prompts
+    assert research_db.get_run("run-1")["report"].startswith("# Recovered") == second
+
+
+def test_an_ordinary_chat_with_a_system_prompt_keeps_its_report(research_home, monkeypatch):
+    from core.research.prompts import _REPORT_SYSTEM_PROMPT
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [])],
+        instructions = "Write plain paragraphs. End with a question.",
+        report = "BIRCH-114 had the highest yield. Clear?",
+    )
+
+    assert prompts["synthesis"][0][0]["content"].endswith(_REPORT_SYSTEM_PROMPT)
+    assert "synthesis_recovery" not in prompts
+    assert research_db.get_run("run-1")["report"].endswith("Clear?")
 
 
 @pytest.mark.parametrize("context_length", [4096, 16384, None])
@@ -365,11 +412,27 @@ def test_long_chat_instructions_leave_room_for_the_research(
     for phase in ("planning", "decision", "synthesis_audit", "synthesis"):
         system, user = prompts[phase][0][0]["content"], prompts[phase][0][1]["content"]
         assert "Always reply in Spanish.\n" in system and "\nLast rule." in system
-        assert (long in system) == (context_length is None)
-        if context_length is not None:
-            assert len(system) + len(user) <= context_length * 3
+        assert long not in system
+        assert len(system) + len(user) <= (context_length or 16384) * 3
     if context_length != 4096:
         assert HIGH in _text(prompts, "synthesis")
+
+
+@pytest.mark.parametrize("length, context_length", [(6_000, 8192), (24_000, 16384), (32_000, None)])
+def test_instructions_that_leave_room_for_sources_stay_whole(
+    research_home, monkeypatch, length, context_length
+):
+    instructions = "a" * (length // 2) + "Middle rule." + "b" * (length // 2 - 12)
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(PDF)])],
+        context_length = context_length,
+        instructions = instructions,
+    )
+
+    for phase in ("planning", "decision", "synthesis_audit", "synthesis"):
+        assert instructions in prompts[phase][0][0]["content"]
+    assert HIGH in _text(prompts, "synthesis")
 
 
 @pytest.mark.parametrize("context_length", [None, 8192])

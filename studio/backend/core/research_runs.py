@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator, Callable, NamedTuple
 import httpx
 
 from auth import storage as auth_storage
+from core.characters.cards import assistant_config
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
 from core.inference.marco_reasoning import is_marco_deepresearch
@@ -91,7 +92,7 @@ from core.research.prompts import (
 )
 from loggers import get_logger
 from state.tool_policy import get_tool_policy, tools_off_message
-from storage import credential_secrets, providers_db
+from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
     get_chat_message,
@@ -143,6 +144,8 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
+# Also the limit when a connected model's window is unknown.
+_MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
@@ -245,12 +248,19 @@ def _synthesis_needs_recovery(report: str, finish_reason: str | None) -> bool:
 
 
 def _asks_back(content: str) -> bool:
-    """Neither the boundary nor headings: a question to the user, as instructions to ask first can bring."""
+    """A question to the user instead of a report, as instructions to ask first can bring."""
     return (
-        bool(content.strip())
-        and _REPORT_BOUNDARY_MARKER not in content
+        _REPORT_BOUNDARY_MARKER not in content
+        and re.search(r"[?？؟]", content) is not None
+        and re.search(r"\[(?:Source|Document|MCP)\b|\]\(https?://", content) is None
         and len(re.findall(r"(?m)^#{1,6} ", content)) < 2
     )
+
+
+def _is_assistant_chat(thread_id: str) -> bool:
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    character = characters_db.get_character(cast[0]["characterId"]) if len(cast) == 1 else None
+    return assistant_config((character or {}).get("extensions")) is not None
 
 
 # Missing/unknown finish reasons may be a bare EOF, so only 'stop' counts as natural.
@@ -996,8 +1006,14 @@ def _phase_system_prompt(base: str, run: dict) -> str:
     config = run["config"]
     instructions = str(config.get("instructions") or "")
     total = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run))
-    # Up to half of what the phase's own rules leave, or no room stays for sources.
-    if total is not None and len(instructions) > (room := max(0, total - len(base)) // 2):
+    # Whole while the question and sources keep their minimum, else up to half of what the phase's own rules leave.
+    whole = _trimmable_budget(
+        total,
+        len(base) + _MIN_QUESTION_CHARS + _MIN_SYNTHESIS_EVIDENCE_CHARS,
+        _MAX_WHOLE_INSTRUCTIONS_CHARS,
+    )
+    room = whole if total is None else max(0, total - len(base)) // 2
+    if len(instructions) > max(whole, room):
         # Both ends stay: an assistant's role and reply language open its text, its last rules close it.
         start, end = instructions[: room // 2], instructions[len(instructions) - room // 2 :]
         config = {**config, "instructions": f"{start}\n[Instructions truncated]\n{end}"}
@@ -3330,7 +3346,10 @@ class ResearchSupervisor:
         audit_system = _phase_system_prompt(
             _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt, run
         )
-        no_reply_prompt = _NO_REPLY_PROMPT if run["config"].get("instructions") else ""
+        follows_assistant = bool(run["config"].get("instructions")) and await asyncio.to_thread(
+            _is_assistant_chat, run["threadId"]
+        )
+        no_reply_prompt = _NO_REPLY_PROMPT if follows_assistant else ""
         report_system = _phase_system_prompt(
             _REPORT_SYSTEM_PROMPT + attachments_prompt + no_reply_prompt, run
         )
@@ -3596,7 +3615,9 @@ class ResearchSupervisor:
                 max_tokens = synthesis_max_tokens,
                 on_partial = _keep_partial,
             )
-        asked_back = bool(run["config"].get("instructions")) and _asks_back(report)
+        asked_back = (
+            follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
+        )
         report = _select_synthesis_report(report, synthesis_reasoning)
         # Before the checks below, which can fail once the report already exists.
         _keep_draft(report, synthesis_finish_reason)
@@ -3655,11 +3676,14 @@ class ResearchSupervisor:
                 recovery_finish_reason, recovery_usage = None, None
             synthesis_reasoning += recovery_reasoning
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
-            # A recovery reaching a natural stop wins; else the longer draft, measured post-validation.
+            # A recovery reaching a natural stop wins, unless the draft was whole too; else the longer draft,
+            # measured post-validation.
             comparable_recovered = _delivered(recovered)
             comparable_report = _delivered(report)
             recovered_whole = (
-                bool(comparable_recovered) and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                bool(comparable_recovered)
+                and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                and not asked_back
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
