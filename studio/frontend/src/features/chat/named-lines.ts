@@ -202,9 +202,19 @@ function linesBeforeWord(line: string): Mention[] {
 const isDocumentName = (name: string) =>
   /.\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/i.test(name) || isServerDocumentAttachmentName(name);
 
-type TextFile = { name: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
+// `path`: where a project file is, as src/config.py and tests/config.py are both attached as config.py.
+type TextFile = { name: string; path?: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
 
-function wrappedFile(text: string): TextFile | null {
+const sameFile = (a: TextFile, b: TextFile) => a.name === b.name && (!a.path || !b.path || a.path === b.path);
+
+// Whether "src/config.py" or "/home/me/app/src/config.py" can be this file; `name` is its last part.
+function isAtPath({ path }: TextFile, folder: string, name: string) {
+  if (!path || !folder) return true;
+  const [typed, own] = [folder + name, path].map((full) => `/${plainText(full).replaceAll("\\", "/").replace(/^(?:\.*\/)+/, "")}`);
+  return typed.endsWith(own) || own.endsWith(typed);
+}
+
+function wrappedFile(text: string, path?: string): TextFile | null {
   const found = /^<(attachment|pasted_text) name=([^\n]*?)(?: bytes=\d+)?>\n([\s\S]*)\n<\/\1>$/.exec(text);
   if (!found) return null;
   const [, tag, name, body] = found;
@@ -212,6 +222,7 @@ function wrappedFile(text: string): TextFile | null {
   if (isDocumentName(name)) return null;
   return {
     name,
+    path,
     pasted: tag === "pasted_text",
     lines: lazy(() => body.replace(/\r?\n$/, "").split(/\r?\n/)),
     mention: lazy(() => new RegExp(`(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR}|\\.[\\p{L}\\p{N}])`, "gu")),
@@ -253,13 +264,17 @@ function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): 
   return { other: Boolean(quoted) || isFileName(last) || (!nextPlace && isFileName(next) && (!word || attached.length === 0)) };
 }
 
+const FOLDER = /(?:[^\s"'`()<>,;:/\\]*[/\\])*$/;
+
 // "my app.py" does not also name app.py, so the longest name wins. app.py and App.py tie and both count.
 function placesOf(text: string, files: TextFile[]) {
   let from = 0;
   let covered = 0;
   return files
     .flatMap((file) =>
-      [...text.matchAll(file.mention())].map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
+      [...text.matchAll(file.mention())]
+        .filter(({ 0: name, index }) => !file.path || isAtPath(file, FOLDER.exec(text.slice(Math.max(0, index - 200), index))![0], name))
+        .map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
     )
     .sort((a, b) => a.start - b.start || b.end - a.end)
     .filter(({ start, end }) => {
@@ -376,7 +391,7 @@ function excerpts(wanted: Map<TextFile, Range[]>): string {
       const text = shown.join("\n");
       add(`${shown.length === 1 ? `Line ${first}` : `Lines ${first}-${next - 1}`}:\n${text.trim() ? text : "(empty)"}`);
     }
-    return parts.size > 0 ? [`<attachment_lines name=${file.name}>\n${[...parts].join("\n")}\n</attachment_lines>`] : [];
+    return parts.size > 0 ? [`<attachment_lines name=${file.path ?? file.name}>\n${[...parts].join("\n")}\n</attachment_lines>`] : [];
   });
   return blocks.join("\n");
 }
@@ -398,12 +413,12 @@ const textsOf = (parts: readonly unknown[] | undefined) =>
 // What edit_file and browser_edit_file answer once a file has changed.
 const EDITED = /^(?:(?:Edited|Created) ([^\n]+) \(\d+ (?:replacement|line)s?\)|<untrusted_web_content>\nFile: ([^\n]+)\nEdited from line )/;
 
-function editedNames(parts: readonly unknown[]): string[] {
+function editedFiles(parts: readonly unknown[]): string[] {
   return (parts as { toolName?: string; result?: unknown }[]).flatMap(({ toolName, result }) => {
     if (toolName !== "edit_file" && toolName !== "browser_edit_file") return [];
     const text = typeof result === "string" ? result : (result as { text?: unknown } | null | undefined)?.text;
     const found = typeof text === "string" ? EDITED.exec(text) : null;
-    return found ? [(found[1] ?? found[2]).split(/[\\/]/).at(-1)!] : [];
+    return found ? [found[1] ?? found[2]] : [];
   });
 }
 
@@ -414,15 +429,15 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
   let sent: TextFile[] = [];
   let elsewhere = 0;
   const readFiles = (message: MessageWithFiles) => {
-    const documents = ((message.attachments ?? []) as { type?: string; content?: readonly unknown[] }[])
+    const documents = ((message.attachments ?? []) as { type?: string; content?: readonly unknown[]; projectPlace?: { file: string } }[])
       .filter(({ type }) => type === "document")
-      .flatMap(({ content }) => textsOf(content))
-      .filter((text) => text && !text.startsWith("<document_annotations "));
+      .flatMap(({ content, projectPlace }) => textsOf(content).map((text) => ({ text, path: projectPlace?.file })))
+      .filter(({ text }) => text && !text.startsWith("<document_annotations "));
     sent = [];
     if (documents.length === 0) return;
-    const read = documents.map(wrappedFile);
+    const read = documents.map(({ text, path }) => wrappedFile(text, path));
     const own = read.filter((file) => file !== null);
-    files = [...files.filter((file) => !own.some(({ name }) => name === file.name)), ...own];
+    files = [...files.filter((file) => !own.some((newer) => sameFile(newer, file))), ...own];
     const attached = own.filter((file) => !file.pasted);
     // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
     sent = current = attached.length > 0 || read.includes(null) ? attached : own;
@@ -436,9 +451,10 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     if (message.role !== "user") {
       elsewhere = Math.max(elsewhere, longestCodeBlock(text));
       // The attached text of an edited file is the old one.
-      const edited = editedNames(message.content);
-      if (current.some(({ name }) => edited.includes(name))) current = [];
-      files = files.filter(({ name }) => !edited.includes(name));
+      const edited = editedFiles(message.content).map((path) => /^(.*[\\/])?(.*)$/.exec(path)!);
+      const old = files.filter((file) => edited.some(([, folder = "", name]) => name === file.name && isAtPath(file, folder, name)));
+      if (current.some((file) => old.includes(file))) current = [];
+      files = files.filter((file) => !old.includes(file));
       return;
     }
     const count = text.trim().split("\n").length;
@@ -459,7 +475,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
       const [target, snippet] = [current, elsewhere];
       read(earlier[next++]);
       // The file this chat is about stays, in its newest version.
-      if (ownTarget) [current, elsewhere] = [files.filter(({ name }) => target.some((file) => file.name === name)), snippet];
+      if (ownTarget) [current, elsewhere] = [files.filter((file) => target.some((own) => sameFile(own, file))), snippet];
     }
     const before = current;
     const wanted = read(message);

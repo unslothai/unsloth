@@ -179,6 +179,23 @@ test("a follow-up reads the file sent before", () => {
   assert.match(implied[1].attachments[0].content[0].text, /name=app\.py>\nLine 13:\nrow_13\n/);
 });
 
+test("project files of one name in two folders stay two files", () => {
+  const at = (path: string, prefix: string) => ({ ...file("config.py", rows(prefix, 50)), projectPlace: { sessionId: "s", file: path } });
+  const [src, tests] = [at("src/config.py", "src"), at("tests/config.py", "tests")];
+  const sent = [user("What is this?", src), user("And this?", tests)];
+  const [inSrc, inTests] = [["src/config.py", row(3, "src")], ["tests/config.py", row(3, "tests")]];
+  for (const name of ["src/config.py", "./src/config.py", "src\\config.py", "/home/me/app/src/config.py"]) {
+    assert.deepEqual(added(...sent, user(`What does line 3 of ${name} do?`)), [inSrc], name);
+    assert.deepEqual(added(...sent, user(`Why ${name}:3?`)), [inSrc], name);
+  }
+  assert.deepEqual(added(...sent, user("line 3 of config.py?")), [inSrc, inTests]);
+  assert.deepEqual(added(...sent, user("line 3?")), [inTests]);
+  assert.deepEqual(added(...sent, user("line 3 of docs/config.py?")), []);
+  assert.deepEqual(added(...sent, user("Now?", at("src/config.py", "new")), user("line 3 of src/config.py?")), [["src/config.py", row(3, "new")]]);
+  const edit = { ...user(""), role: "assistant", content: [{ type: "tool-call", text: "", toolName: "edit_file", result: "Edited ./src/config.py (1 replacement)" }] };
+  assert.deepEqual(added(...sent, edit, user("line 3 of config.py?")), [inTests]);
+});
+
 test("a file the model has edited since adds none of its old lines", () => {
   const util = file("util.py", rows("util", 50));
   const reply = (toolName: string, result?: unknown) => ({ ...user(""), role: "assistant", content: [{ type: "tool-call", text: "", toolName, result }] });
