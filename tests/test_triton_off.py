@@ -230,7 +230,7 @@ def test_triton_builds_with_ziglang_only_where_no_compiler_is(tmp_path, monkeypa
     zig = tmp_path / "zig"
     zig.write_text("#!/bin/sh\necho zig $*\n")
     zig.chmod(0o755)
-    monkeypatch.setenv("CC", "")  # restored afterwards, also when the code under test sets it
+    monkeypatch.setenv("CC", "")  # monkeypatch restores CC, even if the code under test sets it
     monkeypatch.delenv("CC")
     monkeypatch.delenv(_linux_cc.USER_CC_FALLBACK_ENV, raising = False)
     monkeypatch.setattr(_linux_cc.shutil, "which", lambda name: name if name == compiler else None)

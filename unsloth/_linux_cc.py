@@ -14,7 +14,6 @@ logger = logging.getLogger(__name__)
 
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 SHIM_NAME = "unsloth-zig-cc"
-# Triton tries gcc then clang only, not a bare `cc`.
 _TRITON_COMPILERS = ("gcc", "clang")
 
 MISSING_COMPILER_HINT = (
@@ -74,7 +73,7 @@ def _shim_dirs() -> list[str]:
 
 
 def _dir_is_trusted(directory: str) -> bool:
-    """Ours or root's, not writable by others (our own group is fine, e.g. umask 002); /tmp may be squatted."""
+    """Ours or root's, not writable by others (our own group is fine); /tmp may be squatted."""
     try:
         st = os.lstat(directory)
     except OSError:
@@ -158,7 +157,7 @@ def python_headers_present() -> bool:
 
 
 def _use_installer_python_headers() -> None:
-    # Triton (3.2 and newer) only uses this variable as one more include folder for its C helper.
+    # Triton 3.2+ reads TRITON_CUDART_PATH as one more include folder for its C helper.
     include = python_include_dir()
     if include == _installer_python_headers():
         os.environ.setdefault("TRITON_CUDART_PATH", include)
@@ -176,7 +175,6 @@ def _clear_triton_compiler_cache() -> None:
 
 
 def ensure_linux_c_compiler(log: logging.Logger | None = None, warn: bool = True) -> str | None:
-    """``warn = False``: the caller reports a missing compiler or header itself."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None

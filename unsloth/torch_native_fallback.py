@@ -73,9 +73,7 @@ def _what_to_install():
     )
     command = " ".join([install, *names])
     if header and os.geteuid() != 0:
-        command += (
-            " (without administrator rights: pip install ziglang)"  # _linux_cc.py picks it up
-        )
+        command += " (without administrator rights: pip install ziglang)"
     return missing, command
 
 

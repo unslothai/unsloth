@@ -30,7 +30,6 @@ def install(log = None) -> bool:
                     return False
                 from core._linux_cc import ensure_linux_c_compiler
 
-                # These processes have not set up the installer's ziglang, which Triton may need here.
                 ensure_linux_c_compiler(log, warn = False)
                 return True
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own

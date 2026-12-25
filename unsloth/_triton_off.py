@@ -157,7 +157,6 @@ def _does_not_work():
             return False
         _say_refused(error)
         return True
-    # No gcc or clang: Triton builds with ziglang where that is installed (Studio's installer adds it).
     ensure_linux_c_compiler(logger, warn = False)
     if _libcuda_is_linked_later():
         return False
