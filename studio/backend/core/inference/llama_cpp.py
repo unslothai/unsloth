@@ -16547,13 +16547,10 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _gemma4_lends_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """The Gemma-4-26B launch with lent KV and its drafter that the kept graphs were timed on."""
-    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
     return (
         _x86_64_linux()
-        and "ud-q4_k_xl" in os.path.basename(model).lower()
-        and _extra_args_requests_mtp(cmd, env)
+        and _kv_lend_draft_launch(cmd, env)
         and _kv_lend_keep_pinned_launch(cmd, env)
-        and _kv_lend_carry_launch(cmd, env)
     )
 
 
