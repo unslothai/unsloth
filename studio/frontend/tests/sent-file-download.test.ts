@@ -18,7 +18,7 @@ const SRC = new URL("../src/", import.meta.url);
 const ORIGINAL = "\u0000original bytes";
 const names: Props = new Proxy({}, { get: (_target, name) => name });
 
-let served: Blob;
+let served: Blob | null;
 let saved: [string, string][];
 let opened: Props[];
 let attachment: Props;
@@ -44,7 +44,10 @@ const stubs: Props = {
     countAttachmentTextLines: () => 1,
     isPastedTextFile: () => false,
     isPastedTextContent: () => false,
-    fetchChatAttachmentBlob: async () => served,
+    fetchChatAttachmentBlob: async (_message: string, _attachment: string, allowMissing = false) => {
+      if (!served && !allowMissing) throw new Error("Attachment not found");
+      return served;
+    },
   },
   "@/features/browser": {
     openFileInBrowser: (file: Props) => opened.push(file),
@@ -140,8 +143,10 @@ for (const [name, type, text, body, shown] of SENT) {
     for (const way of ["menu", "window"] as const) {
       assert.deepEqual(await savedFrom(way, await sent(name, type, text, true)), [[name, ORIGINAL]], way);
       assert.deepEqual(await savedFrom(way, await sent(name, type, text, false)), [[textName, body]], way);
-      served = new Blob([body], { type: "text/plain; charset=utf-8" });
-      assert.deepEqual(await savedFrom(way, await sent(name, type, text, true)), [[textName, body]], way);
+      for (const left of [new Blob([body], { type: "text/plain; charset=utf-8" }), null]) {
+        served = left;
+        assert.deepEqual(await savedFrom(way, await sent(name, type, text, true)), [[textName, body]], way);
+      }
       served = new Blob([ORIGINAL], { type: "application/octet-stream" });
     }
   });
@@ -183,6 +188,15 @@ for (const [name, type, body] of [...OWN_TEXT, ["work.ipynb", "application/x-ipy
     }
   });
 }
+
+test("a panel tab whose file was deleted still has its text to save, and a file with no text is an error", async () => {
+  (await sent("notes.txt", "text/plain", wrapped("notes.txt", "a"), true)).find("Opener")[0].props.value();
+  await settle();
+  served = null;
+  assert.equal(await opened[0].original(), null);
+  const { storedOriginal } = modules["./sent-attachment-file"];
+  await assert.rejects(storedOriginal({ name: "scan.pdf", kind: "document", hasOriginal: true }, "m", "a"));
+});
 
 test("Download in the panel saves the file whose text it shows", async () => {
   let incognito = false;

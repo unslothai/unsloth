@@ -45,9 +45,12 @@ export async function storedOriginal(
   messageId: string,
   attachmentId: string,
 ): Promise<File | null> {
-  const blob = await fetchChatAttachmentBlob(messageId, attachmentId);
-  // The server answers with the text when the original is gone.
-  if (blob.type.startsWith("text/")) return null;
+  const blob =
+    source.text === undefined
+      ? await fetchChatAttachmentBlob(messageId, attachmentId)
+      : await fetchChatAttachmentBlob(messageId, attachmentId, true);
+  // The server answers with the text when the original is gone, or 404 once the attachment was deleted.
+  if (!blob || blob.type.startsWith("text/")) return null;
   return new File([blob], source.name || "attachment", { type: source.contentType || blob.type });
 }
 
