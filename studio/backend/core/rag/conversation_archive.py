@@ -32,7 +32,6 @@ from .parsers import Page
 logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
-# Per call; later requests re-evict the rest and embed it, found by its words until then.
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
 # Background embedding waits for idle inference; small batches bound a new generation's wait.
 _PREWARM_BATCH = 16

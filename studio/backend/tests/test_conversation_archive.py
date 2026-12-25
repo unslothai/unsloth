@@ -1797,7 +1797,6 @@ def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
 
 @pytest.mark.parametrize("known", [True, False])
 def test_replacing_keyword_copies_scans_no_other_chat(conn, monkeypatch, known):
-    """An unindexed delete per turn reads every stored passage, seconds per request on a large library."""
     thread_id = "cap-replace-thread"
     evicted = [m for i in range(8) for m in _turn(f"replace question {i}", f"replace answer {i}")]
     _save_thread(thread_id, evicted, append = True)
@@ -2667,7 +2666,6 @@ def test_an_oversized_turn_after_a_cached_one_waits_for_the_next_compaction(conn
     _run_gap()
 
     calls = _counting_encoder(monkeypatch)
-    # Archived by words now; its vectors wait for a later compaction.
     assert conversation_archive.archive_turns(thread_id, cached + huge) == 2
     assert calls == []
 

@@ -758,7 +758,6 @@ def delete_document(
 
 
 def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, list[int]]:
-    """Every document's chunks_fts rowids in ``scope``, from one index probe; empty without the index."""
     by_document: dict[str, list[int]] = {}
     if not rag_db.fts_scope_index_exists(conn):
         return by_document
@@ -773,8 +772,6 @@ def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, li
 def delete_vectorless_document(
     conn: sqlite3.Connection, document_id: str, fts_rowids: list[int] | None
 ) -> None:
-    """Uncommitted delete of a document marked ``VECTORS_DROPPED``. ``fts_rowids`` may be stale;
-    current ones spare the scan of every scope's rows."""
     chunks = conn.execute(
         "SELECT count(*) FROM chunks WHERE document_id=?", (document_id,)
     ).fetchone()[0]
