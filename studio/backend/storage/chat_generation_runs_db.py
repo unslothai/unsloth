@@ -47,12 +47,11 @@ _RUN_WAITERS: dict[str, _RunWaiters] = {}
 _RUN_TOMBSTONE_PREFIX = "chat-generation-run-tombstone:"
 ChatGenerationEventInput = Union[tuple[str, dict[str, Any]], tuple[str, dict[str, Any], int]]
 
-# Long enough for every connected tab to finish its replay. A later one shows the saved reply.
+# Long enough for every connected tab to finish its replay.
 _PRUNE_AFTER_MS = 60 * 60 * 1000
 _PRUNE_BATCH_EVENTS = 2000
 # Between batches, so a reply being streamed or saved gets the write lock.
 _PRUNE_PAUSE_SECONDS = 0.01
-# A full rewrite holds the write lock throughout: about ten seconds for this much.
 _PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
@@ -1247,7 +1246,6 @@ def reconcile_orphaned_runs(error: str = "Unsloth restarted during generation") 
 
 
 def _saved_in_full(conn: sqlite3.Connection, run_id: str, message_id: str) -> bool:
-    """The server lets a client write generationSettled only with the run's last event applied."""
     row = conn.execute(
         "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
     ).fetchone()
@@ -1289,9 +1287,7 @@ def _prune_run(
 
 
 def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
-    """Drop the chunks, and the messages sent to the model, of finished runs whose reply is saved.
-    A reply that finished with no client open exists only in its chunks, so those stay until a
-    client has replayed and saved it. The other events and last_event_seq stay for late clients."""
+    """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay."""
     cutoff = now_ms() - _PRUNE_AFTER_MS
     pruned = False
     conn = _connect()

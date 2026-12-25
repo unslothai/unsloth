@@ -46,7 +46,6 @@ _MAX_ADMISSION_INTERVAL_SECONDS = 24.0 * 60.0 * 60.0
 _LEASE_TIMEOUT_SECONDS = 1200.0
 _LEASE_SWEEP_INTERVAL_SECONDS = 60.0
 _LEASE_ERROR = "Generation stopped making progress"
-# Per sweep, so a database left huge by an older version shrinks over some minutes of normal use.
 _PRUNE_BUDGET_SECONDS = 10.0
 
 

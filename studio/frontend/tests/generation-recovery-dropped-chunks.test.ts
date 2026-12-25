@@ -15,7 +15,6 @@ const { generationChunksWereDropped } = await import(
 test("only a jump past the next event means chunks were dropped", () => {
   assert.equal(generationChunksWereDropped(0, 1), false);
   assert.equal(generationChunksWereDropped(41, 42), false);
-  // Tool recovery replays events the message already holds.
   assert.equal(generationChunksWereDropped(41, 7), false);
   assert.equal(generationChunksWereDropped(41, 4007), true);
 });

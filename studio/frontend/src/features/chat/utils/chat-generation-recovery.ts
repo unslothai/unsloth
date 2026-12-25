@@ -139,8 +139,7 @@ export function generationIsSettled(
   return status !== null && TERMINAL.has(status) && cursor >= lastEventSeq;
 }
 
-/** Events are numbered without gaps, so a jump means the server dropped the chunks in between. It
- *  does that only once another client has saved the whole reply. */
+/** Seqs have no gaps, so a jump means chunks were dropped, once another client saved the reply. */
 export function generationChunksWereDropped(cursor: number, seq: number): boolean {
   return seq > cursor + 1;
 }

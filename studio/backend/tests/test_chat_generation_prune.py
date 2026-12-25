@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every streamed token is a row in studio.db. The rows go once the reply is saved, never before."""
-
 from __future__ import annotations
 
 import asyncio
@@ -78,7 +76,6 @@ def _finish(run_id = "run-1", status = "completed"):
 
 
 def _save_reply(run_id = "run-1"):
-    """What a client that applied every event stores."""
     message = studio_db.get_chat_message(f"thread-{run_id}", f"assistant-{run_id}")
     message["content"] = [{"type": "text", "text": "".join(f"t{i} " for i in range(_CHUNKS))}]
     message["metadata"].update(
@@ -173,7 +170,6 @@ def test_a_database_from_an_older_version_shrinks(clock, monkeypatch):
     _finish("unsaved")
     _save_reply("old")
     conn = sqlite3.connect(path)
-    # Older versions kept the whole request in the run row.
     conn.execute("DELETE FROM chat_generation_requests")
     conn.execute(
         """UPDATE chat_generation_runs SET request_json='{"model":"m","messages":["'
@@ -188,7 +184,6 @@ def test_a_database_from_an_older_version_shrinks(clock, monkeypatch):
     _prune()
     assert runs_db.get_run("old")["requestPayload"] == {"model": "m"}
     assert len(runs_db.get_run("unsaved")["requestPayload"]["messages"]) == 1
-    # Rewriting this much would hold the write lock for too long.
     assert path.stat().st_size > 20_000_000
     studio_db.reclaim_free_space()
     assert path.stat().st_size < 15_000_000

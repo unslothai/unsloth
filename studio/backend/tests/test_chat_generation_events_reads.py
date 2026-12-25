@@ -98,7 +98,6 @@ def test_chunk_only_batches_do_not_parse_the_request(running_run, monkeypatch):
 
 
 def test_a_streamed_batch_does_not_touch_the_messages_sent_to_the_model(running_run):
-    """Each batch updates the run row; with a long chat in that row, one reply read 900 MB/s."""
     conn = runs_db._connect()
     try:
         row = conn.execute("SELECT request_json FROM chat_generation_runs").fetchone()
