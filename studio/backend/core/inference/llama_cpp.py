@@ -8709,9 +8709,8 @@ def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
 # 7900 XTX, 9060 XT, W6800; Linux and Windows) follow that; the mask alone was under the ROCm buffer in 71 of them.
 _INKLING2_ROCM_DENSE_ENV = "LLAMA_INKLING_ROCM_DENSE_NMIN"
 _INKLING2_ROCM_DENSE_MIN = 33
-# With a quantized cache a batch of 9 to 32 tokens (a prompt tail, a draft) had no kernel of its own on ROCm: llama.cpp copied the
-# whole K and V cache to f16, 2 x 2 KiB per cell, and kept the copies as scratch. An R9700 with 78,080 tokens lost 220
-# to 330 MiB that way. From 9 tokens on such batches now take the dense attention: 1.3x to 7x faster, no copy.
+# With a quantized cache ROCm has no banded kernel for 9 to 32 tokens: llama.cpp copies K and V to f16 and keeps the copies as
+# scratch that no plan counts. The dense attention avoids that.
 _INKLING2_ROCM_DENSE_SHORT = 9
 _INKLING2_ROCM_SHORT_SWITCH_ENV = "UNSLOTH_INKLING_ROCM_SHORT_BATCHES"
 _INKLING2_ROCM_DENSE_PRICE_ENV = "UNSLOTH_INKLING_ROCM_DENSE_PRICE"
