@@ -4633,6 +4633,9 @@ PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
 # A turn keeps up to three snapshots that share their KV rows, and a tool loop is many turns: the
 # byte budget is the bound, not their count.
 PROMPT_SNAPSHOT_ENTRIES = 24
+# Recurrent state and slid windows are copied for each snapshot (about 80 MB for Granite 4 H, 3 MB
+# for gpt-oss 20B): keep as many as fit here, but the last turn of every chat answered at once.
+PROMPT_SNAPSHOT_STATE_BYTES = 512 * 1024**2
 # Longer than what a template appends to open the reply ("<|im_start|>assistant\n<think>\n").
 GENERATION_PROMPT_TOKENS = 64
 # Prompt-cache share for a drafter's kept prompt features (~40 MB per prompt, DFlash2 window).
@@ -4766,6 +4769,7 @@ class _MLXPromptCacheHistory:
         # Prefixes of a cache that cannot be rewound: a slid window or recurrent state.
         self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
         self._recording = weakref.WeakSet()
+        self._most_at_once = 1
 
     def coverage(self, cache):
         """As ``_kv_prefix_coverage``, past the model's own windows: a cold prefill slides those
@@ -4791,6 +4795,7 @@ class _MLXPromptCacheHistory:
             return None
         recorder = _PromptBoundaries(self, cached, rows)
         self._recording.add(recorder)
+        self._most_at_once = max(self._most_at_once, len(self._recording))
         return recorder
 
     def make_room(self, nbytes):
@@ -4816,9 +4821,22 @@ class _MLXPromptCacheHistory:
     def _insert_snapshots(self, key, tokens, cache, banked):
         compact_sliding_windows(cache)
         covered = self.coverage(cache)
+        classes = _kv_classes()
+        # What every snapshot copies.
+        state = cache_entries_nbytes(
+            [
+                entry
+                for entry in cache
+                if type(entry) not in classes[0] + classes[1] or not _rows_in_order(entry, classes)
+            ]
+        )
+        # Up to three a turn, beside the one it continued.
+        self._snapshots._max_entries = min(
+            PROMPT_SNAPSHOT_ENTRIES,
+            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
+        )
         final = None
         if covered is not None and 0 < covered <= len(tokens):
-            classes = _kv_classes()
             # The turn is over, so its own entries are kept, less the rows the boundaries share.
             final = [
                 copy.copy(entry)
@@ -4827,9 +4845,7 @@ class _MLXPromptCacheHistory:
                 for entry in cache
             ]
             moved = [entry for entry, live in zip(final, cache) if entry is not live]
-            nbytes = cache_entries_nbytes(
-                [entry for entry, live in zip(final, cache) if entry is live]
-            ) + sum(
+            nbytes = state + sum(
                 array.nbytes // array.shape[2] * entry.offset
                 for entry in moved
                 for array in (entry.keys, entry.values)

@@ -435,6 +435,42 @@ def test_snapshots_stay_inside_the_prompt_cache_budget(kind, turn, monkeypatch):
     assert not backend._prompt_cache_history._snapshots._held
 
 
+@pytest.mark.parametrize("chats", [1, 2, 4])
+@pytest.mark.parametrize("kind", ["gpt_oss", "lfm2"])
+def test_a_large_state_keeps_fewer_snapshots_but_every_live_chat(kind, chats, monkeypatch):
+    monkeypatch.setattr(
+        MLXInferenceBackend, "_generation_scopes", lambda *_a, **_k: mlx_inference.nullcontext()
+    )
+
+    def held(state_budget, opening):
+        """Snapshots left after chats that answer together; ``opening`` tokens end each prompt and
+        are rendered differently once the reply is history."""
+        monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", state_budget)
+        backend = _backend(kind)
+        prompts, last = [_ids(500, chat) for chat in range(chats)], [0] * chats
+        for step in range(5):
+            session = _TextBatchSession(backend, width = chats, owns_model = True)
+            try:
+                for chat, prompt in enumerate(prompts):
+                    request = {"prompt_ids": prompt, "temperature": 0.0, "max_new_tokens": 8 + chat}
+                    session.admit(request, chat)
+                while session.rows_in_flight:
+                    list(session.step())
+                for chat, prompt in enumerate(prompts):
+                    assert session.take_stats(chat)["timings"]["cache_n"] >= last[chat]
+                    last[chat] = (
+                        len(prompt) - 1 if not opening else (len(prompt) - 65) // STEP * STEP
+                    )
+                    prompts[chat] = prompt[: len(prompt) - opening] + _ids(200, 100 * chat + step)
+            finally:
+                session._held.close()
+        return len(backend._prompt_cache_history._snapshots)
+
+    # One byte: every state is larger than its share.
+    assert held(1, 0) <= 4 * chats and held(1, 4) <= 4 * chats
+    assert held(1 << 30, 0) > 4 * chats or chats == 4
+
+
 def test_a_saved_chat_restores_its_turn_and_a_prompt_boundary(tmp_path):
     from core.inference.mlx_inference import load_resume_cache, save_resume_cache
     for kind in STUCK:
