@@ -25,6 +25,7 @@ from routes.mcp_servers import public_router as mcp_servers_public_router
 from routes.skills import router as skills_router
 from routes.computer_use import router as computer_use_router
 from routes.rag import router as rag_router
+from routes.notebooks import router as notebooks_router
 from routes.research_runs import router as research_runs_router
 from routes.chat_generation_runs import router as chat_generation_runs_router
 from routes.youtube import router as youtube_router
@@ -41,6 +42,7 @@ __all__ = [
     "auth_router",
     "data_recipe_router",
     "export_router",
+    "notebooks_router",
     "training_history_router",
     "chat_history_router",
     "chat_export_router",

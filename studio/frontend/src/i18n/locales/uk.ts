@@ -1379,6 +1379,7 @@ export const uk = {
       library: "Бібліотека",
       hub: "Центр моделей",
       train: "Навчання",
+      notebooks: "Блокноти",
       recipes: "Рецепти",
       images: "Зображення",
       video: "Відео",
@@ -6315,6 +6316,54 @@ export const uk = {
       datasetStreaming:
         "Набір даних: потокове передавання (без повного завантаження)",
       modelWeights: "Ваги моделі",
+    },
+  },
+  notebooks: {
+    routeTitle: "Блокноти",
+    title: "Блокноти Unsloth",
+    subtitle:
+      "Офіційні рецепти донавчання з unslothai/notebooks. Відкрийте їх у Colab або попередньо заповніть ними Fine-tuning Studio.",
+    pickerPlaceholder: "Знайдіть і виберіть блокнот…",
+    pickerEmpty: "Немає блокнотів, що відповідають запиту.",
+    pickedSection: "Вибраний блокнот",
+    resultsCount: "Блокнотів: {count}",
+    allCategories: "Усі",
+    featured: "Рекомендовані",
+    featuredSection: "Рекомендовані блокноти",
+    allSection: "Усі блокноти",
+    loading: "Завантаження блокнотів…",
+    loadFailed: "Не вдалося завантажити блокноти",
+    emptyTitle: "Блокноти не знайдено",
+    emptyDescription: "Спробуйте інший пошуковий запит або фільтр категорії.",
+    useInStudio: "Використати в Studio",
+    openInColab: "Відкрити в Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Заповнює Studio: {model}",
+    studioManualConfigure:
+      "Відкриває Fine-tuning Studio: виберіть модель, що відповідає цьому блокноту.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio відкрито. Виберіть модель, що відповідає цьому блокноту.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Для навчання потрібен MLX. Виконайте `unsloth studio update`, щоб увімкнути «Використати в Studio».",
+      intelMac:
+        "Для навчання потрібен Apple Silicon або GPU. На Mac з Intel доступний лише чат.",
+      noGpu: "Для навчання потрібен GPU NVIDIA або AMD.",
+      generic: "Навчання недоступне на цьому пристрої.",
+      unsupportedMethod:
+        "Studio поки не може запустити цей блокнот. Відкрийте його в Colab.",
+    },
+    categories: {
+      sft: "Донавчання",
+      vision: "Зображення",
+      grpo: "GRPO / RL",
+      audio: "Аудіо / TTS",
+      embedding: "Ембединги",
+      reasoning: "Міркування",
+      code: "Код",
+      inference: "Інференс",
+      raft: "RAFT",
+      classification: "Класифікація",
     },
   },
   modelMemory: {

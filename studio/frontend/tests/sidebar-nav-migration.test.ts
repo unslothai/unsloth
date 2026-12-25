@@ -73,13 +73,25 @@ const shippedLayouts: SidebarNavItemPref[][] = [
     { id: "export", pinned: false },
     { id: "api", pinned: false },
   ],
+  [
+    { id: "hub", pinned: true },
+    { id: "projects", pinned: true },
+    { id: "library", pinned: true },
+    { id: "images", pinned: true },
+    { id: "video", pinned: false },
+    { id: "audio", pinned: false },
+    { id: "train", pinned: true },
+    { id: "recipes", pinned: false },
+    { id: "export", pinned: false },
+    { id: "api", pinned: false },
+  ],
 ];
 
 test("every previously shipped sidebar adopts the current default", () => {
   for (const sidebarNav of shippedLayouts) {
     const customization = sanitizeCustomization({ sidebarNav });
     assert.deepEqual(
-      migrateShippedSidebarNavDefault(customization, 4, 8).sidebarNav,
+      migrateShippedSidebarNavDefault(customization, 4, 10).sidebarNav,
       DEFAULT_CUSTOMIZATION.sidebarNav,
     );
   }
@@ -90,7 +102,7 @@ test("the untouched pre-Audio version-5 sidebar adopts the Audio-aware default",
     sidebarNav: shippedLayouts[3],
   });
   assert.deepEqual(
-    migrateShippedSidebarNavDefault(customization, 5, 8).sidebarNav,
+    migrateShippedSidebarNavDefault(customization, 5, 10).sidebarNav,
     DEFAULT_CUSTOMIZATION.sidebarNav,
   );
 });
@@ -109,14 +121,15 @@ test("a customized version-5 sidebar keeps its order and only gains the rows add
   const customization = sanitizeCustomization({ sidebarNav: customizedV5 });
 
   assert.strictEqual(
-    migrateShippedSidebarNavDefault(customization, 5, 8),
+    migrateShippedSidebarNavDefault(customization, 5, 10),
     customization,
   );
   assert.deepEqual(
     customization.sidebarNav.map((item) => item.id),
-    [...customizedV5.map((item) => item.id), "library", "audio", "tasks", "translate", "characters", "monitor", "assistants"],
+    [...customizedV5.map((item) => item.id), "library", "audio", "notebooks", "tasks", "translate", "characters", "monitor", "assistants"],
   );
-  assert.equal(customization.sidebarNav.at(-1)?.pinned, false);
+  assert.equal(customization.sidebarNav.find((item) => item.id === "audio")?.pinned, false);
+  assert.equal(customization.sidebarNav.find((item) => item.id === "notebooks")?.pinned, true);
 });
 
 test("a user-arranged sidebar survives the migration", () => {
@@ -126,22 +139,22 @@ test("a user-arranged sidebar survives the migration", () => {
     ),
   });
   assert.strictEqual(
-    migrateShippedSidebarNavDefault(customization, 4, 8),
+    migrateShippedSidebarNavDefault(customization, 4, 10),
     customization,
   );
 });
 
 test("an install sitting on the version-6 default adopts the current layout", () => {
   const customization = sanitizeCustomization({ sidebarNav: shippedLayouts[4] });
-  const migrated = migrateShippedSidebarNavDefault(customization, 6, 8);
+  const migrated = migrateShippedSidebarNavDefault(customization, 6, 10);
   assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
   const ids = migrated.sidebarNav.filter((item) => item.pinned).map((i) => i.id);
-  assert.deepEqual(ids, ["hub", "projects", "library", "images", "train"]);
+  assert.deepEqual(ids, ["hub", "projects", "library", "images", "train", "notebooks"]);
 });
 
 test("an install sitting on the version-7 default gains Library and moves Video to More", () => {
   const customization = sanitizeCustomization({ sidebarNav: shippedLayouts[5] });
-  const migrated = migrateShippedSidebarNavDefault(customization, 7, 8);
+  const migrated = migrateShippedSidebarNavDefault(customization, 7, 10);
   assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
   assert.deepEqual(
     migrated.sidebarNav.slice(0, 3).map((item) => item.id),
@@ -150,12 +163,30 @@ test("an install sitting on the version-7 default gains Library and moves Video 
   assert.equal(migrated.sidebarNav.find((item) => item.id === "video")?.pinned, false);
 });
 
+test("an install sitting on the version-8 default gains Notebooks under Train", () => {
+  const customization = sanitizeCustomization({ sidebarNav: shippedLayouts[6] });
+  const migrated = migrateShippedSidebarNavDefault(customization, 8, 10);
+  assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+  assert.deepEqual(migrated.sidebarNavAuto, ["projects"]);
+  const ids = migrated.sidebarNav.map((item) => item.id);
+  assert.equal(ids.indexOf("notebooks"), ids.indexOf("train") + 1);
+});
+
+test("an install sitting on the version-9 default gains Notebooks under Train", () => {
+  const v9 = DEFAULT_CUSTOMIZATION.sidebarNav.filter((item) => item.id !== "notebooks");
+  const customization = sanitizeCustomization({ sidebarNav: v9 });
+  const migrated = migrateShippedSidebarNavDefault(customization, 9, 10);
+  assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+  const ids = migrated.sidebarNav.map((item) => item.id);
+  assert.equal(ids.indexOf("notebooks"), ids.indexOf("train") + 1);
+});
+
 test("a shipped-looking layout chosen after migration is preserved", () => {
   const customization = sanitizeCustomization({
     sidebarNav: shippedLayouts[2],
   });
   assert.strictEqual(
-    migrateShippedSidebarNavDefault(customization, 8, 8),
+    migrateShippedSidebarNavDefault(customization, 10, 10),
     customization,
   );
 });

@@ -1365,6 +1365,7 @@ export const fa = {
       library: "کتابخانه",
       hub: "مرکز مدل‌ها",
       train: "آموزش",
+      notebooks: "نوت‌بوک‌ها",
       recipes: "دستورالعمل‌ها",
       images: "تصاویر",
       video: "ویدیو",
@@ -6244,6 +6245,54 @@ export const fa = {
       dataset: "مجموعه‌داده",
       datasetStreaming: "مجموعه‌داده: جریانی (بدون دانلود کامل)",
       modelWeights: "وزن‌های مدل",
+    },
+  },
+  notebooks: {
+    routeTitle: "نوت‌بوک‌ها",
+    title: "نوت‌بوک‌های Unsloth",
+    subtitle:
+      "دستورالعمل‌های رسمی تنظیم دقیق از unslothai/notebooks. آن‌ها را در Colab باز کنید یا Fine-tuning Studio را با آن‌ها از پیش پر کنید.",
+    pickerPlaceholder: "جستجو و انتخاب نوت‌بوک…",
+    pickerEmpty: "هیچ نوت‌بوکی با جستجوی شما مطابقت ندارد.",
+    pickedSection: "نوت‌بوک انتخاب‌شده",
+    resultsCount: "{count} نوت‌بوک",
+    allCategories: "همه",
+    featured: "ویژه",
+    featuredSection: "نوت‌بوک‌های ویژه",
+    allSection: "همهٔ نوت‌بوک‌ها",
+    loading: "در حال بارگذاری نوت‌بوک‌ها…",
+    loadFailed: "بارگذاری نوت‌بوک‌ها ناموفق بود",
+    emptyTitle: "هیچ نوت‌بوکی پیدا نشد",
+    emptyDescription: "جستجو یا فیلتر دستهٔ دیگری را امتحان کنید.",
+    useInStudio: "استفاده در Studio",
+    openInColab: "باز کردن در Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Studio را از پیش پر می‌کند: {model}",
+    studioManualConfigure:
+      "Fine-tuning Studio را باز می‌کند: مدلی متناسب با این نوت‌بوک انتخاب کنید.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio باز شد. مدلی متناسب با این نوت‌بوک انتخاب کنید.",
+    studioDisabled: {
+      mlxUnavailable:
+        "آموزش به MLX نیاز دارد. برای فعال کردن «استفاده در Studio»، `unsloth studio update` را اجرا کنید.",
+      intelMac:
+        "آموزش به Apple Silicon یا GPU نیاز دارد. روی Macهای Intel فقط گفتگو در دسترس است.",
+      noGpu: "آموزش به GPU از NVIDIA یا AMD نیاز دارد.",
+      generic: "آموزش روی این دستگاه در دسترس نیست.",
+      unsupportedMethod:
+        "Studio هنوز نمی‌تواند این نوت‌بوک را اجرا کند. آن را در Colab باز کنید.",
+    },
+    categories: {
+      sft: "تنظیم دقیق",
+      vision: "بینایی",
+      grpo: "GRPO / RL",
+      audio: "صدا / TTS",
+      embedding: "جاسازی",
+      reasoning: "استدلال",
+      code: "کد",
+      inference: "استنتاج",
+      raft: "RAFT",
+      classification: "طبقه‌بندی",
     },
   },
   modelMemory: {

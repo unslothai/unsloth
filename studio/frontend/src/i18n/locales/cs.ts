@@ -1374,6 +1374,7 @@ export const cs = {
       library: "Knihovna",
       hub: "Centrum modelů",
       train: "Trénovat",
+      notebooks: "Notebooky",
       recipes: "Recepty",
       images: "Obrázky",
       video: "Video",
@@ -6290,6 +6291,54 @@ export const cs = {
       dataset: "Datová sada",
       datasetStreaming: "Datová sada: streamování (bez úplného stažení)",
       modelWeights: "Váhy modelu",
+    },
+  },
+  notebooks: {
+    routeTitle: "Notebooky",
+    title: "Notebooky Unsloth",
+    subtitle:
+      "Oficiální recepty pro doladění z unslothai/notebooks. Otevřete je v Colab, nebo jimi předvyplňte Fine-tuning Studio.",
+    pickerPlaceholder: "Vyhledejte a vyberte notebook…",
+    pickerEmpty: "Vašemu hledání neodpovídá žádný notebook.",
+    pickedSection: "Vybraný notebook",
+    resultsCount: "Notebooky: {count}",
+    allCategories: "Vše",
+    featured: "Doporučené",
+    featuredSection: "Doporučené notebooky",
+    allSection: "Všechny notebooky",
+    loading: "Načítání notebooků…",
+    loadFailed: "Notebooky se nepodařilo načíst",
+    emptyTitle: "Nebyly nalezeny žádné notebooky",
+    emptyDescription: "Zkuste jiné hledání nebo filtr kategorie.",
+    useInStudio: "Použít v aplikaci Studio",
+    openInColab: "Otevřít v Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Předvyplní Studio: {model}",
+    studioManualConfigure:
+      "Otevře Fine-tuning Studio: vyberte model, který odpovídá tomuto notebooku.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio je otevřené. Vyberte model, který odpovídá tomuto notebooku.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Trénování vyžaduje MLX. Spuštěním `unsloth studio update` povolíte „Použít v aplikaci Studio“.",
+      intelMac:
+        "Trénování vyžaduje Apple Silicon nebo GPU. Na počítačích Mac s procesorem Intel je dostupný pouze chat.",
+      noGpu: "Trénování vyžaduje GPU NVIDIA nebo AMD.",
+      generic: "Trénování není na tomto zařízení dostupné.",
+      unsupportedMethod:
+        "Studio tento notebook zatím neumí spustit. Otevřete ho v Colab.",
+    },
+    categories: {
+      sft: "Doladění",
+      vision: "Zpracování obrazu",
+      grpo: "GRPO / RL",
+      audio: "Zvuk / TTS",
+      embedding: "Embeddingy",
+      reasoning: "Uvažování",
+      code: "Kód",
+      inference: "Inference",
+      raft: "RAFT",
+      classification: "Klasifikace",
     },
   },
   modelMemory: {

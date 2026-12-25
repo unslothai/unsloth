@@ -416,6 +416,7 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   if (pathname === "/data-recipes" || pathname.startsWith("/data-recipes/"))
     return true;
+  if (pathname === "/notebooks") return true;
   // Characters only need a chat model, which a chat-only host runs.
   if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
   if (pathname === "/assistants") return true;

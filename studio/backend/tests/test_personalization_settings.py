@@ -200,6 +200,7 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("video", False),
     ("audio", False),
     ("train", True),
+    ("notebooks", True),
     ("api", False),
     ("tasks", False),
     ("translate", False),
@@ -243,6 +244,7 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("images", True),
         ("audio", False),
         ("train", True),
+        ("notebooks", True),
         ("api", False),
         ("tasks", False),
         ("translate", False),
@@ -542,6 +544,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                 ],
                 "sidebarNav": [
                     {"id": "images", "pinned": True},
+                    {"id": "notebooks", "pinned": True},
                     {"id": "video", "pinned": True},
                     {"id": "audio", "pinned": False},
                     {"id": "hub", "pinned": True},

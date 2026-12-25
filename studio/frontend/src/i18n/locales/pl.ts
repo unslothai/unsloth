@@ -1380,6 +1380,7 @@ export const pl = {
       library: "Biblioteka",
       hub: "Centrum modeli",
       train: "Trenowanie",
+      notebooks: "Notatniki",
       recipes: "Przepisy",
       images: "Obrazy",
       video: "Wideo",
@@ -6325,6 +6326,54 @@ export const pl = {
       datasetStreaming:
         "Zbiór danych: strumieniowanie (bez pełnego pobierania)",
       modelWeights: "Wagi modelu",
+    },
+  },
+  notebooks: {
+    routeTitle: "Notatniki",
+    title: "Notatniki Unsloth",
+    subtitle:
+      "Oficjalne przepisy na dostrajanie z unslothai/notebooks. Otwórz je w Colab lub wstępnie wypełnij nimi Fine-tuning Studio.",
+    pickerPlaceholder: "Wyszukaj i wybierz notatnik…",
+    pickerEmpty: "Żaden notatnik nie pasuje do wyszukiwania.",
+    pickedSection: "Wybrany notatnik",
+    resultsCount: "Notatniki: {count}",
+    allCategories: "Wszystko",
+    featured: "Polecane",
+    featuredSection: "Polecane notatniki",
+    allSection: "Wszystkie notatniki",
+    loading: "Wczytywanie notatników…",
+    loadFailed: "Nie udało się wczytać notatników",
+    emptyTitle: "Nie znaleziono notatników",
+    emptyDescription: "Spróbuj innego wyszukiwania lub filtra kategorii.",
+    useInStudio: "Użyj w Studio",
+    openInColab: "Otwórz w Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Wstępnie wypełnia Studio: {model}",
+    studioManualConfigure:
+      "Otwiera Fine-tuning Studio: wybierz model pasujący do tego notatnika.",
+    studioOpenedWithoutModel:
+      "Otwarto Fine-tuning Studio. Wybierz model pasujący do tego notatnika.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Trenowanie wymaga MLX. Uruchom `unsloth studio update`, aby włączyć „Użyj w Studio”.",
+      intelMac:
+        "Trenowanie wymaga Apple Silicon lub GPU. Na komputerach Mac z procesorem Intel dostępny jest tylko czat.",
+      noGpu: "Trenowanie wymaga GPU NVIDIA lub AMD.",
+      generic: "Trenowanie jest niedostępne na tym urządzeniu.",
+      unsupportedMethod:
+        "Studio nie może jeszcze uruchomić tego notatnika. Otwórz go w Colab.",
+    },
+    categories: {
+      sft: "Dostrajanie",
+      vision: "Wizja",
+      grpo: "GRPO / RL",
+      audio: "Audio / TTS",
+      embedding: "Osadzenia",
+      reasoning: "Rozumowanie",
+      code: "Kod",
+      inference: "Inferencja",
+      raft: "RAFT",
+      classification: "Klasyfikacja",
     },
   },
   modelMemory: {

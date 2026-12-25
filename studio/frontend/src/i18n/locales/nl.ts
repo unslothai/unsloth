@@ -1384,6 +1384,7 @@ export const nl = {
       library: "Bibliotheek",
       hub: "Modelhub",
       train: "Trainen",
+      notebooks: "Notebooks",
       recipes: "Recepten",
       images: "Afbeeldingen",
       video: "Video",
@@ -6322,6 +6323,54 @@ export const nl = {
       dataset: "Dataset",
       datasetStreaming: "Dataset: streamen (geen volledige download)",
       modelWeights: "Modelgewichten",
+    },
+  },
+  notebooks: {
+    routeTitle: "Notebooks",
+    title: "Unsloth-notebooks",
+    subtitle:
+      "Officiële finetuning-recepten uit unslothai/notebooks. Open ze in Colab of vul Fine-tuning Studio er vooraf mee in.",
+    pickerPlaceholder: "Zoek en kies een notebook…",
+    pickerEmpty: "Geen notebooks die bij je zoekopdracht passen.",
+    pickedSection: "Geselecteerd notebook",
+    resultsCount: "{count} notebooks",
+    allCategories: "Alles",
+    featured: "Uitgelicht",
+    featuredSection: "Uitgelichte notebooks",
+    allSection: "Alle notebooks",
+    loading: "Notebooks laden…",
+    loadFailed: "Laden van notebooks mislukt",
+    emptyTitle: "Geen notebooks gevonden",
+    emptyDescription: "Probeer een andere zoekopdracht of categoriefilter.",
+    useInStudio: "Gebruiken in Studio",
+    openInColab: "Openen in Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Vult Studio vooraf in: {model}",
+    studioManualConfigure:
+      "Opent Fine-tuning Studio: kies een model dat bij dit notebook past.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio is geopend. Kies een model dat bij dit notebook past.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Trainen vereist MLX. Voer `unsloth studio update` uit om “Gebruiken in Studio” in te schakelen.",
+      intelMac:
+        "Trainen vereist Apple Silicon of een GPU. Intel-Macs ondersteunen alleen chat.",
+      noGpu: "Trainen vereist een NVIDIA- of AMD-GPU.",
+      generic: "Trainen is niet beschikbaar op dit apparaat.",
+      unsupportedMethod:
+        "Studio kan dit notebook nog niet uitvoeren. Open het in Colab.",
+    },
+    categories: {
+      sft: "Finetuning",
+      vision: "Beeld",
+      grpo: "GRPO / RL",
+      audio: "Audio / TTS",
+      embedding: "Embedding",
+      reasoning: "Redeneren",
+      code: "Code",
+      inference: "Inferentie",
+      raft: "RAFT",
+      classification: "Classificatie",
     },
   },
   modelMemory: {
