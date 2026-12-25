@@ -41,13 +41,15 @@ export const rereadChatTasks = () =>
   useTasksStore.setState((state) => ({ asked: state.asked + 1 }));
 
 /** A task that only ran on stays the same object, so its row is not drawn again. */
-function kept(last: readonly ChatTask[], next: BackgroundTask[]): ChatTask[] {
-  return next.map((task) => {
+function kept(last: ChatTask[], found: BackgroundTask[]): ChatTask[] {
+  const next = found.map((task) => {
     const before = last.find(({ id }) => id === task.id);
     return before?.state === task.state
       ? before
       : { ...task, since: Date.now() - task.elapsedS * 1000 };
   });
+  const same = next.length === last.length && next.every((task, at) => task === last[at]);
+  return same ? last : next;
 }
 
 /** `labels` names the tasks the chat's calls became, so a new one is read at once. */

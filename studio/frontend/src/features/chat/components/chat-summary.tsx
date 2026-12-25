@@ -30,6 +30,7 @@ import {
   CheckListIcon,
   ComputerIcon,
   FileEditIcon,
+  DragDropVerticalIcon,
   GitCommitHorizontalIcon,
   GitMergeIcon,
   GitPullRequestClosedIcon,
@@ -53,13 +54,32 @@ import { WrenchIcon } from "@/lib/wrench-icon";
 import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
+import { Reorder, useDragControls } from "motion/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { compareModelDisplayName } from "../lib/external-model-label";
-import { type SummarySource, linkDomain, threadSources } from "../lib/chat-summary";
+import {
+  type SummarySectionId,
+  type SummarySource,
+  linkDomain,
+  moveSection,
+  threadSources,
+} from "../lib/chat-summary";
+import { setSummaryOrder, useSummaryOrder } from "../stores/summary-order-store";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
@@ -168,20 +188,66 @@ function AddButton({
   );
 }
 
-export function SummarySection({
+const DRAGGING = {
+  backgroundColor: "var(--popover)",
+  borderRadius: 16,
+  boxShadow: "0 4px 16px rgb(0 0 0 / 0.18)",
+  zIndex: 10,
+};
+
+function SectionHandle({ id, label, onPointerDown }: { id: SummarySectionId; label: string; onPointerDown: (event: PointerEvent) => void }) {
+  const t = useT();
+  const hint = t("promptQueue.dragTooltip");
+  const move = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const handle = event.currentTarget;
+    const sections = handle.closest("[data-chat-summary]")?.querySelectorAll<HTMLElement>("[data-summary-section]") ?? [];
+    const { order } = useSummaryOrder.getState();
+    const shown = [...sections].map((section) => section.dataset.summarySection ?? "");
+    const next = moveSection(order, shown, id, event.key);
+    if (next === order) return;
+    event.preventDefault();
+    setSummaryOrder(next);
+    // Moving the section in the page drops its focus.
+    window.requestAnimationFrame(() => handle.focus());
+  };
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild={true}>
+        <button
+          type="button"
+          data-section-handle=""
+          aria-label={`${hint}: ${label}`}
+          aria-description={t("promptQueue.reorderInstructions")}
+          onPointerDown={onPointerDown}
+          onKeyDown={move}
+          className="sidebar-header-action cursor-grab touch-none focus-visible:ring-1 focus-visible:ring-ring active:cursor-grabbing"
+        >
+          <HugeiconsIcon icon={DragDropVerticalIcon} strokeWidth={1.75} className="size-icon" />
+        </button>
+      </TooltipPrimitive.Trigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {hint}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const SectionBounds = createContext<RefObject<HTMLElement | null> | null>(null);
+
+function SummarySection({
   id,
   label,
   add,
-  empty,
   children,
 }: {
-  id: string;
+  id: SummarySectionId;
   label: string;
   add?: ReactNode;
-  empty?: string | null;
   children?: ReactNode;
 }) {
   const t = useT();
+  const controls = useDragControls();
+  const bounds = useContext(SectionBounds);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed()[id] === true);
   const toggle = () => {
     const next = !collapsed;
@@ -192,11 +258,20 @@ export function SummarySection({
     }
   };
   return (
-    <section
+    <Reorder.Item
+      as="section"
+      value={id}
+      dragListener={false}
+      dragControls={controls}
+      dragConstraints={bounds ?? undefined}
+      dragElastic={0}
+      layout="position"
+      whileDrag={DRAGGING}
       data-summary-section={id}
-      className="[&+&]:before:mx-3 [&+&]:before:my-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:block [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+      // The divider takes no room, so a section keeps its height wherever it is dropped.
+      className="relative py-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:absolute [&+&]:before:inset-x-3 [&+&]:before:top-0 [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
     >
-      <div className="group/sidebar-header flex h-[calc(28px*var(--ui-space-scale,1))] items-center gap-1 pl-3 pr-[calc(5px*var(--ui-space-scale,1))] text-ui-14 leading-ui-17 font-medium text-nav-fg/75">
+      <div className="group/sidebar-header flex h-[calc(28px*var(--ui-space-scale,1))] items-center gap-1 pl-3 pr-[calc(9px*var(--ui-space-scale,1))] text-ui-14 leading-ui-17 font-medium text-nav-fg/75">
         <button
           type="button"
           onClick={toggle}
@@ -216,15 +291,17 @@ export function SummarySection({
           />
         </button>
         {add}
+        <SectionHandle
+          id={id}
+          label={label}
+          onPointerDown={(event) => {
+            event.preventDefault();
+            controls.start(event);
+          }}
+        />
       </div>
-      {collapsed ? null : empty ? (
-        <p className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center pl-3 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
-          {empty}
-        </p>
-      ) : (
-        <ul className="flex flex-col">{children}</ul>
-      )}
-    </section>
+      {collapsed ? null : <ul className="flex flex-col">{children}</ul>}
+    </Reorder.Item>
   );
 }
 
@@ -316,11 +393,11 @@ function SourcesSection({ onJump, onClose }: { onJump: (messageId: string) => vo
   const attach = () => afterClose(onClose, () => triggerShortcut("attachFiles"));
   const connect = () => afterClose(onClose, () => openAppsPage());
   const more = sources.length > SUMMARY_PREVIEW_ROWS;
+  if (!sources.length) return null;
   return (
     <SummarySection
       id="sources"
       label={t("chatFiles.summary.sources")}
-      empty={sources.length === 0 ? t("chatFiles.summary.noSources") : null}
       add={
         <DropdownMenu>
           <AddButton label={t("chatFiles.summary.addSource")} asTrigger={true} />
@@ -566,7 +643,7 @@ const PULL_LOOK: Record<PullRequest["state"], [IconSvgElement, string, Translati
 };
 const CHECKS_DOT = {
   passed: "bg-emerald-600 dark:bg-emerald-400",
-  pending: "bg-amber-500 dark:bg-amber-400",
+  pending: "bg-nav-fg-muted",
   failed: "bg-red-600 dark:bg-red-400",
 };
 
@@ -824,11 +901,11 @@ function ConnectorsSection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const names = useEnabledMcpServersStore((state) => state.names);
   const open = () => afterClose(onClose, () => openAppsPage());
+  if (!names.length) return null;
   return (
     <SummarySection
       id="connectors"
       label={t("chatFiles.summary.connectors")}
-      empty={names.length === 0 ? t("chatFiles.summary.noConnectors") : null}
       add={<AddButton label={t("chatFiles.summary.connectApps")} onClick={open} />}
     >
       {names.map((name) => (
@@ -849,23 +926,41 @@ export function ChatSummaryPage({
 }) {
   const t = useT();
   const git = useProjectGit();
+  const order = useSummaryOrder((state) => state.order);
+  const group = useRef<HTMLDivElement>(null);
   const create = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
-  return (
-    <div data-chat-summary="">
-      <EnvironmentSection git={git} onClose={onClose} />
-      <ChangesSection git={git} onClose={onClose} />
-      <ProgressSection onClose={onClose} />
-      <BackgroundTasksSection onClose={onClose} />
+  const sections: Record<SummarySectionId, ReactNode> = {
+    environment: <EnvironmentSection git={git} onClose={onClose} />,
+    changes: <ChangesSection git={git} onClose={onClose} />,
+    activity: <ProgressSection onClose={onClose} />,
+    tasks: <BackgroundTasksSection onClose={onClose} />,
+    outputs: outputs ? (
       <SummarySection
         id="outputs"
         label={t("chatFiles.summary.outputs")}
-        empty={outputs ? null : t("chatFiles.summary.noOutputs")}
         add={<AddButton label={t("chatFiles.summary.createOutput")} onClick={create} />}
       >
         {outputs}
       </SummarySection>
-      <SourcesSection onJump={onJump} onClose={onClose} />
-      <ConnectorsSection onClose={onClose} />
-    </div>
+    ) : null,
+    sources: <SourcesSection onJump={onJump} onClose={onClose} />,
+    connectors: <ConnectorsSection onClose={onClose} />,
+  };
+  return (
+    <SectionBounds.Provider value={group}>
+      <Reorder.Group
+        ref={group}
+        as="div"
+        axis="y"
+        values={order}
+        onReorder={setSummaryOrder}
+        data-chat-summary=""
+        className="my-[calc(-12px*var(--ui-space-scale,1))]"
+      >
+        {order.map((id) => (
+          <Fragment key={id}>{sections[id]}</Fragment>
+        ))}
+      </Reorder.Group>
+    </SectionBounds.Provider>
   );
 }
