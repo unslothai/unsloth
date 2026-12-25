@@ -82,8 +82,8 @@ export function buildImagesTourSteps({
       title: "Say what to make",
       body: (
         <>
-          Type a prompt, add a picture, and pick a size and how many. Settings,
-          at the top right, has the rest.
+          Type a prompt, add a picture, and pick a size and how many. The
+          sliders button above your images has the rest.
         </>
       ),
     },

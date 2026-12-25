@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  FlimSlateIcon,
-  ImageIcon,
-  LibrariesIcon,
-} from "@hugeicons/core-free-icons";
+import { FlimSlateIcon, ImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -130,32 +126,6 @@ export function MediaPageLink({
         </TooltipContent>
       </Tooltip>
     </>
-  );
-}
-
-export function LibraryPageLink({
-  tab,
-  labelClassName,
-  arrowClassName,
-  iconOnly,
-}: {
-  tab: LibraryTab;
-  labelClassName?: string;
-  arrowClassName?: string;
-  iconOnly?: boolean;
-}) {
-  const t = useT();
-  return (
-    <MediaPageLink
-      to="/library"
-      libraryTab={tab}
-      label={t("shell.navigation.library")}
-      tooltip={t("studio.goToLibrary")}
-      icon={LibrariesIcon}
-      labelClassName={labelClassName}
-      arrowClassName={arrowClassName}
-      iconOnly={iconOnly}
-    />
   );
 }
 

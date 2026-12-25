@@ -1,21 +1,20 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-.create-composer {
-  --composer-line: color-mix(in srgb, var(--foreground) 9%, transparent);
-  background-color: color-mix(in srgb, var(--card) 90%, transparent);
-  box-shadow: inset 0 0 0 1px var(--composer-line), 0 1px 2px rgb(0 0 0 / 0.06),
-    0 18px 50px -12px rgb(0 0 0 / 0.28);
-  transition: box-shadow 200ms ease;
+/* Rows as round as they are tall, in a menu whose corner follows them. */
+.create-menu.create-menu[data-slot] {
+  border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
+  padding: calc(7px * var(--ui-space-scale, 1));
 }
-
-.create-composer:has(textarea:focus) {
-  --composer-line: color-mix(in srgb, var(--foreground) 20%, transparent);
-}
-
-.dark .create-composer {
-  box-shadow: inset 0 0 0 1px var(--composer-line), 0 24px 60px -12px
-    rgb(0 0 0 / 0.75);
+.create-menu.create-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="select-item"]
+  ) {
+  border-radius: 9999px !important;
 }
 
 /* Its own surface: the bar behind it has the same grey. */

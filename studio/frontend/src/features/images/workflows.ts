@@ -138,37 +138,3 @@ export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
   reference: "Describe the new picture",
 };
 
-export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, readonly string[]> = {
-  create: [
-    "A cozy wooden cabin on a snowy mountain at dusk, warm light glowing from the windows, pine trees and gently falling snow. Cinematic photo, soft golden light.",
-    "Studio portrait of an elderly fisherman in a yellow raincoat, weathered face, soft side light, dark background, 85mm photo.",
-    "Isometric illustration of a tiny ramen shop on a rainy night, neon sign, steam rising, warm colors against deep blue.",
-    "A glass perfume bottle on wet black stone, water droplets, a single beam of light, minimal product photo.",
-    "Paper cut art of a whale swimming over a sleeping town, layered blue paper, soft shadows.",
-  ],
-  edit: [
-    "Make the sky a bright sunset orange and add a red kite flying above the trees.",
-    "Change the season to winter with fresh snow on the ground, and keep everything else as it is.",
-    "Remove the people in the background.",
-  ],
-  transform: [
-    "Turn this into a watercolor painting with soft pastel colors and loose, visible brush strokes.",
-    "The same scene as a 1980s anime film still, clean lines and flat, rich colors.",
-    "The same scene as a detailed pencil sketch on cream paper.",
-  ],
-  inpaint: [
-    "A fluffy orange cat curled up asleep in the painted area, soft window light, realistic fur.",
-    "A vase of fresh white tulips in the painted area, matching the light of the room.",
-  ],
-  extend: [
-    "Continue the scene outward with more sandy beach, gentle waves and palm trees under a clear blue sky.",
-    "Continue the room outward with matching walls, floor and light.",
-  ],
-  upscale: [
-    "Sharp, highly detailed photo with crisp textures, clean edges and natural colors.",
-  ],
-  reference: [
-    "The character from the reference exploring a neon lit city street at night, cinematic lighting.",
-    "The object from the reference on a sunlit marble table, minimal product photo.",
-  ],
-};

@@ -18,6 +18,7 @@ import {
   TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
+  WallBar,
   TrainButton,
   type WallPending,
   fileIdOf,
@@ -29,7 +30,6 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { RailAdvancedSlot } from "./components/rail-advanced";
-import { LibraryPageLink } from "@/components/media-page-link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
@@ -105,7 +105,6 @@ import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
 import type { ClipSendHandlers } from "./components/clip-card";
 import { sendClipToMusic } from "./components/music-send-to";
 import { SaveVoiceDialog } from "./components/save-voice-dialog";
-import { UseViaApiButton } from "./components/use-via-api-button";
 import { WithClip } from "./components/with-clip";
 import { galleryCache, useAudioGallery, useWorkflowHistory } from "./hooks/use-audio-gallery";
 import { RecommendedModelPicks } from "./components/recommended-model-picks";
@@ -1999,14 +1998,7 @@ export function AudioPage({
         }}
       />
       <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}
-        api={connection || (mode === "transcribe" && transcribeConnection) ? null : (
-          <UseViaApiButton
-            workflow={pageWorkflow}
-            model={selectorValue ?? null}
-          />
-        )}
       >
-        <LibraryPageLink tab="audio" iconOnly={true} />
         <TrainButton
           title={workflowTab.createTrain ? "Fine-tune an audio model" : `Training isn't available for ${workflowTab.label} yet`}
           onClick={openTraining}
@@ -2017,6 +2009,7 @@ export function AudioPage({
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
         <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
           <ToolRail {...tools} dataTour="audio-mode" />
+          <WallBar kind="audio" wall={!stageShown} />
           <WallViewer
             active={active}
             kind="audio"

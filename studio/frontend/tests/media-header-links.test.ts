@@ -7,7 +7,6 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const LINK = readSrc("components/media-page-link.tsx");
-const API = readSrc("components/media-api-button.tsx");
 const IMAGES = readSrc("features/images/images-page.tsx");
 const VIDEO = readSrc("features/video/video-page.tsx");
 const STORE = readSrc("features/images/stores/image-workflow-store.ts");
@@ -24,27 +23,24 @@ test("media header links are the chat header's icon buttons, without a divider",
   assert.match(iconOnly, /className=\{cn\(\s*HEADER_ICON_BUTTON,/);
   assert.match(iconOnly, /className="size-icon"/);
   assert.doesNotMatch(iconOnly, /w-px|labelClassName/);
-  assert.match(API, /className=\{HEADER_ICON_BUTTON\}/);
-  assert.doesNotMatch(API, /@\[84rem\]/);
 });
 
-test("one header for every mode: the model and its API, what to make, then Library, Train and Settings", () => {
+test("one header for every mode: the model, what to make, then Train", () => {
   const layout = readSrc("features/create/create-layout.tsx");
-  for (const [page, kind, tab] of [
-    [IMAGES, "images", "images"],
-    [VIDEO, "video", "videos"],
+  const audio = readSrc("features/audio/audio-page.tsx");
+  for (const [page, kind] of [
+    [IMAGES, "images"],
+    [VIDEO, "video"],
   ]) {
     assert.equal(page.match(/<CreateHeader$/gm)?.length, 1, kind);
-    assert.match(
-      page,
-      new RegExp(
-        `api=\\{pageMode [!=]== "\\w+" && <MediaApiButton kind="${kind}"[\\s\\S]{0,400}<LibraryPageLink tab="${tab}" iconOnly=\\{true\\} />[\\s\\S]{0,160}<TrainButton`,
-      ),
-    );
+    assert.match(page, /<TrainButton/);
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
-  assert.match(layout, /\{children\}\s*\{settings && <SettingsButton \/>\}/);
+  for (const page of [IMAGES, VIDEO, audio]) {
+    assert.doesNotMatch(page, /LibraryPageLink|ApiButton/);
+    assert.equal(page.match(/<WallBar\b/g)?.length, 1);
+  }
   assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
   assert.match(
     layout,
@@ -54,6 +50,13 @@ test("one header for every mode: the model and its API, what to make, then Libra
     LINK,
     /icon=\{to === "\/images" \? ImageIcon : FlimSlateIcon\}/,
   );
+});
+
+test("search, filter and settings share the bar over the results", () => {
+  const layout = readSrc("features/create/create-layout.tsx");
+  const bar = layout.slice(layout.indexOf("export function WallBar("), layout.indexOf("export function CreateHeader("));
+  assert.match(bar, /<WallSearch \/>\s*<WallFilter \/>[\s\S]*<WallMenu kind=\{kind\} \/>\}\s*<SettingsButton \/>/);
+  assert.match(layout, /const label = open \? "Hide settings" : "Show settings";[\s\S]{0,200}aria-label=\{label\}/);
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {

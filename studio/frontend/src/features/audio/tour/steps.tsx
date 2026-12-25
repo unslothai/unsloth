@@ -200,12 +200,12 @@ export function buildAudioTourSteps({
         workflow === "music" ? (
           <>
             Lyrics, plus a description of the style where the model takes one.
-            Settings, at the top right, has the rest.
+            The sliders button at the top right has the rest.
           </>
         ) : (
           <>
             Your text, plus voice and style where the model supports them.
-            Settings, at the top right, has length and temperature.
+            The sliders button at the top right has length and temperature.
           </>
         ),
     },

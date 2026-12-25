@@ -15,7 +15,6 @@ export {
   COMPOSER_STOP,
   ComposerChip,
   ComposerChipsSlot,
-  ComposerExample,
   ComposerPopover,
   ComposerPrompt,
   ComposerSelect,
@@ -34,6 +33,7 @@ export {
   RatioTiles,
   TOOL_STRIP_PANE,
   TrainButton,
+  WallBar,
 } from "./create-layout";
 export {
   AddPictureButton,
@@ -54,7 +54,7 @@ export {
 } from "./create-tools";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
-export { PictureStrip } from "./picture-thumbs";
+export { PictureGrid, PictureStrip } from "./picture-thumbs";
 export {
   type FormSettings,
   ModelSettingsBar,

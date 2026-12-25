@@ -24,10 +24,8 @@ import { AudioHistoryProvider } from "../components/audio-source-input";
 import { ComposerChips } from "../components/composer-parts";
 import { LyricsEditor } from "../components/lyrics-editor";
 import { MusicEditInputs } from "../components/music-edit-inputs";
-import { useNextExample } from "../components/prompt-examples";
 import type { MusicGeneration } from "../hooks/use-music-generation";
 import {
-  MUSIC_EXAMPLES,
   durationLabel,
   exampleLyrics,
   instrumentalChoice,
@@ -158,19 +156,9 @@ function SongInputs({
   const showLyrics = lyricsShown(rule, instrumental.value);
   const required = rule.lyrics === "required";
   const [writing, setWriting] = useState(false);
-  const nextExample = useNextExample(
-    instrumental.value
-      ? MUSIC_EXAMPLES.instrumental
-      : MUSIC_EXAMPLES.description,
-  );
   return (
     <>
       <ComposerPrompt
-        onExample={
-          description.trim() || disabled
-            ? undefined
-            : () => setDescription(nextExample())
-        }
         onClear={description ? () => setDescription("") : undefined}
       >
         <Textarea
@@ -202,17 +190,6 @@ function SongInputs({
             rule.section_case,
             "Morning light through the pines…\n\n…",
           )}
-          onExample={
-            lyrics.trim()
-              ? undefined
-              : () =>
-                  setLyrics(
-                    exampleLyrics(
-                      rule.section_case,
-                      MUSIC_EXAMPLES.lyrics[0].text,
-                    ),
-                  )
-          }
         />
       ) : null}
       <ComposerChips>
@@ -261,16 +238,10 @@ function SfxInputs({
   disabled: boolean;
 }) {
   const patch = useAudioMusicStore.getState().patchDraft;
-  const nextExample = useNextExample(MUSIC_EXAMPLES.sfx);
   const { prompt } = music.sfx;
   return (
     <>
       <ComposerPrompt
-        onExample={
-          prompt.trim() || disabled
-            ? undefined
-            : () => patch("sfx", { prompt: nextExample() })
-        }
         onClear={prompt ? () => patch("sfx", { prompt: "" }) : undefined}
       >
         <Textarea

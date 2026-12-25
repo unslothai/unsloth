@@ -9,7 +9,7 @@ import {
   transitionBrowserAccount,
 } from "../src/lib/account-transition.ts";
 import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
-import { WORKFLOW_EXAMPLE_PROMPTS, WORKFLOW_PLACEHOLDERS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
+import { WORKFLOW_PLACEHOLDERS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
 
 function withStorage(storage: unknown, run: () => void) {
   const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -54,17 +54,8 @@ test("unavailable storage reads as nothing saved", () => {
   });
 });
 
-test("every image workflow has its own hint and short example prompt", () => {
+test("every image workflow has its own hint", () => {
   assert.equal(new Set(WORKFLOW_TABS.map(({ id }) => WORKFLOW_PLACEHOLDERS[id])).size, WORKFLOW_TABS.length);
-  const examples = WORKFLOW_TABS.flatMap(({ id }) => {
-    assert.ok(WORKFLOW_EXAMPLE_PROMPTS[id].length > 0, id);
-    return WORKFLOW_EXAMPLE_PROMPTS[id];
-  });
-  assert.equal(new Set(examples).size, examples.length);
-  for (const example of examples) {
-    assert.ok(example.length > 0 && example.length < 200);
-    assert.ok(!example.includes("\u2014"));
-  }
 });
 
 function accountBrowser(account: string) {

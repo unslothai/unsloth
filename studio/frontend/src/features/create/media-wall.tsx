@@ -62,6 +62,7 @@ import {
   neighbour,
   toggled,
 } from "@/lib/strip-selection";
+import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 import { StopRing } from "./composer";
@@ -98,6 +99,8 @@ const GAP = 8;
 const NOTHING: ReadonlySet<string> = new Set();
 const TILE_NOTE =
   "pointer-events-none rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white";
+const TILE_BUTTON =
+  "flex h-8 items-center gap-1.5 rounded-full bg-black/60 text-ui-12 font-medium text-white outline-none backdrop-blur-md transition-colors hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white";
 const ON_HOVER =
   "opacity-0 transition-opacity focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
@@ -112,7 +115,7 @@ function PendingTile({ tile }: { tile: WallPending }) {
   return (
     <div
       data-testid="wall-pending"
-      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-2xl"
+      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-[18px]"
     >
       {tile.preview && (
         <img
@@ -190,7 +193,7 @@ function AudioFace({ item }: { item: LibraryItem }) {
   }, [peaks]);
   const seconds = item.media?.durationS ?? item.audio?.durationS;
   return (
-    <div className="absolute inset-0 flex flex-col justify-between gap-2 rounded-2xl bg-card p-3.5 ring-1 ring-border/60 transition-colors group-hover/tile:bg-muted">
+    <div className="absolute inset-0 flex flex-col justify-between gap-2 rounded-[18px] bg-card p-3.5 ring-1 ring-border/60 transition-colors group-hover/tile:bg-muted">
       <div className="flex min-w-0 items-center gap-3 pr-16">
         <button
           type="button"
@@ -281,7 +284,7 @@ const WallTile = memo(function WallTile({
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
-        "absolute inset-0 rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "absolute inset-0 rounded-[18px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         ticked && "ring-3 ring-foreground",
         // Over the play button too, so a tap anywhere picks.
         picking && "z-20",
@@ -310,7 +313,7 @@ const WallTile = memo(function WallTile({
       }}
     >
       {visual ? (
-        <div className="absolute inset-0 overflow-hidden rounded-2xl bg-muted">
+        <div className="absolute inset-0 overflow-hidden rounded-[18px] bg-muted">
           {url && (
             <img
               src={url}
@@ -336,14 +339,14 @@ const WallTile = memo(function WallTile({
         <>
           <TileTick ticked={ticked} />
           {versions > 1 && (
-            <span className={cn(TILE_NOTE, "absolute right-2 top-2")}>
+            <span className={cn(TILE_NOTE, "absolute right-2.5 top-2.5")}>
               {versions} versions
             </span>
           )}
         </>
       ) : (
         <>
-          <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1">
+          <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1">
             {visual && media === "video" && seconds ? (
               <span className={TILE_NOTE}>{formatClock(seconds)}</span>
             ) : null}
@@ -361,26 +364,56 @@ const WallTile = memo(function WallTile({
               />
             )}
           </span>
-          {visual && action && (
-            <button
-              type="button"
-              onClick={() => action.run(item)}
+          {visual && (
+            <div
               className={cn(
-                "absolute bottom-2.5 left-2.5 flex h-8 items-center gap-1.5 rounded-full bg-black/60 px-3 text-ui-12 font-medium text-white outline-none backdrop-blur-md hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white pointer-coarse:hidden",
+                "absolute bottom-2.5 right-2.5 flex items-center gap-1.5 pointer-coarse:hidden",
                 ON_HOVER,
               )}
             >
-              <HugeiconsIcon
-                icon={action.icon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-              {action.label}
-            </button>
+              <button
+                type="button"
+                aria-label={
+                  favorite ? "Remove from favorites" : "Add to favorites"
+                }
+                title={favorite ? "Remove from favorites" : "Add to favorites"}
+                aria-pressed={favorite}
+                onClick={() =>
+                  void useLibraryFavoritesStore
+                    .getState()
+                    .setFavorite(item.id, !favorite)
+                }
+                className={cn(
+                  TILE_BUTTON,
+                  "w-8 justify-center",
+                  favorite && "text-amber-300",
+                )}
+              >
+                <HugeiconsIcon
+                  icon={StarPointedIcon}
+                  strokeWidth={1.75}
+                  className={cn("size-4", favorite && "[&_path]:fill-current")}
+                />
+              </button>
+              {action && (
+                <button
+                  type="button"
+                  onClick={() => action.run(item)}
+                  className={cn(TILE_BUTTON, "px-3")}
+                >
+                  <HugeiconsIcon
+                    icon={action.icon}
+                    strokeWidth={1.75}
+                    className="size-4"
+                  />
+                  {action.label}
+                </button>
+              )}
+            </div>
           )}
           <div
             className={cn(
-              "absolute right-2 top-2 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
+              "absolute right-2.5 top-2.5 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
               ON_HOVER,
             )}
           >
@@ -677,7 +710,7 @@ export function MediaWall({
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (

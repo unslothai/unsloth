@@ -30,7 +30,6 @@ export function LyricsEditor({
   sectionCase,
   disabled,
   placeholder,
-  onExample,
 }: {
   id: string;
   label: string;
@@ -40,7 +39,6 @@ export function LyricsEditor({
   sectionCase: MusicModeRule["section_case"];
   disabled: boolean;
   placeholder?: string;
-  onExample?: () => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const inserted = useRef(false);
@@ -67,18 +65,6 @@ export function LyricsEditor({
       hint="Section tags such as [verse] and [chorus] shape the song."
       action={
         <span className="flex shrink-0 items-center gap-3">
-          {onExample ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              className={COMPOSER_FIELD_ACTION}
-              onClick={onExample}
-            >
-              Try an example
-            </Button>
-          ) : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild={true}>
               <Button

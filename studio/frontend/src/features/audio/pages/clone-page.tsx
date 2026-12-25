@@ -20,7 +20,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useState } from "react";
 import type { AudioGalleryClip } from "../api";
 import type { AudioSourceSelection } from "../audio-run-request";
-import { SPEECH_TEXT_EXAMPLES } from "../audio-workspace-constants";
 import {
   COMPOSER_FIELD_ACTION,
   COMPOSER_FIELD_INPUT,
@@ -28,7 +27,6 @@ import {
   ComposerField,
   TranscriberError,
 } from "../components/composer-parts";
-import { useNextExample } from "../components/prompt-examples";
 import {
   AudioHistoryProvider,
   AudioSourceInput,
@@ -75,7 +73,6 @@ function CloneInputs({
   const setText = useAudioCloneStore((state) => state.setText);
   const setLanguage = useAudioCloneStore((state) => state.setLanguage);
   const { transcriber, transcriptField, reference } = clone;
-  const nextExample = useNextExample(SPEECH_TEXT_EXAMPLES);
   const referenceUsable =
     reference !== null &&
     !clone.referenceExpired &&
@@ -141,7 +138,6 @@ function CloneInputs({
 
       <div data-tour="audio-clone-text">
         <ComposerPrompt
-          onExample={clone.text.trim() ? undefined : () => setText(nextExample())}
           onClear={clone.text ? () => setText("") : undefined}
         >
           <Textarea

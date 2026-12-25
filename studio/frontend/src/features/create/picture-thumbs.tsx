@@ -97,7 +97,7 @@ function UploadTile({
             aria-label="Upload a picture"
             onClick={() => input.current?.click()}
             className={cn(
-              "flex aspect-square shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex aspect-square shrink-0 items-center justify-center rounded-lg bg-wash-8 text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               className,
             )}
           >
@@ -186,7 +186,7 @@ export function PictureStrip({
   }, [active, current]);
   if (stacks.length === 0) return null;
   return (
-    <div className="pointer-events-none absolute inset-y-0 right-4 z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="pointer-events-none absolute inset-y-0 right-4 z-20 hidden items-center pb-2 pt-14 @[44rem]:flex">
       <div
         ref={ref}
         role="toolbar"
@@ -197,7 +197,7 @@ export function PictureStrip({
           shown < stacks.length &&
           setShown(shown + PAGE)
         }
-        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-3xl bg-card/95 p-2 shadow-lg ring-1 ring-border/70 backdrop-blur-xl [scrollbar-width:none]"
+        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-3xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]"
       >
         <UploadTile onFile={onFile} />
         {stacks

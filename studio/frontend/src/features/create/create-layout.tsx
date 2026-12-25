@@ -187,7 +187,7 @@ function WallFilter() {
       type="button"
       title="Show all results"
       onClick={showNew}
-      className="create-pop mr-1 flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-control-accent/15 pl-3 pr-2 text-ui-12 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
+      className="create-pop flex h-[calc(38px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
     >
       {shown.join(", ")}
       <HugeiconsIcon
@@ -199,14 +199,14 @@ function WallFilter() {
   );
 }
 
-function WallSearch({ className }: { className?: string }) {
+function WallSearch() {
   const query = useCreateView((s) => s.query);
   const setQuery = useCreateView((s) => s.setQuery);
   return (
     <label
       className={cn(
-        "h-[calc(34px*var(--ui-space-scale,1))] items-center gap-2 rounded-full border border-border pl-3 pr-1 text-ui-13 focus-within:border-ring dark:border-transparent dark:bg-wash-5 dark:focus-within:border-ring",
-        className,
+        BAR_SURFACE,
+        "flex min-w-0 flex-1 items-center gap-2.5 pl-4 pr-1.5 text-ui-14 focus-within:border-ring dark:focus-within:border-ring",
       )}
     >
       <HugeiconsIcon
@@ -238,6 +238,11 @@ function WallSearch({ className }: { className?: string }) {
   );
 }
 
+const BAR_SURFACE =
+  "h-[calc(38px*var(--ui-space-scale,1))] rounded-full border border-border dark:border-transparent dark:bg-wash-5";
+const BAR_BUTTON =
+  "grid h-full w-[calc(38px*var(--ui-space-scale,1))] cursor-pointer place-items-center rounded-full text-foreground/85 outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-10";
+
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
     origin,
@@ -251,10 +256,11 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setPicked,
   } = useCreateView();
   const shelf = SHELF[kind];
+  const page = MEDIA.find(({ value }) => value === kind);
   return (
     <StripMenu
       active={true}
-      noun="results"
+      noun={everything ? "media" : (page?.all ?? "media")}
       shelf={shelf}
       filter={origin}
       filters={kind === "images" || everything ? ORIGINS : []}
@@ -268,7 +274,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
           onChange: setStarred,
         },
         {
-          label: `Show ${MEDIA.find(({ value }) => value === kind)?.others} too`,
+          label: `Show ${page?.others} too`,
           checked: everything,
           onChange: setEverything,
         },
@@ -277,113 +283,121 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       onOpenArchive={() =>
         useSettingsDialogStore.getState().openArchivedMedia(shelf)
       }
+      buttonClassName={BAR_BUTTON}
     >
       <TileSize />
     </StripMenu>
   );
 }
 
-/** Over the panel it opens, where Chat keeps its own. */
 function SettingsButton() {
   const open = useCreateView((s) => s.panelOpen);
   const setOpen = useCreateView((s) => s.setPanelOpen);
+  const label = open ? "Hide settings" : "Show settings";
   return (
-    <button
-      type="button"
-      title={open ? "Hide settings" : "Show settings"}
-      aria-label={open ? "Hide settings" : "Show settings"}
-      aria-pressed={open}
-      onClick={() => setOpen(!open)}
-      className={cn(
-        HEADER_PILL,
-        open
-          ? "bg-foreground text-background"
-          : "bg-wash-8 text-foreground hover:bg-wash-15",
-      )}
-    >
-      <HugeiconsIcon
-        icon={FilterHorizontalCircleIcon}
-        strokeWidth={1.75}
-        className="size-4"
-      />
-      <span className="@max-[56rem]:hidden">Settings</span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={open}
+          onClick={() => setOpen(!open)}
+          className={cn(
+            BAR_BUTTON,
+            open &&
+              "bg-foreground text-background hover:bg-foreground hover:text-background hover:opacity-90",
+          )}
+        >
+          <HugeiconsIcon
+            icon={FilterHorizontalCircleIcon}
+            strokeWidth={1.75}
+            className="size-5"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
-/** The model, what to make, then what the wall shows. `onHome` is set while something else covers the wall. */
+/** Over the results: search, what they show, then the panel that opens at their side. */
+export function WallBar({
+  kind,
+  wall = true,
+  className,
+}: {
+  kind: MediaRailKind;
+  /** Off while a tool covers the results: only the settings stay. */
+  wall?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "relative z-30 flex shrink-0 items-center justify-end gap-2 pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pb-2 pt-1.5 max-sm:px-3",
+        className,
+      )}
+    >
+      {wall && (
+        <>
+          <WallSearch />
+          <WallFilter />
+        </>
+      )}
+      <div className={cn(BAR_SURFACE, "flex shrink-0 items-stretch")}>
+        {wall && <WallMenu kind={kind} />}
+        <SettingsButton />
+      </div>
+    </div>
+  );
+}
+
+/** The model, what to make, then training. `onHome` is set while something else covers the results. */
 export function CreateHeader({
   kind,
   model,
-  api,
   onHome,
   back = false,
-  settings = true,
   children,
 }: {
   kind: MediaRailKind;
   model?: ReactNode;
-  /** How to call the model from code, beside its name. */
-  api?: ReactNode;
   onHome?: () => void;
   back?: boolean;
-  /** Off while the page shows something without a settings panel. */
-  settings?: boolean;
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
   return (
-    <>
-      <div
-        className={cn(
-          "pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[44rem]:gap-1.5",
-          "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
-          isMobile
-            ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
-            : !pinned && isTauri
-              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-              : "pl-4",
-        )}
-      >
-        {!isMobile && (
-          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
-            {back && onHome && (
-              <HeaderButton
-                label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-                icon={ChevronLeftStandardIcon}
-                onClick={onHome}
-              />
-            )}
-            {model}
-            {api}
-          </div>
-        )}
-        <MediaSwitch kind={kind} onHome={onHome} />
-        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 justify-self-end">
-          {!onHome && (
-            <>
-              <span className="contents @max-[60rem]:hidden">
-                <WallFilter />
-              </span>
-              <WallSearch className="flex w-40 @max-[72rem]:w-32 @max-[60rem]:hidden" />
-              <span className="contents @max-[60rem]:hidden">
-                <WallMenu kind={kind} />
-              </span>
-            </>
+    <div
+      className={cn(
+        "pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[44rem]:gap-1.5",
+        "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+        isMobile
+          ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
+          : !pinned && isTauri
+            ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+            : "pl-4",
+      )}
+    >
+      {!isMobile && (
+        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
+          {back && onHome && (
+            <HeaderButton
+              label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+              icon={ChevronLeftStandardIcon}
+              onClick={onHome}
+            />
           )}
-          {isMobile && api}
-          {children}
-          {settings && <SettingsButton />}
-        </div>
-      </div>
-      {!onHome && (
-        <div className="relative z-10 hidden shrink-0 items-center gap-1 px-4 pb-1 pt-1.5 @max-[60rem]:flex max-sm:px-3">
-          <WallSearch className="flex min-w-0 flex-1" />
-          <WallFilter />
-          <WallMenu kind={kind} />
+          {model}
         </div>
       )}
-    </>
+      <MediaSwitch kind={kind} onHome={onHome} />
+      <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 justify-self-end">
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -588,7 +602,7 @@ export function AdvancedSettings({
   const setOpen = useCreateView((s) => s.setAdvancedOpen);
   const id = useId();
   return (
-    <section className="grid gap-4 border-t border-border/60 pt-2">
+    <section className="grid grid-cols-1 gap-4 border-t border-border/60 pt-2">
       <button
         type="button"
         aria-expanded={open}
@@ -601,7 +615,7 @@ export function AdvancedSettings({
               currentTarget.scrollIntoView({ block: "start" }),
             );
         }}
-        className="-mx-2 flex h-10 items-center gap-2 rounded-xl px-2 text-ui-14 font-medium outline-none transition-colors hover:bg-wash-5 focus-visible:ring-2 focus-visible:ring-ring"
+        className="-mx-2 flex h-10 scroll-mt-4 items-center gap-2 rounded-xl px-2 text-ui-14 font-medium outline-none transition-colors hover:bg-wash-5 focus-visible:ring-2 focus-visible:ring-ring"
       >
         Advanced
         {changed && !open && (
@@ -618,7 +632,7 @@ export function AdvancedSettings({
           )}
         />
       </button>
-      <div id={id} className="grid gap-4 empty:hidden">
+      <div id={id} className="grid grid-cols-1 gap-4 empty:hidden">
         {open && children}
       </div>
     </section>
@@ -626,7 +640,7 @@ export function AdvancedSettings({
 }
 
 /** The settings below the panel's title. A classic scrollbar comes out of the padding, not the content. */
-export const CREATE_PANEL_BODY = `${EVEN_LABELS} hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-8 [scrollbar-gutter:stable] max-sm:px-4 @[56rem]:pr-[calc(var(--spacing)*6-var(--classic-scrollbar-width,0px))]`;
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto pt-4 [mask-image:linear-gradient(to_bottom,transparent,#000_1.25rem)] [&>*]:min-w-0 px-6 pb-8 [scrollbar-gutter:stable] max-sm:px-4 @[56rem]:pr-[calc(var(--spacing)*6-var(--classic-scrollbar-width,0px))]`;
 
 const MAIN_MIN = 440;
 
@@ -672,55 +686,58 @@ export function CreatePanel({
       hidden={!open}
       style={{ maxWidth: `${max * rail.scale}px` }}
       className={cn(
-        "relative w-[var(--media-rail-width,408px)] shrink-0 pb-4 pr-4 pt-1.5 @max-[56rem]:absolute @max-[56rem]:inset-0 @max-[56rem]:z-30 @max-[56rem]:w-full @max-[56rem]:!max-w-none @max-[56rem]:bg-background @max-[56rem]:p-0",
+        "relative w-[var(--media-rail-width,376px)] shrink-0 pb-4 pr-4 pt-1.5 @max-[56rem]:absolute @max-[56rem]:inset-0 @max-[56rem]:z-30 @max-[56rem]:w-full @max-[56rem]:!max-w-none @max-[56rem]:bg-background @max-[56rem]:p-0",
         open ? "flex items-start" : "hidden",
       )}
     >
-      <PanelResizeHandle
-        edge="left"
-        open={true}
-        width={width}
-        stored={rail.stored}
-        min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
-        max={max}
-        scale={rail.scale}
-        clamp={(px) => Math.min(rail.clamp(px), max)}
-        setWidth={(px) => rail.setWidth(Math.min(px, max))}
-        resetWidth={rail.resetWidth}
-        onToggle={() => {}}
-        target={() =>
-          ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ?? null
-        }
-        cssVar="--media-rail-width"
-        measure={() => width}
-        label="Resize settings panel"
-        toggleLabel="Resize settings panel"
-        hideTooltip={true}
-        dataSlot="media-rail-resize-handle"
-        className="@max-[56rem]:hidden"
-      />
-      <div className="create-rise flex max-h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:h-full @max-[56rem]:rounded-none @max-[56rem]:bg-transparent @max-[56rem]:ring-0">
-        <div className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-3 max-sm:px-4 @max-[56rem]:pt-1">
-          <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
-            {title}
-          </h2>
-          {action}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Close settings"
-            onClick={() => setOpen(false)}
-            className="-mr-2 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-          >
-            <HugeiconsIcon
-              icon={Cancel01Icon}
-              strokeWidth={1.75}
-              className="size-icon"
-            />
-          </Button>
+      <div className="relative flex max-h-full min-w-0 flex-1 @max-[56rem]:h-full">
+        <PanelResizeHandle
+          edge="left"
+          open={true}
+          width={width}
+          stored={rail.stored}
+          min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
+          max={max}
+          scale={rail.scale}
+          clamp={(px) => Math.min(rail.clamp(px), max)}
+          setWidth={(px) => rail.setWidth(Math.min(px, max))}
+          resetWidth={rail.resetWidth}
+          onToggle={() => {}}
+          target={() =>
+            ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ??
+            null
+          }
+          cssVar="--media-rail-width"
+          measure={() => width}
+          label="Resize settings panel"
+          toggleLabel="Resize settings panel"
+          hideTooltip={true}
+          dataSlot="media-rail-resize-handle"
+          className="inset-y-7 @max-[56rem]:hidden after:inset-y-auto after:left-1.5 after:top-1/2 after:h-9 after:w-1 after:-translate-y-1/2 after:rounded-full after:opacity-0 after:transition-opacity hover:after:bg-muted-foreground/50 hover:after:opacity-100 focus-visible:after:opacity-100 data-dragging:after:bg-muted-foreground data-dragging:after:opacity-100"
+        />
+        <div className="create-rise flex max-h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:h-full @max-[56rem]:rounded-none @max-[56rem]:bg-transparent @max-[56rem]:ring-0">
+          <div className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-1 max-sm:px-4 @max-[56rem]:pt-1">
+            <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
+              {title}
+            </h2>
+            {action}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close settings"
+              onClick={() => setOpen(false)}
+              className="-mr-2 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            >
+              <HugeiconsIcon
+                icon={Cancel01Icon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+            </Button>
+          </div>
+          {children}
         </div>
-        {children}
       </div>
     </aside>
   );

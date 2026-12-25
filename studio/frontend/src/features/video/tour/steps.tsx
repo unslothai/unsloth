@@ -69,8 +69,8 @@ const createSteps: TourStep[] = [
     body: (
       <>
         Type a prompt, then pick a size and a length. Those two drive memory and
-        time most, so start small. Settings, at the top right, has
-        the rest.
+        time most, so start small. The sliders button above your
+        videos has the rest.
       </>
     ),
   },

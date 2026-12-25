@@ -14,9 +14,9 @@ import { cn } from "@/lib/utils";
 
 /** The rail's rendered width, leaving the same preview minimum as its page. */
 const RAIL_BOX_WIDTH: Record<MediaRailKind, string> = {
-  images: "min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100% - var(--media-header-min-width,13rem)))",
-  video: "min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100% - var(--media-header-min-width,13rem)))",
-  audio: "min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100% - 13rem))",
+  images: "min(var(--media-rail-width,calc(376px*var(--ui-space-scale,1))),calc(100% - var(--media-header-min-width,13rem)))",
+  video: "min(var(--media-rail-width,calc(376px*var(--ui-space-scale,1))),calc(100% - var(--media-header-min-width,13rem)))",
+  audio: "min(var(--media-rail-width,calc(376px*var(--ui-space-scale,1))),calc(100% - 13rem))",
 };
 
 /** Paints `--media-rail-width` on the page root so the header and rail move together. */

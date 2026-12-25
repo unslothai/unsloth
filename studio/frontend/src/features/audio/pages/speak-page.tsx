@@ -13,14 +13,12 @@ import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps } from "react";
-import { SPEECH_TEXT_EXAMPLES } from "../audio-workspace-constants";
 import {
   COMPOSER_FIELD_INPUT,
   ComposerChips,
   ComposerField,
 } from "../components/composer-parts";
 import { Field } from "../components/field";
-import { useNextExample } from "../components/prompt-examples";
 import type { SpeakConnection } from "../hooks/use-speak-connection";
 import { TtsRailFields } from "./tts-workspace";
 
@@ -49,13 +47,9 @@ export function SpeakConnectionRail({
   setSpeed: (value: number) => void;
   disabled: boolean;
 }) {
-  const nextExample = useNextExample(SPEECH_TEXT_EXAMPLES);
   return (
     <>
-      <ComposerPrompt
-        onExample={prompt.trim() ? undefined : () => setPrompt(nextExample())}
-        onClear={prompt ? () => setPrompt("") : undefined}
-      >
+      <ComposerPrompt onClear={prompt ? () => setPrompt("") : undefined}>
         <Textarea
           data-type-to-activate="prompt"
           id="audio-prompt"

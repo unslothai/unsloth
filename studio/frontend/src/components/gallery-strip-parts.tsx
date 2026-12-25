@@ -23,7 +23,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ToolbarTip } from "@/features/library";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -35,9 +34,14 @@ export function TileTick({ ticked }: { ticked: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={cn(MARK, "left-1 top-1 z-30 size-4.5 ring-1 ring-wash-30", ticked && "bg-foreground text-background ring-foreground")}
+      className={cn(
+        MARK,
+        // Level with the corner's curve on every tile.
+        "left-2.5 top-2.5 z-30 size-5.5 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
+        ticked && "bg-foreground text-background ring-background dark:bg-foreground",
+      )}
     >
-      {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3" />}
+      {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3.5" />}
     </span>
   );
 }
@@ -59,6 +63,7 @@ export function StripMenu<T extends string>({
   toggles,
   onSelect,
   onOpenArchive,
+  buttonClassName,
   children,
 }: {
   active: boolean;
@@ -73,6 +78,7 @@ export function StripMenu<T extends string>({
   toggles: readonly { label: string; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect: () => void;
   onOpenArchive: () => void;
+  buttonClassName: string;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -92,7 +98,7 @@ export function StripMenu<T extends string>({
             onKeyDown={() => {
               byKeyboard.current = true;
             }}
-            className={cn(HEADER_ICON_BUTTON, shown && "bg-nav-surface-hover")}
+            className={cn(buttonClassName, shown && "bg-wash-10")}
           >
             <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
           </button>
@@ -100,9 +106,10 @@ export function StripMenu<T extends string>({
       </ToolbarTip>
       <DropdownMenuContent
         align="end"
+        sideOffset={8}
         // Focus returned after a mouse click would draw the keyboard ring.
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
-        className="unsloth-plus-menu sidebar-row-menu w-60"
+        className="unsloth-plus-menu sidebar-row-menu create-menu w-60"
       >
         {children && (
           <>

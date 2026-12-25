@@ -54,7 +54,6 @@ import {
   ComposerChip,
   ComposerDrop,
   ComposerPictures,
-  ComposerExample,
   CreateDock,
   CreateHeader,
   CreatePanel,
@@ -68,6 +67,7 @@ import {
   TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
+  WallBar,
   StopRing,
   TrainButton,
   type WallPending,
@@ -99,8 +99,6 @@ import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
-import { MediaApiButton } from "@/components/media-api-button";
-import { LibraryPageLink } from "@/components/media-page-link";
 import {
   type AdapterDeployRequest,
   useImageWorkflowStore,
@@ -451,13 +449,6 @@ import {
   queuedVideoLabel,
   queuedVideoNext,
 } from "./video-queue";
-
-const VIDEO_EXAMPLE_PROMPTS = [
-  "A slow cinematic shot down a quiet Kyoto street at sunrise, cherry blossom petals drifting in the air, a shopkeeper opening a wooden storefront, warm natural light.",
-  "Aerial shot over a misty pine forest at dawn, the camera glides forward and reveals a still lake, soft golden light.",
-  "Close-up of coffee pouring into a glass cup in slow motion, steam rising, dark background, a single warm light.",
-  "A red fox trots through fresh snow toward the camera, breath visible in the cold air, shallow depth of field.",
-];
 
 // Host-dependent: a Mac gets only GGUF rows. The load kind per artifact comes from loadSpecFor.
 function useVideoModels(
@@ -909,13 +900,13 @@ function AdvancedSelect({
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2">
-        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground">
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs font-medium text-muted-foreground">
           {label}
           {hint && <InfoHint>{hint}</InfoHint>}
           {badge}
         </span>
         <Select value={value} onValueChange={onValueChange}>
-          <SelectTrigger className="h-8 w-[calc(160px*var(--ui-space-scale,1))] max-sm:w-[min(calc(160px*var(--ui-space-scale,1)),50vw)] text-xs">
+          <SelectTrigger className="h-8 w-[min(calc(160px*var(--ui-space-scale,1)),50%)] shrink-0 text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -4585,8 +4576,6 @@ function VideoGenerator({
     busy === null &&
     status !== null &&
     (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
-  const exampleAt = useRef(0);
-  const nextExample = () => VIDEO_EXAMPLE_PROMPTS[exampleAt.current++ % VIDEO_EXAMPLE_PROMPTS.length];
   const recallPrompt = usePromptHistory("video", setPrompt);
   const dropTargets: DropTarget[] = supportsReferences
     ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }]
@@ -4849,11 +4838,8 @@ function VideoGenerator({
         }
         onHome={pageMode === "create" ? undefined : () => setPageMode("create")}
         back={pageMode !== "create"}
-        settings={pageMode === "create"}
-        api={pageMode === "create" && <MediaApiButton kind="video" model={status?.loaded ? (status.repo_id ?? null) : null} />}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        <LibraryPageLink tab="videos" iconOnly={true} />
         {(pageMode === "train" || canTrain) && (
           <span data-tour="video-mode" className="flex">
             <TrainButton
@@ -4899,6 +4885,7 @@ function VideoGenerator({
             className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
           >
             <ToolRail {...tools} dataTour="video-tools" />
+            <WallBar kind="video" />
             <input
               ref={importFileRef}
               type="file"
@@ -5074,7 +5061,6 @@ function VideoGenerator({
                         </ComposerChip>
                       </>
                     )}
-                    {!prompt && !hasStart && <ComposerExample onClick={() => setPrompt(nextExample())} />}
                   </div>
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
@@ -5789,7 +5775,7 @@ function VideoGenerator({
                   </>
                 )}
               {!hosted && localRefusal === null && (
-                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
+                  <section aria-label="How the model loads" className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
                     <h3 className="font-heading text-sm font-medium">How the model loads</h3>
                     {advancedControls}
                     {status?.loaded && canReapply && (

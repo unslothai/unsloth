@@ -51,7 +51,6 @@ import {
   MOSS_TTS_FRAMES_PER_SECOND,
 } from "../audio-page-policy";
 import {
-  SPEECH_TEXT_EXAMPLES,
   TTS_MAX_TOKENS,
 } from "../audio-workspace-constants";
 import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
@@ -75,7 +74,6 @@ import {
   ClipsDeleteAll,
   ClipsCardEmpty,
 } from "../components/clips-card";
-import { useNextExample } from "../components/prompt-examples";
 import { MusicSendToMenuItems } from "../components/music-send-to";
 import {
   VariationChips,
@@ -220,7 +218,7 @@ export function RunButton({
               align="end"
               side="top"
               sideOffset={8}
-              className="w-max"
+              className="create-menu w-max"
             >
               {others.map((action) => (
                 <DropdownMenuItem key={action.label} onSelect={action.onClick}>
@@ -310,7 +308,6 @@ export function TtsRailFields({
     inputs?: ReactNode;
     claimedOptions?: ReadonlySet<string>;
   }) {
-  const nextExample = useNextExample(SPEECH_TEXT_EXAMPLES);
   const audioOptionSpecs = claimedOptions?.size
     ? allAudioOptionSpecs.filter((spec) => !claimedOptions.has(spec.name))
     : allAudioOptionSpecs;
@@ -322,11 +319,6 @@ export function TtsRailFields({
             musicGeneration
               ? "Lyrics may use sections such as [verse] and [chorus]."
               : undefined
-          }
-          onExample={
-            musicGeneration || prompt.trim() || busy === "generating"
-              ? undefined
-              : () => setPrompt(nextExample())
           }
           onClear={prompt ? () => setPrompt("") : undefined}
         >

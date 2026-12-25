@@ -8,11 +8,9 @@ import {
   type ReactNode,
   type RefObject,
   createContext,
-  useContext,
   useEffect,
   useRef,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
@@ -35,7 +33,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { BulbIcon } from "@/lib/bulb-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { watchComposerClearance } from "@/lib/toast-offset";
@@ -44,7 +41,7 @@ import { cn } from "@/lib/utils";
 import "./create.css";
 
 export const COMPOSER_CARD =
-  "create-composer @container/composer flex w-full flex-col rounded-[28px] p-2.5 backdrop-blur-2xl";
+  "create-composer unsloth-composer-surface @container/composer";
 export const COMPOSER_INPUT =
   "block max-h-[min(16rem,34dvh)] min-h-12 w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 py-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 // On a phone the chips take a line of their own above the buttons.
@@ -90,36 +87,18 @@ function PromptButton({
 /** The chips' place on the prompt bar's last row, which the open tool fills. */
 export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
 
-export function ComposerExample({ onClick }: { onClick: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      title="Try an example"
-      onClick={onClick}
-      className={cn(COMPOSER_CHIP, "order-last")}
-    >
-      <BulbIcon className="size-4" />
-      <span className="@max-[44rem]/composer:sr-only">Try an example</span>
-    </Button>
-  );
-}
-
 export function ComposerPrompt({
   pictures,
   hint,
-  onExample,
   onClear,
   children,
 }: {
   /** What the prompt works from, on a line above it. */
   pictures?: ReactNode;
   hint?: string;
-  onExample?: () => void;
   onClear?: () => void;
   children: ReactNode;
 }) {
-  const slot = useContext(ComposerChipsSlot);
   return (
     <>
       {pictures}
@@ -140,9 +119,6 @@ export function ComposerPrompt({
           )}
         </div>
       </div>
-      {onExample &&
-        slot &&
-        createPortal(<ComposerExample onClick={onExample} />, slot)}
     </>
   );
 }
@@ -288,7 +264,7 @@ export function ComposerSelect({
         {icon}
         <SelectValue />
       </SelectTrigger>
-      <SelectContent side="top" align="start">
+      <SelectContent side="top" align="start" className="create-menu">
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
@@ -351,7 +327,7 @@ export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 export const COMPOSER_QUEUE =
-  "create-rise create-composer w-full overflow-hidden rounded-[28px] px-2.5 pb-2.5 text-ui-13 backdrop-blur-2xl";
+  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13";
 
 const RING = 2 * Math.PI * 8;
 

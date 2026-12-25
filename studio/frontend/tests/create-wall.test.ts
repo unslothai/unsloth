@@ -245,9 +245,11 @@ test("settings are one list, with Advanced closed at its end", () => {
   }
 });
 
-test("a tile offers one action and its menu, and says what its count counts", () => {
+test("a tile offers its favorite, one action and its menu, and says what its count counts", () => {
   const wall = readSrc("features/create/media-wall.tsx");
-  assert.doesNotMatch(wall, /StarPointedIcon|Make a video|Use this prompt/);
+  assert.doesNotMatch(wall, /Make a video|Use this prompt/);
+  // Edit in the corner, the star to its left.
+  assert.match(wall, /bottom-2\.5 right-2\.5[\s\S]*StarPointedIcon[\s\S]*\{action && \(/);
   assert.match(wall, /\{versions\} versions/);
 });
 
