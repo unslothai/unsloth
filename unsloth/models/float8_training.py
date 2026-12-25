@@ -569,13 +569,14 @@ def convert_model_to_float8_training(
         return []
     if recipe == INT8_TRAINING_RECIPE:
         return convert_model_to_int8_training(model, module_filter_fn = module_filter_fn)
-    from ..import_fixes import require_torchao, torchao_install_hint
-
-    require_torchao("`float8_training`")
     try:
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
         from torchao.float8.float8_linear import Float8Linear
+        if isinstance(convert_to_float8_training, type):
+            raise ImportError("torchao is a stand-in")
     except Exception as e:
+        from ..import_fixes import require_torchao, torchao_install_hint
+        require_torchao("`float8_training`")
         raise ImportError(
             "Unsloth: the installed torchao has no working torchao.float8, which float8_training needs "
             f"({type(e).__name__}: {e}). Update it with {torchao_install_hint(upgrade = True)}"

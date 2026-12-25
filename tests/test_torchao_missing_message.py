@@ -88,6 +88,23 @@ def test_float8_training_names_the_command(no_torchao, monkeypatch):
         float8_training.convert_model_to_float8_training(_tiny_model(), "rowwise")
 
 
+def test_float8_training_sees_a_stand_in(no_torchao, monkeypatch):
+    from unsloth.models import float8_training
+    for name in ("torchao", "torchao.float8", "torchao.float8.float8_linear"):
+        module = types.ModuleType(name)
+        module.__path__ = []
+        for attribute in (
+            "quantize_",
+            "Float8LinearConfig",
+            "convert_to_float8_training",
+            "Float8Linear",
+        ):
+            setattr(module, attribute, _Sentinel(attribute, (), {}))
+        monkeypatch.setitem(sys.modules, name, module)
+    with pytest.raises(ImportError, match = f"not installed.*{COMMAND}"):
+        float8_training.convert_model_to_float8_training(_tiny_model(), True)
+
+
 def test_loading_a_torchao_checkpoint_names_the_command(no_torchao, tmp_path):
     from transformers import AutoModelForCausalLM
 
