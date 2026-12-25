@@ -58616,6 +58616,13 @@ async def _route_nvfp4_request(
         and account_access.managed_account()
     ):
         await asyncio.to_thread(account_access.require_model_access, routed.model_path)
+    # Every caller needs the backend next, and this can be its first import: keep it off the loop.
+    import importlib
+
+    await asyncio.to_thread(
+        importlib.import_module,
+        "core.inference.video" if media == "video" else "core.inference.diffusion",
+    )
     return routed, route
 
 
@@ -61995,15 +62002,18 @@ async def diffusion_status(
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
-    from core.inference.diffusion_engine_router import annotate_status, get_active_diffusion_engine
+    from core.inference.diffusion_engine_router import annotate_status
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_keepwarm import engine_if_imported
     from hub.utils.host_paths import redact_host_paths
 
-    # Off the loop: the first poll imports and builds the backend, which under host-memory pressure takes seconds.
-    engine = await asyncio.to_thread(get_active_diffusion_engine)
+    # Chat asks on every open, so a never-used backend is not imported to say nothing is loaded.
+    # Off the loop: right after a first use this can wait for the import.
+    engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
     # What active_status() answers, with the load id of the same state, so an unload can name
     # exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
-        media_load_ids.snapshot_ids, "diffusion", engine, engine.status
+        media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
     if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
@@ -62181,6 +62191,8 @@ async def diffusion_generate_progress(
         return _hidden()
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
 
+    # Polled on page mount, so this can be the first import of the backend: keep it off the loop.
+    await asyncio.to_thread(get_active_diffusion_engine)
     if (
         not mine
         and account_access.managed_account()

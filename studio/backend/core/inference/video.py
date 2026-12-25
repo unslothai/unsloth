@@ -360,7 +360,7 @@ from .video_families import (
     ltx_family_by_name,
     local_cosmos3_pipeline_family,
     local_ltx_pipeline_family,
-    pipeline_available_video_families,
+    video_family_capabilities as _video_family_capabilities,
     COSMOS3_CONTINUATION_FRAMES,
     DEFAULT_VIDEO_CONTINUATION_KEEP,
     VideoFamily,
@@ -9005,20 +9005,6 @@ def _probe_target(request_shape: dict[str, Any]) -> Any:
         except Exception:  # noqa: BLE001 - fall back to the probe's own default
             dtype = None
     return types.SimpleNamespace(device = request_shape.get("device"), dtype = dtype)
-
-
-@functools.cache
-def _video_family_capabilities(
-    *, detect_device: bool = True
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    # Cache provisional and measured catalogs separately: idle status must not import torch,
-    # and on Metal the actual device probe allocates and syncs, so later polls reuse its answer.
-    device = resolve_diffusion_device_target().device if detect_device else None
-    available = pipeline_available_video_families(device = device)
-    return (
-        tuple(fam.name for fam in available),
-        tuple(fam.name for fam in available if fam.modular_workflow),
-    )
 
 
 def _return_direct_loaded_modules(

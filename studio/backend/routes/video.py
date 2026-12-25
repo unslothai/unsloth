@@ -1189,9 +1189,8 @@ async def video_generate_progress(
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
     a successor's progress replaced it (the queue starts the next clip at once). ``preview``: a
     visible page shows the running render's live preview, so the denoise loop keeps producing it."""
-    from core.inference.video import get_video_backend
-
-    backend = get_video_backend()
+    # Polled on page mount, so usually the first import of the video stack: keep it off the loop.
+    backend = await asyncio.to_thread(_video_backend)
     outcome_of = getattr(backend, "generate_outcome", None)
     if video_id and callable(outcome_of):
         outcome = outcome_of(video_id, current_account_id())
@@ -1327,12 +1326,19 @@ async def video_status(
     from hub.utils.host_paths import redact_host_paths
 
     from core.inference import media_load_ids
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.media_keepwarm import engine_if_imported
+    from core.inference.video_families import unloaded_video_status
 
-    # Polled on page mount, so usually the first import of the video stack: keep it off the loop.
-    backend = await asyncio.to_thread(_video_backend)
+    # Chat asks on every open, so a never-used backend is not imported to say nothing is loaded.
+    # Off the loop: right after a first use this can wait for the import.
+    backend = await asyncio.to_thread(engine_if_imported, VIDEO)
     # With the load id of the same state, so an unload can name exactly what this answer shows.
     status_dict, load_id, resident_load_id = await asyncio.to_thread(
-        media_load_ids.snapshot_ids, "video", backend, backend.status
+        media_load_ids.snapshot_ids,
+        "video",
+        backend,
+        unloaded_video_status if backend is None else backend.status,
     )
     if account_access.resident_hidden("video", status_dict.get("repo_id")):
         return account_access.hidden_resident_response()

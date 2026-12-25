@@ -1114,10 +1114,13 @@ def _inference_backend_blocks_delete(repo_id: str) -> bool:
 def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     """The 400 detail if the Images backend holds *repo_id*, else None. Queries the ACTIVE engine: on a native selection the diffusers singleton reports unloaded while sd-cli still generates from the cached GGUF. Same fail-open-on-acquire contract as :func:`_llama_cpp_blocks_delete`."""
     try:
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-        engine = get_active_diffusion_engine()
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.media_keepwarm import engine_if_imported
+        engine = engine_if_imported(DIFFUSION)
     except Exception as e:
         logger.debug(f"Diffusion engine unavailable during delete guard for {repo_id}: {e}")
+        return None
+    if engine is None:
         return None
     status = engine.status()
     if status.get("loaded") and status.get("repo_id"):
@@ -1182,14 +1185,12 @@ def any_model_load_blocks_cache_clear() -> Optional[str]:
         if engine is not None and engine.active_model_name:
             return "Unload the model before clearing the model cache"
 
-    for label, load in (
-        ("Images", "core.inference.diffusion_engine_router:get_active_diffusion_engine"),
-        ("Video", "core.inference.video:get_video_backend"),
-    ):
-        module_name, _, attr = load.partition(":")
+    from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.media_keepwarm import engine_if_imported
+
+    for label, owner in (("Images", DIFFUSION), ("Video", VIDEO)):
         try:
-            module = __import__(module_name, fromlist = [attr])
-            held = getattr(module, attr)()
+            held = engine_if_imported(owner)
         except Exception as exc:  # noqa: BLE001
             logger.debug(f"{label} backend unavailable during the cache-clear guard: {exc}")
             continue
@@ -1222,10 +1223,13 @@ def any_model_load_blocks_cache_clear() -> Optional[str]:
 def _video_blocks_delete(repo_id: str) -> Optional[str]:
     """The 400 detail if the Video backend holds or is fetching *repo_id*, else None. Video repos share the On Device delete action, so a live Wan / LTX / Hunyuan pipeline could otherwise lose its snapshot. Mirrors :func:`_diffusion_blocks_delete`."""
     try:
-        from core.inference.video import get_video_backend
-        backend = get_video_backend()
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+        backend = engine_if_imported(VIDEO)
     except Exception as e:
         logger.debug(f"Video backend unavailable during delete guard for {repo_id}: {e}")
+        return None
+    if backend is None:
         return None
     status = backend.status()
     if status.get("loaded"):

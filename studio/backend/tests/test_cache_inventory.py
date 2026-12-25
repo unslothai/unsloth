@@ -1591,9 +1591,9 @@ def test_a_whole_hub_clear_waits_for_a_draining_image_load(monkeypatch):
         loading_repo_ids = tuple,
         draining_repo_ids = lambda: ("black-forest-labs/FLUX.2-klein-4B",),
     )
-    router = types.ModuleType("core.inference.diffusion_engine_router")
-    router.get_active_diffusion_engine = lambda: draining
-    monkeypatch.setitem(sys.modules, "core.inference.diffusion_engine_router", router)
+    from core.inference import media_keepwarm
+
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: draining)
 
     assert any_model_load_blocks_cache_clear() == (
         "An Images model load is still unwinding; wait for it to finish"
