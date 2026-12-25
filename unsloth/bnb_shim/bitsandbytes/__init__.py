@@ -8,7 +8,7 @@ It implements the 4-bit subset transformers, PEFT, accelerate and Unsloth use (P
 Linear4bit, QuantState, quantize_4bit / dequantize_4bit, blockwise 8-bit quantization of the
 double-quant absmax) on Unsloth's Triton kernels, byte compatible with bitsandbytes checkpoints.
 LLM.int8 layers (nn.Linear8bitLt) keep bitsandbytes' weight format and multiply in 16 bit; they are on for Windows
-only (UNSLOTH_BNB_SHIM_INT8 = 1 / 0 decides anywhere). LAMB and LARS refuse."""
+only (UNSLOTH_BNB_SHIM_INT8 = 1 / 0 decides anywhere)."""
 
 import torch
 

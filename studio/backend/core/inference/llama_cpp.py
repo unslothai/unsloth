@@ -5917,10 +5917,12 @@ class _MoeEdgePlan(Exception):
         self,
         today: Optional[_one_card.Plan] = None,
         off: bool = True,
+        ubatch: int = 0,
     ):
         super().__init__(today)
         self.today = today
         self.off = off
+        self.ubatch = ubatch
 
     @property
     def slots(self) -> int:
@@ -5931,15 +5933,18 @@ class _MoeEdgePlan(Exception):
         plan: _one_card.Plan,
         uncached_spill: bool = False,
         max_ctx: Optional[int] = None,
+        ubatch: int = 0,
     ) -> None:
+        """``ubatch``: the micro-batch where a smaller one gives today's plan back, else 0."""
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
-            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX))
+            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX), ubatch = ubatch)
         if not self.off and not (
             not uncached_spill
             and plan.ctx >= self.today.ctx
             and plan.slots >= self.today.slots
             and plan.drafter >= self.today.drafter
+            and ubatch >= self.ubatch
         ):
             raise _MoeEdgePlan(self.today)
 
@@ -8732,6 +8737,10 @@ def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
 # 7900 XTX, 9060 XT, W6800; Linux and Windows) follow that; the mask alone was under the ROCm buffer in 71 of them.
 _INKLING2_ROCM_DENSE_ENV = "LLAMA_INKLING_ROCM_DENSE_NMIN"
 _INKLING2_ROCM_DENSE_MIN = 33
+# With a quantized cache ROCm has no banded kernel for 9 to 32 tokens: llama.cpp copies K and V to f16 and keeps the copies as
+# scratch that no plan counts. The dense attention avoids that.
+_INKLING2_ROCM_DENSE_SHORT = 9
+_INKLING2_ROCM_SHORT_SWITCH_ENV = "UNSLOTH_INKLING_ROCM_SHORT_BATCHES"
 _INKLING2_ROCM_DENSE_PRICE_ENV = "UNSLOTH_INKLING_ROCM_DENSE_PRICE"
 
 
@@ -17546,7 +17555,7 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions. Measured on Linux only.
+    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions.
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",
         "UNSLOTH_HIP_FA_WMMA_512",
@@ -17554,8 +17563,7 @@ _PIN_OPT_INS = (
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm", "unified"}),
         # not gpu_only: a chat-only install plans this APU without a GPU count
-        when = lambda cmd, env: sys.platform.startswith("linux")
-        and not _args_keep_target_on_cpu(cmd, env),
+        when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
         hip_archs = frozenset({"gfx1151"}),
     ),
@@ -47374,7 +47382,9 @@ class LlamaCppBackend:
                     _moe_edge_gpu = (
                         self._mtp_draft_gpu_backend(binary) if gpus and len(gpus) == 1 else None
                     )
-                    _moe_edge_qwen4 = _moe_edge_gpu == "rocm" and self._is_qwen4_model(model_path)
+                    _moe_edge_qwen4 = _moe_edge_gpu in ("rocm", "cuda") and self._is_qwen4_model(
+                        model_path
+                    )
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
                         and not (_moe_edge_plan and _moe_edge_plan.off)
@@ -56436,6 +56446,10 @@ class LlamaCppBackend:
                                 and not _moe_cache_on_mmap
                             ),
                             max_ctx = _moe_edge_max_ctx,
+                            # On an RTX 5060 Ti the longer context cost prompts 4 to 6%, with a smaller micro-batch 23%.
+                            ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                            if _moe_edge_qwen4 and _moe_edge_gpu == "cuda"
+                            else 0,
                         )
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
@@ -60140,6 +60154,29 @@ class LlamaCppBackend:
                                 "Qwen4: the draft context shares the target's compute buffers and reads the "
                                 "draft head in place (%s=0 turns it off).",
                                 _QWEN4_WIDE_PROMPT_ENV,
+                            )
+                        if (
+                            getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                            and _INKLING2_ROCM_DENSE_ENV not in _attempt_env
+                            and self._inkling2_banded().rocm_dense_min == _INKLING2_ROCM_DENSE_MIN
+                            and any(
+                                kind not in self._NON_QUANTIZED_KV_TYPES
+                                for kind in _effective_main_cache_types(run_cmd, _attempt_env)
+                            )
+                            and _moe_switch(_INKLING2_ROCM_SHORT_SWITCH_ENV) != "off"
+                        ):
+                            _attempt_env = {
+                                **_attempt_env,
+                                _INKLING2_ROCM_DENSE_ENV: str(_INKLING2_ROCM_DENSE_SHORT),
+                            }
+                            logger.info(
+                                "Inkling 2 on ROCm: batches from %d tokens on take the dense attention, without an "
+                                "f16 copy of the K/V cache (%s=%d; %s=off keeps %d).",
+                                _INKLING2_ROCM_DENSE_SHORT,
+                                _INKLING2_ROCM_DENSE_ENV,
+                                _INKLING2_ROCM_DENSE_SHORT,
+                                _INKLING2_ROCM_SHORT_SWITCH_ENV,
+                                _INKLING2_ROCM_DENSE_MIN,
                             )
                         if (
                             getattr(self, "_architecture", None) in _INKLING2_ARCHS
@@ -69826,6 +69863,10 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
+                if not chain and _answer_is_call_only(answer):
+                    return None
+            if at_end and _answer_is_call_only(answer):
+                return cleaned[: len(cleaned) - len(answer)]
             # Inside the first container after ordinary scalars no call key is possible
             # yet. The closing chunk, later fields, chains and final flush use the full strip.
             if (
@@ -69858,14 +69899,14 @@ class LlamaCppBackend:
             if not has_tool_signal(lead) and not (
                 gate
                 and (
-                    strip_leading_bare_json_call(lead, gate) != lead
+                    strip_leading_bare_json_call(lead, gate, blocked_too = True) != lead
                     or leading_bare_gemma_call_is_promotable(lead, gate)
                 )
             ):
                 return False
             kept = _LEAD_RAW_THINK_RE.sub("", _strip_tool_markup(answer, final = True), count = 1)
             if gate:
-                kept = strip_leading_bare_json_call(kept.lstrip(), gate)
+                kept = strip_leading_bare_json_call(kept.lstrip(), gate, blocked_too = True)
             return not kept.strip()
 
         def _strip_tool_markup_streaming(text: str, *, force: bool = False) -> str:
@@ -75577,7 +75618,7 @@ _binary_scan.register(
     _DSV41_BOS_SINK_GUARD_RE,
 )
 _binary_scan.register(
-    _LLAMA_COMMON_LIB_NAMES,
+    _LLAMA_COMMON_LIB_GLOBS,  # the real file is libllama-common.so.1.2.0, which _LLAMA_COMMON_LIB_NAMES does not name
     *_FITTER_MARKERS,
     *_LINKED_LIB_MARKERS,
     *(
@@ -75606,7 +75647,7 @@ _binary_scan.register(
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
 # KV parking markers: common/ (server or libllama-common) and libllama; a static server carries both.
 _binary_scan.register(
-    (*_LLAMA_COMMON_LIB_NAMES, "llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+    (*_LLAMA_COMMON_LIB_GLOBS, "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
     *_preempt.PREEMPT_RAM_MARKERS,
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,

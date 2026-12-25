@@ -368,6 +368,55 @@ def test_moe_expert_stacks_quantize_at_load_and_save_dense(cpu_hook, tiny_moe, t
         assert torch.equal(reloaded[key], p.dequantize().to(torch.bfloat16)), key
 
 
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp4"])
+@pytest.mark.parametrize("dtype", [None, torch.float32])
+def test_merged_save_of_a_float16_moe_keeps_small_weights(cpu_hook, tiny_moe, tmp_path, fmt, dtype):
+    save = pytest.importorskip("unsloth.save", exc_type = ImportError)
+    from safetensors.torch import load_file
+    from transformers import AutoModelForCausalLM
+
+    # A largest weight near 0.01 gives a global scale above 65504, the largest float16.
+    small = AutoModelForCausalLM.from_pretrained(tiny_moe, dtype = torch.float16)
+    with torch.no_grad():
+        for param in small.parameters():
+            param.mul_(0.01 / param.abs().max())
+    small.save_pretrained(str(tmp_path / "base"))
+    with oq.onthefly_fp4_loading(fmt):
+        model = AutoModelForCausalLM.from_pretrained(str(tmp_path / "base"), dtype = torch.float16)
+    layer = model.model.layers[0].self_attn.o_proj
+    assert layer.weight_global_scale.item() > 65504
+    want = _decode(layer.weight_packed, layer.weight_scale, layer.weight_global_scale)
+
+    save.unsloth_generic_save(
+        model, None, str(tmp_path / "out"), save_method = "merged_16bit", dtype = dtype
+    )
+    written = {}
+    for file in (tmp_path / "out").glob("*.safetensors"):
+        written.update(load_file(file))
+    assert not any("weight_packed" in key for key in written)
+    assert {value.dtype for value in written.values()} == {dtype or torch.float16}
+    got = written["model.layers.0.self_attn.o_proj.weight"]
+    assert got.any() and torch.equal(got, want.to(got.dtype))
+
+
+@pytest.mark.parametrize("dtype", [None, torch.float32])
+def test_merged_save_takes_an_already_decoded_moe_state_dict(cpu_hook, tiny_moe, tmp_path, dtype):
+    save = pytest.importorskip("unsloth.save", exc_type = ImportError)
+    from safetensors.torch import load_file
+    from transformers import AutoModelForCausalLM
+
+    with oq.onthefly_fp4_loading("nvfp4"):
+        model = AutoModelForCausalLM.from_pretrained(tiny_moe, dtype = torch.float16)
+    decoded = oq._dense_state_dict(model, model.state_dict())
+    save.unsloth_generic_save(
+        model, None, str(tmp_path), save_method = "merged_16bit", state_dict = decoded, dtype = dtype
+    )
+    written = {}
+    for file in tmp_path.glob("*.safetensors"):
+        written.update(load_file(file))
+    assert {value.dtype for value in written.values()} == {dtype or torch.float16}
+
+
 def test_dequantize_turns_a_layer_into_its_dense_linear(cpu_hook, tiny_dense):
     # PEFT merges and SVD-style inits call dequantize_(); compressed-tensors would skip these scheme-less layers.
     from transformers import AutoModelForCausalLM

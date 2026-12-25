@@ -204,6 +204,22 @@ def _checkpoint(tmp, arch = "llama"):
         model.save_pretrained(path, safe_serialization = True)
         AutoTokenizer.from_pretrained(repo).save_pretrained(path)
         return path
+    if arch == "llama_wide":
+        # Widths every low precision base takes: GGUF blocks of 256, MXFP4 blocks of 32, fp8 multiples of 16.
+        path = _save_checkpoint(
+            "llama",
+            os.path.join(tmp, "ckpt"),
+            dict(
+                num_hidden_layers = 2,
+                hidden_size = 256,
+                intermediate_size = 512,
+                num_attention_heads = 4,
+                num_key_value_heads = 4,
+                head_dim = 64,
+            ),
+        )
+        AutoTokenizer.from_pretrained(LLAMA).save_pretrained(path)
+        return path
     # 4 heads / 4 kv heads: tp 2 leaves 2 local heads, which Ulysses splits over cp 2.
     path = _save_checkpoint("llama", os.path.join(tmp, "ckpt"), {"num_hidden_layers": N_LAYERS})
     AutoTokenizer.from_pretrained(LLAMA).save_pretrained(path)
@@ -515,6 +531,7 @@ def _case_train(
     lr = 1e-2,
     weights_changed = False,
     fp32 = False,
+    base = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -608,6 +625,11 @@ def _case_train(
     load = tp_env.tensor_parallel_env_load(load)
     peft = tp_env.tensor_parallel_env_peft(peft)
     model = load(ckpt, load_in_4bit = False)
+    formats = base_calls = None
+    if base is not None:
+        # A low precision / packed frozen base (tests/test_cp_low_precision_gloo.py), the same codes on every rank.
+        import test_cp_low_precision_gloo as formats
+        model = formats.convert_base(model, base)
     # As for_training / get_peft_model: transformers 4.x builds a KV cache from the config's use_cache = True,
     # and block compile runs a layer handed a cache eager (the one-process reference compiled nothing).
     _disable_use_cache(model)
@@ -640,6 +662,8 @@ def _case_train(
         if dtype == "bfloat16":
             # What every Unsloth full finetuning load stamps: the trainer turns bfloat16 stochastic rounding on.
             model._unsloth_full_finetuning = True
+    if formats is not None:
+        base_calls = formats.attach_base(model, base)
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -992,6 +1016,7 @@ def _case_train(
         "exchanges": exchanges,
         "n_layers": int(trainer.model.config.num_hidden_layers),
         "gdn_calls": len(gdn_calls),
+        "base_calls": None if base_calls is None else base_calls(),
         "cp_aux_calls": len(aux_calls),
         "aux_scaler": any(
             "unsloth_ga_scale_aux_loss" in fn.__code__.co_names

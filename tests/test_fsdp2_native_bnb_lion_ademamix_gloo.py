@@ -21,6 +21,7 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import datetime  # noqa: E402
+import subprocess  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 import types  # noqa: E402
@@ -52,9 +53,13 @@ _OPTIMS = {
     "ademamix_8bit": ("AdEMAMix", {"optim_bits": 8}, True),
     "ademamix_8bit_sched": ("AdEMAMix", {"optim_bits": 8, "t_alpha": 5, "t_beta3": 5}, True),
     "ademamix_32bit": ("AdEMAMix", {"optim_bits": 32}, False),
+    "sgd_8bit": ("SGD", {"optim_bits": 8, "momentum": 0.9}, True),
+    "sgd_32bit": ("SGD", {"optim_bits": 32, "momentum": 0.9}, False),
+    "rmsprop_8bit": ("RMSprop", {"optim_bits": 8}, True),
+    "adagrad_8bit": ("Adagrad", {"optim_bits": 8}, True),
 }
 # fp32 elementwise updates: the shards' result equals one process over the full tensors, bit for bit.
-_EXACT = ("lion_32bit", "ademamix_32bit")
+_EXACT = ("lion_32bit", "ademamix_32bit", "sgd_32bit")
 
 
 def _build(name, groups):
@@ -576,6 +581,7 @@ def test_swap_keeps_lion_and_ademamix_and_refuses_them_when_local_is_off(optim, 
 def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
     import bitsandbytes as bnb
 
+    _load_native()  # unsloth.models without `import unsloth`, which needs a GPU
     from unsloth.models.fsdp2_bnb_optim import supports_local_shards
 
     p = [torch.nn.Parameter(torch.zeros(8))]
@@ -587,11 +593,32 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
         (bnb.optim.AdEMAMix, {"optim_bits": 32}),
         (bnb.optim.PagedAdEMAMix8bit, {}),
         (bnb.optim.AdamW8bit, {}),
+        (bnb.optim.SGD8bit, {"lr": 1e-3, "momentum": 0.9}),
+        (bnb.optim.RMSprop8bit, {}),
+        (bnb.optim.Adagrad8bit, {}),
     ):
         assert supports_local_shards(cls(p, **kwargs)), cls.__name__
     # Per-tensor trust ratios (LAMB, LARS) are not shard local.
     assert not supports_local_shards(bnb.optim.LAMB8bit(p))
     assert not supports_local_shards(bnb.optim.LARS8bit(p, lr = 1e-3, momentum = 0.9))
+
+
+def test_the_stand_in_steps_shards_and_refuses_lamb_and_lars():
+    """The SGD, Adagrad, LAMB and LARS cases again, with Unsloth's stand-in as `bitsandbytes`."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    shim = os.path.join(os.path.dirname(here), "unsloth", "bnb_shim")
+    path = os.pathsep.join([shim, *filter(None, [os.environ.get("PYTHONPATH")])])
+    name = "test_bnb_optimizer_that_cannot_step_shards_is_refused_when_built"
+    proc = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-o", "addopts=", "-p", "no:cacheprovider", __file__,
+            os.path.join(here, "test_fsdp2_native_bnb_8bit_gloo.py"),
+            "-k", f"supports_local_shards_covers or sgd_8bit or adagrad_8bit or {name}",
+        ],
+        env = dict(os.environ, PYTHONPATH = path, UNSLOTH_BNB_SHIM = "1"),
+        capture_output = True, text = True,
+    )  # fmt: skip
+    assert proc.returncode == 0 and "4 passed" in proc.stdout, proc.stdout[-4000:]
 
 
 def test_portable_import_into_a_plain_bitsandbytes_optimizer():

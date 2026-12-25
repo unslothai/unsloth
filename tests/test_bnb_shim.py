@@ -310,7 +310,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             opt = bnb.optim.AdamW([p, small], lr = 0.1, betas = (0.9, 0.999), eps = 1e-8,
                                   weight_decay = 0.0, optim_bits = 8, is_paged = True)
             bnb.optim.AdamW8bit([p], lr = 0.1)
-            bnb.optim.SGD8bit([p], lr = 0.1)
+            bnb.optim.SGD8bit([p], lr = 0.1, momentum = 0.9)
         before = p.detach().clone()
         p.grad = torch.ones(5000)
         small.grad = torch.ones(10)
@@ -346,7 +346,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
             ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 101)),
             ("clipping_ademamix", lambda: bnb.optim.optimizer.Optimizer2State("ademamix", [p], percentile_clipping = 50)),
-            ("lamb", lambda: bnb.optim.LAMB8bit([p])),
+            ("lamb", lambda: bnb.optim.LAMB8bit([p], max_unorm = 0.5)),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
             try:
@@ -370,13 +370,6 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         new.load_state_dict(old.state_dict())
         new.step()
         migrated = [str(new.state[w]["state1"].dtype), new.state[w]["step"], "exp_avg" in new.state[w]]
-        sgd = bnb.optim.SGD8bit([torch.nn.Parameter(torch.ones(4))], lr = 0.1)
-        try:
-            sgd.load_state_dict({"state": {0: {"state1": torch.zeros(4, dtype = torch.uint8)}},
-                                 "param_groups": sgd.state_dict()["param_groups"]})
-            sgd_resume = "loaded"
-        except RuntimeError as err:
-            sgd_resume = str(err)
         print("OUT " + json.dumps({
             "bnb_class": isinstance(opt, Optimizer2State) and isinstance(opt, Optimizer8bit),
             "module": type(opt).__module__, "name": type(opt).__name__, "factory_module": bnb.optim.AdamW.__module__,
@@ -389,9 +382,9 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             "keys": sorted(k for k in st), "wrapped": sorted(wrapped), "step": sd["state"][0]["step"],
             "absmax_blocks": st["absmax1"].numel(), "paged": opt.is_paged,
             "moved": float((p.detach() - before).abs().max()),
-            "notices": printed.getvalue().count("runs torch.optim"), "sgd_notice": printed.getvalue().count("SGD8bit"),
+            "printed": printed.getvalue(),
             "fp16_moved": float((h.detach().float() - 1).abs().max()), "resumed_same": same,
-            "errors": errors, "group_sizes": group_sizes, "sgd_resume": sgd_resume,
+            "errors": errors, "group_sizes": group_sizes,
             "transposed": transposed, "migrated": migrated,
             "manager": type(bnb.optim.GlobalOptimManager.get_instance()).__name__,
         }))
@@ -406,16 +399,15 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert out["keys"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2", "step"]
     assert out["wrapped"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2"]
     assert out["step"] == 1 and out["absmax_blocks"] == 20 and out["paged"] is True
-    # Adam's first step moves every weight by lr (sign of the gradient); no fallback notice for Adam.
+    # Adam's first step moves every weight by lr (sign of the gradient); no optimizer falls back to torch.
     assert abs(out["moved"] - 0.1) < 1e-3 and out["fp16_moved"] > 0
-    assert out["notices"] == 1 and out["sgd_notice"] == 1
+    assert out["printed"] == ""
     assert out["resumed_same"] and out["group_sizes"] == [1]
     assert (
         "amsgrad" in out["errors"]["amsgrad"] and "percentile_clipping" in out["errors"]["clipping"]
     )
     assert "bitsandbytes" in out["errors"]["clipping_ademamix"]
-    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lamb"]
-    assert "8-bit state" in out["sgd_resume"]
+    assert "load_in_8bit" in out["errors"]["int8"] and "max_unorm" in out["errors"]["lamb"]
     assert out["transposed"] == ["torch.uint8", True]
     assert out["migrated"] == ["torch.float32", 2, False]
     assert out["manager"] == "GlobalOptimManager"
