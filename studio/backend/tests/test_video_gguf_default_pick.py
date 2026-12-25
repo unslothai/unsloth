@@ -104,6 +104,18 @@ def test_a_pc_with_only_dev_files_downloads_nothing_new(monkeypatch, tmp_path, o
     assert gd.resolve_default_video_gguf(LTX23) == want
 
 
+def test_a_dev_link_without_its_blob_is_not_on_disk(monkeypatch, tmp_path):
+    dev = "ltx-2.3-22b-dev-Q8_0.gguf"
+    _hub_and_disk(monkeypatch, tmp_path, LTX23_FILES, (dev,))
+    link = next(tmp_path.rglob(dev))
+    link.unlink()
+    try:
+        link.symlink_to(tmp_path / "deleted-blob")
+    except OSError:
+        pytest.skip("this account cannot create symlinks")
+    assert gd.resolve_default_video_gguf(LTX23) == LTX23_PICK
+
+
 def test_companion_files_are_never_a_default():
     files = [
         "text_encoders/gemma-Q4_K_M.gguf",

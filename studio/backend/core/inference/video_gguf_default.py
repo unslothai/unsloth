@@ -112,7 +112,8 @@ def _cached_names(repo_id: str) -> list[str]:
         out: list[str] = []
         for snap in iter_hf_cache_snapshots(repo_id):
             for name in _local_names(snap):
-                if name not in out:
+                # is_file: a snapshot link can outlive its deleted blob.
+                if name not in out and (snap / name).is_file():
                     out.append(name)
         return out
     except Exception:  # noqa: BLE001
