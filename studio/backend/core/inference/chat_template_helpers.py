@@ -2447,7 +2447,10 @@ class RecipientChannelNormalizer:
         self,
         reasoning_recipient: str = "self",
         reply_recipient: str = "user",
+        *,
+        guided: bool = False,
     ):
+        self._guided = guided
         self._reasoning_recipient = reasoning_recipient
         self._reply_recipient = reply_recipient
         self._buffer = ""
@@ -2560,7 +2563,8 @@ class RecipientChannelNormalizer:
             elif recipient == self._reply_recipient:
                 output.append(self._buffer[: match.start()])
                 self._buffer = self._buffer[match.end() :]
-                self._in_reply = True
+                self._in_reply = not self._guided
+                self._passthrough = self._guided
             else:
                 output.append(self._buffer[: match.start()])
                 self._tool_header = self._buffer[match.start() : match.end()]
@@ -2625,10 +2629,11 @@ def make_reasoning_normalizer(
     *,
     in_reasoning: bool = False,
     continued: bool = False,
+    guided: bool = False,
 ):
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
         # The generation prompt ends at "<|start|>assistant", so the model always writes its own header.
-        return RecipientChannelNormalizer(*markers)
+        return RecipientChannelNormalizer(*markers, guided = guided)
     if tuple(markers) == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END):
         return InklingMessageNormalizer(*markers, in_reasoning = in_reasoning, continued = continued)
     return ReasoningChannelNormalizer(*markers, in_reasoning = in_reasoning)
@@ -2659,6 +2664,7 @@ def normalize_reasoning_snapshots(
     continued: bool = False,
     ended = None,
     prefix: str = "",
+    guided: bool = False,
 ):
     """Normalize prefix-monotonic streams; read ended after, so stop-ended turns still close."""
     markers = markers or detect_reasoning_channel_markers(tokenizer, tools = tools)
@@ -2670,6 +2676,7 @@ def normalize_reasoning_snapshots(
         markers,
         in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
         continued = continued,
+        guided = guided,
     )
     raw_output = ""
     normalized_output = ""

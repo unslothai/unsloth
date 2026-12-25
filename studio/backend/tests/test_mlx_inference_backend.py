@@ -14663,8 +14663,9 @@ def _constrained_vlm_reply(
     specials = (),
     prompt = "user: hi\nassistant: <think>\n",
     stop = None,
+    batched = False,
 ):
-    """Snapshots ``_generate_vlm`` yields for scripted text under a stand-in grammar."""
+    """Snapshots a vision reply yields for scripted text under a stand-in grammar."""
     from core.inference import mlx_inference
     from core.inference.mlx_inference import MLXInferenceBackend
 
@@ -14701,8 +14702,15 @@ def _constrained_vlm_reply(
     backend._processor = SimpleNamespace(chat_template = "template", all_special_tokens = specials)
     backend._is_vlm = True
     backend._reads_vision = True
-    args = ([{"role": "user", "content": "hi"}], [], 0.7, 0.9, 40, 0.01, 64, 1.0, None)
     options = {"response_format": {"type": "json_object"}, "stop": stop}
+    if batched:
+        monkeypatch.setattr(backend, "_count_prompt_tokens", lambda *_a, **_k: 1)
+        row = mlx_inference._row_kwargs(options)
+        plan = backend._plan_vlm_row(
+            [{"role": "user", "content": "hi"}], None, **row, decodes_ids = True
+        )
+        return [snapshot for piece in pieces for snapshot in plan.stream.feed(text = piece)]
+    args = ([{"role": "user", "content": "hi"}], [], 0.7, 0.9, 40, 0.01, 64, 1.0, None)
     return list(backend._generate_vlm(*args, **options))
 
 
@@ -14726,6 +14734,20 @@ def test_an_allowed_vlm_reasoning_block_keeps_its_opener_when_the_closer_is_spec
         specials = ("</think>",),
     )
     assert snapshots[-1] == '<think>\nx</think>{"a":1}'
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_vlm_document_keeps_text_that_spells_a_block_end(monkeypatch, batched):
+    document = ['{"a":"b <|e', 'om|> c <|eot|>"}']
+    snapshots = _constrained_vlm_reply(
+        monkeypatch,
+        [" to=user", "<|message|>", *document],
+        allows_reasoning = True,
+        markers = ("self", "user"),
+        prompt = "<|start|>assistant",
+        batched = batched,
+    )
+    assert snapshots[-1] == "".join(document)
 
 
 @pytest.mark.parametrize("thoughts", [0, 1, 2])

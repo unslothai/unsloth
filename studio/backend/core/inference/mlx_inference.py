@@ -9364,6 +9364,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -9689,6 +9690,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -10149,6 +10151,7 @@ class MLXInferenceBackend:
                 markers,
                 in_reasoning = prompt_opens_reasoning_channel(prompt, markers, _continued),
                 continued = _continued,
+                guided = constraint is not None,
             )
             # The normalizer would rewrite marker text inside the document.
             if markers is not None and (constraint is None or constraint.allows_reasoning)
@@ -10777,6 +10780,7 @@ class MLXInferenceBackend:
                 continued = vlm_continued,
                 ended = lambda: stopped,
                 prefix = prefill,
+                guided = constraint is not None,
             )
         if stopped:
             self._mark_stopped(stopped_on)
