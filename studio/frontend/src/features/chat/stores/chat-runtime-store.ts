@@ -2795,8 +2795,9 @@ export function resolveToolsEnabledOnLoad(
       live.permissionMode !== "full" &&
       !hasPinnedResearchConflict() &&
       (pillOverride("deepResearchEnabled") ??
-        remembered?.deepResearchEnabled ??
-        pillPreference("deepResearchEnabled")),
+        // A new chat's default yields to Create image; a chat's own Research does not.
+        (!useCreateImageStore.getState().enabled &&
+          (remembered?.deepResearchEnabled ?? pillPreference("deepResearchEnabled")))),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
   };
@@ -8575,6 +8576,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
+    if (key === "deepResearchEnabled" && value && useCreateImageStore.getState().enabled) continue;
     if (typeof value === "boolean" && ownPill(state, key) !== value) {
       patch[key] = value;
       if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {

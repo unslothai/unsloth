@@ -217,6 +217,41 @@ test("Deep Research stays off after a temporary chat while Create image is on", 
   }
 });
 
+test("loading a model does not turn Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const PILLS = "unsloth_chat_pills_by_model";
+  assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), new RegExp(`MODEL_PILLS_KEY\\s*=\\s*"${PILLS}"`));
+  try {
+    const { mod, state } = await launchTemporary("research-load-image", { deepResearchEnabled: true });
+    await state().hydratePersistedSettings();
+    useCreateImageStore.getState().setEnabled(true);
+    state().setIncognito(false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // The pills a model remembers are a default too.
+    state().setParams({ ...state().params, checkpoint: "org/remembers" });
+    browser.store.set(PILLS, JSON.stringify({ "org/remembers": { deepResearchEnabled: true } }));
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(state().deepResearchEnabled, false);
+
+    // A chat that has Research as its own keeps it.
+    state().setActiveThreadId("own-research");
+    state().applyThreadScopedSettings("own-research", { deepResearchEnabled: true });
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+
+    state().setActiveThreadId(null);
+    state().applyThreadScopedSettings(null, null);
+    useCreateImageStore.getState().setEnabled(false);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+    browser.store.delete(PILLS);
+  }
+});
+
 test("a saved temporary chat keeps Deep Research off when the default has it on", async () => {
   const { mod, state } = await launchTemporary("temporary-research-saved", { deepResearchEnabled: true });
   await state().hydratePersistedSettings();
