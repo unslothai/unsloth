@@ -74,7 +74,8 @@ def _train(tmp_path, monkeypatch, *args):
     app = typer.Typer()
     app.command()(train_module.train)
 
-    result = CliRunner().invoke(app, [*args, "--output-dir", str(tmp_path / "out")])
+    output_dir = str(tmp_path / "studio" / "outputs" / "out")
+    result = CliRunner().invoke(app, [*args, "--output-dir", output_dir])
 
     assert result.exit_code == 0, result.output
     return trainer
