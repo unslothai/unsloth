@@ -1708,8 +1708,11 @@ def _fully_shard(fully_shard, module, **kwargs):
     sharded = _fully_shard_class(fully_shard, module, **kwargs)
     for m in module if isinstance(module, (list, tuple)) else (module,):
         cls = type(m)
-        if cls.__name__.startswith("FSDP") and len(cls.__mro__) > 2:
-            cls.__module__ = cls.__mro__[2].__module__  # FSDP<cls>, FSDPModule, <cls>
+        if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
+            own = cls.__bases__[1].__module__
+            # torch.compile traces a class of torch.nn.modules without guarding its hooks: FSDP2's live there.
+            if not own.startswith("torch."):
+                cls.__module__ = own
     return sharded
 
 

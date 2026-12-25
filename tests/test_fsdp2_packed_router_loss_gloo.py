@@ -100,3 +100,61 @@ def test_packed_router_loss_matches_ddp(tmp_path):
     assert fsdp2["aux"] == pytest.approx(ddp["aux"], rel = 1e-6)  # older TRL logs none
     # Code that finds a model's helpers by its class reads this module.
     assert fsdp2["file"] == ddp["file"] == "transformers.models.qwen3_moe.modeling_qwen3_moe"
+
+
+_CLASSES = r"""
+import copy, io, os, pickle, sys, torch
+import unsloth
+from torch.distributed.fsdp import FSDPModule, fully_shard
+from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+from unsloth.models.fsdp2_native import _fully_shard
+from unsloth.models.fsdp2_save import _class_before_fully_shard
+
+torch.distributed.init_process_group("gloo", init_method = f"file://{sys.argv[1]}", rank = 0, world_size = 1)
+mesh = torch.distributed.init_device_mesh("cpu", (1,))
+model = Qwen3MoeForCausalLM(Qwen3MoeConfig(vocab_size = 16, hidden_size = 8, intermediate_size = 8, moe_intermediate_size = 8,
+    num_hidden_layers = 1, num_attention_heads = 1, num_key_value_heads = 1, head_dim = 8, num_experts = 2, num_experts_per_tok = 1))
+want = {k: v.clone() for k, v in model.state_dict().items()}
+layer, table = model.model.layers[0], model.model.embed_tokens
+for module in (layer, table, model):
+    own = type(module)
+    _fully_shard(fully_shard, module, mesh = mesh)
+    assert isinstance(module, FSDPModule) and type(module).__name__ == "FSDP" + own.__name__
+    assert own.__module__.startswith("torch.") or _class_before_fully_shard(module) is own
+home = Qwen3MoeForCausalLM.__module__
+assert type(model).__module__ == type(layer).__module__ == home, (type(model), type(layer))
+# torch.compile skips the hook guards of classes named after torch.nn.modules.
+assert not type(table).__module__.startswith("torch.nn"), type(table)
+assert Qwen3MoeForCausalLM.__module__ == home and torch.nn.Embedding.__module__.startswith("torch.nn")
+for whole in (pickle.dumps, lambda m: torch.save(m, io.BytesIO()), copy.deepcopy):
+    try:
+        whole(model)
+    except (pickle.PicklingError, AttributeError, AssertionError, TypeError, RuntimeError, NotImplementedError):
+        continue
+    raise AssertionError("a sharded model was serialized as a whole")
+state = io.BytesIO()
+torch.save({k: v.full_tensor() for k, v in model.state_dict().items()}, state)
+state.seek(0)
+plain = Qwen3MoeForCausalLM(model.config)
+assert type(plain) is Qwen3MoeForCausalLM
+plain.load_state_dict(torch.load(state, weights_only = True))
+assert all(torch.equal(plain.state_dict()[k], v) for k, v in want.items())
+torch.distributed.destroy_process_group()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over a local file store")
+def test_sharded_classes_name_the_model_file_but_not_torch_nn(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_PARALLEL")}
+    env.update(
+        PYTHONPATH = os.pathsep.join([str(_ROOT), os.environ.get("PYTHONPATH", "")]),
+        CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1", OMP_NUM_THREADS = "1", HF_HUB_OFFLINE = "1",
+    )  # fmt: skip
+    run = subprocess.run(
+        [sys.executable, "-c", _CLASSES, str(tmp_path / "store")],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 400,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
