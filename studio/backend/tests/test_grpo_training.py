@@ -2156,10 +2156,12 @@ def test_prepare_grpo_dataset_leaves_other_choice_columns_alone(rows):
 def test_grpo_context_mentions_choices_without_their_labels():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     row = {"context": "Gold: Paris\nSilver: Rome", "question": "Who won gold?"}
-    rows = dataset([
-        {**row, "choices": ["Paris", "Rome"], "answer": "A"},
-        {**row, "choices": ["Rome", "Paris"], "answer": "B"},
-    ])
+    rows = dataset(
+        [
+            {**row, "choices": ["Paris", "Rome"], "answer": "A"},
+            {**row, "choices": ["Rome", "Paris"], "answer": "B"},
+        ]
+    )
     g = _grpo_module()
     train, selector, answer = g.build_prompt_dataset(rows)
     held = g.build_prompt_dataset(rows.select([1]), selector, answer)[0]
