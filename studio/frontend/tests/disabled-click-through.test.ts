@@ -18,6 +18,7 @@ test("shared controls stop a click on themselves when disabled instead of passin
     "components/ui/button.tsx",
     "components/ui/input.tsx",
     "components/ui/tabs.tsx",
+    "components/ui/toggle.tsx",
   ]) {
     assert.doesNotMatch(readSrc(file), PASS_THROUGH, file);
   }

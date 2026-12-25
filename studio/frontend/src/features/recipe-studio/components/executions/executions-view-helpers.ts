@@ -51,6 +51,13 @@ export function isExpandableCellValue(value: string): boolean {
   return value.length > 180;
 }
 
+export function truncateCellValue(value: string): string {
+  if (value.length <= 180) {
+    return value;
+  }
+  return `${value.slice(0, 180).trimEnd()}...`;
+}
+
 function parseNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
