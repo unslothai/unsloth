@@ -4,10 +4,7 @@
 import remend from "remend";
 import { mathSafeRemendOptions } from "../../lib/math-safe-remend.ts";
 import { type BlockProps } from "streamdown";
-import {
-  parseMarkdownBlockDetails,
-  parseMarkdownIntoBlocks,
-} from "../../lib/parse-markdown-blocks.ts";
+import { parseMarkdownBlockDetails } from "../../lib/parse-markdown-blocks.ts";
 
 // The block list interleaves "\n\n" separators, so this is about four paragraphs of slack.
 const ROLLBACK_BLOCKS = 8;
@@ -32,8 +29,6 @@ const INLINE_CODE_UNDERSCORE_CONTEXT = "`a _b_ c`\n\n";
 // opener off the tail's first line and stops the link-destination scan. No `\[` twin; see
 // hasUncarriableMath.
 const INLINE_LATEX_CONTEXT = "\\(\n\n";
-const FOOTNOTE_REFERENCE_RE = /\[\^[\w-]{1,200}\](?!:)/;
-const FOOTNOTE_DEFINITION_RE = /\[\^[\w-]{1,200}\]:/;
 // Marked's `def` label; err toward false positives (only costs retention). 999 is CommonMark's
 // cap; `u` so the bound counts code points.
 const LINK_DEFINITION_RE = /\[(?:\\[\s\S]|[^\]\\]){1,999}\]:/u;
@@ -1430,15 +1425,14 @@ export class IncrementalMarkdownCache {
 
     // Global definitions must render in the same document as their uses. Computed late because the
     // precise scope costs a lex of everything received so far.
+    const { blocks, hasFootnote } = parseMarkdownBlockDetails(repaired);
     if (
-      FOOTNOTE_REFERENCE_RE.test(repaired) ||
-      FOOTNOTE_DEFINITION_RE.test(repaired) ||
+      hasFootnote ||
       (hasLinkDefinition(this.tail) &&
         markdownRenderScope(markdown) === "document")
     ) {
       return this.renderFullDocument(markdown);
     }
-    const blocks = parseMarkdownIntoBlocks(repaired);
 
     const candidateCount = Math.max(0, blocks.length - ROLLBACK_BLOCKS);
     if (candidateCount === 0) {

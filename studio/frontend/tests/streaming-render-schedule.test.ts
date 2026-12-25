@@ -695,19 +695,65 @@ test("single-dollar parity affects the retained tail repair", () => {
   }
 });
 
-test("a code character class matches Streamdown's own footnote short-circuit", () => {
-  const escaped = `\`\`\`js\nconst token = /[^\\s]+/;\n\`\`\`\n\n${paragraphs(100)}`;
-  const render = new IncrementalMarkdownCache().update(escaped);
-  assert.ok(render.markdown.length < escaped.length / 4);
+test("a character class in code is not a footnote", () => {
+  // Streamdown's own splitter tests the raw text, so `/[^a-z]/` in a fence made the whole reply one
+  // block: no Copy / Download bar, and every streamed render redrew all of it.
+  const later = paragraphs(100);
+  for (const code of [
+    "```js\nconst re = /[^a-z]/;\n```",
+    "~~~py\nre.sub(r'[^0-9]:', '')\n~~~",
+    "1. Strip it:\n\n   ```js\n   s.replace(/[^\\w-]|[^a-z]/g, '')\n   ```",
+    "> ```js\n> /[^a-z]/\n> ```",
+    "Use `[^a-z0-9]` here.",
+  ]) {
+    const source = `${code}\n\n${later}`;
+    const cache = new IncrementalMarkdownCache();
+    let render = cache.update("");
+    for (let length = 1; length <= code.length + 2; length += 1) {
+      render = cache.update(source.slice(0, length));
+      assert.equal(
+        (cache as unknown as { fullDocumentMode: boolean }).fullDocumentMode,
+        false,
+        source.slice(0, length),
+      );
+    }
+    render = cache.update(source);
+    assert.ok(render.markdown.length < source.length / 4, code);
+    const blocks = parseMarkdownIntoRenderableBlocks(source);
+    assert.deepEqual(render.parseMarkdownIntoBlocks(render.markdown), blocks);
+    // The split of the same reply without anything that looks like a footnote.
+    assert.deepEqual(
+      blocks.map((block) => block.replaceAll("^", "")),
+      parseMarkdownIntoBlocks(source.replaceAll("^", "")),
+    );
+  }
+});
 
-  const matching = `\`\`\`js\nconst re = /[^a-z]/;\n\`\`\`\n\n${paragraphs(100)}`;
-  assert.equal(parseMarkdownIntoBlocks(remend(matching)).length, 1);
-  const fallback = new IncrementalMarkdownCache().update(matching);
-  assert.equal(fallback.markdown, remend(matching));
-  assert.deepEqual(
-    fallback.parseMarkdownIntoBlocks(fallback.markdown),
-    parseMarkdownIntoBlocks(remend(matching)),
-  );
+test("a footnote in prose keeps the reply in one document beside code", () => {
+  const fence = "```js\nconst re = /[^a-z]/;\n```\n\n";
+  for (const prose of [
+    "A claim[^1].\n\n[^1]: The note.\n\n",
+    "A claim[^a-z].\n\n",
+    "[^a-z]: The note.\n\n",
+    "- A claim[^1]\n\n  ```js\n  /[^a-z]/\n  ```\n\n",
+    "> A claim[^1]\n>\n> ```js\n> /[^a-z]/\n> ```\n\n",
+    "1. A claim\n\n   [^a-z]: The note.\n\n",
+    "Escaped \\`[^1]\\` ticks.\n\n",
+    // The ticks pair up wrongly here; the definition alone still decides.
+    "\\` A claim[^1] `\n\n[^1]: The note.\n\n",
+  ]) {
+    for (const source of [prose + fence, fence + prose, `${fence}${prose}${fence}`]) {
+      assert.deepEqual(parseMarkdownIntoRenderableBlocks(source), [source]);
+      const cache = new IncrementalMarkdownCache();
+      let render = cache.update("");
+      for (let length = 1; length <= source.length; length += 1) {
+        render = cache.update(source.slice(0, length));
+      }
+      assert.deepEqual(render.parseMarkdownIntoBlocks(render.markdown), [
+        repairStreamingMarkdown(source),
+      ]);
+    }
+  }
 });
 
 test("a marker the reply never closes gives up on the retained prefix", () => {
