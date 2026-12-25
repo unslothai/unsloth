@@ -730,6 +730,8 @@ def run_safetensors_tool_loop(
     from core.inference.tool_stream_exec import stream_tool_execution
     from core.inference.tools import (
         _PAGE_CONTEXT_SHARE,
+        ROOM_FOR_MOST,
+        LaterRoom,
         PythonCallAnalyses,
         StartedUrlRead,
         is_own_file_url,
@@ -2132,17 +2134,20 @@ def run_safetensors_tool_loop(
                         and kwargs["result_budget_tokens"]
                         < int(int(context_length) * _PAGE_CONTEXT_SHARE)
                     ):
-                        after = reset_preview([*conversation, probe], active_tools)
-                        if after is not None:
-                            kwargs["result_budget_tokens"] = max(
-                                kwargs["result_budget_tokens"],
-                                tool_result_budget(
-                                    int(context_length),
-                                    max_tokens,
-                                    after + waiting,
-                                )
-                                // (len(pending) + 1),
+                        now = kwargs["result_budget_tokens"]
+
+                        def _grown(prompt = [*conversation, probe], tools = active_tools):
+                            after = reset_preview(prompt, tools)
+                            if after is None:
+                                return now
+                            room = tool_result_budget(
+                                int(context_length), max_tokens, after + waiting
                             )
+                            return max(now, room // (len(pending) + 1))
+
+                        kwargs["result_budget_tokens"] = (
+                            LaterRoom(now, _grown) if now >= ROOM_FOR_MOST else _grown()
+                        )
                     if (
                         reset_preview is not None
                         and _decision.tool_call_id
