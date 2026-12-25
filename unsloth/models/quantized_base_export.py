@@ -116,7 +116,7 @@ def _torchao_weights(model):
 
 
 def has_torchao_weights(model):
-    return next(_torchao_weights(model), None) is not None
+    return isinstance(model, torch.nn.Module) and next(_torchao_weights(model), None) is not None
 
 
 def _dense_torchao_state_dict(model, dtype):
