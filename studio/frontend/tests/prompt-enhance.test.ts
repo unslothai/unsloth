@@ -326,6 +326,7 @@ test("words around several pastes are rewritten with the pastes held out, whatev
     "Which is longer?",
     "Compare [pasted text 1] to [pasted text 2]. [pasted text 1] first.",
     "1. Read [pasted text 1].\n2. Compare it to [pasted text 2].",
+    "My recipe:\n[pasted text 2]\nThe letter:\n[pasted text 1]\nWhich is longer?",
   ]) {
     const { text } = await enhance(draft, [reply]);
     assert.equal(text, `${reply}\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`);
@@ -342,6 +343,8 @@ test("a paste never lands under another one's words, nor behind an indent the mo
   assert.equal(labelled.text, `${swapped}\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`);
   const indented = await enhance(`explain\n${code}\nin short`, ["Explain:\n    [pasted text 1]\nBriefly."]);
   assert.equal(indented.text, `Explain:\n${code}\nBriefly.`);
+  const joined = await enhance(`explain\n${code}\nin short`, ["Explain: [pasted text 1]\nBriefly."]);
+  assert.equal(joined.text, `Explain:\n${code}\nBriefly.`);
   const typedIndent = await enhance(`explain\n  ${code}\nin short`, ["Explain:\n  [pasted text 1]\nBriefly."]);
   assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
 });

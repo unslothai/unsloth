@@ -269,11 +269,13 @@ export async function enhanceTyped(
   const first = Math.max(0, ...taken) + 1;
   const placeholders = pastes.map((_, index) => `[pasted text ${first + index}]`);
   const draft = parts.map((part) => (part.pasted ? placeholders[pastes.indexOf(part)] : part.text)).join("");
-  // An indent the model added would shift only the first line of a paste.
+  // A paste that began its line does so again: text or an indent before it would shift only its first line.
   const fill = (text: string) =>
-    text.replace(/(^[^\S\n]+)?(\[pasted text \d+\])/gm, (found, indent = "", name) => {
+    text.replace(/([^\S\n]*)(\[pasted text \d+\])/g, (found, space, name, at) => {
       const paste = pastes[placeholders.indexOf(name)];
-      return paste ? `${draft.includes(found) ? indent : ""}${paste.text}` : found;
+      if (!paste) return found;
+      if (!`\n${draft}`.includes(`\n${name}`)) return space + paste.text;
+      return (at === 0 || text[at - 1] === "\n" ? "" : "\n") + paste.text;
     });
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,
