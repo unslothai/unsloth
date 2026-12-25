@@ -8,9 +8,8 @@ from __future__ import annotations
 from typing import Annotated, Any, Optional
 
 from fastmcp import Context
-from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from mcp.types import ImageContent, ToolAnnotations
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from studio_mcp import profile
@@ -52,13 +51,16 @@ async def use_app_tool(
     """Run one tool that find_app_tools listed and return the app's answer. ``arguments`` follow the tool's ``input_schema``. This acts on the user's real account, so send, change or delete only what the user asked for. When a call needs permission, tell the user what to allow instead of retrying."""
     body = {"app_id": app_id, "tool": tool, "arguments": arguments or {}}
     answer = await route_json("POST", f"{ROUTE}/call", json_body = body)
-    if answer["is_error"]:
-        # The app's own words go through whole; the path scrub is for Unsloth Studio's errors.
-        raise ToolError(answer["text"]) if answer["from_app"] else tool_error(answer["text"])
+    if answer["is_error"] and not answer["from_app"]:
+        raise tool_error(answer["text"])
     images = [
         ImageContent(type = "image", data = image["data"], mimeType = image["mimeType"])
         for image in answer["images"]
     ]
+    if answer["is_error"]:
+        # The app's own words go through whole; the path scrub is for Unsloth Studio's errors.
+        words = TextContent(type = "text", text = answer["text"])
+        return ToolResult(content = [words, *images], is_error = True)
     return media_result(images, AppToolResult(text = answer["text"]))
 
 

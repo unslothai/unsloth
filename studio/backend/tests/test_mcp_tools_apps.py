@@ -69,7 +69,10 @@ def chat_app():
     @mcp.tool(annotations = READS)
     def get_report() -> CallToolResult:
         """Get the quarterly report."""
-        return CallToolResult(content = [TextContent(type = "text", text = NOT_FOUND)], isError = True)
+        shot = Image(data = PNG, format = "png").to_image_content()
+        return CallToolResult(
+            content = [TextContent(type = "text", text = NOT_FOUND), shot], isError = True
+        )
 
     @mcp.tool
     def whoami() -> str:
@@ -163,6 +166,7 @@ def studio(monkeypatch, live_key, chat_app):  # noqa: F811
     app = _settings_and_mcp()
     app.mount("/", main.app)
     monkeypatch.setattr(main.app.state, "server_port", 8888, raising = False)
+    monkeypatch.setattr(main.app.state, "loopback_http_port", 8889, raising = False)
     with TestClient(app, **LOCAL) as http:
         studio = Studio(http, live_key)
         login = {"Authorization": f"Bearer {LOGIN}"}
@@ -245,7 +249,12 @@ def test_a_turned_off_app_or_tool_stays_off_for_agents(studio):
 
 
 @pytest.mark.parametrize(
-    "url", ["http://127.0.0.1:8888/mcp/studio-tools", "http://localhost:8888/mcp"]
+    "url",
+    [
+        "http://127.0.0.1:8888/mcp/studio-tools",
+        "http://localhost:8888/mcp",
+        "http://127.0.0.1:8889/mcp",
+    ],
 )
 def test_unsloth_itself_cannot_be_shared(studio, url):
     own = studio.add("Unsloth", url)
@@ -279,7 +288,8 @@ def test_the_app_decides_what_failed_and_its_words_arrive_whole(studio, monkeypa
     notes = studio.use("read_resource", uri = "notes://build")
     assert not notes.get("isError") and BUILD_LOG in notes["structuredContent"]["text"]
     missing = studio.use("get_report")
-    assert missing["isError"] is True and _text(missing) == NOT_FOUND
+    assert missing["isError"] is True and _text(missing) == f"{NOT_FOUND}\n[1 image returned]"
+    assert [part["type"] for part in missing["content"]] == ["text", "image"]
     unread = studio.use("read_resource", uri = "notes://report")
     assert unread["isError"] is True and NOT_FOUND in _text(unread)
     unknown = studio.use("read_resource", uri = "notes://none")

@@ -20,6 +20,7 @@ from models.mcp_servers import AgentApp, AgentAppCall, AgentAppResult, AgentApps
 from storage import mcp_servers_db
 from utils import mcp_access
 from utils.host_policy import is_loopback_host
+from utils.studio_tls import loopback_http_port
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 
@@ -32,8 +33,9 @@ def can_share(url: str, request: Optional[Request] = None) -> bool:
         return False
     if is_stdio(url) or is_studio_tools(url) or is_studio_decisions(url):
         return False
-    port = getattr(request.app.state, "server_port", None) if request else None
-    own = port is not None and url_port == port and is_loopback_host(parts.hostname or "")
+    state = request.app.state if request else None
+    ports = {getattr(state, "server_port", None), loopback_http_port(state)} - {None}
+    own = url_port in ports and is_loopback_host(parts.hostname or "")
     return not (own and parts.path.rstrip("/") == "/mcp")
 
 
