@@ -123,7 +123,9 @@ function rangesOf(line: string, numbers: Token[], language: number): Range[] {
   for (const [index, { value, start }] of numbers.entries()) {
     const joined = index > 0 ? line.slice(numbers[index - 1].end, start) : "";
     const last = ranges.at(-1);
-    if (last && !WORDS[language]().and.test(joined) && WORDS[language]().to.test(joined)) last[1] = value;
+    const { to, and } = WORDS[language]();
+    // "tot en met" and "till och med" hold an "and" of their own.
+    if (last && to.test(joined) && !and.test(joined.replace(to, ""))) last[1] = value;
     else ranges.push([value, value]);
   }
   return ranges.map(([a, b]) => (a <= b ? [a, b] : [b, a]));
@@ -226,6 +228,7 @@ const isFileName = (text: string) => {
   const name = trimName(text);
   return (
     [name, name.replace(/\.\w+$/, "")].some(isTextAttachmentName) ||
+    /(?:^|[/\\])\.[a-z][\w.-]*$/.test(name) ||
     /\w\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/.test(name) ||
     isServerDocumentAttachmentName(name) ||
     isToolOnlyAttachmentName(name)
@@ -239,11 +242,11 @@ function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): 
     /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)([^\s"'`()<>,;:?!]+)/u.exec(line.slice(end, end + 200)) ?? [];
   const nextStart = end + gap.length + word.length + quote.length;
   const nextPlace = attached.find((place) => place.start < nextStart + next.length && nextStart < place.end);
-  if (IN_FILE.test(word.trim()) && !/[,:]/.test(gap) && (nextPlace || isFileName(next))) return nextPlace ? { place: nextPlace, of: true } : { other: true };
+  if (IN_FILE.test(word.trim()) && !/[,:]/.test(gap) && (nextPlace || isFileName(next) || /\w\.[a-z]\w+$/.test(trimName(next)))) return nextPlace ? { place: nextPlace, of: true } : { other: true };
   const quoted = /$(?<=["']([^"']+)(["'], ?))/.exec(before);
   const [, last, tail] = quoted ?? /$(?<=([^\s"'`()<>]+)(["'`)]*[,:]?(?: (?:on|at))? ?))/.exec(before) ?? ["", "", ""];
   const lastEnd = start - tail.length - last.length + trimName(last).length;
-  const place = attached.find((file) => file.start < lastEnd && lastEnd <= file.end);
+  const place = attached.find((file) => file.start < lastEnd && lastEnd <= file.end && (!quoted || /["'/\\]/.test(line[file.start - 1])));
   if (place) return { place };
   return { other: Boolean(quoted) || isFileName(last) || (!nextPlace && isFileName(next) && (!word || attached.length === 0)) };
 }
