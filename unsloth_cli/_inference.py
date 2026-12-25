@@ -451,9 +451,8 @@ class _LatestMarkdown:
         self._forget_printed()
 
     def _forget_printed(self):
-        # text[:_mark] is on the screen for good. Its last block begins at _start and is parsed again
-        # with the rest, which gives the right space between blocks. Items of a list need no space:
-        # _start is _mark there.
+        # text[:_mark] is on the screen for good. Its last block, from _start on, is parsed again with
+        # the rest for the space between blocks (not between list items: _start is _mark there).
         self._printed = ""
         self._start = self._mark = 0
         self._in_fence = False

@@ -154,7 +154,7 @@ def _play(
         lambda self, *a, **k: started.append(self) or real_start(self, *a, **k),
     )
     monkeypatch.setenv("TERM", "xterm-256color")  # TERM=dumb (conftest.py) has no live area
-    # A stopped clock: no frame is skipped because the one before it was slow.
+    # A stopped clock: no frame is skipped for a slow one before it.
     monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic = lambda: 0.0), raising = False)
     buf = io.StringIO()
     console = Console(
