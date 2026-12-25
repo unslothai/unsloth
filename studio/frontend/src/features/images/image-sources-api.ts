@@ -3,7 +3,7 @@
 
 // Kept out of api.ts, which the eager chat chunk carries: only the Images page calls these.
 import { authFetch } from "@/features/auth";
-import { blobToDataUrl } from "@/lib/image-fit";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
 
 import { fetchGalleryBlob, type GalleryImage, parseJson } from "./api";
 import type { RestoreSlots } from "./lib/edit-history";
@@ -19,7 +19,9 @@ export async function listImageVersions(id: string, signal?: AbortSignal): Promi
   return data.images ?? [];
 }
 
-const read = async (id: string, slot: string) => blobToDataUrl(await fetchGalleryBlob(imageSourceUrl(id, slot)));
+// A gallery source is the original file, which can be larger than what an edit takes.
+const read = async (id: string, slot: string) =>
+  fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(imageSourceUrl(id, slot))), MAX_UPLOAD_IMAGE_SIDE);
 
 export async function readImageSources(
   id: string,

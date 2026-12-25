@@ -32,7 +32,7 @@ from pydantic import (
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -6028,10 +6028,12 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        max_length = MAX_REQUEST_IMAGES - 1,
+        # What the largest connected model takes; the loaded family's own limit is checked later.
+        max_length = 15,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
-        "init_image (FLUX.2: 4, Qwen-Image-2.1: 10); more is refused, never truncated.",
+        "init_image (FLUX.2: 4, Qwen-Image-2.1: 10), as does a connected model; more is refused, "
+        "never truncated.",
     )
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = Field(
         None,

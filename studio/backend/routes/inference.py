@@ -60058,6 +60058,11 @@ async def _external_image_generation(
                 status_code = 400,
                 detail = f"{hosted.label} makes at most {hosted.max_images} images per request.",
             )
+        if editing and 1 + len(body.reference_images or []) > hosted.max_inputs:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
+            )
 
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
