@@ -239,12 +239,6 @@ _CLOCK_CALL = re.compile(rf"\.\s*(?:{'|'.join(_CLOCKS)})\s*\(")
 # deadlines, and sentinels. Keyed on the enclosing function, not a line number.
 BENIGN_TIMING = {
     ("test_media_auto_switch.py", "_until"),
-    # A 600 s poll deadline while llama-server loads the model: descheduling only delays the poll.
-    ("test_decision_native_gpu.py", "_bare_llama_server"),
-    # A 10 s poll deadline: descheduling only delays the poll, it cannot make the condition false.
-    ("test_npu_chat_route.py", "_wait_for"),
-    # A poll deadline for a Tk window and the file it writes: descheduling only delays the poll.
-    ("test_computer_use_live.py", "_wait_for"),
     ("test_openai_auto_switch.py", "test_any_finished_download_drops_the_resolver_cache"),
     # A 600-second expiry vs the wall clock; late reads cannot make it false.
     (
@@ -258,14 +252,8 @@ BENIGN_TIMING = {
     ),
     # A poll deadline with a 30s budget.
     ("test_gpu_query_cache.py", "wait_for_call"),
-    # 10 to 20 s poll deadlines for a child to reach its transfer barrier: descheduling only delays the poll.
-    ("test_hf_download_fallback_and_kill.py", "_wait_for_transfer"),
-    ("test_hf_download_reclaim_race.py", "test_gguf_reclaim_preserves_publication_and_active_peer"),
-    ("test_hf_download_ref_concurrency.py", "test_peer_completion_survives_an_older_process"),
     # A 5 s poll deadline for a request to reach the admission queue: descheduling only delays the poll.
     ("test_anthropic_admission.py", "_until_queued"),
-    # A 5 s poll deadline for two image requests to join one batch: descheduling only delays the poll.
-    ("test_openai_images_load_swap.py", "test_a_batch_waiting_through_a_reload_carries_the_pin"),
     # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
     ("test_video_batch.py", "_wait_idle"),
     ("test_video_batch_ltx25.py", "_wait_idle"),
@@ -342,6 +330,39 @@ def _is_timed(node: ast.AST, names: set, helpers: set) -> bool:
     return False
 
 
+def _is_clock_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and getattr(node.func, "attr", "") in _CLOCKS
+
+
+def _allowance(node: ast.AST, holder: ast.AST | None) -> float | None:
+    """Seconds a deadline (`clock() + 240`, inline or by name) allows; None if not one or bound other than by `=`."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        for clock, extra in ((node.left, node.right), (node.right, node.left)):
+            if _is_clock_call(clock) and isinstance(extra, ast.Constant):
+                return extra.value if isinstance(extra.value, (int, float)) else None
+        return None
+    if not isinstance(node, ast.Name) or holder is None:
+        return None
+    stored = [
+        inner
+        for inner in ast.walk(holder)
+        if (isinstance(inner, ast.arg) and inner.arg == node.id)
+        or (
+            isinstance(inner, ast.Name) and inner.id == node.id and isinstance(inner.ctx, ast.Store)
+        )
+    ]
+    values = [
+        _allowance(inner.value, None)
+        for inner in ast.walk(holder)
+        if isinstance(inner, ast.Assign)
+        and len(inner.targets) == 1
+        and getattr(inner.targets[0], "id", None) == node.id
+    ]
+    if not values or len(values) != len(stored) or None in values:
+        return None
+    return min(values)
+
+
 _FRAGILE_CACHE: dict = {}
 
 
@@ -366,12 +387,13 @@ def _fragile_timing_asserts(path: Path) -> list:
     for holder in ast.walk(tree):
         if isinstance(holder, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for inner in ast.walk(holder):
-                enclosing.setdefault(inner, holder.name)
+                enclosing.setdefault(inner, holder)
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assert):
             continue
-        where = enclosing.get(node, "<module>")
+        holder = enclosing.get(node)
+        where = holder.name if holder is not None else "<module>"
         if (path.name, where) in BENIGN_TIMING:
             continue
         for cmp_node in ast.walk(node.test):
@@ -387,7 +409,11 @@ def _fragile_timing_asserts(path: Path) -> list:
                     continue
                 if not _is_timed(lower, names, helpers):
                     continue
-                if _is_timed(upper, names, helpers):
+                allowed = _allowance(upper, holder) if _is_clock_call(lower) else None
+                if allowed is not None:
+                    if allowed <= TIGHT_BOUND_S:
+                        found.append(f"{path.name}:{node.lineno} deadline of {allowed}")
+                elif _is_timed(upper, names, helpers):
                     found.append(f"{path.name}:{node.lineno} one duration against another")
                 elif isinstance(upper, ast.Constant) and isinstance(upper.value, (int, float)):
                     if upper.value <= TIGHT_BOUND_S:
@@ -535,7 +561,7 @@ def test_every_tight_elapsed_bound_is_isolated():
         f"the parallel run and the serial step that reruns it.\n"
         f"  2. If descheduling cannot falsify it, add (file, enclosing function) to "
         f"BENIGN_TIMING with a one-line reason. A sandwich (`before <= x <= after`), a "
-        f"poll deadline, and a sentinel comparison are all already there. This net is "
+        f"poll deadline the scan cannot read, and a sentinel comparison are all already there. This net is "
         f"cast wide on purpose, so landing here does not mean the test is wrong.\n"
         f"  3. If it is an absolute bound that is simply too tight, give it enough "
         f"headroom to survive being descheduled."
@@ -590,6 +616,54 @@ def test_the_scan_finds_all_three_shapes(tmp_path):
         encoding = "utf-8",
     )
     assert not _fragile_timing_asserts(roomy), _fragile_timing_asserts(roomy)
+
+    deadlines = {
+        "roomy, by name": (
+            "    deadline = time.monotonic() + 240\n",
+            "time.monotonic() < deadline",
+            False,
+        ),
+        "roomy, other way round": (
+            "    end = time.monotonic() + 9\n",
+            "ready() and end > time.monotonic()",
+            False,
+        ),
+        "tight": ("    deadline = time.monotonic() + 0.05\n", "time.monotonic() < deadline", True),
+        "tight after roomy": (
+            "    deadline = time.monotonic() + 240\n    deadline = time.monotonic() + 0.05\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "shortened later": (
+            "    deadline = time.monotonic() + 240\n    deadline -= 239.99\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "from a measurement": (
+            "    deadline = time.monotonic() + small\n",
+            "time.monotonic() < deadline",
+            True,
+        ),
+        "from a parameter": (
+            "    deadline = time.monotonic() + 240\n"
+            "    def wait(deadline):\n"
+            "        assert time.monotonic() < deadline\n"
+            "    wait(time.monotonic() + 0.05)\n",
+            "deadline",
+            True,
+        ),
+        "a stored reading": (
+            "    done = time.monotonic()\n    deadline = time.monotonic() + 240\n",
+            "done < deadline",
+            True,
+        ),
+    }
+    for label, (setup, check, fragile) in deadlines.items():
+        sample = tmp_path / f"test_deadline_{re.sub('[^a-z]+', '_', label)}.py"
+        sample.write_text(
+            f"import time\ndef test_x():\n{setup}    work()\n    assert {check}\n", encoding = "utf-8"
+        )
+        assert bool(_fragile_timing_asserts(sample)) is fragile, label
 
     # Nothing about the live suite: cleaning the last offender must not fail this.
 
