@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ImageSizing } from "./model";
-import { bakeScale, imageBox } from "./artwork-geometry";
+import { bakeScale, imageBox, scriptBakeScale } from "./artwork-geometry";
+import { blurPixels } from "./canvas-blur";
 import { loadImage } from "./image";
 
 const BACKGROUND_SIZE: Record<ImageSizing, string> = {
@@ -32,40 +33,36 @@ async function bake(
 	const image = new Image();
 	await loadImage(image, url);
 	if (cancelled()) return null;
-	const k = bakeScale(blur, window.devicePixelRatio || 1);
+	const dpr = window.devicePixelRatio || 1;
+	const k = canvasFilter ? bakeScale(blur, dpr) : scriptBakeScale(blur, dpr, box.w, box.h);
 	const cw = Math.max(1, Math.round(box.w * k)),
 		ch = Math.max(1, Math.round(box.h * k));
 	const at = imageBox(box.w, box.h, image.naturalWidth, image.naturalHeight, sizing, position);
 	const plain = document.createElement("canvas");
 	plain.width = cw;
 	plain.height = ch;
-	const pctx = plain.getContext("2d");
+	const pctx = plain.getContext("2d", { willReadFrequently: !canvasFilter });
 	if (!pctx) return null;
 	pctx.imageSmoothingQuality = "high";
 	pctx.drawImage(image, at.x * k, at.y * k, at.w * k, at.h * k);
-	const out = document.createElement("canvas");
-	out.width = cw;
-	out.height = ch;
-	const octx = out.getContext("2d");
-	if (!octx) return null;
-	octx.imageSmoothingQuality = "high";
+	let out = plain;
 	if (canvasFilter) {
+		out = document.createElement("canvas");
+		out.width = cw;
+		out.height = ch;
+		const octx = out.getContext("2d");
+		if (!octx) return null;
+		octx.imageSmoothingQuality = "high";
 		octx.filter = `blur(${blur * k}px)`;
 		octx.drawImage(plain, 0, 0);
+		plain.width = 0;
 	} else {
-		// Engines without a canvas filter (older WebKit): a downscale and smooth upscale reads as the same blur.
-		const f = Math.min(1, 1.5 / (blur * k));
-		const small = document.createElement("canvas");
-		small.width = Math.max(1, Math.round(cw * f));
-		small.height = Math.max(1, Math.round(ch * f));
-		const sctx = small.getContext("2d");
-		if (!sctx) return null;
-		sctx.imageSmoothingQuality = "high";
-		sctx.drawImage(plain, 0, 0, small.width, small.height);
-		octx.drawImage(small, 0, 0, cw, ch);
-		small.width = 0;
+		// WebKit (Safari, the macOS and Linux apps) has no canvas filter.
+		const pixels = pctx.getImageData(0, 0, cw, ch);
+		await blurPixels(pixels.data, cw, ch, blur * k, () => new Promise((next) => setTimeout(next)));
+		if (cancelled()) return null;
+		pctx.putImageData(pixels, 0, 0);
 	}
-	plain.width = 0;
 	return new Promise((resolve) => out.toBlob((blob) => {
 		out.width = 0;
 		resolve(blob);

@@ -8,8 +8,13 @@ import {
   bakeScale,
   dragPosition,
   imageBox,
+  scriptBakeScale,
   zoomPosition,
 } from "../src/features/chat-background/artwork-geometry.ts";
+import {
+  blurPixels,
+  boxWidths,
+} from "../src/features/chat-background/canvas-blur.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const ARTWORK = readSrc("features/chat-background/artwork.tsx");
@@ -66,6 +71,75 @@ test("a wide blur bakes at a lower resolution, a narrow one at the device pixel 
   assert.equal(bakeScale(100, 3), 0.25, "never below a quarter of a CSS pixel");
 });
 
+test("a blur in script never works on more pixels than it can do without holding the page", () => {
+  assert.equal(scriptBakeScale(20, 2, 1440, 900), 0.4, "the same scale where that is already small");
+  assert.equal(scriptBakeScale(4, 2, 1000, 800), 1, "never above one pixel per CSS pixel");
+  const k = scriptBakeScale(4, 1, 3840, 2160);
+  assert.ok(3840 * k * 2160 * k <= 800_001);
+});
+
+/** A picture of `w` x 1 columns repeated over `h` rows, blurred. */
+async function blurred(
+  w: number,
+  h: number,
+  sigma: number,
+  at: (x: number) => [number, number, number, number],
+) {
+  const px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) px.set(at(x), (y * w + x) * 4);
+  }
+  let rests = 0;
+  await blurPixels(px, w, h, sigma, async () => {
+    rests++;
+  });
+  return { rests, get: (x: number, y: number) => [...px.slice((y * w + x) * 4, (y * w + x) * 4 + 4)] };
+}
+
+/** Share of a Gaussian of deviation `sigma` below `x`. */
+function below(x: number, sigma: number) {
+  let sum = 0;
+  for (let t = -6 * sigma; t < x; t += sigma / 200) {
+    sum += Math.exp((-t * t) / (2 * sigma * sigma)) / 200;
+  }
+  return sum / Math.sqrt(2 * Math.PI);
+}
+
+test("the script blur is a Gaussian: an edge turns into its curve, with no steps", async () => {
+  for (const sigma of [1.5, 3, 8, 12]) {
+    const { get } = await blurred(200, 120, sigma, (x) =>
+      x < 100 ? [0, 0, 0, 255] : [255, 255, 255, 255],
+    );
+    for (let x = 100 - 3 * sigma; x <= 100 + 3 * sigma; x++) {
+      const px = Math.round(x);
+      const want = 255 * below(px + 0.5 - 100, sigma);
+      assert.ok(
+        Math.abs(get(px, 60)[0] - want) < 7,
+        `sigma ${sigma} at ${px}: ${get(px, 60)[0]} against ${want.toFixed(1)}`,
+      );
+      assert.ok(get(px, 60)[0] >= get(px - 1, 60)[0], "it only rises");
+    }
+  }
+});
+
+test("the script blur keeps flat colour and fades to transparent at the border, as filter: blur() does", async () => {
+  const { get, rests } = await blurred(160, 160, 8, () => [200, 100, 50, 255]);
+  assert.deepEqual(get(80, 80), [200, 100, 50, 255]);
+  const edge = get(0, 80);
+  assert.ok(Math.abs(edge[3] - 134) < 8, `half see-through at the border: ${edge[3]}`);
+  assert.ok(Math.abs(edge[0] - 200) <= 1, "without turning dark");
+  assert.equal(rests, 6, "it pauses after every pass");
+});
+
+test("box widths are odd and match the Gaussian's spread", () => {
+  for (const sigma of [1, 2, 4.4, 8, 20]) {
+    const widths = boxWidths(sigma);
+    assert.ok(widths.every((w) => w % 2 === 1));
+    const spread = Math.sqrt(widths.reduce((sum, w) => sum + (w * w - 1) / 12, 0));
+    assert.ok(Math.abs(spread - sigma) < 0.35, `${sigma}: ${spread}`);
+  }
+});
+
 test("the live blur filter shows only until the bitmap for the current inputs is baked", () => {
   assert.match(ARTWORK, /const ready = baked !== null && baked\.key === key;/);
   assert.match(
@@ -91,8 +165,9 @@ test("the live blur filter shows only until the bitmap for the current inputs is
   assert.match(
     ARTWORK,
     /"filter" in CanvasRenderingContext2D\.prototype/,
-    "older WebKit without a canvas filter gets the downscale path",
+    "WebKit has no canvas filter and blurs in script",
   );
+  assert.match(ARTWORK, /await blurPixels\(pixels\.data, cw, ch, blur \* k,/);
   assert.match(
     ARTWORK,
     /URL\.revokeObjectURL\(bakedUrl\.current\)/,

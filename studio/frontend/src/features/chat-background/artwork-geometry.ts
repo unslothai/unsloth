@@ -68,3 +68,11 @@ export function zoomPosition(
 export function bakeScale(blur: number, dpr: number): number {
 	return Math.min(Math.max(dpr, 1), Math.max(0.25, 8 / blur));
 }
+
+// Canvas pixels blurred in script: about 0.1 s of work, in short steps, however large the window.
+const SCRIPT_BLUR_PIXELS = 800_000;
+
+/** The same where the canvas has no filter and the blur runs in script (canvas-blur.ts). */
+export function scriptBakeScale(blur: number, dpr: number, w: number, h: number): number {
+	return Math.min(bakeScale(blur, dpr), 1, Math.sqrt(SCRIPT_BLUR_PIXELS / Math.max(1, w * h)));
+}
