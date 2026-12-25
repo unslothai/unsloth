@@ -173,11 +173,13 @@ def _fft_convolve(signal: np.ndarray, kernel: np.ndarray):
     """``signal`` (1-D) convolved with ``kernel`` by overlap-add, cut to the signal's length and
     yielded in order, one chunk at a time."""
     m = len(kernel)
-    size = 1 << int(math.ceil(math.log2(_CHUNK + m - 1)))
+    # At least twice the kernel, so over half of each transform is new audio.
+    size = 1 << max(16, (2 * m - 1).bit_length())
+    hop = size - m + 1
     kernel_f = np.fft.rfft(kernel, size)
     tail = np.zeros(m - 1)
-    for start in range(0, len(signal), _CHUNK):
-        block = signal[start : start + _CHUNK].astype(np.float64)
+    for start in range(0, len(signal), hop):
+        block = signal[start : start + hop].astype(np.float64)
         piece = np.fft.irfft(np.fft.rfft(block, size) * kernel_f, size)[: len(block) + m - 1]
         piece[: m - 1] += tail
         yield piece[: len(block)]

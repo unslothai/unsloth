@@ -171,3 +171,41 @@ def test_chunked_measures_match_one_pass(monkeypatch):
     for chunk in (4096, 1000, 7):
         monkeypatch.setattr(am, "_CHUNK", chunk)
         assert (am.measure(noise, RATE), am.measure(clipped, RATE)) == whole
+
+
+def _one_transform(signal, kernel):
+    size = 1 << (len(signal) + len(kernel)).bit_length()
+    spectrum = np.fft.rfft(signal.astype(np.float64), size) * np.fft.rfft(kernel, size)
+    yield np.fft.irfft(spectrum, size)[: len(signal)]
+
+
+@pytest.mark.parametrize("taps", (64, 8000, 40000, 1 << 16))
+def test_filter_blocks_join_without_a_seam(taps):
+    rng = np.random.default_rng(taps)
+    kernel = rng.standard_normal(taps) / taps
+    hop = (1 << 17 if taps > 1 << 15 else 1 << 16) - taps + 1
+    for frames in (1, taps - 1, taps, hop - 1, hop, hop + 1, 2 * hop + 5):
+        signal = rng.standard_normal(frames).astype(np.float32)
+        joined = np.concatenate(list(am._fft_convolve(signal, kernel)))
+        np.testing.assert_allclose(joined, *_one_transform(signal, kernel), rtol = 0, atol = 1e-12)
+
+
+@pytest.mark.parametrize("rate", (8000, 44100, 96000, 192000))
+def test_loudness_in_blocks_matches_one_transform(rate, monkeypatch):
+    rng = np.random.default_rng(rate)
+    data = (0.1 * rng.standard_normal((int(3.3 * rate), 2))).astype(np.float32)
+    data[rate : 2 * rate] *= 0.01
+    blocks = am.integrated_loudness(data, rate)
+    monkeypatch.setattr(am, "_fft_convolve", _one_transform)
+    assert blocks == pytest.approx(am.integrated_loudness(data, rate), abs = 1e-9)
+
+
+@pytest.mark.parametrize("rate", (8000, 48000, 192000))
+def test_filter_transforms_hold_mostly_new_audio(rate, monkeypatch):
+    sizes = []
+    rfft = np.fft.rfft
+    monkeypatch.setattr(np.fft, "rfft", lambda x, n: sizes.append(n) or rfft(x, n))
+    signal = np.zeros(1 << 21, np.float32)
+    assert sum(map(len, am._fft_convolve(signal, np.ones(rate)))) == len(signal)
+    # Not counted: the kernel and one block, as the last may be nearly empty.
+    assert sum(sizes[2:]) < 1.7 * len(signal)
