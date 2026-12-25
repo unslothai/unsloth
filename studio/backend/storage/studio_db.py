@@ -5157,10 +5157,14 @@ def _chat_attachment_inventory_entries(
     return entries
 
 
-def count_chat_message_attachments(
-    attachments_json: Optional[str], content_json: Optional[str]
-) -> int:
-    return len(_chat_attachment_inventory_entries(attachments_json, content_json))
+def chat_attachment_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Attachments per message id, from the inventory: counting them anew hashes every stored picture."""
+    _ensure_chat_attachment_inventory_current(conn)
+    return dict(
+        conn.execute(
+            "SELECT message_id, COUNT(*) FROM chat_attachment_inventory GROUP BY message_id"
+        ).fetchall()
+    )
 
 
 def _replace_chat_attachment_inventory(
