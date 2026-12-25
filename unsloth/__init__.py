@@ -23,6 +23,13 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_transformers_index import install as _install_transformers_index
+
+_install_transformers_index()
+del _install_transformers_index
+
+_trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()
