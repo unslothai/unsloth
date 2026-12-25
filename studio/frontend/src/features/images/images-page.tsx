@@ -156,13 +156,14 @@ import {
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_INPUT,
+  COMPOSER_MODEL,
   COMPOSER_ROW,
   ComposerChip,
   CreateDock,
   CreateHeader,
   CreatePanel,
   type CreateTool,
-  CreateTools,
+  HEADER_MODEL,
   HeaderButton,
   MediaSwitch,
   MediaWall,
@@ -170,6 +171,9 @@ import {
   RatioGlyph,
   RatioTiles,
   SettingsToggle,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
   type WallPending,
   readPicture,
   useCreateView,
@@ -7029,10 +7033,56 @@ export function ImagesPage({
           preview: index === 0 ? livePreviewSrc : undefined,
         }))
       : [];
-  // The viewer edits and extends; this bar is for what it cannot do, and the tool in use.
-  const toolList: CreateTool[] = WORKFLOW_TABS.filter(
-    ({ id }) => id === workflow || ["transform", "inpaint", "upscale", "reference"].includes(id),
-  ).map(({ id, label, icon }) => ({
+  const modelPicker = (
+    <>
+      <ModelSelector
+        triggerDataTour="images-model"
+        models={imageModels}
+        externalModels={externalModels}
+        value={(external && externalModelId) || selectorModelId}
+        loadedModelIdOverride={selectorModelId}
+        loadedPrecisionOverride={
+          !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
+        }
+        activeGgufVariant={quant}
+        onValueChange={handleModelSelect}
+        resolveDownloadFootprint={resolveDownloadFootprint}
+        loaded={busy === "unloading" ? false : undefined}
+        onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
+        variant="ghost"
+        className={isMobile ? COMPOSER_MODEL : HEADER_MODEL}
+        task={IMAGE_GEN_TASKS}
+        catalog={imageCatalog}
+        rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
+        opaqueKind={opaqueKind}
+        hubCapability="image-gen"
+        placeholder="Select image model"
+        open={active && selectorOpen}
+        onOpenChange={(o) => setSelectorOpen(active && o)}
+      />
+      {busy === "loading" && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Cancel load"
+              className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
+              onClick={() => void handleCancelLoad()}
+            >
+              Cancel load
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Stop loading this model</TooltipContent>
+        </Tooltip>
+      )}
+      {busy === "loading" && closedLoad && (
+        <LoadInlineStatus p={closedLoad} />
+      )}
+    </>
+  );
+  const toolList: CreateTool[] = WORKFLOW_TABS.map(({ id, label, icon }) => ({
     id,
     label,
     icon,
@@ -7048,6 +7098,7 @@ export function ImagesPage({
       .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, stagePicture.id))
       .catch(() => toast.error("Could not read the image"));
   };
+  const tools = { label: "Tools", tools: toolList, value: workflow, onPick: pickTool };
   const addPicture = async (file: File) => {
     const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
     if (!dataUrl) return;
@@ -7300,7 +7351,7 @@ export function ImagesPage({
           </div>
         </>
       ) : (
-        <CreateHeader shelf="images" back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+        <CreateHeader shelf="images" model={modelPicker} back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
           <MediaApiButton
             kind="images"
             model={status?.loaded ? (status.repo_id ?? null) : null}
@@ -7341,7 +7392,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7357,6 +7408,7 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
+            <ToolRail {...tools} />
             <WallViewer
               active={active && pageMode === "create"}
               kind="image"
@@ -7421,7 +7473,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)]",
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)]",
                 !stageShown && "hidden",
               )}
             >
@@ -7441,7 +7493,7 @@ export function ImagesPage({
                 )}
                 <div
                   className={cn(
-                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))] @[70rem]:pl-[calc(128px*var(--ui-space-scale,1))]",
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]",
                     paintShown && "hidden",
                   )}
                 >
@@ -7599,9 +7651,7 @@ export function ImagesPage({
                 onMove={handleMoveQueued}
                 onClear={handleClearQueue}
               />
-              {stageShown && (
-                <CreateTools label="Change this image" tools={toolList} value={workflow} onPick={pickTool} />
-              )}
+              {(stageShown || !isMobile) && <ToolBar {...tools} />}
               <form
                 data-tour="images-settings"
                 data-testid="images-composer"
@@ -7666,51 +7716,7 @@ export function ImagesPage({
                   />
                   {!stageShown && <MediaSwitch kind="images" />}
                   <div className={COMPOSER_CHIPS}>
-                    <ModelSelector
-                      triggerDataTour="images-model"
-                      models={imageModels}
-                      externalModels={externalModels}
-                      value={(external && externalModelId) || selectorModelId}
-                      loadedModelIdOverride={selectorModelId}
-                      loadedPrecisionOverride={
-                        !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-                      }
-                      activeGgufVariant={quant}
-                      onValueChange={handleModelSelect}
-                      resolveDownloadFootprint={resolveDownloadFootprint}
-                      loaded={busy === "unloading" ? false : undefined}
-                      onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
-                      variant="ghost"
-                      className="min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13"
-                      task={IMAGE_GEN_TASKS}
-                      catalog={imageCatalog}
-                      rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
-                      opaqueKind={opaqueKind}
-                      hubCapability="image-gen"
-                      placeholder="Select image model"
-                      open={active && selectorOpen}
-                      onOpenChange={(o) => setSelectorOpen(active && o)}
-                    />
-                    {busy === "loading" && (
-                      <Tooltip>
-                        <TooltipTrigger asChild={true}>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            aria-label="Cancel load"
-                            className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
-                            onClick={() => void handleCancelLoad()}
-                          >
-                            Cancel load
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Stop loading this model</TooltipContent>
-                      </Tooltip>
-                    )}
-                    {busy === "loading" && closedLoad && (
-                      <LoadInlineStatus p={closedLoad} />
-                    )}
+                    {isMobile && modelPicker}
                     {workflow === "transform" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
                         {strength}

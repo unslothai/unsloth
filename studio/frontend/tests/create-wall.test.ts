@@ -200,3 +200,18 @@ test("Enhance finishes a draft with the words it was drawn from, never a second 
   assert.match(page, /upsamplerCapability, enhanceOn && exact === null\)/);
   assert.match(page, /\{ prompt: exact, saved_prompt: prompt\.trim\(\) \}/);
 });
+
+test("each Create page lists its tools down the side, so the sidebar repeats them only on a phone", () => {
+  for (const page of ["images/images", "video/video", "audio/audio"]) {
+    const src = readSrc(`features/${page}-page.tsx`);
+    assert.match(src, /TOOL_RAIL_PANE\)\}/, page);
+    assert.match(src, /<ToolRail \{\.\.\.tools\} \/>/, page);
+    assert.match(src, /<ToolBar \{\.\.\.tools\} \/>/, page);
+    assert.match(src, /model=\{modelPicker\}/, page);
+  }
+  // Both sides of one width, or a pane in between would show two lists or none.
+  const layout = readSrc("features/create/create-layout.tsx");
+  assert.match(layout, /hidden items-center py-2 @\[44rem\]:flex/);
+  assert.match(layout, /rounded-full p-1 @\[44rem\]:hidden/);
+  assert.match(layout, /@\[44rem\]:\[--tool-rail:/);
+});

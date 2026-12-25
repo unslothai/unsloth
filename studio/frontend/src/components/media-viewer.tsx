@@ -577,7 +577,10 @@ export function MediaViewer({
               </div>
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
                 {editButton}
-                {extra}
+                {extra && (
+                  // A phone's top bar is full, and Close must stay on it.
+                  <div className="flex items-center gap-2 max-sm:absolute max-sm:right-3 max-sm:top-15">{extra}</div>
+                )}
                 {zoomMenu}
                 {controls}
               </div>

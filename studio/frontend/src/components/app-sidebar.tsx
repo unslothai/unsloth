@@ -72,7 +72,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -1014,6 +1013,8 @@ function ImagesWorkflowList({
   collapsed: boolean;
   onPick: (id: WorkflowId) => void;
 }) {
+  // Open, the page has its own tool rail; a phone has no room for one.
+  const { isMobile } = useSidebar();
   const workflow = useImageWorkflowStore((s) => s.workflow);
   const supported = useImageWorkflowStore((s) => s.supported);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -1024,7 +1025,7 @@ function ImagesWorkflowList({
       tabs={WORKFLOW_TABS}
       current={current}
       enabled={(id) => isWorkflowEnabled(id, supported)}
-      listed={!collapsed && (active ? pageMode !== "train" : expanded)}
+      listed={!collapsed && (active ? isMobile && pageMode !== "train" : expanded)}
       onPick={onPick}
     />
   );
@@ -1053,6 +1054,7 @@ function AudioWorkflowList({
   collapsed: boolean;
   onPick: (id: AudioWorkflowId) => void;
 }) {
+  const { isMobile } = useSidebar();
   const workflow = useAudioWorkspaceStore((s) => s.workflow);
   const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
   const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
@@ -1062,7 +1064,7 @@ function AudioWorkflowList({
       tabs={AUDIO_WORKFLOWS}
       current={current}
       enabled={audioWorkflowAlwaysEnabled}
-      listed={!collapsed && (active || expanded)}
+      listed={!collapsed && (active ? isMobile : expanded)}
       onPick={onPick}
     />
   );
@@ -3895,8 +3897,9 @@ export function AppSidebar() {
   // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.
   const imagesWorkflowsListed =
     sidebarRowsLabelled &&
-    !(navRows.images.active && imagesPageMode === "train");
-  const audioWorkflowsListed = sidebarRowsLabelled;
+    !(navRows.images.active && (!isMobile || imagesPageMode === "train"));
+  const audioWorkflowsListed =
+    sidebarRowsLabelled && !(navRows.audio.active && !isMobile);
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });

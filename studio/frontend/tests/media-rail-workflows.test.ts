@@ -33,7 +33,7 @@ test("the collapsed rail opens the Images and Audio workflows from their icons",
   // The collapsed list still renders nothing, so the flyout is the only switcher there.
   assert.match(
     SIDEBAR,
-    /listed=\{!collapsed && \(active \? pageMode !== "train" : expanded\)\}/,
+    /listed=\{!collapsed && \(active \? isMobile && pageMode !== "train" : expanded\)\}/,
   );
 });
 

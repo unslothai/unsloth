@@ -72,13 +72,21 @@ const ORIGINS = [
 const TAB =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full px-3 font-heading text-ui-14 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
 
+/** The model picker's place at the top left; a phone keeps it in the prompt bar. */
+export const HEADER_MODEL =
+  "min-w-24 max-w-60 shrink-0 overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] bg-card/95 shadow-sm ring-1 ring-border/70 hover:bg-accent [&_.text-ui-16]:!text-ui-13";
+export const COMPOSER_MODEL =
+  "min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13";
+
 /** What the wall shows, its search and its tile size; `back` replaces the tabs while one result is open. */
 export function CreateHeader({
   shelf,
+  model,
   back,
   children,
 }: {
   shelf: GalleryKind;
+  model?: ReactNode;
   back?: { label: string; onClick: () => void };
   children?: ReactNode;
 }) {
@@ -108,6 +116,11 @@ export function CreateHeader({
             : "pl-4",
       )}
     >
+      {!isMobile && model && (
+        <div className="pointer-events-auto flex min-w-0 shrink-0 items-center gap-1.5">
+          {model}
+        </div>
+      )}
       {back ? (
         <button
           type="button"
@@ -491,49 +504,90 @@ export interface CreateTool {
   blocked?: string;
 }
 
-/** What can be done to the open result. */
-export function CreateTools({
-  tools,
-  value,
-  onPick,
-  label,
-}: {
+interface ToolList {
   tools: readonly CreateTool[];
   value: string | null;
   onPick: (id: string) => void;
   label: string;
-}) {
+}
+
+function ToolButtons({
+  tools,
+  value,
+  onPick,
+  className,
+}: Omit<ToolList, "label"> & { className: string }) {
+  return tools.map((tool) => (
+    <button
+      key={tool.id}
+      type="button"
+      aria-pressed={value === tool.id}
+      aria-disabled={tool.blocked ? true : undefined}
+      title={tool.blocked}
+      onClick={() => !tool.blocked && onPick(tool.id)}
+      className={cn(
+        "flex shrink-0 items-center font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        value === tool.id
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:text-foreground",
+        tool.blocked &&
+          "cursor-not-allowed opacity-45 hover:text-muted-foreground",
+        className,
+      )}
+    >
+      <HugeiconsIcon
+        icon={tool.icon}
+        strokeWidth={1.75}
+        className="size-4.5 shrink-0"
+      />
+      {tool.label}
+    </button>
+  ));
+}
+
+const FLOATING_TOOLS =
+  "bg-card/95 shadow-lg ring-1 ring-border/70 backdrop-blur-xl [scrollbar-width:none]";
+
+/** Goes on the pane that holds a ToolRail: the room its wall or picture leaves beside it. */
+export const TOOL_RAIL_PANE =
+  "@[44rem]:[--tool-rail:calc(88px*var(--ui-space-scale,1))]";
+
+/** What the page can do, down its left side. A pane too narrow for it shows a ToolBar instead. */
+export function ToolRail({ label, ...list }: ToolList) {
+  return (
+    <div className="pointer-events-none absolute left-4 top-0 bottom-[var(--create-dock-height,180px)] z-20 hidden items-center py-2 @[44rem]:flex">
+      <div
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label={label}
+        className={cn(
+          "pointer-events-auto flex max-h-full w-[calc(76px*var(--ui-space-scale,1))] flex-col gap-0.5 overflow-y-auto rounded-3xl p-1.5",
+          FLOATING_TOOLS,
+        )}
+      >
+        <ToolButtons
+          {...list}
+          className="w-full flex-col gap-1 rounded-2xl px-0.5 py-2 text-ui-11 leading-none"
+        />
+      </div>
+    </div>
+  );
+}
+
+export function ToolBar({ label, ...list }: ToolList) {
   return (
     <div
       role="toolbar"
       aria-label={label}
-      className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-card/90 p-1 shadow-lg ring-1 ring-border/70 backdrop-blur-xl [scrollbar-width:none]"
+      className={cn(
+        "flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 @[44rem]:hidden",
+        FLOATING_TOOLS,
+      )}
     >
-      {tools.map((tool) => (
-        <button
-          key={tool.id}
-          type="button"
-          aria-pressed={value === tool.id}
-          aria-disabled={tool.blocked ? true : undefined}
-          title={tool.blocked}
-          onClick={() => !tool.blocked && onPick(tool.id)}
-          className={cn(
-            "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-            value === tool.id
-              ? "bg-accent text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-            tool.blocked &&
-              "cursor-not-allowed opacity-45 hover:text-muted-foreground",
-          )}
-        >
-          <HugeiconsIcon
-            icon={tool.icon}
-            strokeWidth={1.75}
-            className="size-4"
-          />
-          {tool.label}
-        </button>
-      ))}
+      <ToolButtons
+        {...list}
+        className="h-[calc(34px*var(--ui-space-scale,1))] gap-1.5 rounded-full px-3 text-ui-13"
+      />
     </div>
   );
 }

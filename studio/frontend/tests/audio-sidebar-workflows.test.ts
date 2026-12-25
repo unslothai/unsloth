@@ -37,7 +37,7 @@ test("Images keeps its list and chevron, now thin wrappers over the shared media
   );
   assert.match(
     images,
-    /listed=\{!collapsed && \(active \? pageMode !== "train" : expanded\)\}/,
+    /listed=\{!collapsed && \(active \? isMobile && pageMode !== "train" : expanded\)\}/,
   );
   assert.match(
     images,
@@ -71,12 +71,12 @@ test("the Audio list highlights the requested or committed workflow, and never d
   assert.match(audio, /tabs=\{AUDIO_WORKFLOWS\}/);
   assert.match(audio, /enabled=\{audioWorkflowAlwaysEnabled\}/);
   assert.match(SIDEBAR, /const audioWorkflowAlwaysEnabled = \(\) => true;/);
-  assert.match(audio, /listed=\{!collapsed && \(active \|\| expanded\)\}/);
+  assert.match(audio, /listed=\{!collapsed && \(active \? isMobile : expanded\)\}/);
 });
 
 test("a pinned Audio row lists its workflows and hands picks to the page as requests", () => {
   assert.match(SIDEBAR, /id === "audio" && "group\/audio-item"/);
-  assert.match(SIDEBAR, /const audioWorkflowsListed = sidebarRowsLabelled;/);
+  assert.match(SIDEBAR, /const audioWorkflowsListed =\s+sidebarRowsLabelled && !\(navRows\.audio\.active && !isMobile\);/);
   assert.match(
     SIDEBAR,
     /\(id === "images" && imagesWorkflowsListed\) \|\|\s*\(id === "audio" && audioWorkflowsListed\)\s*\? false\s*: row\.active/,

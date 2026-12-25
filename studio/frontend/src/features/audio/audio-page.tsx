@@ -6,13 +6,18 @@
 import {
   COMPOSER_CARD,
   CreateDock,
+  COMPOSER_MODEL,
   CreateHeader,
+  HEADER_MODEL,
   CreatePanel,
   HeaderButton,
   MediaSwitch,
   MediaWall,
   WallViewer,
   SettingsToggle,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
   type WallPending,
   useCreateView,
   wallPrompt,
@@ -55,6 +60,7 @@ import {
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
+import { useSidebar } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import { useShallow } from "zustand/react/shallow";
 
@@ -173,6 +179,7 @@ import { clipSendTargets, transcriptSendTargets } from "./send-targets";
 import { AudioToolPanels } from "./tools/tool-panel-host";
 import type { TranscriptSource } from "./transcript-model";
 import {
+  AUDIO_WORKFLOWS,
   type AudioWorkflowId,
   audioWorkflowTab,
   clipWorkflow,
@@ -1858,6 +1865,92 @@ export function AudioPage({
     setStageOpen(false);
     if (pageWorkflow !== "speak" && pageWorkflow !== "music") transitionWorkflow("speak");
   };
+  const { isMobile } = useSidebar();
+  const modelPicker = (
+    <ModelSelector
+      triggerDataTour="audio-model"
+      models={selectorModels}
+      additionalOnDeviceModels={
+        mode === "transcribe"
+          ? sttOnDeviceModels
+          : // Trained speech checkpoints only speak (or make music); no other page loads them.
+            ttsWorkflow !== "speak" && ttsWorkflow !== "music"
+            ? []
+            : trainedTtsModels.filter(
+              (model) =>
+                isMusicGenerationModel(model.id, model.audioType) ===
+                (ttsWorkflow === "music"),
+            )
+      }
+      externalModels={
+        mode === "transcribe"
+          ? transcribeExternalModels
+          : mode === "speak" && ttsWorkflow === "speak"
+            ? speakConnection.models
+            : undefined
+      }
+      rowFilter={selectorRowFilter}
+      moreModels={selectorMoreModels}
+      loadedModelIdOverride={
+        mode === "transcribe" && sttReady
+          ? (selectedSttRepo ?? undefined)
+          : mode === "speak"
+            ? (speakLoaded.id ?? "")
+            : undefined
+      }
+      loadedGgufVariantOverride={
+        mode === "speak" ? speakLoaded.variant : undefined
+      }
+      loaded={
+        mode === "transcribe"
+          ? sttReady
+          : showLastPageModel
+            ? false
+            : undefined
+      }
+      value={
+        mode === "transcribe" && transcribeConnection
+          ? transcribeConnection.id
+          : (connection && speakConnection.modelId) || selectorValue
+      }
+      onValueChange={selectModel}
+      onEject={
+        !connection &&
+        audioEjectAvailable({
+          mode,
+          busy,
+          hasValue: Boolean(selectorValue),
+          showLastPageModel,
+          sttReady,
+        })
+          ? handleEject
+          : undefined
+      }
+      variant="ghost"
+      className={isMobile ? COMPOSER_MODEL : HEADER_MODEL}
+      task={HUB_TASKS_BY_MODE[mode]}
+      // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
+      hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
+      catalog={AUDIO_CATALOG}
+      cpuLoad={audioDevice === "cpu"}
+      // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
+      communityModelPolicy="search-only"
+      hubCapability="audio"
+      placeholder="Select audio model"
+      open={active && selectorOpen}
+      onOpenChange={(o) => setSelectorOpen(active && o)}
+    />
+  );
+  const tools = {
+    label: "Tools",
+    value: pageWorkflow,
+    onPick: (id: string) => transitionWorkflow(id as AudioWorkflowId),
+    tools: AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
+      id,
+      label: id === "speak" ? "Speech" : label,
+      icon,
+    })),
+  };
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
       ? [{ id: "pending-audio", ratio: 2.3, label: generationPresentation.status, progress: null }]
@@ -1892,7 +1985,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader shelf="audio" back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+      <CreateHeader shelf="audio" model={modelPicker} back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
         {connection || (mode === "transcribe" && transcribeConnection) ? null : (
           <UseViaApiButton
             workflow={pageWorkflow}
@@ -1908,7 +2001,8 @@ export function AudioPage({
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
-        <div data-tour="audio-output" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
+          <ToolRail {...tools} />
           <WallViewer active={active} kind="audio" />
           <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
             <MediaWall
@@ -1927,7 +2021,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col pb-[var(--create-dock-height,180px)]",
+              "flex min-h-0 flex-1 flex-col pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >
@@ -2072,6 +2166,7 @@ export function AudioPage({
             )}
           </div>
           <CreateDock>
+            {!isMobile && <ToolBar {...tools} />}
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
               <div className="hover-scrollbar max-h-[min(48dvh,32rem)] overflow-y-auto px-2 pt-1 [&_#audio-prompt]:min-h-12 [&_#audio-prompt]:!border-0 [&_#audio-prompt]:!bg-transparent [&_#audio-prompt]:!px-0 [&_#audio-prompt]:!shadow-none [&_#audio-prompt]:text-ui-15 [&_label[for=audio-prompt]]:sr-only">
                 <div
@@ -2210,80 +2305,8 @@ export function AudioPage({
               </div>
               <div className="flex flex-wrap items-center gap-1 pt-1 [&>div>button]:shrink-0">
                 {!stageShown && <MediaSwitch kind="audio" />}
-                <WorkflowTitleMenu workflow={pageWorkflow} onSelect={transitionWorkflow} />
-                <ModelSelector
-                  triggerDataTour="audio-model"
-                  models={selectorModels}
-                  additionalOnDeviceModels={
-                    mode === "transcribe"
-                      ? sttOnDeviceModels
-                      : // Trained speech checkpoints only speak (or make music); no other page loads them.
-                        ttsWorkflow !== "speak" && ttsWorkflow !== "music"
-                        ? []
-                        : trainedTtsModels.filter(
-                          (model) =>
-                            isMusicGenerationModel(model.id, model.audioType) ===
-                            (ttsWorkflow === "music"),
-                        )
-                  }
-                  externalModels={
-                    mode === "transcribe"
-                      ? transcribeExternalModels
-                      : mode === "speak" && ttsWorkflow === "speak"
-                        ? speakConnection.models
-                        : undefined
-                  }
-                  rowFilter={selectorRowFilter}
-                  moreModels={selectorMoreModels}
-                  loadedModelIdOverride={
-                    mode === "transcribe" && sttReady
-                      ? (selectedSttRepo ?? undefined)
-                      : mode === "speak"
-                        ? (speakLoaded.id ?? "")
-                        : undefined
-                  }
-                  loadedGgufVariantOverride={
-                    mode === "speak" ? speakLoaded.variant : undefined
-                  }
-                  loaded={
-                    mode === "transcribe"
-                      ? sttReady
-                      : showLastPageModel
-                        ? false
-                        : undefined
-                  }
-                  value={
-                    mode === "transcribe" && transcribeConnection
-                      ? transcribeConnection.id
-                      : (connection && speakConnection.modelId) || selectorValue
-                  }
-                  onValueChange={selectModel}
-                  onEject={
-                    !connection &&
-                    audioEjectAvailable({
-                      mode,
-                      busy,
-                      hasValue: Boolean(selectorValue),
-                      showLastPageModel,
-                      sttReady,
-                    })
-                      ? handleEject
-                      : undefined
-                  }
-                  variant="ghost"
-                  className="min-w-24 max-w-60 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13"
-                  task={HUB_TASKS_BY_MODE[mode]}
-                  // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
-                  hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
-                  catalog={AUDIO_CATALOG}
-                  cpuLoad={audioDevice === "cpu"}
-                  // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
-                  communityModelPolicy="search-only"
-                  hubCapability="audio"
-                  placeholder="Select audio model"
-                  open={active && selectorOpen}
-                  onOpenChange={(o) => setSelectorOpen(active && o)}
-                />
+                {isMobile && <WorkflowTitleMenu workflow={pageWorkflow} onSelect={transitionWorkflow} />}
+                {isMobile && modelPicker}
                 <span className="flex-1" />
                 <SettingsToggle />
                   {mode === "speak" ? (

@@ -11,8 +11,8 @@ const modeStep: TourStep = {
   body: (
     <>
       Create generates images. Train fine-tunes a diffusion LoRA on your own
-      pictures. The sidebar workflows, such as edit, inpaint, extend and
-      upscale, all run in Create.
+      pictures. The other tools, such as edit, inpaint, extend and upscale, all
+      run in Create.
     </>
   ),
 };

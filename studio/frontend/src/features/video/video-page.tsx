@@ -43,18 +43,23 @@ import {
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_INPUT,
+  COMPOSER_MODEL,
   COMPOSER_ROW,
   ComposerChip,
   ComposerPictures,
   CreateDock,
   CreateHeader,
   CreatePanel,
+  HEADER_MODEL,
   HeaderButton,
   MediaSwitch,
   MediaWall,
   WallViewer,
   RatioGlyph,
   SettingsToggle,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
   type WallPending,
   readPicture,
   wallMedia,
@@ -4386,6 +4391,89 @@ function VideoGenerator({
     </>
   );
 
+  const modelPicker = (
+    <>
+      {localRefusal !== null ? (
+        hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>
+      ) : (
+        <ModelSelector
+          triggerDataTour="video-model"
+          models={videoModels}
+          externalModels={externalModels}
+          value={hosted ? generator : selectorModelId}
+          loadedModelIdOverride={selectorModelId}
+          // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
+          loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
+          activeGgufVariant={quant}
+          onValueChange={handleModelSelect}
+          resolveDownloadFootprint={resolveDownloadFootprint}
+          loaded={busy === "unloading" ? false : undefined}
+          onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
+          variant="ghost"
+          className={isMobileShell ? COMPOSER_MODEL : HEADER_MODEL}
+          task={VIDEO_GEN_TASKS}
+          catalog={videoCatalog}
+          opaqueKind={opaqueKind}
+          hubCapability="video-gen"
+          placeholder="Select video model"
+          open={active && selectorOpen}
+          onOpenChange={(o) => setSelectorOpen(active && o)}
+        />
+      )}
+      {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
+          a resident model, so it is hidden for exactly the span a first load runs. A real button,
+          so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+      {stoppingLoad && busy === "unloading" && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={true}
+          className={LOAD_BUTTON_CLASS}
+        >
+          Stopping load…
+        </Button>
+      )}
+      {busy === "loading" && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Cancel load"
+              className={LOAD_BUTTON_CLASS}
+              onClick={() => void handleCancelLoad()}
+            >
+              Cancel load
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Stop loading this model</TooltipContent>
+        </Tooltip>
+      )}
+      {busy === "loading" && closedLoad && (
+        <LoadInlineStatus p={closedLoad} />
+      )}
+    </>
+  );
+  const tools = {
+    label: "Tools",
+    value: "create",
+    onPick: (id: string) => id === "restyle" && setPageMode("restyle"),
+    tools: [
+      { id: "create", label: "Create", icon: FlimSlateIcon },
+      {
+        id: "restyle",
+        label: "Restyle",
+        icon: PaintBrush02Icon,
+        blocked: nativeOnly
+          ? "Restyling a video needs the full install."
+          : localRefusal !== null
+            ? "Restyling a video is not available here."
+            : undefined,
+      },
+    ],
+  };
   const withVideo = (item: LibraryItem, use: (video: GalleryVideo) => unknown) =>
     void videoRecord(item.id.slice("video:".length))
       .then(use)
@@ -4671,7 +4759,7 @@ function VideoGenerator({
           </div>
         </>
       ) : (
-        <CreateHeader shelf="videos">
+        <CreateHeader shelf="videos" model={modelPicker}>
           {status?.loaded && !hosted && <LoadedModelDetails status={status} />}
           <MediaApiButton
             kind="video"
@@ -4680,7 +4768,6 @@ function VideoGenerator({
           <LibraryPageLink tab="videos" iconOnly={true} />
           {!nativeOnly && localRefusal === null && (
             <span data-tour="video-mode" className="flex items-center gap-1">
-              <HeaderButton label="Restyle a video" icon={PaintBrush02Icon} onClick={() => setPageMode("restyle")} />
               <HeaderButton label="Train on your own pictures" icon={TestTubeOutlineIcon} onClick={() => setPageMode("train")} />
             </span>
           )}
@@ -4718,8 +4805,9 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
           >
+            <ToolRail {...tools} />
             <input
               ref={importFileRef}
               type="file"
@@ -4787,6 +4875,7 @@ function VideoGenerator({
               }
             />
             <CreateDock>
+              {!isMobileShell && <ToolBar {...tools} />}
               <VideoQueuePanel
                 clips={moreClips}
                 onCancel={(clip) => handleCancelMore([clip])}
@@ -4840,67 +4929,7 @@ function VideoGenerator({
                   <AddPictureButton onFile={(file) => void addPicture(file)} />
                   <MediaSwitch kind="video" />
                   <div className={COMPOSER_CHIPS}>
-                    {localRefusal !== null ? (
-                      hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>
-                    ) : (
-                      <ModelSelector
-                        triggerDataTour="video-model"
-                        models={videoModels}
-                        externalModels={externalModels}
-                        value={hosted ? generator : selectorModelId}
-                        loadedModelIdOverride={selectorModelId}
-                        // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
-                        loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
-                        activeGgufVariant={quant}
-                        onValueChange={handleModelSelect}
-                        resolveDownloadFootprint={resolveDownloadFootprint}
-                        loaded={busy === "unloading" ? false : undefined}
-                        onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
-                        variant="ghost"
-                        className="min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13"
-                        task={VIDEO_GEN_TASKS}
-                        catalog={videoCatalog}
-                        opaqueKind={opaqueKind}
-                        hubCapability="video-gen"
-                        placeholder="Select video model"
-                        open={active && selectorOpen}
-                        onOpenChange={(o) => setSelectorOpen(active && o)}
-                      />
-                    )}
-                    {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
-                        a resident model, so it is hidden for exactly the span a first load runs. A real button,
-                        so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
-                    {stoppingLoad && busy === "unloading" && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={true}
-                        className={LOAD_BUTTON_CLASS}
-                      >
-                        Stopping load…
-                      </Button>
-                    )}
-                    {busy === "loading" && (
-                      <Tooltip>
-                        <TooltipTrigger asChild={true}>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            aria-label="Cancel load"
-                            className={LOAD_BUTTON_CLASS}
-                            onClick={() => void handleCancelLoad()}
-                          >
-                            Cancel load
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Stop loading this model</TooltipContent>
-                      </Tooltip>
-                    )}
-                    {busy === "loading" && closedLoad && (
-                      <LoadInlineStatus p={closedLoad} />
-                    )}
+                    {isMobileShell && modelPicker}
                     {!hosted && (
                       <>
                         <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeFields}>
