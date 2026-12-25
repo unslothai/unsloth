@@ -534,9 +534,7 @@ class Mxfp4PackedState:
     """Quant state for a packed base in Unsloth's LoRA kernels: ``W`` is ``weight_packed`` (or its ``.t()``)."""
 
     _unsloth_packed_weight_state = True
-    _unsloth_fp8_dgrad = (
-        True  # the LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once
-    )
+    _unsloth_fp8_dgrad = True  # the LoRA kernels call lora_first / dgrad / dgrad_accum
 
     def __init__(self, packed, scale, dtype):
         self.packed, self.scale, self.dtype = packed, scale, dtype
@@ -576,14 +574,12 @@ class Mxfp4PackedState:
 
     def _add(self, delta, X, forward):
         from ..kernels.utils import addmm_
-
-        eager = not torch.compiler.is_compiling()
-        if not (eager and X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
+        if not (X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
             try:
                 weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
                 return addmm_(delta, X, weight.t() if forward else weight)
             except torch.cuda.OutOfMemoryError:
-                if not eager:
+                if torch.compiler.is_compiling():
                     raise
                 weight = None
         # A few rows, or no room for the 16-bit weight: the kernels that never build it.

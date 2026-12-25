@@ -3336,8 +3336,8 @@ def matmul_lora(
     ):
         # Traced forward: decode inside the opaque NVFP4 op. A dense weight as a graph intermediate is saved by
         # AOTAutograd for backward in every layer (+2 GB peak at Qwen3-1.7B); the LoRA term is added below.
-        if lora_first:
-            # The LoRA term goes in first, so the sum is rounded once.
+        if lora_first and not torch.is_grad_enabled():
+            # Rounded once. The op has no gradient, so a differentiable caller keeps the order below.
             if XA is None:
                 XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
             Bt = B.t() if B.dtype is dtype else B.t().to(dtype)

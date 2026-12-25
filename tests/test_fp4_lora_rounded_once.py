@@ -98,5 +98,29 @@ def test_nvfp4_compiled_forward_rounds_once(monkeypatch):
     want = U.matmul_lora(x, dense, None, A, B, 1.0, use_global_buffer = False)
     # The compiled forward's route, run eagerly.
     monkeypatch.setattr(U, "_is_compiling", lambda: True)
-    got = U.matmul_lora(x, packed, state, A, B, 1.0, use_global_buffer = False)
+    with torch.no_grad():
+        got = U.matmul_lora(x, packed, state, A, B, 1.0, use_global_buffer = False)
     assert torch.equal(got, want)
+
+
+@pytest.mark.parametrize("route", ["function", "direct"])
+def test_compiled_nvfp4_lora_keeps_its_gradients(route, monkeypatch):
+    # "direct" differentiates through matmul_lora itself: the rounded-once op has no gradient of its own.
+    packed, state, dense = _nvfp4(monkeypatch)
+    x, dy, A, B = _tensors(dense)
+    A, B = torch.nn.Parameter(A.detach()), torch.nn.Parameter(B.detach())
+
+    def forward(x, W, W_state):
+        if route == "function":
+            return FL._apply(FL.LoRA_W, x, W, W_state, A, B, 1.0)
+        return U.matmul_lora(x, W, W_state, A, B, 1.0, use_global_buffer = False)
+
+    x.requires_grad_(True)
+    want = torch.autograd.grad(forward(x, dense, None), (x, A, B), dy)
+    compiled = torch.compile(lambda x: forward(x, packed, state), backend = "aot_eager")
+    got = torch.autograd.grad(compiled(x), (x, A, B), dy)
+    for a, b in zip(got, want):
+        assert (
+            torch.nn.functional.cosine_similarity(a.double().flatten(), b.double().flatten(), dim = 0)
+            > 0.999
+        )
