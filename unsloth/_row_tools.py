@@ -88,7 +88,6 @@ def grpo_batch_tools(inputs):
 
 
 def _prompt_tools(trainer, prompts):
-    """The functions each prompt's own row lists, or None when no row lists any or the trainer has its own."""
     batch = getattr(trainer, "_unsloth_batch_tools", None)
     if not batch or getattr(trainer, "tools", None):
         return None
@@ -102,7 +101,6 @@ def _prompt_tools(trainer, prompts):
 
 
 def prompts_with_tools(trainer, prompts):
-    """RLOO on TRL 0.24 renders `{"prompt": prompt}`: add the row's functions, which _maybe_apply_chat_template reads."""
     menus = _prompt_tools(trainer, prompts) or [None] * len(prompts)
     return [{"prompt": prompt, "tools": menu} for prompt, menu in zip(prompts, menus)]
 

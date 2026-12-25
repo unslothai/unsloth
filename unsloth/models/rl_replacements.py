@@ -3729,7 +3729,6 @@ def rl_trainer_row_tools_prompts(function_name, function):
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
-    # TRL 0.25 to 0.28 render the prompts in _generate_single_turn, newer TRL in _tokenize_prompts.
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
     return re.sub(
@@ -3751,7 +3750,6 @@ for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
-    """TRL 0.24 only. GRPO's own edit of this line (grpo_trainer_fix_maybe_apply_chat_template) reads the tools."""
     if function_name != "_generate_single_turn":
         return function
     return function.replace(

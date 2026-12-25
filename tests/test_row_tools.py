@@ -117,7 +117,6 @@ def test_grpo_tools_reach_the_content_blocks_of_a_vision_prompt(images):
 
 
 def test_prompts_rendered_one_by_one_are_left_padded():
-    """TRL 0.25 to 0.28 ask the tokenizer for one padded tensor."""
     from types import SimpleNamespace
 
     import torch
