@@ -2234,8 +2234,7 @@ _packed_efficient_ok = _constant_probe(_packed_efficient_ok_eager)
 
 
 def _packed_block_shards() -> int:
-    """How many context parallel shards one packed row has: 1 without it, 0 when the blocks must stay uncompiled.
-    Under Ulysses the attention of a compiled block sees the whole row, so its document borders are those of the row."""
+    """Context parallel shards of one packed row: 1 without it, 0 when the blocks must stay uncompiled."""
     manager = get_cp_manager()
     if manager is None:
         return 1

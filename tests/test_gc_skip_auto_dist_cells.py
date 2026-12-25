@@ -125,9 +125,7 @@ def _fake_scenario(rank, scenario, usable):
     if kind == "cp_long":
         model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
     elif kind == "cp_packed":
-        planner.target_batch = (
-            4  # 4 rows of at most 8 tokens, 4 on each rank: the 16 measured ones are all of them
-        )
+        planner.target_batch = 4  # 4 rows of 8 tokens, 4 on each rank: the 16 measured
         model.max_seq_length = 8
     if scenario == "rank0_pretrain_forward" and rank == 0:
         model(torch.zeros(1, 16, 4))
