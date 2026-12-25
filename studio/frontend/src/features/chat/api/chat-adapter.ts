@@ -113,6 +113,7 @@ import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
+import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
@@ -380,6 +381,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  withDeepResearchSpent,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
@@ -563,6 +565,7 @@ import {
   listOpenAIContainers,
 } from "./openai-containers";
 import { isProviderKeyRotationError } from "./providers-api";
+import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
   ingestResearchUpdate,
@@ -743,6 +746,7 @@ interface ResponseDetailsMetadata {
   finishedAt: number;
   durationMs: number;
   sessionId?: string;
+  folder?: number;
   cancelId: string;
   toolCalls: string[];
   tools: {
@@ -2933,6 +2937,8 @@ function rememberComposerProjectForRun(
   }
 }
 
+const projectBySideThread = new Map<string, string | null>();
+
 export async function resolveProjectId(
   threadId: string | undefined,
   readThreadRecord?: ThreadRecordReader,
@@ -2959,7 +2965,7 @@ export async function resolveProjectId(
     }
     // initialize() does not await the row write; incognito threads are never persisted.
     if (isThreadIncognito(threadId)) {
-      return null;
+      return projectBySideThread.get(threadId) ?? null;
     }
     const pending = composerProjectByPendingThread.get(threadId);
     if (pending !== undefined) {
@@ -2968,6 +2974,25 @@ export async function resolveProjectId(
     // The send records it, not this: a poll landing mid-navigation would pin the run to whichever project is on screen.
   }
   return composerProjectId ?? null;
+}
+
+async function rememberSideChatProject(
+  threadId: string,
+  chat: string,
+  shownProjectId: string | null | undefined,
+  claimedProjectId?: string | null,
+): Promise<void> {
+  // A chat that is not on screen and has no row yet keeps the project its side chat last ran in, or was first sent in.
+  const composerProjectId =
+    shownProjectId !== undefined
+      ? shownProjectId
+      : projectBySideThread.has(threadId)
+        ? projectBySideThread.get(threadId)
+        : (claimedProjectId ?? null);
+  projectBySideThread.set(
+    threadId,
+    await resolveProjectId(threadOfChatKey(chat) ?? undefined, undefined, { composerProjectId }),
+  );
 }
 
 async function resolveSandboxSessionId(
@@ -5148,6 +5173,10 @@ export function createOpenAIStreamAdapter(
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
+      const besideProjectIdAtSend =
+        options.side?.chat() === shownBrowserChat()
+          ? useChatRuntimeStore.getState().activeProjectId
+          : undefined;
       const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
@@ -5190,6 +5219,14 @@ export function createOpenAIStreamAdapter(
         : runtime.incognito;
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
+        if (options.side) {
+          await rememberSideChatProject(
+            resolvedThreadId,
+            options.side.chat(),
+            besideProjectIdAtSend,
+            creationClaim?.projectId,
+          );
+        }
       }
       const sharedThreadRecordRead = resolvedThreadId
         ? createRetryableSharedRead(
@@ -5273,7 +5310,8 @@ export function createOpenAIStreamAdapter(
       );
       if (runtime.deepResearchEnabled && threadAlreadyResearched) {
         if (queuedRunSettings) {
-          runtime = { ...runtime, deepResearchEnabled: false };
+          Object.assign(queuedRunSettings, withDeepResearchSpent(queuedRunSettings));
+          runtime = { ...runtime, ...queuedRunSettings };
         } else {
           runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
@@ -5768,6 +5806,12 @@ export function createOpenAIStreamAdapter(
       const projectRagEnabled = ragProjectId
         ? await projectHasSources(ragProjectId)
         : false;
+      const projectFolder = ragProjectId
+        ? await getStoredChatProject(ragProjectId, { requireWorkspace: false }).then(
+            (project) => project?.folder,
+            () => undefined,
+          )
+        : undefined;
       const externalSelection = parseExternalModelId(params.checkpoint);
       const isExternalRequest = externalSelection !== null;
       const externalRouting = resolveExternalRouting(params.checkpoint);
@@ -5915,6 +5959,7 @@ export function createOpenAIStreamAdapter(
       const webFetchEnabledForThisTurn = Boolean(
         externalProvider &&
           webFetchToolsEnabled &&
+          !deepResearchArmed &&
           providerSupportsBuiltinWebFetch(externalProvider.providerType),
       );
       const providerShipsWebFetch = Boolean(
@@ -6382,6 +6427,7 @@ export function createOpenAIStreamAdapter(
       const forwardAbort = () => runAbort.abort(abortSignal.reason);
       // Declared here because it doubles as this run's identity token on the per-thread maps.
       const serverCancel = () => runAbort.abort();
+      let stopSandboxNotice: (() => void) | undefined;
       if (abortSignal.aborted) {
         forwardAbort();
       } else {
@@ -7448,6 +7494,7 @@ export function createOpenAIStreamAdapter(
             finishedAt -
             streamStartTime,
           ...(sandboxSessionId ? { sessionId: sandboxSessionId } : {}),
+          ...(projectFolder === undefined ? {} : { folder: projectFolder }),
           cancelId,
           toolCalls: Array.from(
             new Set(
@@ -8192,6 +8239,24 @@ export function createOpenAIStreamAdapter(
               runtime.setLiveStarting(liveThreadKey(serverCancel), true);
             }
 
+            if (
+              requestPayload.sandbox_level === "high" &&
+              !requestPayload.bypass_permissions &&
+              requestPayload.enabled_tools?.includes("terminal")
+            ) {
+              const checking = translate("sandboxSetup.checking");
+              stopSandboxNotice = watchSandboxCheck((active) => {
+                const key = liveThreadKey(serverCancel);
+                const mine = useChatRuntimeStore
+                  .getState()
+                  .toolStatusByThreadId[key]?.find((entry) => entry.owner === serverCancel);
+                // Never over a tool's own status, nor clearing one that replaced this.
+                if (active ? !mine : mine?.status === checking) {
+                  runtime.setToolStatus(key, active ? checking : null, serverCancel);
+                }
+              });
+            }
+
             for await (const chunk of stream) {
               if (
                 claudeStarting &&
@@ -8838,7 +8903,7 @@ export function createOpenAIStreamAdapter(
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
                     // Extracted before __IMAGES__, and only for tools that emit it; elsewhere the line is content.
-                    const { text: withUi, files: createdFiles } =
+                    const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
                         : { text: rawEvent, files: [] as SandboxFile[] };
@@ -8867,6 +8932,7 @@ export function createOpenAIStreamAdapter(
                           images: string[];
                           sessionId: string;
                           files?: SandboxFile[];
+                          folder?: number;
                         }
                       | McpImageToolResult
                       | McpUiToolResult
@@ -8915,6 +8981,7 @@ export function createOpenAIStreamAdapter(
                           images,
                           sessionId,
                           files: createdFiles,
+                          ...ran,
                         };
                       } catch {
                         parsedResult = rawResult;
@@ -8930,6 +8997,7 @@ export function createOpenAIStreamAdapter(
                         images: [],
                         sessionId: sandboxSessionId || "_default",
                         files: createdFiles,
+                        ...ran,
                       };
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
@@ -10218,6 +10286,7 @@ export function createOpenAIStreamAdapter(
         runSignal.removeEventListener("abort", onAbortCancel);
         abortSignal.removeEventListener("abort", forwardAbort);
         // Resolve once: the clears below drop the owner the lookup keys on.
+        stopSandboxNotice?.();
         const cleanupKey = liveThreadKey(serverCancel);
         useChatRuntimeStore.getState().clearUnadoptedChatFullAccessRun(cancelId);
         const confirmStore = useChatRuntimeStore.getState();

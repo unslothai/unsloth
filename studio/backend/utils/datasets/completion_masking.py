@@ -151,6 +151,31 @@ def _lengths(seq_lengths):
     return [int(length) for length in _ints(seq_lengths)]
 
 
+def _any_row(dataset, check):
+    """False only if ``check(ids, starts)`` is False for every stored batch: ``ids`` are the token ids of its rows
+    one after the other, ``starts`` where each row begins. NumPy over the stored table, no Python lists."""
+    import numpy as np
+    import pyarrow as pa
+    from datasets import Dataset
+
+    if not isinstance(dataset, Dataset) or dataset.format["type"] == "custom":
+        return True
+    try:
+        batches = dataset.select_columns(["input_ids"]).with_format("arrow")
+        for table in batches.iter(batch_size = 1000):
+            # Selected rows come as one chunk each.
+            rows = pa.concat_arrays(table.column("input_ids").chunks)
+            values = rows.flatten()
+            if rows.null_count or values.null_count or not pa.types.is_integer(values.type):
+                return True
+            lengths = np.diff(rows.offsets.to_numpy())
+            if check(values.to_numpy(), np.cumsum(lengths) - lengths):
+                return True
+    except (AttributeError, TypeError, ValueError, pa.ArrowException):
+        return True  # an unusual column: look at every row
+    return False
+
+
 def _batch_lengths(batch):
     lengths = batch.get("seq_lengths")
     return [None] * len(batch["input_ids"]) if lengths is None else list(lengths)
@@ -198,6 +223,14 @@ def _mask_tool_responses(
             all_labels.append(labels)
         return {"labels": all_labels}
 
+    def has_tool_result(ids, _starts):
+        return bool((ids == start_id).any())
+
+    names = [
+        name
+        for name in (_SPLITS if names is None else names)
+        if _any_row(getattr(trainer, name, None), has_tool_result)
+    ]
     return _map_labels(trainer, mask, names)
 
 
@@ -253,6 +286,32 @@ def _forged_marker_finder(inner, instruction, response):
             for i in find_document(ids[start:stop])
         ]
 
+    def may_find(ids, starts):
+        """Whether find() can return anything for these rows. Packed documents are not told apart: it may say yes
+        where find() says no, never the other way round."""
+        import numpy as np
+
+        hits = np.flatnonzero(np.isin(ids, list(openers)))
+        if not len(hits):
+            return False
+        if any((ids == start_id).any() for start_id, _ in tool_pairs):
+            return True
+        first = starts[np.searchsorted(starts, hits, side = "right") - 1]
+        k = hits - 1
+        while len(k):
+            inside = k >= first
+            k, first = k[inside], first[inside]
+            tokens = ids[k]
+            text = ~np.isin(tokens, list(specials))
+            k, first, tokens = k[text], first[text], tokens[text]
+            blank = [token for token in np.unique(tokens).tolist() if is_blank(token)]
+            spaces = np.isin(tokens, blank)
+            if not spaces.all():
+                return True
+            k = k - 1
+        return False
+
+    find.may_find = may_find
     return find
 
 
@@ -293,6 +352,9 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
             return masked
         filler = list(inner(".", add_special_tokens = False)["input_ids"])
         if not filler:
+            return masked
+        targets = [name for name in targets if _any_row(getattr(masked, name), find.may_find)]
+        if not targets:
             return masked
         from unsloth_zoo.dataset_utils import train_on_responses_only
 

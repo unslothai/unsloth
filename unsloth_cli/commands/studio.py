@@ -2282,6 +2282,7 @@ def studio_default(
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             # Event.wait() with no timeout blocks at C level on Linux and swallows SIGINT.
@@ -3136,6 +3137,8 @@ def run(
         getattr(run_mod, "_wait_for_server_shutdown", lambda: None)()
         raise
 
+    if result.get("memory_warning"):
+        typer.echo(f"Warning: {result['memory_warning']}", err = True)
     loaded_model = result.get("model", model)
     display_variant = f" ({gguf_variant})" if gguf_variant else ""
     context_length_line = _format_context_length_line(result)
@@ -3227,6 +3230,7 @@ def run(
         typer.secho(_tool_notice, fg = _tool_notice_fg, bold = True)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             while not run_mod._shutdown_event.is_set():
