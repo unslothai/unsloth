@@ -114,3 +114,28 @@ def test_rl_keeps_accepting_llama_style_attention():
     assert not cp._generic_hf_attention(model)
     _rl(model)
     _sft(model)
+
+
+def _named(**children):
+    module = torch.nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
+def test_rl_hooks_sit_on_the_module_that_takes_the_input_ids():
+    def decoder():
+        return _named(embed_tokens = torch.nn.Embedding(4, 4), layers = torch.nn.ModuleList())
+
+    text = decoder()
+    causal = _named(model = text, lm_head = torch.nn.Linear(4, 4))
+    assert cp._decoders(causal) == [text]
+    assert cp._decoders(_named(pretrained_model = causal, v_head = torch.nn.Linear(4, 1))) == [text]
+    assert cp._decoders(_named(module = causal)) == [text]
+
+    around = _named(vision_tower = torch.nn.Linear(4, 4), language_model = decoder())
+    assert cp._decoders(_named(model = around, lm_head = torch.nn.Linear(4, 4))) == [around]
+
+    # The head beside the decoder: the module around it is the CausalLM itself.
+    text = decoder()
+    assert cp._decoders(_named(language_model = text, lm_head = torch.nn.Linear(4, 4))) == [text]

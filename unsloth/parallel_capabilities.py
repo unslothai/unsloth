@@ -2059,6 +2059,7 @@ _CHANGES = (
     ("router_aux_loss", True, "router_aux_loss_coef left unset (the router loss on)"),
     ("cp_backend", "ulysses", "context_parallel_backend = 'ulysses'"),
     ("packing", False, "packing = False"),
+    ("memory", "gc", "use_gradient_checkpointing = True"),
     ("trainer", "sft", "SFTTrainer"),
     ("mode", "lora", "load_in_4bit = False"),
     ("compile", "eager", "UNSLOTH_COMPILE_DISABLE=1"),
@@ -2081,6 +2082,8 @@ def _in_plain_words(query: Query) -> str:
         changes.append(("mode", "lora", "LoRA instead of full finetuning"))
     if query.cp_backend != "ring":
         changes = [c for c in changes if c[0] != "cp_backend"]
+    if not query.memory.startswith("unsloth"):
+        changes = [c for c in changes if c[0] != "memory"]
     for count in range(1, len(changes) + 1):
         for picked in itertools.combinations(changes, count):
             other = {name: value for name, value, _ in picked}
