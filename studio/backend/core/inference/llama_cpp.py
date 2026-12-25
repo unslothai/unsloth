@@ -21579,12 +21579,16 @@ class LlamaCppBackend:
         kwargs = payload.get("chat_template_kwargs") or {}
         if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
             return payload
+        from core.inference.checkpoint import _has_image
+
         window, messages = self._effective_context_length, payload["messages"]
         if not window or not any(message.get("reasoning_content") for message in messages):
             return payload
         kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
-        # No token is shorter than a character of this, so a short request is not counted.
-        fits = len(json.dumps([messages, tools])) <= window // 2
+        # No token of a text is shorter than a character of this, so a short request is not counted.
+        fits = (
+            not any(map(_has_image, messages)) and len(json.dumps([messages, tools])) <= window // 2
+        )
         try:
             fits = fits or self._count_prompt(messages, tools, kept) <= window // 2
         except Exception:
@@ -37778,6 +37782,7 @@ class LlamaCppBackend:
         self._reasoning_default = True
         self._supports_preserve_thinking = False
         self._preserve_thinking_default = False
+        self._adds_earlier_thoughts = False
         self._reasoning_effort_default = None
         self._supports_tools = False
         self._n_layers = None
@@ -64865,6 +64870,7 @@ class LlamaCppBackend:
             self._reasoning_default = True
             self._supports_preserve_thinking = False
             self._preserve_thinking_default = False
+            self._adds_earlier_thoughts = False
             self._reasoning_effort_default = None
             self._supports_tools = False
             self._cache_type_kv = None

@@ -2828,6 +2828,20 @@ export function resolvePreserveThinkingOnLoad(resp: {
   return storedPreserveThinking ?? preserveThinkingDefaultFromLoad(resp);
 }
 
+/** Without auto-compaction an unanswered switch is left to the server, which knows whether the thoughts fit. */
+export function localPreserveThinkingField(
+  state: Pick<
+    ChatRuntimeStore,
+    "supportsPreserveThinking" | "preserveThinking" | "autoCompactEnabled"
+  >,
+): { preserve_thinking?: boolean } {
+  const { supportsPreserveThinking, preserveThinking, autoCompactEnabled } = state;
+  const unanswered = storedPreserveThinking === null && preserveThinking;
+  return supportsPreserveThinking && (autoCompactEnabled || !unanswered)
+    ? { preserve_thinking: preserveThinking }
+    : {};
+}
+
 
 /** Anything but an explicit "low" (missing, garbled, a newer value) reads as the default, "high". */
 export function normalizeSandboxLevel(raw: unknown): SandboxLevel {

@@ -295,6 +295,7 @@ def test_a_request_that_adds_little_to_a_counted_one_is_not_counted_again(monkey
     assert fit([*messages, {"role": "user", "content": "x" * 900}]) == (True, 3)
     assert fit([*messages, {"role": "user", "content": "x" * 1900}]) == (False, 4)
     assert fit([{"role": "user", "content": "other"}, *messages]) == (True, 5)
+    assert "0123456789" not in str(inf._anthropic_counts)
 
 
 @pytest.mark.parametrize("pictures, kept", [(1, True), (8, False)])

@@ -195,6 +195,14 @@ def test_a_renamed_model_reports_the_thinking_controls_of_its_template(
     assert entry["reasoning"]["preserve_thinking_default"] is (template is QWEN4_TEMPLATE)
 
 
+def test_a_connection_keeps_thoughts_only_where_the_template_does_so_itself():
+    # Qwen3.6's switch works, but only Studio would turn it on.
+    switch = QWEN4_TEMPLATE.replace("preserve_thinking | default(true)", "preserve_thinking")
+    for template, kept in ((QWEN4_TEMPLATE, True), (switch, False)):
+        [entry], _ = _capabilities([{"id": "m"}], {"m": template})
+        assert entry["reasoning"]["preserve_thinking_default"] is kept
+
+
 @pytest.mark.parametrize(
     "template,sent",
     [(MISTRAL4_TEMPLATE, "none"), (NO_THINK_TEMPLATE, "no_think"), (EFFORT_ONLY_TEMPLATE, None)],

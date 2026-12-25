@@ -4965,11 +4965,8 @@ def _sf_rendered_features(
         return _detect_safetensors_features(backend, shipped, **kwargs), shipped
     features = _detect_safetensors_features(backend, override, **kwargs)
     # As for a GGUF, a user's own template takes the default its text renders.
-    if features.get("preserve_thinking_default"):
-        from core.inference.llama_cpp import _template_preserve_thinking_default
-        features["preserve_thinking_default"] = _template_preserve_thinking_default(
-            override, own = True
-        )
+    if features.pop("adds_earlier_thoughts", False):
+        features["preserve_thinking_default"] = False
     if features.get("supports_tools") or model_info.get("is_vision"):
         return features, override
     fallback = _detect_safetensors_features(backend, shipped, **kwargs)
@@ -4984,6 +4981,46 @@ def _fill_preserve_thinking(payload, flags) -> None:
     """A request without the field renders with the default that load and status report."""
     if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
         payload.preserve_thinking = True
+
+
+async def _fill_preserve_thinking_that_fits(
+    backend, payload, info, flags, messages, system_prompt, *, counts: bool
+) -> None:
+    """``_fill_preserve_thinking``, but what only Studio adds needs a fit, or half of the window free."""
+    if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
+        if info.get("chat_template_override_requested") and not info.get(
+            "chat_template_override_reason"
+        ):
+            return
+        window = info.get("context_length")
+        if (
+            _rolling_context_policy(payload) is None
+            and window
+            and any(message.get("reasoning_content") for message in messages)
+        ):
+            # An engine refuses a prompt over its window, and not every one can count.
+            if not counts or is_managed_engine(info.get("engine")):
+                return
+            # No token is shorter than a character of this, so a short request is not counted.
+            size = len(json.dumps([messages, system_prompt, payload.tools], default = str))
+            if size > window // 2:
+                try:
+                    size, _ = await asyncio.to_thread(
+                        backend.count_chat_tokens,
+                        messages,
+                        system_prompt,
+                        tools = payload.tools,
+                        enable_thinking = payload.enable_thinking,
+                        reasoning_effort = payload.reasoning_effort,
+                        preserve_thinking = True,
+                    )
+                except Exception:
+                    logger.debug(
+                        "Counting a prompt with its earlier thoughts failed", exc_info = True
+                    )
+            if size > window // 2:
+                return
+    _fill_preserve_thinking(payload, flags)
 
 
 def _detect_safetensors_features(
@@ -5850,8 +5887,12 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
-# What the last requests with earlier thoughts were counted at.
-_anthropic_counts: collections.deque[tuple[int, str]] = collections.deque(maxlen = 8)
+# Tokens, characters and digest of the last requests counted with earlier thoughts; never their text.
+_anthropic_counts: collections.deque[tuple[int, int, str]] = collections.deque(maxlen = 8)
+
+
+def _digest_of(text: str) -> str:
+    return _hashlib.sha256(text.encode()).hexdigest()
 
 
 async def _anthropic_messages_that_fit(
@@ -5880,11 +5921,11 @@ async def _anthropic_messages_that_fit(
     # adds little to a request counted before.
     model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
     text = json.dumps([*model, tools, prompt])[:-2]
-    most = len(text)
-    for counted, before in list(_anthropic_counts):
-        if text.startswith(before):
-            most = min(most, counted + len(text) - len(before))
-    if most + 2 + images <= room:
+    spare = room - images - 2 - len(text)
+    if spare >= 0 or any(
+        length <= len(text) and counted - length <= spare and _digest_of(text[:length]) == digest
+        for counted, length, digest in list(_anthropic_counts)
+    ):
         return messages
     try:
         args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
@@ -5897,7 +5938,7 @@ async def _anthropic_messages_that_fit(
                 chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
             )
         )
-        _anthropic_counts.append((count, text))
+        _anthropic_counts.append((count, len(text), _digest_of(text)))
         if count + images <= room:
             return messages
     except Exception:
@@ -42740,10 +42781,15 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        flags = _sf_model_info.get("reasoning_flags") or {}
-        # The engine refuses a prompt over its window, so without a fit none grows by Studio's default.
-        if _rolling_context_policy(payload) or not flags.get("adds_earlier_thoughts"):
-            _fill_preserve_thinking(payload, flags)
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            _sf_model_info,
+            _sf_model_info.get("reasoning_flags") or {},
+            chat_messages,
+            system_prompt,
+            counts = False,
+        )
 
         response = await managed_tool_chat(
             payload,
@@ -42934,7 +42980,16 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
-    _fill_preserve_thinking(payload, _sf_features)
+    await _fill_preserve_thinking_that_fits(
+        backend,
+        payload,
+        _sf_model_info,
+        _sf_features,
+        chat_messages,
+        system_prompt,
+        # Media is not in the text, and a tool loop grows after the count.
+        counts = not (_sf_has_any_image or _video_clips or _sf_audios or _sf_server_tool_intent),
+    )
     # The safetensors thinking mode is only known from the template classified above.
     if _sf_features.get("supports_reasoning"):
         _fill_recommended_sampling_openai(
@@ -52041,8 +52096,16 @@ async def _mlx_count_chat_tokens(
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
     # A managed engine declines to count with the field, so set it only where it changes the prompt.
-    if not managed or any(m.reasoning_content for m in payload.messages):
-        _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
+    if managed and any(m.reasoning_content for m in payload.messages):
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            entry,
+            _sf_rendered_features(backend, entry)[0],
+            [{"reasoning_content": m.reasoning_content} for m in payload.messages],
+            "",
+            counts = False,
+        )
     if entry.get("engine") == "sglang":
         raise HTTPException(
             status_code = 503,
@@ -52326,10 +52389,20 @@ async def _mlx_count_chat_tokens(
     # The same normalization the completion applies before it renders.
     _normalize_chat_reasoning_controls(payload)
     if not managed:
+        _features, _template = _sf_rendered_features(backend, entry, tools = _tools_to_use)
         payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
-            payload.enable_thinking,
-            payload.reasoning_effort,
-            *_sf_rendered_features(backend, entry, tools = _tools_to_use),
+            payload.enable_thinking, payload.reasoning_effort, _features, _template
+        )
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            entry,
+            _features,
+            messages,
+            system_prompt,
+            counts = not (
+                _renders_media or _tools_on or _explicit_studio_tool_loop_requested(payload)
+            ),
         )
     # Re-check right before taking the orchestrator lock: a chat may have started since entry.
     if model_slots.routed_generation_count() > 0:
