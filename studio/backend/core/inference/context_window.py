@@ -10,6 +10,7 @@ import os
 import bisect
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, Optional
 
 _OMITTED_TOOL_EXCHANGE = "[Earlier tool exchange omitted from the rolling context window.]"
@@ -264,6 +265,16 @@ class Shortened(dict):
 
     def __reduce__(self):
         return dict, (dict(self),)
+
+
+class WithoutThought(Shortened):
+    def __init__(self, message: dict):
+        super().__init__(message)
+        self.pop("reasoning_content", None)
+
+
+# Set while a prompt is counted as if the template did not keep the thoughts of earlier turns.
+counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
 
 
 def source_of(message: dict) -> dict:
