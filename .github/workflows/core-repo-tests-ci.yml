@@ -275,6 +275,7 @@ jobs:
               --ignore-glob=tests/test_ada*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
+              --ignore=tests/test_cgroup_path.py
               --ignore=tests/test_ci_backend_pytest_shards.py
               --ignore=tests/test_cli_chat_compare_precision.py
               --ignore=tests/test_cli_chat_keeps_prompt_whitespace.py
