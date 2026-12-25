@@ -3998,6 +3998,8 @@ def _auto_pp_enroll(stage, group, micro):
     why = _auto_platform_reason()
     if why is None and _compiled_module(stage.module):
         why = "torch.compile of the pipeline stage"
+    if why is None and _moe_layer(stage.module):
+        why = "MoE layers under PP"  # not measured on two cards
     if "nccl" in str(dist.get_backend(group)).lower():
         device = torch.device(stage.device)
     session = {

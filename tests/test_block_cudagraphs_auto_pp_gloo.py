@@ -59,7 +59,10 @@ lengths = [70, 75, 66, 71, 90, 82, 95, 88, 120, 101, 111, 125, 72, 79, 68, 77]
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
 rows = [dict(prompt = words(i, 4) + " ", completion = words(i + 50, lengths[i % 16] - 5)) for i in range(32)]
+# The router loss needs non-reentrant checkpointing, which keeps graphs off by itself.
+no_router_loss = {k: 0.0 for k in ("router_aux_loss_coef",) if k in SFTConfig.__dataclass_fields__}
 args = SFTConfig(
+    **no_router_loss,
     output_dir = out + "_run", per_device_train_batch_size = 2, gradient_accumulation_steps = case.get("ga", 1), max_steps = 6,
     learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1, optim = "adamw_torch",
     seed = 3407, max_length = 256, report_to = "none", save_strategy = "no", fp16 = False, bf16 = False,
@@ -209,6 +212,14 @@ def test_accumulation_windows_that_may_be_packed_record_no_graphs(path, tmp_path
     for r in _run(str(tmp_path), "packs", path, {"ga": 2}):
         assert r["phase"] == "off" and r["done"] and "may be packed" in r["why"], r["why"]
         assert not any(":graphs:" in key for key in r["calls"])
+
+
+def test_moe_stages_stay_plain(tmp_path):
+    moe = str(tmp_path / "moe")
+    _checkpoint("qwen3_moe", moe)
+    for r in _run(str(tmp_path), "moe", moe, {}, UNSLOTH_BLOCK_COMPILE = "1"):
+        assert r["phase"] == "off" and r["done"] and "MoE layers under PP" in r["why"], r["why"]
+        assert r["calls"] and not any(":graphs:" in key for key in r["calls"])
 
 
 def test_the_switch_restores_the_old_behaviour(path, tmp_path):
