@@ -75,3 +75,11 @@ def test_uninstall_deletes_models_only_when_ticked_and_never_on_update() -> None
         "BM_SETCHECK"
         not in template.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
     )
+
+
+def test_winget_can_uninstall_without_a_window() -> None:
+    installer = (TAURI / "windows/installer.nsi").read_text(encoding = "utf-8")
+    assert (
+        'WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" '
+        '"$\\"$INSTDIR\\uninstall.exe$\\" /S"' in installer
+    )

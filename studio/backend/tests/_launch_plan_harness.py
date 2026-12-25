@@ -2316,6 +2316,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
             or _hs_reads(d, g, name, *a, **k)
         )
+    if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory
+        B._gpu_oom_headroom_mib = lambda *x, **k: prof["oom_headroom_mib"]
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
