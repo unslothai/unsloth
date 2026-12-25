@@ -38,7 +38,7 @@ import types
 import torch
 import torch.nn as nn
 
-from .pp_pieces import plan_pieces, planned_pieces
+from .pp_pieces import launch_tokens, plan_pieces, planned_pieces
 
 __all__ = [
     "pipeline_parallel_env_apply",
@@ -1495,11 +1495,19 @@ def _row_lengths(labels, extra):
     return (index * keep).amax(dim = 1).clamp_(min = 1).tolist()
 
 
-def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
+def _fold_plan(
+    lengths,
+    rows_per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+):
     """Contiguous groups of `lengths` (descending), each one schedule step of whole micro-batches of
     rows_per_mb rows padded to its longest row. A step of m micro-batches over p stages costs about
     (m + p - 1) micro-batch times (the bubble), each proportional to its padded length; the plan minimises the
-    window's sum (ties: fewer steps). floor / cap bound m per step (1F1B's stage count, GPipe's in-flight
+    window's sum (ties: fewer steps). `launch`: tokens whose work takes as long as launching the layers of one
+    micro-batch (pp_pieces.launch_tokens). floor / cap bound m per step (1F1B's stage count, GPipe's in-flight
     micro-batches). Returns [(first row, end row, n_microbatches)]."""
     rows = len(lengths)
     units = -(-rows // rows_per_mb)
@@ -1510,7 +1518,8 @@ def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
             m = end - start
             if cap is not None and m > max(cap, floor):
                 break
-            cost = best[start][0] + (max(m, floor) + num_stages - 1) * lengths[start * rows_per_mb]
+            turn = lengths[start * rows_per_mb] + launch / rows_per_mb
+            cost = best[start][0] + (max(m, floor) + num_stages - 1) * turn
             key = (cost, best[start][1] + 1)
             if key < best[end]:
                 best[end], cut[end] = key, start
@@ -1591,6 +1600,7 @@ def _window_rows(
         m0, pad0 = resolve_microbatches(stage, first)
         per_mb = (first + pad0) // m0
     p = stage.num_stages
+    launch = launch_tokens(stage)
     auto = getattr(stage, "schedule_auto", False)
     floor = (
         p if (stage.schedule == "1f1b" and train and not auto) or _gpipe_needs_stage_count() else 1
@@ -1620,7 +1630,7 @@ def _window_rows(
             units = -(-len(plan_lengths) // per_mb)
         plan = [(0, len(plan_lengths), max(units, floor))]
     else:
-        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
+        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap, launch)
     packed = None
     if (
         pack
@@ -1631,8 +1641,8 @@ def _window_rows(
         # The documents packed back to back into equal-length rows when that is cheaper than the length
         # groups. Planned from the dp-shared lengths: every replica's i-th longest row is at most the shared
         # i-th, so its rows fit the same bins.
-        best = _pack_plan(plan_lengths, per_mb, p, floor, cap)
-        if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p):
+        best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch)
+        if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
@@ -1792,10 +1802,17 @@ def _bins_fit(lengths, m, capacity):
     return where
 
 
-def _pack_plan(lengths, per_mb, num_stages, floor, cap):
+def _pack_plan(
+    lengths,
+    per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+):
     """One schedule step of m single-row micro-batches, each whole documents (descending `lengths`) packed
     into `width` tokens: (cost, m, width, bin of each length), or None. Cost is _fold_plan's,
-    (max(m, floor) + p - 1) x width. A micro-batch holds at most what the unfolded step's largest one did
+    (max(m, floor) + p - 1) x (width + launch). A micro-batch holds at most what the unfolded step's largest one did
     (per_mb rows of the longest); GPipe keeps at most `cap` in flight. Counts whose lower bound cannot beat
     the best so far are skipped, and the smallest fitting width is bisected, so large windows plan quickly."""
     if not lengths:
@@ -1807,17 +1824,18 @@ def _pack_plan(lengths, per_mb, num_stages, floor, cap):
         if cap is not None and m > max(cap, floor):
             break
         steps = max(m, floor) + num_stages - 1
-        if best is not None and steps * longest >= best[0]:
+        if best is not None and steps * (longest + launch) >= best[0]:
             break  # the width is at least the longest document: no larger m can be cheaper either
         width = max(longest, -(-total // m))
         width = min(-(-width // _PACK_BUCKET) * _PACK_BUCKET, limit)
-        if width * m < total or (best is not None and steps * width >= best[0]):
+        if width * m < total or (best is not None and steps * (width + launch) >= best[0]):
             continue
         where = _bins_fit(lengths, m, width)
         if where is None:
             top = limit
             if best is not None:  # widths stay whole buckets (or the limit): fewer step shapes
-                top = min(top, (best[0] - 1) // steps // _PACK_BUCKET * _PACK_BUCKET)
+                most = (best[0] - 1) // steps - launch
+                top = min(top, most // _PACK_BUCKET * _PACK_BUCKET)
             if top <= width or _bins_fit(lengths, m, top) is None:
                 continue
             low, high = width, top  # fits at high, not at low
@@ -1829,15 +1847,21 @@ def _pack_plan(lengths, per_mb, num_stages, floor, cap):
                 else:
                     high = mid
             width, where = high, _bins_fit(lengths, m, high)
-        cost = steps * width
+        cost = steps * (width + launch)
         if best is None or cost < best[0]:
             best = (cost, m, width, where)
     return best
 
 
-def _fold_cost(plan, lengths, per_mb, num_stages):
+def _fold_cost(
+    plan,
+    lengths,
+    per_mb,
+    num_stages,
+    launch = 0,
+):
     """_fold_plan's cost in tokens of work: its micro-batches hold per_mb rows each (packed ones one)."""
-    return per_mb * sum((m + num_stages - 1) * lengths[start] for start, _, m in plan)
+    return sum((m + num_stages - 1) * (per_mb * lengths[start] + launch) for start, _, m in plan)
 
 
 def _stack_packed(
@@ -2171,8 +2195,9 @@ def _packed_saves(stage, packed, rows, seq):
     m, width, _, floor = packed
     m0, pad0 = resolve_microbatches(stage, rows)
     p = stage.num_stages
-    padded = (rows + pad0) // m0 * (m0 + p - 1) * _dp_most(stage, seq)
-    return (max(m, floor) + p - 1) * width * 1.1 <= padded
+    launch = launch_tokens(stage)
+    padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
+    return (max(m, floor) + p - 1) * (width + launch) * 1.1 <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):

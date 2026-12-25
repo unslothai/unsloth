@@ -68,9 +68,9 @@ def test_a_padded_batch(free, launch, env, want, tmp_path, monkeypatch):
     assert ran == [want] * 3, ran
 
 
-def test_an_accumulation_window_runs_one_micro_batch_per_batch(tmp_path, monkeypatch):
+def test_an_accumulation_window_runs_at_most_one_micro_batch_per_batch(tmp_path, monkeypatch):
     ran = _two(tmp_path, monkeypatch, gradient_accumulation_steps = 3)
-    assert sum(ran) == 9, ran  # by default 12 micro-batches of one row for each of the 3 steps
+    assert len(ran) == 3 and max(ran) <= 3, ran  # by default up to 12 a step, one for each row
 
 
 @pytest.mark.parametrize("mode", ["padding_free", "packing"])
@@ -131,7 +131,7 @@ def _stage(**more):
 def test_later_batches_keep_the_rows_of_a_micro_batch():
     from unsloth.models.pp_env import resolve_microbatches
 
-    stage = _stage(_unsloth_pieces = (2, 2))
+    stage = _stage(_unsloth_pieces = (2, 2, 100))
     assert [resolve_microbatches(stage, rows)[0] for rows in (4, 2, 1, 3, 8)] == [2, 1, 1, 3, 4]
     stage.env_layout.microbatches = 4
     assert resolve_microbatches(stage, 4) == (4, 0)
@@ -168,3 +168,20 @@ def test_the_longest_row_of_the_dataset_must_fit(lengths, max_length, want, monk
     monkeypatch.setattr(pp_pieces, "_tokens_that_fit", lambda stage, config: 1 << 40)
     pp_pieces.plan_pieces(trainer, stage, 9000)  # decided once
     assert pp_env.resolve_microbatches(stage, 4)[0] == want
+
+
+def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
+    from unsloth.models import pp_env
+
+    lengths = [100] * 8
+    assert (
+        pp_env._pack_plan(lengths, 4, 2, 1, None)[1] > 2
+    )  # overlap alone: more, smaller micro-batches
+    assert pp_env._pack_plan(lengths, 4, 2, 1, None, 10**6)[1:3] == (
+        2,
+        400,
+    )  # as large as they may be
+    for launch in (0, 50, 1000):  # the plan of a window and its cost count the same turns
+        plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
+        assert plan == [(0, 8, 4)]
+        assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)

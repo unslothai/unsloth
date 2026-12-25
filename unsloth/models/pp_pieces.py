@@ -119,22 +119,22 @@ def plan_pieces(
     longest, usual = (_row_tokens(trainer, rows, length) if rows else None) or (0, 0)
     config = getattr(stage.parts.decoder, "config", None)
     layers = stage.parts.layers[stage.start : stage.end]
-    work = max((layer_work(layer, config) for layer in layers), default = 0.0)
+    each = max((layer_work(layer, config) for layer in layers), default = 0.0)
     plan = torch.tensor(
-        [work * usual * rows, longest, -_tokens_that_fit(stage, config)],
+        [each, usual, longest, -_tokens_that_fit(stage, config)],
         dtype = torch.float64,
         device = _comm_device(stage),
     )
     dist.all_reduce(plan, op = dist.ReduceOp.MAX, group = stage.group)  # one answer on all stages
-    work, longest, fits = float(plan[0]), int(plan[1]), -float(plan[2])
+    each, usual, longest, fits = plan.tolist()
     counts = [
         m
         for m in range(1, stage.n_microbatches + 1)
-        if rows % m == 0 and rows // m * longest <= fits
+        if rows % m == 0 and rows // m * longest <= -fits
     ]
-    if work and longest and counts:
-        m = pieces_worth(work, counts, stage.num_stages, batches)
-        stage.__dict__[_PLAN] = (m, rows // m)
+    if each and usual and longest and counts:
+        m = pieces_worth(each * usual * rows, counts, stage.num_stages, batches)
+        stage.__dict__[_PLAN] = (m, rows // m, int(1 / each))
 
 
 def planned_pieces(stage, rows, default):
@@ -143,7 +143,14 @@ def planned_pieces(stage, rows, default):
     plan = stage.__dict__.get(_PLAN)
     if not plan:
         return default
-    count, most = plan
+    count, most, _ = plan
     if rows is None:
         return min(count, default)
     return next((m for m in range(1, default + 1) if rows % m == 0 and rows // m <= most), default)
+
+
+def launch_tokens(stage):
+    """Tokens whose work takes as long as launching one more micro-batch, for the plans of packed and accumulated
+    batches (0: the default count stays)."""
+    plan = stage.__dict__.get(_PLAN)
+    return plan[2] if plan else 0
