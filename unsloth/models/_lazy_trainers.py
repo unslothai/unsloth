@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Build a TRL trainer when its class or config is first read. At import instead for SFT (unsloth.trainer subclasses
-it), multi-rank runs (ranks must generate the same files) and UNSLOTH_LAZY_TRAINERS=0."""
+it), multi-rank runs (ranks must generate the same files) and UNSLOTH_LAZY_TRAINERS=0. Never after `import unsloth`
+(on the CPU `unsloth.save` loads this late): a later build would replace the class of a config the script already has,
+and pickle would refuse it at the next checkpoint."""
 
 import contextlib
 import importlib
@@ -22,6 +24,8 @@ _CLASSES = {}
 def lazy_trainers_enabled():
     value = os.environ.get("UNSLOTH_LAZY_TRAINERS", "1").strip().lower()
     if value in ("0", "off", "false", "no"):
+        return False
+    if not getattr(sys.modules.get("unsloth"), "_import_runs", False):
         return False
     try:
         return int(os.environ.get("WORLD_SIZE", "1") or 1) <= 1
