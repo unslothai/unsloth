@@ -427,7 +427,7 @@ def thinking_exhausted_message(context_length: Optional[int] = None) -> str:
     window = f"{context_length}-token " if context_length else ""
     return (
         f"The model spent the whole of its {window}window on reasoning and had none "
-        "left for an answer, twice in a row.\n\n"
+        "left for an answer.\n\n"
         "To get past this:\n"
         "- Lower the reasoning effort, or turn thinking off\n"
         "- Or raise the context length, so a thought and an answer both fit\n"
