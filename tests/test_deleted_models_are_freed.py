@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Nothing process-wide (a cache, a patched class, an optimizer registry) may hold a model after `del trainer, model`.
 
-Trains tiny models on the CPU backend with the 8-bit optimizer that is our default: three families whose embeddings
-differ, in one process. UNSLOTH_TEST_ALL_DELETED_MODELS=1 runs ten families with SFT, DPO and GRPO (several minutes)."""
+UNSLOTH_TEST_ALL_DELETED_MODELS=1 runs ten families with SFT, DPO and GRPO (several minutes)."""
 
 import importlib.util
 import json
@@ -71,7 +70,7 @@ def test_nothing_holds_a_deleted_model(cases, tmp_path):
             if seen["error"]:
                 faults.append(f"{family} {mode}: {seen['error']}")
             elif min(seen["embeddings"]) < 1:
-                # The training never reached the 8-bit optimizer, whose registry is one of the holders to check.
+                # Never reached the 8-bit optimizer, so its registry was not checked.
                 faults.append(
                     f"{family} {mode}: embeddings registered per round {seen['embeddings']}"
                 )

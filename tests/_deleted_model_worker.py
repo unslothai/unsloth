@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""_deleted_model_worker.py FOLDER ROUNDS FAMILY:TRAINER[,TRAINER] ...: train each tiny model, delete it, and print as
-JSON who still holds a part of it. Run by test_deleted_models_are_freed.py in a process of its own (CPU backend)."""
+"""FOLDER ROUNDS FAMILY:TRAINER[,TRAINER] ...: train and delete each tiny model, print as JSON who still holds it."""
 
 import gc
 import json
@@ -92,8 +91,7 @@ def save_model(family, folder):
 
 
 def train(mode, folder):
-    """One round; returns weak references to every parameter, buffer and module, the trainer and its optimizer, and how
-    many embeddings bitsandbytes' manager knew at the end of the training."""
+    """Returns weak references to all parts of one training and how many embeddings bitsandbytes' manager knew."""
     model, _ = FastLanguageModel.from_pretrained(folder, max_seq_length = 128, load_in_4bit = False)
     tokenizer = make_tokenizer()
     model = FastLanguageModel.get_peft_model(
@@ -149,7 +147,6 @@ def _name(o):
 
 
 def holders(o, depth = 10):
-    """The path from `o` up to the module or class that keeps it."""
     seen, level, last = {id(o)}, [(o, [_name(o)])], [_name(o)]
     for _ in range(depth):
         above = []
