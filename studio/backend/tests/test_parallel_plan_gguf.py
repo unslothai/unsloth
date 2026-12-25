@@ -335,7 +335,9 @@ def _write_moe_gguf(
     return path
 
 
-@pytest.mark.parametrize("architecture, family", [("qwen35moe", "qwen3_5_moe"), ("dbrx", "")])
+@pytest.mark.parametrize("architecture, family", [
+    ("qwen3moe", "qwen3_moe"), ("qwen35moe", "qwen3_5_moe"), ("qwen4exp", "qwen4_exp"), ("gemma4", "gemma4"), ("dbrx", ""),
+])  # fmt: skip
 def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, architecture, family):
     path = _write_moe_gguf(tmp_path / "moe-Q8_0.gguf", architecture)
     sizes = parallel_plan.gguf_packed_sizes(str(path))
@@ -355,3 +357,8 @@ def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, arch
     }  # fmt: skip
     plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
     assert (plan["mode"] == "ep") == bool(family), plan
+    # 18.75 GB per card with half of the experts: a card with less free keeps today's choice, on either card.
+    for short in ((18.0, 18.0), (23.2, 18.0), (18.0, 23.2)):
+        host["gpus"] = [dict(card, free_gb = free) for card, free in zip(cards, short)]
+        plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+        assert plan["mode"] != "ep", (short, plan)

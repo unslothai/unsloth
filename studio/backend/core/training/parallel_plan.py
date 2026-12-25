@@ -1271,8 +1271,8 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
         return None, None
-    # Core's auto sizes 16-bit and bitsandbytes safetensors experts and packed GGUF ones, and refuses adapters, which load whole
-    # per rank (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
+    # Core's auto sizes 16-bit and bitsandbytes safetensors experts and packed GGUF ones, and refuses adapters,
+    # which load whole per rank (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
     if (
         model.get("adapter")
         or not (model.get("safetensors") is True or model.get("gguf"))
@@ -1280,7 +1280,8 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
     ):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
-    if str(model.get("family") or "") not in families:
+    # A packed GGUF has its own table in Core, read by _gguf_facts ("gguf" is set only for a file of that table).
+    if not model.get("gguf") and str(model.get("family") or "") not in families:
         return None, None
     if tuple(host.get("transformers") or (0, 0))[0] < 5:
         return None, None
