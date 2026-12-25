@@ -5,6 +5,7 @@
 
 import json
 import math
+import socket
 import sys
 import textwrap
 from dataclasses import replace
@@ -144,7 +145,12 @@ class Fake:
         return [json.loads(line) for line in (self.root / name).read_text("utf-8").splitlines()]
 
     bodies = property(lambda self: [r["json"] for r in self.log("requests.jsonl")])
-    starts = property(lambda self: self.log("starts.jsonl"))
+
+    @property
+    def starts(self):
+        """One entry per load. Another process can take the reserved port first, and the load then starts the server
+        again on a new port under the same model id: still one load."""
+        return list({start["entry"]["id"]: start for start in self.log("starts.jsonl")}.values())
 
 
 @pytest.fixture
@@ -730,3 +736,25 @@ def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypa
     studio_db.upsert_app_settings({"stt_device": "auto"}, read_back = False)
     side.transcribe(wav_bytes(), QWEN3, "en")
     assert side.device == "cpu" and len(fake.starts) == 1
+
+
+def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypatch):
+    """The reserved port is free for a moment before the server binds it; under parallel tests another one gets it."""
+    real_reserve, blockers = srv._reserve_free_port, []
+
+    def reserve():
+        reservation, port = real_reserve()
+        if blockers:
+            return reservation, port
+        reservation.close()
+        blockers.append(socket.create_server(("127.0.0.1", port)))
+        return blockers[0].dup(), port
+
+    monkeypatch.setattr(srv, "_reserve_free_port", reserve)
+    try:
+        side.transcribe(wav_bytes(), QWEN3, "en")
+        side.transcribe(wav_bytes(), QWEN3, "en")
+    finally:
+        for blocker in blockers:
+            blocker.close()
+    assert len(fake.log("starts.jsonl")) == 2 and len(fake.starts) == 1
