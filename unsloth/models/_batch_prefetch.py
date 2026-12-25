@@ -13,10 +13,9 @@ from collections import deque
 
 import torch
 
+# The thread competes with the main thread, which launches the step from Python: 17 to 28 ms per small batch, measured.
 MIN_WAIT_SHARE = 0.01
-MIN_WAIT_SECONDS = (
-    0.04  # per batch: beside a step launched from Python the thread costs up to 30 ms on a slow CPU
-)
+MIN_WAIT_SECONDS = 0.025  # per batch
 WAITING_STEPS = 3  # in a row: one slow read is no reason to start
 MAX_RAM_SHARE = 0.1
 IDLE_SECONDS = 30.0
