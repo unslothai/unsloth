@@ -263,6 +263,26 @@ test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
   assert.doesNotMatch(formula, /typedhtml/);
 });
 
+test("HTML that ends up as code after a formula is shown as typed", () => {
+  for (const typed of ["Equation: \\[x\\]    <b>answer</b>", "Equation: \\[x\\]    Vec<T> is `a<b>` for $5"]) {
+    const html = SURFACES.sentMessage(typed);
+    assert.match(html, /class="katex/, typed);
+    assert.doesNotMatch(html, /typedhtml/, typed);
+    assert.ok(html.replace(/<[^>]*>/g, "").includes(typed.includes("answer") ? "&lt;b&gt;answer&lt;/b&gt;" : "Vec&lt;T&gt;"), html);
+  }
+});
+
+test("a message that spells a stand-in itself is shown as typed", () => {
+  for (const typed of ["<typedhtml>", "<!--typedhtml-->", "<typedhtmlaaga>", "`<typedhtmlaaga>`", "<typedhtmlzaaga>"]) {
+    for (const rest of ["", " costs $5 or <b>$6</b>"]) {
+      const text = SURFACES.sentMessage(`Tag ${typed}${rest}`).replace(/<[^>]*>/g, "");
+      const shown = `Tag ${typed.replaceAll("`", "")}${rest}`.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      assert.ok(text.includes(shown), `${typed}${rest} -> ${text}`);
+    }
+  }
+  assert.match(SURFACES.sentMessage("<!--typedhtml-->"), /&lt;!--typedhtml--&gt;/);
+});
+
 test("HTML between a price and a formula does not join them once sent", () => {
   for (const tag of ["span", "b", 'a title="x_1"']) {
     const html = SURFACES.sentMessage(`Price $5 for <${tag}>coffee</${tag[0]}>, where $x$ is unknown.`);

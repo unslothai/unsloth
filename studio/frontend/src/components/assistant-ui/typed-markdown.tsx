@@ -11,6 +11,7 @@ import { preprocessLaTeX } from "@/lib/latex";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { openLink } from "@/lib/open-link";
 import {
+  heldHtmlName,
   holdTypedHtml,
   remarkLiteralHtml,
   remarkTypedLineBreaks,
@@ -25,9 +26,9 @@ type Components = NonNullable<StreamdownProps["components"]>;
 
 const REHYPE_PLUGINS = withLiteralUnknownTags();
 const DRAFT_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTypedLineBreaks];
-const SENT_REMARK_PLUGINS = [
+const sentRemarkPlugins = (name: string): NonNullable<StreamdownProps["remarkPlugins"]> => [
   ...Object.values(defaultRemarkPlugins),
-  remarkLiteralHtml,
+  [remarkLiteralHtml, { name }],
   remarkTypedLineBreaks,
 ];
 const PLUGINS = {
@@ -74,13 +75,17 @@ export const TypedMarkdown = memo(function TypedMarkdown({
     () => preprocessLaTeX(normalizeEscapedInlineMath(sent ? holdTypedHtml(text) : text)),
     [sent, text],
   );
+  const remarkPlugins = useMemo(
+    () => (sent ? sentRemarkPlugins(heldHtmlName(text)) : DRAFT_REMARK_PLUGINS),
+    [sent, text],
+  );
   return (
     <Streamdown
       mode="static"
       controls={false}
       components={sent ? SENT_COMPONENTS : DRAFT_COMPONENTS}
       plugins={PLUGINS}
-      remarkPlugins={sent ? SENT_REMARK_PLUGINS : DRAFT_REMARK_PLUGINS}
+      remarkPlugins={remarkPlugins}
       rehypePlugins={REHYPE_PLUGINS}
       className={cn(
         TYPED_MARKDOWN_CLASS,

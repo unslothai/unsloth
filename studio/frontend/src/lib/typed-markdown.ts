@@ -34,7 +34,12 @@ export function remarkTypedLineBreaks() {
 
 const FLOW_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
 
-const HELD_HTML = /<typedhtml([a-p]*)>|<!--typedhtml([a-p]*)-->/g;
+/** The name of this message's stand-ins, one that nothing typed in it can be mistaken for. */
+export function heldHtmlName(markdown: string): string {
+  let name = "typedhtml";
+  while (markdown.includes(name)) name += "z";
+  return name;
+}
 
 // One long word of letters: the LaTeX pass tells prices from formulas by the digits, spaces, lone
 // letters and signs after a `$`, and must not find any that were not typed.
@@ -49,8 +54,11 @@ const decode = (held: string): string =>
       Number.parseInt(unit.replace(/./g, (letter) => (letter.charCodeAt(0) - 97).toString(16)), 16),
     ),
   );
-const release = (value: string): string =>
-  value.replace(HELD_HTML, (_, inline?: string, flow?: string) => decode(inline ?? flow ?? ""));
+const releaseFrom = (name: string) => {
+  const held = new RegExp(`<${name}([a-p]+)>|<!--${name}([a-p]+)-->`, "g");
+  return (value: string): string =>
+    value.replace(held, (_, inline?: string, flow?: string) => decode(inline ?? flow ?? ""));
+};
 
 // Same length as the `<` it covers, so positions still fit the original text.
 const COVERED = "\uE000";
@@ -89,6 +97,7 @@ export function holdTypedHtml(markdown: string): string {
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     }),
   );
+  const name = heldHtmlName(markdown);
   const parts: string[] = [];
   let last = 0;
   for (const { node, flow } of found) {
@@ -96,30 +105,34 @@ export function holdTypedHtml(markdown: string): string {
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
     const held = encode(node.value.replaceAll(COVERED, "<"));
-    parts.push(markdown.slice(last, start), flow ? `<!--typedhtml${held}-->` : `<typedhtml${held}>`);
+    parts.push(markdown.slice(last, start), flow ? `<!--${name}${held}-->` : `<${name}${held}>`);
     last = end;
   }
   parts.push(markdown.slice(last));
   return parts.join("");
 }
 
-/** A `<` pair inside a formula reads as a tag to the hold above. */
-function releaseInMath(node: unknown): void {
-  const { value, children } = node as { value?: string; children?: unknown[] };
-  if (typeof value === "string") (node as { value: string }).value = release(value);
-  children?.forEach(releaseInMath);
-}
-
-/** Typed HTML stays readable text: rendered, its tags would vanish from the message. */
-export function remarkLiteralHtml() {
+/** Typed HTML stays readable text: rendered, its tags would vanish from the message. `name` is the message's
+ *  `heldHtmlName`. */
+export function remarkLiteralHtml({ name }: { name: string }) {
+  const release = releaseFrom(name);
+  // The LaTeX pass can turn what was held as HTML into something else: a `<` pair ends up inside a formula, or
+  // the line break it adds after one makes indented code of the rest of the line.
+  const releaseIn = (node: unknown): void => {
+    const fields = node as Record<string, unknown>;
+    for (const key of ["value", "lang", "alt"]) {
+      const value = fields[key];
+      if (typeof value === "string") fields[key] = release(value);
+    }
+    if (Array.isArray(fields.children)) fields.children.forEach(releaseIn);
+  };
   return (tree: Root): void =>
     mapChildren(tree, (child, parent) => {
-      if (child.type === "math" || child.type === "inlineMath") {
-        releaseInMath(child);
-        (child.data?.hChildren ?? []).forEach(releaseInMath);
+      if (child.type !== "html") {
+        if (!("children" in child)) releaseIn(child);
+        if (child.type === "math" || child.type === "inlineMath") (child.data?.hChildren ?? []).forEach(releaseIn);
         return [child];
       }
-      if (child.type !== "html") return [child];
       const value = release(child.value);
       if (!FLOW_PARENTS.has(parent.type)) return [{ type: "text", value }];
       // A pasted snippet keeps its indentation.
