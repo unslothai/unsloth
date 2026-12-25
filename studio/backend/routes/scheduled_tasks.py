@@ -291,7 +291,6 @@ def _computer_unavailable() -> Optional[str]:
 
 
 def _browser_language(request: Request) -> Optional[str]:
-    """What the browser reports as navigator.language, for a run to fill ``{{language}}`` with."""
     language = request.headers.get("accept-language", "").split(",")[0].split(";")[0].strip()
     return language[:64] if language.strip("*") else None
 

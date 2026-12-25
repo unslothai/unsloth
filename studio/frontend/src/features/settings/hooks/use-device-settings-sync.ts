@@ -82,7 +82,7 @@ const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
 const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
 // Whether native vibrancy worked and whether this route is in scope belong to this window.
 const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
-// Only what a scheduled run reads on the server.
+// Only exampleDialogue syncs to the account, since scheduled runs read it on the server.
 const LOCAL_CHARACTER_PREFS = new Set(
   Object.keys(CHARACTER_PREFERENCE_DEFAULTS).filter((key) => key !== "exampleDialogue"),
 );

@@ -22,8 +22,7 @@ type Case = {
   sent?: { system: string; turns: (string | null)[]; stop: string[] };
 };
 
-// studio/backend/tests/test_character_prompt.py holds core/characters/prompt.py, which scheduled tasks use, to the
-// same texts; UPDATE_CHARACTER_PROMPTS=1 rewrites them after an intended change.
+// Also checked by test_character_prompt.py; UPDATE_CHARACTER_PROMPTS=1 rewrites the fixture after an intended change.
 const FIXTURE = new URL("./fixtures/character-prompts.json", import.meta.url);
 
 process.env.TZ = "UTC";

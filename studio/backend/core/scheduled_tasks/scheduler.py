@@ -437,7 +437,7 @@ def _spoken(branch: list[dict]) -> list[dict]:
 
 
 def _account_name(subject: str) -> str:
-    # Mirrors addressName and loginDisplayName, which the browser calls the account by.
+    # Mirrors the browser's addressName and loginDisplayName.
     from auth.storage import DEFAULT_ADMIN_USERNAME
     from utils.personalization_settings import get_personalization
 
@@ -491,7 +491,6 @@ def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[st
 
 
 def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], Optional[str]]:
-    """Text turns, alternating and opening on the user as chat templates expect, and the branch's leaf id."""
     turns: list[dict] = []
     pieces: list[tuple[str, str]] = []
     starts: list[int] = []
@@ -529,7 +528,6 @@ def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], O
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
-    # A note placed on a turn that did not fit moves to the oldest user turn still sent.
     last = len(prompt.texts) - 1
     first = starts[-len(kept)] if kept else last
     lost = [note for at in sorted(prompt.notes) if at < first for note in prompt.notes[at]]

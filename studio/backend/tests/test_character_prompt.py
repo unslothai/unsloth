@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A scheduled run in a character's chat sends the texts the browser sends there.
-
-studio/frontend/tests/character-prompt-parity.test.ts holds buildCharacterPrompt to the same file.
-"""
-
 import json
 from datetime import datetime, timezone
 from pathlib import Path

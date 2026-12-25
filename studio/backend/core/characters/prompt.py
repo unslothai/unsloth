@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a chat with one character or assistant sends, for a run with no browser: buildCharacterPrompt
-(features/characters/prompt/build.ts) without lorebooks and groups. character-prompts.json holds both to one text."""
+"""Scheduled-run port of buildCharacterPrompt (features/characters/prompt/build.ts), without lorebooks or groups."""
 
 from __future__ import annotations
 
