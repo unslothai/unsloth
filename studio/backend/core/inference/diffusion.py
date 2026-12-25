@@ -434,6 +434,7 @@ from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
+from . import diffusion_dense_short_sums as dense_short_sums
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -16891,6 +16892,14 @@ class DiffusionBackend:
                     from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
 
                     shift_weights_for_short_sums(pipe, logger)
+                    if dense_short_sums.engage(
+                        pipe,
+                        target,
+                        logger,
+                        active = effective_speed != SPEED_OFF and not speed_deferred,
+                        writes = pending_cast_write,
+                    ):
+                        speed_applied[dense_short_sums.SPEED_OPTIM] = True
                     # Placed, not yet compiled or captured: a later LoRA weight / subset change then writes in place.
                     pinned_scales = _pin_baked_lora_scales(pipe, target.device)
                     if pinned_scales:
@@ -17236,6 +17245,8 @@ class DiffusionBackend:
                         commit_load_budget_fraction("image")
                     if gguf_int8.waits_for_check(pipe):
                         self._check_gguf_int8_on_idle(state, target)
+                    if speed_mode is None or effective_speed != SPEED_OFF:
+                        self._check_dense_short_sums_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -20892,6 +20903,9 @@ class DiffusionBackend:
                 quant_entry["reason"] = gguf_int8.reason(state.gguf_filename)
         elif gguf_int8.waits_for_check(state.pipe):
             self._check_gguf_int8_on_idle(state, target)
+        # after the passes that join Q / K / V, before the first trace
+        if dense_short_sums.engage(state.pipe, target, logger, measure = True):
+            speed_applied[dense_short_sums.SPEED_OPTIM] = True
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):
@@ -21052,6 +21066,17 @@ class DiffusionBackend:
             return seeds
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
+
+    def _check_dense_short_sums_on_idle(self, state: Any, target: Any) -> None:
+        held = weakref.ref(state.pipe)
+
+        def renders() -> Optional[int]:
+            now = self._state
+            if now is None or now.pipe is not held():
+                return None
+            return getattr(now, "generation_count", 0)
+
+        dense_short_sums.check_when_idle(state.pipe, target, self._generate_lock, renders, logger)
 
     def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
         held = weakref.ref(state.pipe)

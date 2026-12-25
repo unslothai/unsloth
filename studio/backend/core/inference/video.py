@@ -233,6 +233,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
+from . import diffusion_dense_short_sums as dense_short_sums
 from . import video_lora
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import give_up as give_up_card_room, lift_for_decode, render_room
@@ -16930,6 +16931,10 @@ class VideoBackend:
             from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
 
             shift_weights_for_short_sums(pipe, logger)
+            if dense_short_sums.engage(
+                pipe, target, logger, active = effective_speed != SPEED_OFF, writes = cast_writes
+            ):
+                speed_optims += (dense_short_sums.SPEED_OPTIM,)
             if _video_denoiser_hooked(pipe):
                 # Below the offload hooks (as the image backend), whether the speed layer planned the offload or a split
                 # fell back to a hooked placement: compiled through them, each block splits at the hook's
@@ -17271,6 +17276,16 @@ class VideoBackend:
             effective_speed,
             transformer_quant_engaged or "off",
         )
+        if effective_speed != SPEED_OFF:
+            loaded = weakref.ref(pipe)
+            dense_short_sums.check_when_idle(
+                pipe,
+                target,
+                self._generate_lock,
+                # a check between the load and the first clip costs that clip nothing
+                lambda: 1 if getattr(self._state, "pipe", None) is loaded() else None,
+                logger,
+            )
         if fam.is_moe:
             defer_late_expert_pins(pipe, (getattr(pipe, "transformer_2", None),), logger)
         start_background_pins(pipe)
