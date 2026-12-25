@@ -16,7 +16,7 @@ from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
-_NUMBER_CELL = re.compile(r"(?:^|[,;\t|])\s*[^\w\s]{0,2}\s*\d")
+_NUMBER_CELL = re.compile(r"(?:^|[,;\t|])\s*(?:[^\w\s]{1,2}\s*)?\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
 _YEAR = re.compile(r"(?:19|20)\d\d")
