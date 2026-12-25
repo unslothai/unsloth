@@ -617,6 +617,10 @@ class WindowsBackend(Backend):
             self._descriptions[path] = found
         return found
 
+    def list_controls(self) -> list:
+        from ..readers import windows
+        return windows()
+
     def front_window(self) -> FrontWindow:
         hwnd = self._user32.GetForegroundWindow()
         return self._window(hwnd) if hwnd else FrontWindow()

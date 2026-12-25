@@ -14,6 +14,7 @@ from .base import Backend, BackendError, Display, FrontWindow
 WIDTH, HEIGHT, SCALE = 1280, 800, 2
 BUTTON = (540, 420, 740, 480)
 FIELD = (340, 300, 940, 350)
+PASSWORD = (340, 520, 700, 560)
 WINDOW = (240, 160, 800, 440)
 
 
@@ -32,6 +33,11 @@ class VirtualBackend(Backend):
             self.text = ""
             self.presses = 0
             self.focused = False
+            self.password_shown = False
+            self.password_focused = False
+            self.button_name = "OK"
+            self.button = BUTTON
+            self.field = FIELD
             self.scrolled = 0
             self.events: list[tuple] = []
             self.last_input_at: Optional[float] = None
@@ -72,24 +78,34 @@ class VirtualBackend(Backend):
                 ((left + 16) * SCALE, (top + 8) * SCALE), self.front.title, fill = "white", font = font
             )
             box(
-                FIELD,
+                self.field,
                 fill = "white",
                 outline = (94, 129, 172) if self.focused else (160, 160, 160),
                 width = 2 * SCALE,
             )
             draw.text(
-                ((FIELD[0] + 10) * SCALE, (FIELD[1] + 14) * SCALE),
+                ((self.field[0] + 10) * SCALE, (self.field[1] + 14) * SCALE),
                 self.text or "Type here",
                 fill = "black",
                 font = font,
             )
-            box(BUTTON, fill = (94, 129, 172))
+            box(self.button, fill = (94, 129, 172))
             draw.text(
-                ((BUTTON[0] + 8) * SCALE, (BUTTON[1] + 20) * SCALE),
-                f"Pressed {self.presses}, scrolled {self.scrolled}",
+                ((self.button[0] + 8) * SCALE, (self.button[1] + 20) * SCALE),
+                self.button_name
+                if self.button_name != "OK"
+                else f"Pressed {self.presses}, scrolled {self.scrolled}",
                 fill = "white",
                 font = font,
             )
+            if self.password_shown:
+                box(PASSWORD, fill = "white", outline = (160, 160, 160), width = 2 * SCALE)
+                draw.text(
+                    ((PASSWORD[0] + 10) * SCALE, (PASSWORD[1] + 14) * SCALE),
+                    "Password",
+                    fill = "black",
+                    font = font,
+                )
             return image
 
     def cursor(self) -> tuple[float, float]:
@@ -108,9 +124,16 @@ class VirtualBackend(Backend):
             self._seen()
             if button != "left":
                 return
-            if BUTTON[0] <= x < BUTTON[2] and BUTTON[1] <= y < BUTTON[3]:
+            rect = self.button
+            field = self.field
+            if rect[0] <= x < rect[2] and rect[1] <= y < rect[3]:
                 self.presses += count
-            self.focused = FIELD[0] <= x < FIELD[2] and FIELD[1] <= y < FIELD[3]
+            self.focused = field[0] <= x < field[2] and field[1] <= y < field[3]
+            self.password_focused = (
+                self.password_shown
+                and PASSWORD[0] <= x < PASSWORD[2]
+                and PASSWORD[1] <= y < PASSWORD[3]
+            )
 
     def drag(self, points: list[tuple[float, float]]) -> None:
         with self._lock:
@@ -137,6 +160,47 @@ class VirtualBackend(Backend):
             self._seen()
             if self.focused:
                 self.text += text
+
+    def list_controls(self) -> list:
+        with self._lock:
+            if self.front.app != "Notes":
+                return []
+            field, button = self.field, self.button
+            found = [
+                {
+                    "role": "field",
+                    "name": "Type here",
+                    "value": self.text,
+                    "x": field[0],
+                    "y": field[1],
+                    "w": field[2] - field[0],
+                    "h": field[3] - field[1],
+                    "focused": self.focused,
+                },
+                {
+                    "role": "button",
+                    "name": self.button_name,
+                    "x": button[0],
+                    "y": button[1],
+                    "w": button[2] - button[0],
+                    "h": button[3] - button[1],
+                },
+            ]
+            if self.password_shown:
+                found.append(
+                    {
+                        "role": "password field",
+                        "name": "should-not-be-read",
+                        "value": "secret",
+                        "password": True,
+                        "x": PASSWORD[0],
+                        "y": PASSWORD[1],
+                        "w": PASSWORD[2] - PASSWORD[0],
+                        "h": PASSWORD[3] - PASSWORD[1],
+                        "focused": self.password_focused,
+                    }
+                )
+            return found
 
     def front_window(self) -> FrontWindow:
         return self.front

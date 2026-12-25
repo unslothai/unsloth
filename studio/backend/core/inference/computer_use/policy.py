@@ -389,6 +389,19 @@ def _window_at(
 ) -> FrontWindow:
     from . import screen
 
+    key = "to_element" if prefix == "to_" else "element"
+    if action.get(key):
+        from . import controls
+
+        control = controls.listed(session.controls, action[key])
+        if control is None:
+            return FrontWindow()
+        try:
+            x, y = control.center()
+            found = backend.window_at(x, y)
+        except Exception:  # noqa: BLE001
+            return current
+        return window_or_front(found, current, x, y)
     frame = session.frame
     if frame is None:
         return current
@@ -481,6 +494,11 @@ def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWi
     ]
 
 
+def hides_screen(window: FrontWindow) -> bool:
+    """Password managers are painted out of the screenshot. Their contents are not the task."""
+    return _sensitive_kind(window) == "a password manager"
+
+
 def is_security_prompt(front: FrontWindow) -> bool:
     names = (front.app.casefold(), front.app_id.casefold())
     return any(word in name for word in _PROTECTED for name in names if name)
@@ -526,6 +544,25 @@ def risks(
     return list(dict.fromkeys(found))
 
 
+def control_risks(actions: list[dict], session: Any) -> list[str]:
+    """Why a named control asks first. The list is the one the latest screenshot showed."""
+    from . import controls
+
+    found: list[str] = []
+    for action in actions:
+        if action["op"] == "move":
+            continue
+        for key in ("element", "to_element"):
+            query = action.get(key)
+            if not query:
+                continue
+            control = controls.listed(session.controls, query)
+            reason = controls.risk_reason(control) if control is not None else None
+            if reason:
+                found.append(reason)
+    return list(dict.fromkeys(found))
+
+
 def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
     """Why a call asks first, for its approval card. Never raises."""
     from state import computer_use as state
@@ -543,6 +580,7 @@ def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
         session = state.session(key)
         used = _targets(actions, session, backend, front)
         found = risks(actions, front, tuple(_distinct(used)))
+        found.extend(control_risks(actions, session))
         if any(not window.app for window in used):
             found.append(UNIDENTIFIED)
         if state.is_stopped(key):
@@ -575,4 +613,8 @@ def needs_confirmation(arguments: Any, session_id: Optional[str]) -> bool:
     if any(not window.app for window in targets):
         return True
     used = tuple(_distinct(targets))
-    return bool(risks(actions, front, used) or new_apps(actions, session, backend, front))
+    return bool(
+        risks(actions, front, used)
+        or control_risks(actions, session)
+        or new_apps(actions, session, backend, front)
+    )

@@ -697,6 +697,12 @@ class LinuxBackend(Backend):
             return 0
         return int.from_bytes(raw[:size], sys.byteorder)
 
+    def list_controls(self) -> list:
+        from ..readers import linux
+
+        # Wayland reports no front window, so pid 0 asks the tree for the active app.
+        return linux(self.front_window().pid)
+
     def front_window(self) -> FrontWindow:
         if self._problem:
             return FrontWindow()

@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from loggers import get_logger
 
-from . import policy, screen
+from . import controls, policy, screen
 from .actions import ACTIONS, INPUT_OPS, describe, parse_actions
 from .backends import Backend, BackendError, FrontWindow, get_backend
 from .keys import chord_text
@@ -69,10 +69,15 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                 "screen, mouse and keyboard. No other tool can do that, code tools included. "
                 "Start with a screenshot. "
                 + _point_rule(mode)
-                + " After an action the result shows the screen again, so look before the next "
-                "step. open_app opens or switches to an application; shortcuts such as "
+                + " The screenshot also lists numbered controls when the app exposes them. "
+                "Prefer element, a control number or its name, over x and y: a number is only "
+                "good for the screenshot that listed it, and a control that moved is refused. "
+                "Use x and y for a canvas or when no control matches. After an action the result "
+                "shows the screen again, so look before the next step. open_app opens or switches "
+                "to an application; shortcuts such as "
                 f"{mod}+c are often quicker than the mouse. Ask the user before anything that "
-                "buys, sends, deletes or signs in. " + _UNTRUSTED_NOTE
+                "buys, sends, deletes or signs in. Password fields are listed without their "
+                "contents, and this tool does not type into them. " + _UNTRUSTED_NOTE
             ),
             "parameters": {
                 "type": "object",
@@ -80,8 +85,19 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                     "action": {"type": "string", "enum": list(ACTIONS)},
                     "x": {"type": "number"},
                     "y": {"type": "number"},
+                    "element": {
+                        "type": "string",
+                        "description": (
+                            "A control number or name from the latest screenshot, such as "
+                            '"3" or "Save". Used instead of x and y when both are given.'
+                        ),
+                    },
                     "to_x": {"type": "number", "description": "Where a drag ends."},
                     "to_y": {"type": "number"},
+                    "to_element": {
+                        "type": "string",
+                        "description": "For drag: the control the drag ends on.",
+                    },
                     "text": {"type": "string", "description": "What to type."},
                     "submit": {"type": "boolean", "description": "Press Enter after typing."},
                     "keys": {
@@ -113,6 +129,8 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                             "properties": {
                                 "action": {"type": "string", "enum": list(ACTIONS)},
                                 **{name: {"type": "number"} for name in ("x", "y", "to_x", "to_y")},
+                                "element": {"type": "string"},
+                                "to_element": {"type": "string"},
                                 "text": {"type": "string"},
                                 "submit": {"type": "boolean"},
                                 "keys": {"type": "string"},
@@ -360,6 +378,69 @@ class _Run:
                 "Send this action again on its own so the user can be asked."
             )
 
+    def _remember(self, frame: screen.Frame) -> None:
+        listed = controls.read(self.backend)
+        # Only controls whose centre is on this screenshot.
+        kept = []
+        for control in listed:
+            x, y = frame.from_desktop(*control.center())
+            if 0 <= x < frame.width and 0 <= y < frame.height:
+                kept.append(control)
+        prepared = controls.prepare([control.as_dict() for control in kept])
+        self.session.controls = [control.as_dict() for control in prepared]
+
+    def _resolve(self, query: str) -> controls.Control:
+        shown = controls.restore(self.session.controls)
+        fresh = controls.read(self.backend)
+        try:
+            return controls.resolve(query, shown, fresh)
+        except ValueError as exc:
+            shot = None
+            try:
+                shot = self._shoot()
+                self._adopt(shot)
+                self._remember(shot.frame)
+            except BackendError:
+                shot = None
+            raise _Halt(str(exc), shot) from None
+
+    def _aim(
+        self,
+        action: dict,
+        front: FrontWindow,
+        prefix: str = "",
+        *,
+        guard: bool = True,
+    ) -> tuple[float, float]:
+        key = "to_element" if prefix == "to_" else "element"
+        if action.get(key):
+            control = self._resolve(action[key])
+            if action["op"] != "move":
+                self._guard_control(action, control)
+            gx, gy = control.center()
+            if guard and self._on_own_window(gx, gy, front):
+                raise _Halt(
+                    "that control is on Unsloth's own window, which this tool does not control. "
+                    "Use open_app, or choose a control that is not Unsloth."
+                )
+            self._use(self._under(gx, gy, front))
+            return gx, gy
+        return self._target(action[f"{prefix}x"], action[f"{prefix}y"], front, guard = guard)
+
+    def _guard_control(self, action: dict, control: controls.Control) -> None:
+        if action["op"] == "type" and control.password:
+            raise _Halt(
+                "that field is a password field, so nothing was typed. Ask the user to type it."
+            )
+        if self.allowed:
+            return
+        reason = controls.risk_reason(control)
+        if reason:
+            raise _Halt(
+                f"this needs the user's approval first ({reason}), and it was not asked "
+                "for. Send this action again on its own so the user can be asked."
+            )
+
     def _target(
         self,
         x: float,
@@ -446,6 +527,9 @@ class _Run:
         if len(self.actions) != 1 or not clicks:
             self.session.misses = (0, 0.0, 0.0)
             return None
+        if "x" not in clicks[0]:
+            self.session.misses = (0, 0.0, 0.0)
+            return None
         x, y = self._image_point(frame, clicks[0]["x"], clicks[0]["y"])
         count, last_x, last_y = self.session.misses
         near = math.hypot(x - last_x, y - last_y) <= _SAME_SPOT * max(frame.width, frame.height)
@@ -499,24 +583,24 @@ class _Run:
             self.notes.append(note[0].upper() + note[1:])
         elif op == "click":
             front = self._front(action)
-            x, y = self._target(action["x"], action["y"], front)
-            self._use(self._under(x, y, front))
+            x, y = self._aim(action, front)
+            if "element" not in action:
+                self._use(self._under(x, y, front))
             self._post(backend.click, x, y, action["button"], action["count"], action["mods"])
             self._moved(x, y)
         elif op == "move":
             self._failsafe()
             # Hovering changes nothing, so it may pass over Unsloth's own window.
-            x, y = self._target(action["x"], action["y"], FrontWindow(), guard = False)
+            x, y = self._aim(action, FrontWindow(), guard = False)
             self._post(backend.move, x, y)
             self._moved(x, y)
         elif op == "drag":
             front = self._front(action)
-            start = (
-                self._target(action["x"], action["y"], front)
-                if "x" in action
-                else self._pointer_drag(front)
-            )
-            end = self._target(action["to_x"], action["to_y"], front)
+            if "element" in action or "x" in action:
+                start = self._aim(action, front)
+            else:
+                start = self._pointer_drag(front)
+            end = self._aim(action, front, "to_")
             self._use(self._under(*start, front))
             self._use(self._under(*end, front))
             points = [
@@ -530,9 +614,10 @@ class _Run:
             self._moved(*end)
         elif op == "scroll":
             front = self._front(action)
-            if "x" in action:
-                x, y = self._target(action["x"], action["y"], front)
-                self._use(self._under(x, y, front))
+            if "element" in action or "x" in action:
+                x, y = self._aim(action, front)
+                if "element" not in action:
+                    self._use(self._under(x, y, front))
                 self._post(backend.move, x, y)
                 self._moved(x, y)
             elif self._on_own_window(*backend.cursor(), front):
@@ -545,6 +630,18 @@ class _Run:
             self._post(backend.scroll, action["dx"], action["dy"])
         elif op == "type":
             # In pieces: a stop, a switch-off or another app coming forward must end a long text.
+            if "element" in action:
+                front = self._front(action)
+                x, y = self._aim(action, front)
+                self._post(backend.click, x, y, "left", 1, ())
+                self._moved(x, y)
+            else:
+                live = controls.focused(controls.read(self.backend))
+                if live is not None and live.password:
+                    raise _Halt(
+                        "the focused field is a password field, so nothing was typed. Ask the "
+                        "user to type it."
+                    )
             text = action["text"]
             pieces = [text[at : at + _TYPE_CHUNK] for at in range(0, len(text), _TYPE_CHUNK)]
             for piece in [*pieces, None] if action["submit"] else pieces or [""]:
@@ -571,9 +668,22 @@ class _Run:
 
     def _screen_note(self, frame: screen.Frame) -> str:
         if self.session.coordinates == "grid":
-            return "Screenshot attached. x and y run from 0 to 1000 across it, from its top-left corner."
+            note = "Screenshot attached. x and y run from 0 to 1000 across it, from its top-left corner."
+        else:
+            note = f"Screenshot attached: {frame.width}x{frame.height} pixels. x and y are pixels in it."
+        shown = controls.restore(self.session.controls)
+        if not shown:
+            return note + " No controls were listed; use x and y."
+        lines = controls.lines(shown, frame, self.session.coordinates)
+        extra = ""
+        if len(shown) >= controls.MAX_CONTROLS:
+            extra = " The list is capped; a control that is not on it can still be clicked with x and y."
         return (
-            f"Screenshot attached: {frame.width}x{frame.height} pixels. x and y are pixels in it."
+            note
+            + " Controls are numbered. Act on one with element set to its number or name."
+            + extra
+            + "\n"
+            + _fenced("\n".join(lines))
         )
 
     def result(self) -> str:
@@ -633,6 +743,7 @@ class _Run:
         try:
             if self.shown is not None:
                 self._adopt(self.shown)
+                self._remember(self.shown.frame)
                 image = self.shown.image
                 lines.append(self._screen_note(self.shown.frame))
             elif self.zoomed is not None:
@@ -655,6 +766,7 @@ class _Run:
                         lines.append(advice)
                 else:
                     self.session.misses = (0, 0.0, 0.0)
+                    self._remember(shot.frame)
                     image = shot.image
                     lines.append(self._screen_note(shot.frame))
                     if self.wants_shot and len(self.displays) > 1:
@@ -754,8 +866,12 @@ def execute_computer_tool(
                 )
             run = threading.get_ident()
             # For this run's own waits: another chat's approval lookup on this backend must not end with it.
-            backend.cancelled = lambda: threading.get_ident() == run and (
-                state.halts(key[0]) != halts or (cancel_event is not None and cancel_event.is_set())
+            backend.cancelled = lambda: (
+                threading.get_ident() == run
+                and (
+                    state.halts(key[0]) != halts
+                    or (cancel_event is not None and cancel_event.is_set())
+                )
             )
             try:
                 return _Run(backend, key, actions, cancel_event, allowed, halts).result()

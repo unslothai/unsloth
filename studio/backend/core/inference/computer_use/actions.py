@@ -183,6 +183,41 @@ def _need_point(raw: dict, op: str) -> tuple[float, float]:
     return point
 
 
+def _element(raw: dict, *keys: str) -> Optional[str]:
+    for key in keys or ("element", "control", "ref", "index"):
+        value = raw.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, bool):
+            raise ValueError("element must be a control number or name.")
+        if isinstance(value, (int, float)) and float(value).is_integer() and value >= 1:
+            return str(int(value))
+        if isinstance(value, str):
+            text = " ".join(value.split())
+            if text.startswith("#"):
+                text = text[1:].strip()
+            if text and len(text) <= 80:
+                return text
+        raise ValueError("element must be a control number or name.")
+    return None
+
+
+def _target(raw: dict, op: str) -> dict:
+    """A point, a control, or both. The control is what runs when both are given."""
+    action: dict = {}
+    element = _element(raw)
+    point = _point(raw)
+    if element is None and point is None:
+        raise ValueError(
+            f"{op} needs element, a control number or name, or x and y from the latest screenshot."
+        )
+    if point is not None:
+        action["x"], action["y"] = point
+    if element is not None:
+        action["element"] = element
+    return action
+
+
 _CLAUDE_CLICKS = frozenset(
     {"left_click", "right_click", "middle_click", "double_click", "triple_click"}
 )
@@ -224,6 +259,9 @@ def _scroll(raw: dict) -> dict:
     point = _point(raw)
     if point is not None:
         action["x"], action["y"] = point
+    element = _element(raw)
+    if element is not None:
+        action["element"] = element
     direction = str(raw.get("direction") or raw.get("scroll_direction") or "").strip().lower()
     name = str(raw.get("action") or raw.get("type") or raw.get("op") or "").strip().lower()
     name = name.replace("-", "_").replace(" ", "_")
@@ -286,6 +324,25 @@ def _drag(raw: dict) -> dict:
             start = other
         elif end is None:
             end = other
+        start_element = _element(raw, "element", "control")
+        end_element = _element(raw, "to_element", "to_control")
+        if (start is None and start_element is None) or (end is None and end_element is None):
+            raise ValueError(
+                "drag needs a start and an end: element or x and y, and to_element or to_x and to_y."
+            )
+        action = {"op": "drag"}
+        if start is not None:
+            action["x"], action["y"] = _coordinate(start[0], "x"), _coordinate(start[1], "y")
+        if end is not None:
+            action["to_x"], action["to_y"] = (
+                _coordinate(end[0], "to_x"),
+                _coordinate(end[1], "to_y"),
+            )
+        if start_element is not None:
+            action["element"] = start_element
+        if end_element is not None:
+            action["to_element"] = end_element
+        return action
     if start is None or end is None:
         raise ValueError("drag needs x and y to start from, and to_x and to_y to end at.")
     return {
@@ -326,7 +383,11 @@ def _text(raw: dict) -> dict:
         raise ValueError(problem)
     if text == "" and not submit:
         raise ValueError("type needs text.")
-    return {"op": "type", "text": text, "submit": submit}
+    action = {"op": "type", "text": text, "submit": submit}
+    element = _element(raw)
+    if element is not None:
+        action["element"] = element
+    return action
 
 
 def _spelled_keys(value: Any) -> Any:
@@ -383,7 +444,7 @@ def _one(raw: Any) -> dict:
     if op == "zoom":
         return _zoom(raw)
     if op in ("click", "double_click", "right_click", "middle_click", "triple_click"):
-        x, y = _need_point(raw, op)
+        aimed = _target(raw, op)
         button = str(raw.get("button") or "left").strip().lower()
         count = _whole(raw.get("count", raw.get("clicks", raw.get("clickCount"))), "count", 1, 3, 1)
         if op == "double_click":
@@ -400,15 +461,13 @@ def _one(raw: Any) -> dict:
             raise ValueError('button must be "left", "right" or "middle".')
         return {
             "op": "click",
-            "x": x,
-            "y": y,
+            **aimed,
             "button": button,
             "count": count,
             "mods": _modifiers(raw),
         }
     if op == "move":
-        x, y = _need_point(raw, op)
-        return {"op": "move", "x": x, "y": y}
+        return {"op": "move", **_target(raw, op)}
     if op == "drag":
         return _drag(raw)
     if op == "scroll":
@@ -460,6 +519,23 @@ def parse_actions(arguments: Any) -> list[dict]:
     return [_one(raw) for raw in raws]
 
 
+def _where(
+    action: dict,
+    prefix: str = "",
+    bare: bool = False,
+) -> str:
+    key = "to_element" if prefix == "to_" else "element"
+    if action.get(key):
+        label = action[key]
+        said = f"control {label}" if str(label).isdigit() else f'"{label}"'
+        return said if bare else said
+    x, y = action.get(f"{prefix}x"), action.get(f"{prefix}y")
+    if x is None or y is None:
+        return "the pointer" if bare else "at the pointer"
+    point = f"({x:g}, {y:g})"
+    return point if bare else f"at {point}"
+
+
 def describe(action: dict) -> str:
     """One action in a few words. Typed text is never included in full."""
     op = action["op"]
@@ -470,29 +546,28 @@ def describe(action: dict) -> str:
         elif action["count"] == 3:
             kind = "Triple-click"
         held = "+".join(action["mods"])
-        return f"{kind} at ({action['x']:g}, {action['y']:g})" + (
-            f" holding {held}" if held else ""
-        )
+        return f"{kind} {_where(action)}" + (f" holding {held}" if held else "")
     if op == "move":
-        return f"Move the pointer to ({action['x']:g}, {action['y']:g})"
-    if op == "drag" and "x" not in action:
-        return f"Drag from the pointer to ({action['to_x']:g}, {action['to_y']:g})"
+        return f"Move the pointer to {_where(action, bare=True)}"
+    if op == "drag" and "x" not in action and "element" not in action:
+        return f"Drag from the pointer to {_where(action, 'to_', bare=True)}"
     if op == "drag":
-        return (
-            f"Drag from ({action['x']:g}, {action['y']:g}) to "
-            f"({action['to_x']:g}, {action['to_y']:g})"
-        )
+        return f"Drag from {_where(action, bare=True)} to {_where(action, 'to_', bare=True)}"
     if op == "scroll":
         parts = []
         if action["dy"]:
             parts.append(f"{'down' if action['dy'] > 0 else 'up'} {abs(action['dy'])}")
         if action["dx"]:
             parts.append(f"{'right' if action['dx'] > 0 else 'left'} {abs(action['dx'])}")
-        return "Scroll " + " and ".join(parts)
+        said = "Scroll " + " and ".join(parts)
+        if "element" in action or "x" in action:
+            said += f" at {_where(action, bare=True)}"
+        return said
     if op == "type":
         text = action["text"]
         preview = text if len(text) <= 40 else text[:37] + "..."
-        return f'Type "{preview}"' + (" and press Enter" if action["submit"] else "")
+        into = f" into {_where(action, bare=True)}" if "element" in action else ""
+        return f'Type "{preview}"{into}' + (" and press Enter" if action["submit"] else "")
     if op == "key":
         keys = " ".join(chord_text(chord) for chord in action["chords"])
         return f"Press {keys}" + (f" x{action['repeat']}" if action["repeat"] > 1 else "")
