@@ -569,6 +569,9 @@ def convert_model_to_float8_training(
         return []
     if recipe == INT8_TRAINING_RECIPE:
         return convert_model_to_int8_training(model, module_filter_fn = module_filter_fn)
+    from ..import_fixes import require_torchao
+
+    require_torchao("`float8_training`")
     try:
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
         from torchao.float8.float8_linear import Float8Linear
