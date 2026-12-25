@@ -20,7 +20,6 @@ MXC_SCHEMA_VERSION = "1.0.0"
 PROFILE_ID = "unsloth-mxc-windows-processcontainer-v3"
 RELEASE_REPOSITORY = "microsoft/mxc"
 _DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
-# The same packages under another host name, for a network where the first one fails or is blocked.
 _SECOND_NPM_REGISTRY = "https://registry.yarnpkg.com/"
 PUBLIC_NPM_REGISTRIES = (_DEFAULT_NPM_REGISTRY, _SECOND_NPM_REGISTRY)
 _NPM_TARBALL_PATH = "@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"

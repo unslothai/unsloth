@@ -88,7 +88,7 @@ def _download(destination: Path, url: str, size: int, timeout: float) -> None:
 
 
 def _worth_another_try(exc: Exception) -> bool:
-    """A dropped connection, a cut-off body, a busy server. Not a stalled source: that already took its full time."""
+    """Not a stalled source: that already took its full time."""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code >= 500 or exc.code == 429
     reason = getattr(exc, "reason", None)
@@ -339,7 +339,7 @@ class KeptCurrentRuntime(Exception):
 
 
 def _when_released(step: Callable):
-    """``step()``, tried again for a few seconds while a virus scanner still reads the files."""
+    """Runs ``step`` again for a few seconds while a virus scanner holds its files."""
     for delay in (*_BUSY_DELAYS_S, None):
         try:
             return step()
@@ -677,7 +677,7 @@ def _drop_the_spare(install_dir: Path) -> None:
 
 
 def _too_old_for_mxc() -> str | None:
-    """Why no MXC release can start on this Windows; None when one can, or when the build is unreadable."""
+    """Why this Windows cannot run MXC; None when it can, or when the build is unreadable."""
     release = mxc_runtime._windows_release()
     if release is None or release[1] >= mxc_runtime.MIN_WINDOWS_BUILD:
         return None

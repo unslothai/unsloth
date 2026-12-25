@@ -1255,7 +1255,7 @@ def test_a_failing_public_registry_is_followed_by_its_second_host_name(
     ("first", "tries"),
     [
         (ConnectionResetError("reset"), 2),
-        (b"arch", 2),  # cut off by a proxy
+        (b"arch", 2),
         (urllib.error.HTTPError("u", 503, "busy", {}, None), 2),
         (urllib.error.HTTPError("u", 404, "missing", {}, None), 1),
         (TimeoutError("timed out"), 1),
@@ -1521,7 +1521,6 @@ def test_a_file_held_while_it_is_checked_only_delays_the_install(
 
 
 def _hold(monkeypatch, name, operation, times):
-    """``name`` is open in a program that shares nothing: its next ``times`` reads or deletes are refused."""
     left, waits = [times], []
 
     def refuse(path):
