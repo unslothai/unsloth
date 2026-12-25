@@ -122,6 +122,21 @@ def test_a_normal_chats_picture_is_listed_at_once(
     assert listed("image") == ["a private thing"]
 
 
+def test_only_a_temporary_chats_render_has_no_live_preview(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    render, previews = engine.generate, []
+
+    def generate(live_preview = None, **kwargs):
+        previews.append(live_preview)
+        return render(**kwargs)
+
+    monkeypatch.setattr(engine, "generate", generate)
+    for temporary in (True, False):
+        in_chat(monkeypatch, lambda: draw(tmp_path), temporary = temporary)
+    assert previews == [False, None]
+
+
 def test_a_picture_that_finishes_after_the_chat_stopped_waiting_is_not_listed(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
