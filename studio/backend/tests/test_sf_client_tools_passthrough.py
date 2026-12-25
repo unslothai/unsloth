@@ -1600,7 +1600,7 @@ def _turn(
     }
     stats = {"usage": usage}
     if timings:
-        stats["timings"] = {"predicted_ms": completion * 10.0, "predicted_n": completion}
+        stats["timings"] = {"predicted_ms": (completion - 1) * 10.0, "predicted_n": completion}
     return stats
 
 
@@ -1616,7 +1616,7 @@ def test_every_tool_loop_turn_is_billed_not_just_the_last():
     }
     # Rates describe the summed counts, not the last turn that arrived.
     assert folded["timings"]["predicted_n"] == 55
-    assert folded["timings"]["predicted_ms"] == pytest.approx(550.0)
+    assert folded["timings"]["predicted_ms"] == pytest.approx(520.0)
     assert folded["timings"]["predicted_per_token_ms"] == pytest.approx(10.0)
 
 

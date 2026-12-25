@@ -361,7 +361,9 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "!promptQueueTargetMountedRef.current" in target
     assert "const currentState = aui.threadListItem().getState()" in target
     assert "initialRunningThreadIds.includes(id)" in target
-    assert re.search(r"snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,", target)
+    assert re.search(
+        r"snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart,", target
+    )
     assert "registerQueuedChatRunSettings(" in target
     assert "params: { ...runSettingsAtQueueStart.params }" in target
     consumed = (
@@ -1144,8 +1146,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "runtime, which is the one thing the shared provider must never do"
     )
     # `side` is an object, so each caller has to memoize it on callbacks that never change.
-    assert "const side = useMemo(" in SIDE_CHAT and "[readContext, origin]," in SIDE_CHAT
-    for name in ("readContext", "origin"):
+    assert (
+        "const side = useMemo(" in SIDE_CHAT and "[readContext, readMessages, origin]," in SIDE_CHAT
+    )
+    for name in ("readContext", "readMessages", "origin"):
         callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
         assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
 
