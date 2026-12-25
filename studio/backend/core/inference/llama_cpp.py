@@ -35,6 +35,7 @@ import re
 import struct
 from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
+from core.inference.decode_rate import summed_decode_rate
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
@@ -70123,8 +70124,7 @@ class LlamaCppBackend:
 
         _accumulated_completion_tokens = 0
         _loop_reasoning: list[str] = []
-        _accumulated_predicted_ms = 0.0
-        _accumulated_predicted_n = 0
+        _prior_passes: list[dict] = []
         _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
@@ -70284,13 +70284,14 @@ class LlamaCppBackend:
             if not (usage or timings or _accumulated_completion_tokens or finish_reason):
                 return None
             _mt = dict(timings) if timings else {}
-            if _accumulated_predicted_ms or _accumulated_predicted_n:
-                _mt["predicted_ms"] = _mt.get("predicted_ms", 0) + _accumulated_predicted_ms
-                _mt["predicted_n"] = _mt.get("predicted_n", 0) + _accumulated_predicted_n
+            if any(p.get("predicted_ms") or p.get("predicted_n") for p in _prior_passes):
+                _passes = [*_prior_passes, _mt]
+                _rate = summed_decode_rate(_passes)
+                for _field in ("predicted_ms", "predicted_n"):
+                    _mt[_field] = sum(p.get(_field) or 0 for p in _passes)
                 if _mt["predicted_ms"] > 0:
-                    _mt["predicted_per_second"] = _mt["predicted_n"] / (
-                        _mt["predicted_ms"] / 1000.0
-                    )
+                    _mt["predicted_per_second"] = _rate
+                    _mt["predicted_per_token_ms"] = 1000.0 / _rate if _rate else 0.0
             _usage = {
                 "prompt_tokens": _fp,
                 "completion_tokens": _tc,
@@ -71531,8 +71532,7 @@ class LlamaCppBackend:
                                 if chunk_data.get("type") == _CALLS_TAKEN_BACK:
                                     _accumulated_completion_tokens += chunk_data["spent"]
                                     _it_b = _iter_timings or {}
-                                    _accumulated_predicted_ms += _it_b.get("predicted_ms", 0)
-                                    _accumulated_predicted_n += _it_b.get("predicted_n", 0)
+                                    _prior_passes.append(_it_b)
                                     _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         # What follows may be a call, told as at the start of a reply.
@@ -72291,8 +72291,7 @@ class LlamaCppBackend:
                                     )
                                     _cut_reply_tokens += _spent_c
                                     _it_c = _iter_timings or {}
-                                    _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
-                                    _accumulated_predicted_n += _it_c.get("predicted_n", 0)
+                                    _prior_passes.append(_it_c)
                                     _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
                                     yield {
@@ -72409,8 +72408,7 @@ class LlamaCppBackend:
                                     _continuation_max_tokens = _cap_left_l
                                 _accumulated_completion_tokens += _fu_l.get("completion_tokens", 0)
                                 _it_l = _iter_timings or {}
-                                _accumulated_predicted_ms += _it_l.get("predicted_ms", 0)
-                                _accumulated_predicted_n += _it_l.get("predicted_n", 0)
+                                _prior_passes.append(_it_l)
                                 # Blank status first so the route resets its text cursor.
                                 _continuation_credits += 1
                                 yield {"type": "status", "text": ""}
@@ -72527,8 +72525,7 @@ class LlamaCppBackend:
                             _fu_r = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                             _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
                             _it_r = _iter_timings or {}
-                            _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
-                            _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                            _prior_passes.append(_it_r)
                             # Blank first (the route resets its cursor only on empty status).
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
@@ -72870,8 +72867,7 @@ class LlamaCppBackend:
                             _continuation_credits += 1
                             _accumulated_completion_tokens += spent
                             timings = _iter_timings or {}
-                            _accumulated_predicted_ms += timings.get("predicted_ms", 0)
-                            _accumulated_predicted_n += timings.get("predicted_n", 0)
+                            _prior_passes.append(timings)
                             if opened:
                                 yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": status}
@@ -73016,8 +73012,7 @@ class LlamaCppBackend:
                 _reply_room.replied(_replied_tokens)
                 _accumulated_completion_tokens += _replied_tokens
                 _it = _iter_timings or {}
-                _accumulated_predicted_ms += _it.get("predicted_ms", 0)
-                _accumulated_predicted_n += _it.get("predicted_n", 0)
+                _prior_passes.append(_it)
                 # Reuses llama-server's reported usage (no recount); sent after the first tool starts.
                 _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
 
@@ -75115,8 +75110,7 @@ class LlamaCppBackend:
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
                             _it_f = _metadata_timings or {}
-                            _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
-                            _accumulated_predicted_n += _it_f.get("predicted_n", 0)
+                            _prior_passes.append(_it_f)
                             _stream_done = False
                             _metadata_finish_reason = None
                             # Reset per attempt so the next one is not charged twice.
@@ -75222,8 +75216,7 @@ class LlamaCppBackend:
                                 )
                                 _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
                                 _it_r = _metadata_timings or {}
-                                _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
-                                _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                                _prior_passes.append(_it_r)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 # Reset per attempt so the next one is not charged twice.
@@ -75333,8 +75326,7 @@ class LlamaCppBackend:
                         )
                         _accumulated_completion_tokens += _fu_t.get("completion_tokens", 0)
                         _it_t = _metadata_timings or {}
-                        _accumulated_predicted_ms += _it_t.get("predicted_ms", 0)
-                        _accumulated_predicted_n += _it_t.get("predicted_n", 0)
+                        _prior_passes.append(_it_t)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None
