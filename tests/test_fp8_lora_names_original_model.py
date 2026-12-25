@@ -391,6 +391,18 @@ def test_a_reload_in_another_precision_says_how_to_get_fp8(monkeypatch, tmp_path
 
 
 @ENTRIES
+def test_the_note_of_another_low_bit_base_is_not_read(monkeypatch, tmp_path, entry, capsys):
+    base = str(tmp_path / "base")
+    _tiny(base)
+    adapter = _saved(
+        tmp_path, base, {"load_in_4bit": "nvfp4", "model_name": base, "revision": None}
+    )
+    calls = _load(monkeypatch, entry, adapter, load_in_4bit = False, load_in_fp8 = True)
+    assert calls == [(base, "row", None)]
+    assert "was trained on" not in capsys.readouterr().out
+
+
+@ENTRIES
 def test_text_only_reaches_the_conversion(monkeypatch, tmp_path, entry):
     base = str(tmp_path / "base")
     _tiny(base)
