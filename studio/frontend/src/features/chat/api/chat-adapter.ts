@@ -2971,6 +2971,20 @@ export async function resolveProjectId(
   return composerProjectId ?? null;
 }
 
+async function rememberSideChatProject(
+  threadId: string,
+  chat: string,
+  shownProjectId: string | null | undefined,
+): Promise<void> {
+  // A chat that is not on screen and has no row yet keeps the project its side chat last ran in.
+  const composerProjectId =
+    shownProjectId === undefined ? (projectBySideThread.get(threadId) ?? null) : shownProjectId;
+  projectBySideThread.set(
+    threadId,
+    await resolveProjectId(threadOfChatKey(chat) ?? undefined, undefined, { composerProjectId }),
+  );
+}
+
 async function resolveSandboxSessionId(
   threadId: string | undefined,
   readThreadRecord?: ThreadRecordReader,
@@ -5149,7 +5163,7 @@ export function createOpenAIStreamAdapter(
       const besideProjectIdAtSend =
         options.side?.chat() === shownBrowserChat()
           ? useChatRuntimeStore.getState().activeProjectId
-          : null;
+          : undefined;
       const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
@@ -5193,11 +5207,7 @@ export function createOpenAIStreamAdapter(
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
-          const beside = threadOfChatKey(options.side.chat()) ?? undefined;
-          projectBySideThread.set(
-            resolvedThreadId,
-            await resolveProjectId(beside, undefined, { composerProjectId: besideProjectIdAtSend }),
-          );
+          await rememberSideChatProject(resolvedThreadId, options.side.chat(), besideProjectIdAtSend);
         }
       }
       const sharedThreadRecordRead = resolvedThreadId

@@ -65,7 +65,7 @@ test("a side chat reads only its own chat, once, and is never saved or published
   const snapshot = run.indexOf("const sideContext = options.side?.context() ?? [];");
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
-  assert.match(run, /composerProjectId: besideProjectIdAtSend[\s\S]*const readThreadRecord = /);
+  assert.match(run, /await rememberSideChatProject\(resolvedThreadId, options\.side\.chat\(\), besideProjectIdAtSend\)[\s\S]*const readThreadRecord = /);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
   assert.match(panel, /if \(tab\) titled = tab\.customTitle;/);
   assert.match(panel, /shareLevelWithSideChat\(\(\) =>\s*shown\(\) \? aui\.threadListItem\(\)\.getState\(\)\.remoteId : undefined,?\s*\)/);
