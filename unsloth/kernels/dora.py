@@ -779,8 +779,8 @@ def _traced_nf4_norm(base_layer, x, lora_A_weight, lora_B_weight, scaling, dtype
     """Norm over an NF4 base in a traced forward, None where it does not apply.
 
     The op gets the packed weight and unpacks it itself when the cached norm is stale (once per optimizer step). A
-    weight unpacked in the graph would be unpacked at every forward, and block CUDA graphs are cut around the op: it
-    then read that buffer before the graph had written it, and the loss turned NaN.
+    weight unpacked in the graph would be unpacked at every forward, and it cuts a CUDA graph into pieces around the
+    op. In passes without gradients Inductor then let the results of a piece overwrite each other: a NaN loss.
     """
     if not (_NORM_CACHE and _HAS_NORM_OP):
         return None

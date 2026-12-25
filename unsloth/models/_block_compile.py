@@ -2589,8 +2589,8 @@ def _dora_block_input(layer, hidden_states):
 
 
 def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights that are not NF4. NF4 turned the loss NaN while its weight was unpacked in
-    the graph for the norm op; that op unpacks it now (kernels/dora.py). The other formats have not run with graphs."""
+    """An active DoRA adapter on packed weights that are not NF4. An NF4 weight stays packed until the norm op reads it
+    (kernels/dora.py). The other formats are unpacked in the graph for that op, which cuts it, and have not run so."""
     dora = any(map(_packed_base, _dora_modules(layer)))
     if dora and note:
         _rank0_note(
