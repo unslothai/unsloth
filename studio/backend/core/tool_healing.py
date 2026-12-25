@@ -201,7 +201,6 @@ _SIMPLE_EXAMPLE_RE = re.compile(
 )
 _CALL_CLOSE_RE = re.compile(r"</function>|</tool_call>|<\|end_message\|>")
 _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
-_TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
 # Horizontal-whitespace trailing class keeps the wrapping newline; _trim_param_value trims it.
 _TC_PARAM_START_RE = re.compile(r"<parameter=([\w-]+)>[^\S\n]*")
 _LINE_START_PARAM_RE = re.compile(r"^[ \t]*<parameter=", re.MULTILINE)
@@ -211,6 +210,8 @@ _PARAM_CLOSE_TAG = "</parameter>"
 _FUNC_CLOSE_TAG = "</function>"
 _FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
+_LEADING_WS_RE = re.compile(r"\s*")
+_MISTRAL_CLOSER_RE = re.compile(r"\s*\[/TOOL_CALLS\]")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
 # A comma not followed by a key token is part of a bare Gemma value (New York, NY).
 _GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
@@ -1095,6 +1096,15 @@ def _func_close_index(
     return -1
 
 
+def strip_trailing_close(text: str, tags) -> str:
+    """``re.sub(r"\\s*(?:TAGS)\\s*$", "", text)`` in linear time: that regex retries at every whitespace run."""
+    stripped = text.rstrip()
+    for tag in tags:
+        if stripped.endswith(tag):
+            return stripped[: -len(tag)].rstrip()
+    return text
+
+
 def _strip_param_close(val: str, tags: tuple[str, ...] = (_PARAM_CLOSE_TAG,)) -> str:
     """Drops a terminal close tag and its same-line padding; cost scales with trailing whitespace, not the value."""
     s = val.rstrip()
@@ -1315,8 +1325,11 @@ def parse_tool_calls_from_text(
     except Exception:  # noqa: BLE001 -- no spans just means the old, unmasked behaviour
         _blocked_spans = []
 
+    _blocked_starts = [begin for begin, _stop in _blocked_spans]
+
     def _in_blocked(pos: int) -> bool:
-        return any(begin <= pos < stop for begin, stop in _blocked_spans)
+        i = bisect.bisect_right(_blocked_starts, pos) - 1
+        return i >= 0 and pos < _blocked_spans[i][1]
 
     markers = [
         mk for mk in _build_markers(content) if not _in_think(mk[0]) and not _in_blocked(mk[0])
@@ -1345,10 +1358,10 @@ def parse_tool_calls_from_text(
         if brace_end < 0:
             continue
         if not allow_incomplete:
-            tail = content[brace_end + 1 :].lstrip()
             close_re = _TC_END_TAG_RE if kind == "json" else _TC_GEMMA_END_TAG_RE
-            if close_re.match(tail) is None and not (
-                client_calls and kind == "json" and tail.startswith("{")
+            after = _LEADING_WS_RE.match(content, brace_end + 1).end()
+            if close_re.match(content, after) is None and not (
+                client_calls and kind == "json" and content.startswith("{", after)
             ):
                 continue
         try:
@@ -1384,12 +1397,13 @@ def parse_tool_calls_from_text(
                     and name
                     and content.startswith("<|content_invoke_tool_json|>", start)
                 ):
-                    head = content[: start - len(name)]
-                    if content[:start].endswith(name) and (
-                        not head or head.endswith(("<|message_model|>", "<|end_message|>"))
+                    cut = start - len(name)
+                    if content.endswith(name, 0, start) and (
+                        cut == 0
+                        or content.endswith(("<|message_model|>", "<|end_message|>"), 0, cut)
                     ):
-                        start -= len(name)
-                        if head.endswith("<|message_model|>"):
+                        start = cut
+                        if content.endswith("<|message_model|>", 0, start):
                             start -= len("<|message_model|>")
             else:
                 name = m.group(1)
@@ -1398,8 +1412,7 @@ def parse_tool_calls_from_text(
             continue
         span_end = brace_end + 1
         close_re = _TC_END_TAG_RE if kind == "json" else _TC_GEMMA_END_TAG_RE
-        ws = len(content[span_end:]) - len(content[span_end:].lstrip())
-        close_m = close_re.match(content, span_end + ws)
+        close_m = close_re.match(content, _LEADING_WS_RE.match(content, span_end).end())
         if close_m:
             span_end = close_m.end()
         glued = None
@@ -1532,8 +1545,7 @@ def parse_tool_calls_from_text(
         elif not allow_incomplete:
             continue
         else:
-            if body.rstrip().endswith(_FUNC_CLOSE_TAG):
-                body = _TC_FUNC_CLOSE_RE.sub("", body)
+            body = strip_trailing_close(body, (_FUNC_CLOSE_TAG,))
             span_end = body_end
 
         arguments: dict = {}
@@ -1664,8 +1676,8 @@ def parse_tool_calls_from_text(
             if _in_think(start) or _in_blocked(start):
                 continue
             # Extend the region over an immediately-following v11 closer so with_spans consumers strip it too.
-            closer = re.match(r"\s*\[/TOOL_CALLS\]", content[end:])
-            region_end = end + closer.end() if closer else end
+            closer = _MISTRAL_CLOSER_RE.match(content, end)
+            region_end = closer.end() if closer else end
             if kind == "array":
                 # Decode elements individually: Mistral/Ollama templates emit comma-less multi-call arrays.
                 payload, item_ends = _decode_array_items(content, m.end(), end)

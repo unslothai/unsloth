@@ -32,6 +32,14 @@
     "variant": ""
   },
   {
+    "function": "strip_trailing_close",
+    "input": "<function=get_weather><parameter=city>Paris</parameter></function>",
+    "module": "core.tool_healing",
+    "once": "<function=get_weather><parameter=city>Paris</parameter>",
+    "twice": "<function=get_weather><parameter=city>Paris",
+    "variant": ""
+  },
+  {
     "function": "strip_segment",
     "input": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}</tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}",
     "module": "core.inference.tool_call_parser",

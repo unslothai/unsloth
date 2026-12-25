@@ -1138,7 +1138,7 @@
       "_HAND_BACK": "'(?i)\\\\blet me know\\\\s+(?:if|whether|when|once|how)\\\\b.{0,40}?\\\\b(?:(?:like|want|prefer)\\\\s+me\\\\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\\\\b(?!-)|\\\\b(?:please|kindly)\\\\s+(?:confirm|approve)\\\\b|^\\\\W*confirm\\\\s*(?:[.!,:]|\\\\Z|(?:and|if|when|to\\\\s+(?:proceed|continue|go ahead))\\\\b)|\\\\b(?:once|when|if|after|until|as soon as)\\\\s+you(?:[\\'’]ve|\\\\s+have)?\\\\s+(?:confirm|approve|agree|say so|say yes|say go|okay|ok|green-?light|sign off|are ready|[\\'’]re ready|give\\\\s+(?:me\\\\s+)?(?:the\\\\s+|your\\\\s+|a\\\\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\\\\b|\\\\b(?:once|when|if|after|until|as soon as)\\\\s+you(?:[\\'’]ve|\\\\s+have)?\\\\s+(?:reply|respond|answer|decide|choose|pick|tell me|let me know|review(?:ed)?|had\\\\s+a\\\\s+(?:look|chance))\\\\b(?:(?:\\\\s+(?:it|them|this|that|these|those))?\\\\s*(?:[.!,;:)]|\\\\Z)|[^.!?\\\\n]{0,60}?,\\\\s*(?:i[\\'’]ll|i\\\\s+will)\\\\b)|(?:^\\\\W*|\\\\b(?:please|just|simply|kindly|you(?:\\\\s+can|\\\\s+could)?)\\\\s+)(?:reply|respond|answer|type|say)\\\\s+(?:with\\\\s+)?[\\\\\"\\'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\\\\b|\\\\bsay the word\\\\b|\\\\bready when you are\\\\b|\\\\bwait(?:ing)?\\\\s+(?:(?:for|on)\\\\s+you\\\\b|(?:until|till)\\\\s+you\\\\b|(?:for|on)\\\\s+your\\\\s+(?:reply|response|answer|input|decision|choice|feedback|instructions?|call|word|go-?ahead|ok(?:ay)?|approval|confirmation)\\\\b)|(?:^\\\\W*|(?:[,;:—–]|\\\\s-)\\\\s*|\\\\b(?:please|just|simply|kindly|you(?:\\\\s+can|\\\\s+could)?)\\\\s+)(?:let me know|tell me)\\\\b(?!\\\\s+(?:if|whether)\\\\b)[^.!?\\\\n]{0,60}?\\\\b(?:and|then)\\\\s+(?:i[\\'’]ll|i\\\\s+will)\\\\b|^\\\\W*if\\\\s+(?:you(?:[\\'’]d|\\\\s+would)?\\\\s+(?:like|want|prefer)(?:\\\\s+me\\\\s+to|(?=\\\\s*,))|you(?:[\\'’]re|\\\\s+are)\\\\s+(?:ok(?:ay)?|happy|fine|good)|(?:that|this|these|those)\\\\s+(?:works\\\\s+for\\\\s+you|looks?\\\\s+(?:good|right|ok(?:ay)?|fine)\\\\s+to\\\\s+you|sounds?\\\\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\\\\s+is|[\\'’]s)\\\\s+(?:ok(?:ay)?|fine)\\\\s+(?:with|for|by)\\\\s+you)\\\\b(?=[^.!?\\\\n]{0,60}?\\\\b(?:i[\\'’]ll|i\\\\s+will)\\\\b(?!\\\\s+also\\\\b))|\\\\b(?:i[\\'’]ll|i\\\\s+will)\\\\b(?!\\\\s+also\\\\b)(?:(?!\\\\b(?:i[\\'’]ll|i\\\\s+will|also)\\\\b)[^.!?\\\\n]){0,120}?\\\\bif\\\\s+you(?:[\\'’]d|\\\\s+would)?\\\\s+(?:like|want|prefer)(?:\\\\s+me\\\\s+to)?\\\\W*\\\\Z|\\\\b(?:i[\\'’]ll|i\\\\s+will|i[\\'’]m|i\\\\s+am)\\\\s+(?:hold(?:ing)?\\\\s+off|stand(?:ing)?\\\\s+by)\\\\W*\\\\Z|\\\\b(?:hold(?:ing)?\\\\s+off|stand(?:ing)?\\\\s+by)\\\\b(?:[^.!?\\\\n]{0,60}?\\\\b(?:(?:until|till)\\\\s+you\\\\b|(?:for|on)\\\\s+your\\\\s+(?:reply|response|answer|input|decision|choice|feedback|instructions?|call|word|go-?ahead|ok(?:ay)?|approval|confirmation)\\\\b))|\\\\bhear\\\\s+(?:back\\\\s+)?from\\\\s+you\\\\b|(?:^\\\\W*|\\\\bi[\\'’]ll\\\\s+|\\\\bi\\\\s+will\\\\s+)wait\\\\s+to\\\\s+hear(?:\\\\s+back)?\\\\W*\\\\Z|\\\\b(?:(?:i[\\'’]ll|i\\\\s+will)\\\\s+wait|(?:i[\\'’]m|i\\\\s+am)\\\\s+waiting)(?:\\\\s+here)?\\\\W*\\\\Z|^[^\\\\w\\\\\"\\'“‘`]*(?:approve(?:\\\\s+(?:it|them|this|these|those))?,?\\\\s+(?:and|then)\\\\s+(?:i[\\'’]ll|i\\\\s+will)|give\\\\s+me\\\\s+(?:the\\\\s+|a\\\\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\\\\b|\\\\b(?:need|require|get|await|awaiting|wait(?:ing)?\\\\s+for|without|until|after|pending|on)\\\\s+your\\\\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)(?=\\\\s*(?:[.!,;:)]|\\\\Z|before\\\\b|first\\\\b|to\\\\b|and\\\\b))|\\\\b(?:would you like|do you want)\\\\s+me\\\\s+to\\\\b|^\\\\W*(?:want me to|shall i|should i)\\\\b' flags=34",
       "_IF_SO": "'(?i)\\\\W*if\\\\s+(?:so|yes)\\\\b' flags=34",
       "_KIMI_ID_RE": "'^(?:functions\\\\.)?([\\\\w\\\\.\\\\-]+)(?::(\\\\d+))?$' flags=32",
-      "_LEADING_JSON_FENCE_RE": "'^`{3,}[a-zA-Z0-9_+-]*[ \\\\t]*\\\\r?\\\\n' flags=32",
+      "_LEADING_JSON_FENCE_RE": "'`{3,}[a-zA-Z0-9_+-]*[ \\\\t]*\\\\r?\\\\n' flags=32",
       "_LFM_CALL_SHAPE_RE": "'\\\\s*(?:\\\\[\\\\s*(?:[A-Za-z_][\\\\w.\\\\-]*\\\\s*(?:\\\\(|\\\\Z)|\\\\{|\\\\Z)|\\\\{|[A-Za-z_][\\\\w.\\\\-]*\\\\s*\\\\()' flags=32",
       "_LFM_ESCAPE_RE": "'\\\\\\\\([\\'\\\\\"\\\\\\\\nrt])' flags=32",
       "_LFM_KEY_RE": "'[A-Za-z_][\\\\w\\\\-]*' flags=32",
@@ -1178,7 +1178,6 @@
       "_STREAM_XML_FUNCTION_REPR": "'<function(?==|\\\\s(?:\\\\s|name=\"))' flags=32",
       "_STREAM_XML_TOOL_CALL": "'<tool_call(?=>|\\\\|>)' flags=32",
       "_TC_END_TAG_RE": "'</(?:tool_call|function)>' flags=32",
-      "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>\\\\s*' flags=32",
       "_TC_JSON_START_RE": "'<tool_call>\\\\s*\\\\{' flags=32",
       "_TC_PARAM_START_RE": "'<(?:parameter|param)(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>[^\\\\S\\\\n]*' flags=32",
@@ -1206,7 +1205,8 @@
       "_TOOL_CLOSED_PATS[4]": "'\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w\\\\.\\\\-]+\\\\s*(?:\\\\[ARGS\\\\])?\\\\s*\\\\{.*?\\\\}' flags=48",
       "_TOOL_CLOSED_PATS[5]": "'<｜(?:tool▁calls▁begin|tool_calls_begin|tool calls begin|tool\\\\\\\\_calls\\\\\\\\_begin|tool▁calls)｜>.*?<｜tool▁calls▁end｜>' flags=48",
       "_TOOL_CLOSED_PATS[6]": "'<\\\\|tool_calls_section_begin\\\\|>.*?<\\\\|tool_calls_section_end\\\\|>' flags=48",
-      "_TOOL_CLOSED_PATS[7]": "'<\\\\|tool_call_begin\\\\|>.*?<\\\\|tool_call_end\\\\|>' flags=48"
+      "_TOOL_CLOSED_PATS[7]": "'<\\\\|tool_call_begin\\\\|>.*?<\\\\|tool_call_end\\\\|>' flags=48",
+      "_UNICODE_WS_RE": "'\\\\s*' flags=32"
     },
     "regexes": {
       "re.compile(\"(?im)(\\\\b(i['\\\\u2019](ll|m going to|m gonna)|i am (going to|gonna)|i will|i shall)\\\\b(?!\\\\s+(?:not|never)\\\\b)(?!\\\\s+\" + _HELP_OFFER + ')|\\\\b(?:let me|allow me)\\\\b(?!\\\\s+(?:not|never|know)\\\\b)(?!\\\\s+' + _SIGN_OFF + ')(?!\\\\s+to\\\\s+' + _HELP_OFFER + \")|(?:^|[.!?]\\\\s+)\\\\s*(?:the\\\\s+)?first\\\\s+step\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:my|our)\\\\s+(?:plan|approach|step)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:i|we|let['’]?s|let us)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+\" + _ACTION_VERB + \"\\\\b|\\\\bstep \\\\d+[ \\\\t*_]*(?::[ \\\\t*_\\\\r]*$|(?:[:,.)\\\\u2013\\\\u2014-][ \\\\t*_]*)?(?:\\\\r?\\\\n(?:[ \\\\t]*\\\\r?\\\\n)?[ \\\\t*_#>-]*(?:\\\\d+[.)][ \\\\t*_]*)?)?(?:(?:let['’]?s|let us)\\\\b|\" + _ACTION_VERB + \"\\\\b))|\\\\bhere['\\\\u2019]?s (?:my |the |a )?(?:plan|approach)|\\\\b(?:now i|next i)\\\\b(?!\\\\s+have\\\\b(?!\\\\s+to\\\\b)(?!\\\\s+(?:enough|sufficient|everything|what|all\\\\s+the|a\\\\s+(?:clear|good|full|complete|better)|the\\\\s+(?:\\\\w+\\\\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))\\\\b[^.!?\\\\n]*[.!:…\\\\s]*\\\\Z)))\")": 1,
@@ -1270,7 +1270,7 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w\\\\.\\\\-]+\\\\s*(?:\\\\[ARGS\\\\])?\\\\s*\\\\{.*?\\\\}', re.DOTALL)": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*\\\\[.*?\\\\](?:\\\\s*</s>)?', re.DOTALL)": 1,
       "re.compile('\\\\\\\\([\\'\\\\\"\\\\\\\\nrt])')": 1,
-      "re.compile('\\\\s*')": 3,
+      "re.compile('\\\\s*')": 4,
       "re.compile('\\\\s*(?:\\\\[\\\\s*(?:[A-Za-z_][\\\\w.\\\\-]*\\\\s*(?:\\\\(|\\\\Z)|\\\\{|\\\\Z)|\\\\{|[A-Za-z_][\\\\w.\\\\-]*\\\\s*\\\\()')": 1,
       "re.compile('\\\\s*([A-Za-z_][\\\\w.\\\\-]*)\\\\s*:')": 1,
       "re.compile('\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*')": 1,
@@ -1279,9 +1279,9 @@
       "re.compile('\\\\w+')": 1,
       "re.compile('\\ue000+')": 1,
       "re.compile('^(?:functions\\\\.)?([\\\\w\\\\.\\\\-]+)(?::(\\\\d+))?$')": 1,
-      "re.compile('^`{3,}[a-zA-Z0-9_+-]*[ \\\\t]*\\\\r?\\\\n')": 1,
       "re.compile('`+')": 1,
       "re.compile('```[\\\\s\\\\r\\\\n]*' + re.escape(_DEEPSEEK_CALL_END))": 1,
+      "re.compile('`{3,}[a-zA-Z0-9_+-]*[ \\\\t]*\\\\r?\\\\n')": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*(?::\\\\s*[\\\\w\\\\.\\\\-]*)?$')": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)')": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*:\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\{')": 1,
@@ -1905,9 +1905,6 @@
       "_TC_END_TAG_RE": {
         "kind": "assign"
       },
-      "_TC_FUNC_CLOSE_RE": {
-        "kind": "assign"
-      },
       "_TC_FUNC_START_RE": {
         "kind": "assign"
       },
@@ -1924,6 +1921,9 @@
         "kind": "assign"
       },
       "_TOOL_CLOSED_PATS": {
+        "kind": "assign"
+      },
+      "_UNICODE_WS_RE": {
         "kind": "assign"
       },
       "_YOUR_INPUT": {
@@ -1956,6 +1956,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "obj"
+      },
+      "_bare_probe_start": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, pos: int"
       },
       "_blocked_markerless_body_spans": {
         "decorators": [
@@ -2111,7 +2116,7 @@
       "_leading_json_value_end": {
         "decorators": [],
         "kind": "def",
-        "signature": "text: str"
+        "signature": "text: str, i: int=0"
       },
       "_lfm_argument_value": {
         "decorators": [],
@@ -2397,11 +2402,6 @@
         "kind": "def",
         "signature": "text: str, *, final: bool"
       },
-      "_strip_leading_code_fence": {
-        "decorators": [],
-        "kind": "def",
-        "signature": "text: str"
-      },
       "_strip_lfm_calls": {
         "decorators": [],
         "kind": "def",
@@ -2606,9 +2606,11 @@
       "_FUNC_CLOSE_TAG_RE": "'</function>' flags=32",
       "_GEMMA_NEXT_KEY_RE": "'\\\\s*(?:\"[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*\"|[A-Za-z_][\\\\w.\\\\-]*)\\\\s*:' flags=32",
       "_JSON_STRING_BODY_RE": "'[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*' flags=48",
+      "_LEADING_WS_RE": "'\\\\s*' flags=32",
       "_LINE_START_PARAM_RE": "'^[ \\\\t]*<parameter=' flags=40",
       "_MISTRAL_ARRAY_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)' flags=32",
       "_MISTRAL_BRACKET_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)' flags=32",
+      "_MISTRAL_CLOSER_RE": "'\\\\s*\\\\[/TOOL_CALLS\\\\]' flags=32",
       "_REHEARSAL_CLOSED_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
       "_REHEARSAL_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?=\\\\{)' flags=32",
       "_REHEARSAL_TAIL_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$' flags=48",
@@ -2616,7 +2618,6 @@
       "_TAG_MENTION_RE": "'(?<!`)(``?)[ \\\\t]*(<(?!/?think(?:ing)?>)[^<>`\\\\n]+>[\\\\w.\\\\-]*|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\][\\\\w.\\\\-]*)[ \\\\t]*\\\\1' flags=32",
       "_TC_END_TAG_RE": "'</tool_call>|<\\\\|end_message\\\\|>' flags=32",
       "_TC_FUNC_CLOSED_PAT": "'<function=[\\\\w.-]+>.*?</function>' flags=48",
-      "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function=([\\\\w-]+)>\\\\s*' flags=32",
       "_TC_GEMMA_CLOSED_PAT": "'<\\\\|tool_call>.*?<tool_call\\\\|>' flags=48",
       "_TC_GEMMA_END_TAG_RE": "'<tool_call\\\\|>' flags=32",
@@ -2688,14 +2689,14 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
+      "re.compile('\\\\s*')": 1,
       "re.compile('\\\\s*(?:\"[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*\"|[A-Za-z_][\\\\w.\\\\-]*)\\\\s*:')": 1,
       "re.compile('\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)')": 1,
-      "re.compile('\\\\s*</function>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
+      "re.compile('\\\\s*\\\\[/TOOL_CALLS\\\\]')": 1,
       "re.compile('^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`', re.DOTALL | re.MULTILINE)": 1,
       "re.compile('^[ \\\\t]*<parameter=', re.MULTILINE)": 1,
-      "re.compile(re.escape(_FUNC_CLOSE_TAG))": 1,
-      "re.match('\\\\s*\\\\[/TOOL_CALLS\\\\]', content[end:])": 1
+      "re.compile(re.escape(_FUNC_CLOSE_TAG))": 1
     },
     "symbols": {
       "EXECUTION_CLASS_TOOL_NAMES": {
@@ -2752,6 +2753,9 @@
       "_JSON_STRING_BODY_RE": {
         "kind": "assign"
       },
+      "_LEADING_WS_RE": {
+        "kind": "assign"
+      },
       "_LINE_START_PARAM_RE": {
         "kind": "assign"
       },
@@ -2765,6 +2769,9 @@
         "kind": "assign"
       },
       "_MISTRAL_BRACKET_RE": {
+        "kind": "assign"
+      },
+      "_MISTRAL_CLOSER_RE": {
         "kind": "assign"
       },
       "_Nesting": {
@@ -2904,9 +2911,6 @@
         "kind": "assign"
       },
       "_TC_FUNC_CLOSED_PAT": {
-        "kind": "assign"
-      },
-      "_TC_FUNC_CLOSE_RE": {
         "kind": "assign"
       },
       "_TC_FUNC_START_RE": {
@@ -3187,6 +3191,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "text: str, patterns"
+      },
+      "strip_trailing_close": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, tags"
       },
       "tag_mention_spans": {
         "decorators": [],
