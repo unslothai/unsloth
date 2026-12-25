@@ -16,13 +16,13 @@ from unsloth.models import _generic_decode_graphs as GG
 from unsloth.models import vision
 
 
-def _olmoe():
-    config = transformers.OlmoeConfig(
+def _granite():
+    # Static caches on transformers 4.57 and 5.x (its MoE classes only take them from 5.x on).
+    config = transformers.GraniteConfig(
         vocab_size = 64, hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 4,
-        num_key_value_heads = 4, num_experts = 4, num_experts_per_tok = 2, max_position_embeddings = 128,
-        pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+        num_key_value_heads = 4, max_position_embeddings = 128, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
     )  # fmt: skip
-    return transformers.OlmoeForCausalLM(config).eval()
+    return transformers.GraniteForCausalLM(config).eval()
 
 
 def _name(config, value):
@@ -68,7 +68,7 @@ def graphs(monkeypatch):
 
 
 def test_generates_on_sdpa_with_a_static_cache_and_restores(graphs):
-    seen, model = [], _olmoe()
+    seen, model = [], _granite()
     _name(model.config, "flash_attention_2")
     _ready(model, seen)
     for _ in range(2):
@@ -78,7 +78,7 @@ def test_generates_on_sdpa_with_a_static_cache_and_restores(graphs):
 
 
 def test_restores_after_an_error(graphs):
-    seen, model = [], _olmoe()
+    seen, model = [], _granite()
     _name(model.config, "flash_attention_2")
     _ready(model, seen, fail = ValueError("stop"))
     with pytest.raises(ValueError, match = "stop"):
@@ -92,7 +92,7 @@ def test_restores_after_an_error(graphs):
      "no sdpa"],
 )  # fmt: skip
 def test_keeps_flash_attention_and_the_growing_cache(graphs, monkeypatch, reason):
-    seen, model, kwargs = [], _olmoe(), {}
+    seen, model, kwargs = [], _granite(), {}
     _name(model.config, "flash_attention_2")
     if reason == "no graphs":
         monkeypatch.setattr(GG, "would_replay", lambda *a: False)
@@ -107,7 +107,7 @@ def test_keeps_flash_attention_and_the_growing_cache(graphs, monkeypatch, reason
     elif reason == "synced_gpus":
         kwargs["synced_gpus"] = True
     else:
-        name = "OlmoeForCausalLM" if reason == "no sdpa" else "SomebodysModel"
+        name = "GraniteForCausalLM" if reason == "no sdpa" else "SomebodysModel"
         fields = {"_supports_sdpa": False} if reason == "no sdpa" else {}
         model.__class__ = type(name, (type(model),), {**fields, "__module__": "modeling_somebody"})
     _ready(model, seen).generate(input_ids = IDS, max_new_tokens = 32, **kwargs)
@@ -134,7 +134,7 @@ def test_a_vision_tower_keeps_its_attention(graphs):
 
 
 def test_would_replay_reads_the_call(monkeypatch):
-    model = _olmoe()
+    model = _granite()
     monkeypatch.setattr(GG, "wanted", lambda model: True)
     before = dict(GG.PLANS)
     assert GG.would_replay(model, (), {"input_ids": IDS, "max_new_tokens": 64}, IDS)
