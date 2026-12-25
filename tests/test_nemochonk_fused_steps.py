@@ -83,6 +83,34 @@ def test_fused_layer_equals_the_separate_operations(monkeypatch, block, padded):
         torch.testing.assert_close(grads[name], want_grads[name], rtol = 1e-9, atol = 1e-11, msg = name)
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_a_cache_keeps_every_layer_of_a_chain_off_the_kernels(monkeypatch, cached):
+    config, asked, taken = _config(), [], []
+    monkeypatch.setattr(modeling, "fused", lambda x, *frozen: asked.append(len(frozen)) or True)
+    for name in ("write_streams", "fused_relu2"):
+        step = getattr(modeling, name)
+        monkeypatch.setattr(
+            modeling, name, lambda *a, step = step, name = name: taken.append(name) or step(*a)
+        )
+    cache = modeling.NemoChonkCache(len(config.blocks)) if cached else None
+    x = torch.randn(1, 6, config.num_residual_streams, config.hidden_size, dtype = torch.float64)
+    for i, block in enumerate(config.blocks):
+        layer = _layer(config, block, torch.float64)
+        layer.self_attn.layer_idx = i
+        asked.clear(), taken.clear()
+        with torch.no_grad():  # as the first pass of gradient checkpointing
+            x = layer(x, None, cache)
+        relu2 = {"E": 2, "-": 1}.get(block[-1], 0) if len(block) == 2 else 0
+        writes = len(block)
+        want = [] if cached else ["fused_relu2"] * relu2 + ["write_streams"] * writes
+        assert sorted(taken) == want and (not cached or not asked), block
+    assert not modeling._NO_CACHE.get()
+    asked.clear()
+    layer.attn_streams.write(x, x[:, :, 0])
+    modeling.clamped_relu2(x, 16.0)
+    assert not asked  # called without a layer: nobody said that no cache is in use
+
+
 def test_streams_written_twice_give_every_read_its_own_gradient():
     x = torch.randn(1, 4, 3, 6, dtype = torch.float64, requires_grad = True)
     reads = [

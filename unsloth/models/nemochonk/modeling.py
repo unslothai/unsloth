@@ -11,6 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import contextvars
 import os
 
 import torch
@@ -55,6 +56,10 @@ NEMOCHONK_STATS = {
     "fused_steps": 0,
 }
 
+
+# Set by a layer without a cache; decode steps with one are recorded as CUDA graphs and keep the separate operations.
+# Not an argument: the parallel wrappers of the experts refuse a call with another one.
+_NO_CACHE = contextvars.ContextVar("nemochonk_no_cache", default = False)
 
 _ATTENTION_LORA = ("q_proj", "k_proj", "v_proj", "o_proj")
 
@@ -123,7 +128,7 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
         self.max_forget = max_forget
 
     def write(self, streams, update):
-        if fused(streams, self.write_logit, self.retention_logit):
+        if _NO_CACHE.get() and fused(streams, self.write_logit, self.retention_logit):
             return write_streams(
                 streams, update, self.write_logit, self.retention_logit, self.max_forget
             )
@@ -135,7 +140,7 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
 
 
 def clamped_relu2(x, scale):
-    if fused(x):
+    if _NO_CACHE.get() and fused(x):
         return fused_relu2(x, scale)
     clamped = (scale * torch.tanh(x.to(_acc(x)) / scale)).to(x.dtype)
     rows = F.relu(clamped)
@@ -676,7 +681,15 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         cache = None,
         **kwargs,
     ):
-        streams = hidden_states
+        if torch.compiler.is_compiling():
+            return self._forward(hidden_states, attention_mask, cache)
+        token = _NO_CACHE.set(cache is None)
+        try:
+            return self._forward(hidden_states, attention_mask, cache)
+        finally:
+            _NO_CACHE.reset(token)
+
+    def _forward(self, streams, attention_mask, cache):
         if cache is None and fused(streams, *self._stream_weights()):
             return self._fused_forward(streams, attention_mask)
         shortcut = self.mlp.shortcut(streams) if self.is_moe else None
