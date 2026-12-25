@@ -2197,19 +2197,12 @@ def _without_null_tool_fields(conversations):
         ]
         return {k: v for k, v in message.items() if k not in nulls} if nulls else message
 
-    result = [
+    return [
         [clean(message) for message in conversation]
         if isinstance(conversation, (list, tuple))
         else conversation
         for conversation in conversations
     ]
-    changed = any(
-        new is not old
-        for after, before in zip(result, conversations)
-        if after is not before
-        for new, old in zip(after, before)
-    )
-    return result if changed else conversations
 
 
 def _one_call_per_turn(conversations):
