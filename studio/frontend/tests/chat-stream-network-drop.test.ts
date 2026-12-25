@@ -293,22 +293,58 @@ test("an unmount that detaches, or a non-resumable stream, sends no stream id or
   assert.deepEqual(deletes, []);
 });
 
-test("a provider's refusal keeps its message and carries the status and Retry-After", async () => {
-  nextResponse = () =>
-    new Response(
-      'data: {"error":{"message":"Slow down","code":"429","retry_after":"7"}}\n\n',
-    );
-  const read = async () => {
-    await streamChatCompletions(
+for (const [name, error, status, retryAfter] of [
+  ["an HTTP 429", { message: "Slow down", code: "429", retry_after: "7" }, 429, "7"],
+  ["an overloaded provider", { message: "Overloaded", code: "529" }, 529, undefined],
+  // As the backend sends them; `code` stays 502 because the chat tool loop retries that.
+  [
+    "OpenAI's limit in an open stream",
+    { message: "Try again in 1.2s. (rate_limit_exceeded)", type: "provider_error", code: "502" },
+    429,
+    undefined,
+  ],
+  [
+    "ChatGPT's limit",
+    { message: "Unavailable.", type: "rate_limit_error", metadata: { retry_after: "7" } },
+    429,
+    "7",
+  ],
+  [
+    "ChatGPT's limit in an open stream",
+    { message: "ChatGPT Codex generation failed (rate_limit_exceeded).", type: "upstream_error" },
+    429,
+    undefined,
+  ],
+  [
+    "ChatGPT's used-up plan",
+    { message: "Unavailable.", type: "rate_limit_error", metadata: { terminal: true } },
+    undefined,
+    undefined,
+  ],
+  [
+    "a used-up balance",
+    { message: "Check your billing. (insufficient_quota)", code: "429" },
+    undefined,
+    undefined,
+  ],
+  ["any other failure", { message: "Bad gateway", code: "502" }, 502, undefined],
+] as const) {
+  test(`${name} keeps its message, status and Retry-After`, async () => {
+    nextResponse = () => new Response(`data: ${JSON.stringify({ error })}\n\n`);
+    const read = streamChatCompletions(
       { model: "m", messages: [], stream: true } as never,
       new AbortController().signal,
     ).next();
-  };
-  await assert.rejects(read(), (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.equal(String(error), "Error: Slow down");
-    assert.equal((error as { providerStatus?: unknown }).providerStatus, 429);
-    assert.equal((error as { retryAfter?: unknown }).retryAfter, "7");
-    return true;
+    await assert.rejects(read, (thrown: unknown) => {
+      assert.ok(thrown instanceof Error);
+      assert.equal(String(thrown), `Error: ${error.message}`);
+      const { providerStatus, retryAfter: wait } = thrown as {
+        providerStatus?: unknown;
+        retryAfter?: unknown;
+      };
+      assert.equal(providerStatus, status);
+      assert.equal(wait, retryAfter);
+      return true;
+    });
   });
-});
+}

@@ -192,7 +192,8 @@ export function runParts<T>(options: {
           lastRun = { key, until };
         }
         active -= 1;
-        admit();
+        // After a refused part has queued again, so it keeps its place.
+        queueMicrotask(admit);
       }
     }
   };

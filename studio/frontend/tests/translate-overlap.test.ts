@@ -255,6 +255,20 @@ for (const status of [429, 529]) {
   });
 }
 
+test("of two refused parts the earlier one goes again first", async () => {
+  const { run, calls } = setup(async (call) => {
+    if (call.index !== 1 && call.index !== 2) return translated(call.source);
+    if (call.index === 1) await sleep(DELAY / 3);
+    return refusal(503);
+  });
+  const source = longText(5);
+  assert.equal((await run(source).done).output, translated(source));
+  assert.deepEqual(
+    calls.slice(3).map((call) => call.source),
+    [1, 2, 3, 4].map(paragraph),
+  );
+});
+
 test("a rate-limited request waits until one at a time would have sent it", async () => {
   const sent: number[] = [];
   let refusedAt = 0;
