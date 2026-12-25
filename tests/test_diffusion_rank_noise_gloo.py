@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""DiffusionTrainer.train() on CPU ranks: which rows, and which noise on them, each rank trains on."""
+
 import json
 import os
 import subprocess
@@ -11,6 +13,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# layout -> the ranks of each data parallel replica
 LAYOUTS = {
     "dp=2": [[0], [1]],
     "tp=2": [[0, 1]],
@@ -50,6 +53,7 @@ def test_only_ranks_with_their_own_rows_draw_their_own_noise(tmp_path, layout):
             assert all(
                 ranks[p][name] == ranks[peers[0]][name] for p in peers
             ), "peers share their noise"
+        # Equal RNG states also keep the shuffles in step: together the replicas see every row once.
         firsts = [ranks[peers[0]][name]["steps"] for peers in replicas]
         rows = [row for steps in firsts for step in steps for row in step["rows"]]
         assert len(set(rows)) == len(rows) == 8 * len(replicas)
