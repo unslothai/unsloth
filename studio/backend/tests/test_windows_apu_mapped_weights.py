@@ -47,15 +47,16 @@ def _start(
     weights_gb = 36,
     avail_gb = 24,
     fixed_gb = 96,
-    used_gb = 2,
+    held_gb = 2,
     platform = "win32",
     igpu = True,
     name = RADEON,
     vulkan = True,
     **asked,
 ):
-    """The llama-server command. Vulkan reads the free fixed memory plus 8 GB shared with the RAM."""
-    free_gb = fixed_gb - used_gb if fixed_gb else None
+    """The llama-server command. ``held_gb``: what other programs keep in the fixed memory, idle, so
+    only "Total Committed" counts it. Vulkan reads the free part plus 8 GB shared with the RAM."""
+    free_gb = fixed_gb - 2 if fixed_gb else None
     row = (0, ((free_gb or 0) + 7) * 1024, 0) if igpu else (0, 30 * 1024, 32 * 1024)
     backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = [row])
     backend._get_gguf_size_bytes = lambda _path: weights_gb * GIB
@@ -63,7 +64,9 @@ def _start(
         "_available_system_memory_mib": lambda: avail_gb * 1024,
         "_cgroup_available_memory_mib": lambda: None,
         "_igpu_dedicated_memory_bytes": lambda *a, **k: fixed_gb * GIB or None,
-        "_igpu_dedicated_used_bytes": lambda: used_gb * GIB,
+        "_igpu_dedicated_used_bytes": lambda counter = "Dedicated Usage": (
+            2 * GIB if counter != "Total Committed" else held_gb and held_gb * GIB
+        ),
         "_windows_apu_carve_out_free_mib": lambda: free_gb and free_gb * 1024,
         "_run_vulkan_probe": lambda *a, **k: [
             {"index": 0, "name": name, "is_igpu": igpu, "type_known": True}
@@ -104,7 +107,8 @@ def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, mon
         {"fixed_gb": 0},
         {"weights_gb": 7, "avail_gb": 5, "fixed_gb": 12},
         {"weights_gb": 40, "fixed_gb": 32},
-        {"used_gb": 70},
+        {"held_gb": 70},
+        {"held_gb": None},
         {"igpu": False},
         {"name": "Intel(R) Arc(TM) 140V GPU"},
         {"vulkan": False},
@@ -119,7 +123,8 @@ def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, mon
         "size-unread",
         "small-fixed-memory",
         "part-stays-on-the-cpu",
-        "another-model-holds-the-memory",
+        "an-idle-model-holds-the-memory",
+        "usage-unread",
         "card",
         "intel",
         "not-vulkan",

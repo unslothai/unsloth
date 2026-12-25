@@ -31255,8 +31255,8 @@ class LlamaCppBackend:
         return flags, headroom_mib
 
     @staticmethod
-    def _igpu_dedicated_used_bytes() -> Optional[int]:
-        """Dedicated Usage of the lone AMD adapter whose carve-out was read, or None."""
+    def _igpu_dedicated_used_bytes(counter: str = "Dedicated Usage") -> Optional[int]:
+        """``counter`` of the lone AMD adapter whose carve-out was read, or None."""
         try:
             from utils.hardware.hardware import (
                 _AMD_PCI_VENDOR_ID,
@@ -31271,7 +31271,7 @@ class LlamaCppBackend:
             if not records or len(records) != 1:
                 return None
             (luid,) = records
-            samples = _rocm_windows_perf_counter_vram_by_adapter("Dedicated Usage")
+            samples = _rocm_windows_perf_counter_vram_by_adapter(counter)
             used = [b for name, b in samples or () if _parse_adapter_luid(name) == luid]
         except Exception:  # noqa: BLE001 -- unreadable usage keeps the measured headroom
             return None
@@ -31415,11 +31415,16 @@ class LlamaCppBackend:
             weights_mib = self._gguf_read_bytes(model_path) / 1024**2
             if weights_mib <= avail_mib or not self._vulkan_targets_are_amd_igpus(binary):
                 return False
-            free_mib = self._windows_apu_carve_out_free_mib() or 0
+            needed_mib = max(weights_mib, _WINDOWS_APU_FIXED_MEMORY_MIN_MIB)
+            fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
+            if fixed_mib < needed_mib:
+                return False
+            # Windows moves idle models to the RAM, where "Dedicated Usage" no longer counts them.
+            held = self._igpu_dedicated_used_bytes("Total Committed")
+            if held is None or fixed_mib - held / 1024**2 < needed_mib:
+                return False
         except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
             logger.debug("Could not tell whether to map the weights on this APU: %s", e)
-            return False
-        if free_mib < max(weights_mib, _WINDOWS_APU_FIXED_MEMORY_MIN_MIB):
             return False
         logger.info(
             "Load mode: the model is larger than the free RAM, and Windows would page it through "
