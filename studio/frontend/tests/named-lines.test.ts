@@ -155,6 +155,13 @@ test("a follow-up reads the file sent before", () => {
   const aside = [user("And line 12?")];
   addNamedLines(aside, [first]);
   assert.match(aside[0].attachments[0].content[0].text, /Line 12:\nrow_12\n/);
+  const at = (minute: number, message: ReturnType<typeof user>) => ({ ...message, createdAt: new Date(2026, 0, 1, 0, minute) });
+  const side = [at(2, user("And line 12?")), at(4, user("And line 13?"))];
+  addNamedLines(side, [at(1, first), at(3, user("Now?", edited))]);
+  assert.deepEqual(
+    side.map(({ attachments }) => attachments[0].content[0].text.split("\n")[2]),
+    ["row_12", "new_13"],
+  );
 });
 
 test("with several files, the line comes from the file the question names, else from each that has it", () => {
@@ -190,6 +197,8 @@ test("with several files, the line comes from the file the question names, else 
     ["my app.py", row(3, "mine")],
     ["util.py", row(4, "util")],
   ]);
+  const upper = file("App.py", rows("upper", 50));
+  assert.deepEqual(added(user("App.py:3", code, upper)), [...lines(row(3)), ["App.py", row(3, "upper")]]);
   for (const question of ["my app.py:3", "What is line 3 of my app.py?", "my app.py#L3?\nwhy"]) {
     assert.deepEqual(added(user(question, code, mine)), [["my app.py", row(3, "mine")]], question);
   }

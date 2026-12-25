@@ -237,15 +237,20 @@ function namesAnotherFile(line: string, { start, end }: Placed, attached: Placed
   return !nextIsAttached && isFileName(next) && (!word || attached.length === 0);
 }
 
-// "my app.py" does not also name app.py, so the longest name wins.
+// "my app.py" does not also name app.py, so the longest name wins. app.py and App.py tie and both count.
 function placesOf(text: string, files: TextFile[]) {
+  let from = 0;
   let covered = 0;
   return files
     .flatMap((file) =>
       [...text.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
     )
     .sort((a, b) => a.start - b.start || b.end - a.end)
-    .filter(({ start, end }) => start >= covered && (covered = end));
+    .filter(({ start, end }) => {
+      if (start < covered && (start !== from || end !== covered)) return false;
+      [from, covered] = [start, end];
+      return true;
+    });
 }
 
 // main.py:90, main.py(90,5), main.py#L12-L40
@@ -338,6 +343,7 @@ export type MessageWithFiles = {
   readonly role: string;
   readonly content: readonly unknown[];
   readonly attachments?: readonly unknown[];
+  readonly createdAt?: Date;
 };
 
 const textsOf = (parts: readonly unknown[] | undefined) =>
@@ -360,9 +366,11 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
     current = attached.length > 0 || read.includes(null) ? attached : own;
   };
-  for (const message of earlier) readFiles(message);
+  let next = 0;
   for (const [index, message] of messages.entries()) {
     if (message.role !== "user") continue;
+    // A file sent later must not change what an answered question was about.
+    while (next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) readFiles(earlier[next++]);
     readFiles(message);
     const typed = textsOf(message.content).join("\n");
     if (files.length === 0 || !/\p{Nd}/u.test(typed)) continue;
