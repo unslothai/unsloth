@@ -65,6 +65,7 @@ ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
 KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
 POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
@@ -179,7 +180,7 @@ def test_build_without_the_switches_is_left_alone(plans):
         if k
         not in PINS
         + KV_LEND_KEEPS
-        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
+        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE, LOGITS_PRESERVE)
     }
     assert on == stock
     # Same plan apart from the added env and the larger --fit-target.
