@@ -1090,7 +1090,7 @@ _EXTRACT_TEXT_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TEXT_EXTS = frozenset(".png .jpg .jpeg .webp .gif .bmp .tif .tiff".split())
 # A letter page at OCR_DPI, as PDF OCR sends.
 _IMAGE_MAX_PIXELS = int(8.5 * 11 * config.OCR_DPI**2)
-_IMAGE_DECODE_MAX_PIXELS = 50_000_000
+_IMAGE_DECODE_MAX_PIXELS = config.IMAGE_MAX_PIXELS
 
 
 def _image_png(opened) -> bytes:
@@ -1279,7 +1279,7 @@ def _unread_pages_warning(filename: str, unread: list[int]) -> str:
     )
 
 
-# Not gated on sqlite-vec: the composer inlines the text of files its browser readers cannot open.
+# Not gated on sqlite-vec: the composer inlines the text of files it does not read in the browser.
 @router.post("/extract-text")
 def extract_text(
     file: UploadFile = File(...),
@@ -1289,6 +1289,7 @@ def extract_text(
     boxes: Annotated[bool, Form()] = False,
     # Chat asks about pages by number; Translate must not get headings the document never had.
     page_numbers: Annotated[bool, Form()] = False,
+    comments: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
@@ -1318,7 +1319,7 @@ def extract_text(
             result["blocks"] = blocks
         return result
     try:
-        pages = parsers.parse(stored_path)
+        pages = (parsers.parse_for_chat if comments else parsers.parse)(stored_path)
         scanned_text, unread, kept = _scanned_page_text(stored_path, pages, max_chars)
     except ImportError as exc:
         raise HTTPException(status_code = 503, detail = f"{filename} could not be read: {exc}") from exc
