@@ -3,11 +3,9 @@
 
 """generate under tensor parallel with offload_layers, on GPUs too small for the whole model.
 
-tp_replica gathers the whole model on every GPU for generate. Here the layers offload_layers keeps in host RAM stay
-there: the training swap pauses with this rank's shards in place, each of its layers is gathered through the GPU into
-a whole host copy, and a second swap streams those copies while the replica is in. After it, the second swap is
-dropped and the first one resumes. Every generated token streams those layers again, so this runs only when the
-whole model does not fit; UNSLOTH_TP_STREAM_GENERATE = 1 / 0 forces it on / off."""
+The training swap pauses with this rank's shards in place, its layers are gathered whole into host RAM, and a second
+swap streams those copies for every token while the replica is in. UNSLOTH_TP_STREAM_GENERATE = 1 / 0 forces it on /
+off."""
 
 from __future__ import annotations
 
@@ -32,9 +30,10 @@ def _agree(ok, group, device):
 
 
 def _wanted(root, swapper, device):
-    """None: this rank cannot stream. Else whether it wants to: the whole model does not fit beside the shards."""
+    """None: this rank cannot stream. Else whether tp_replica._plan would refuse the whole model once bring_back put
+    the offloaded layers on the GPU."""
     from .layout_offload import StageHost
-    from .tp_replica import _bytes, _free_bytes, _items, _margin
+    from .tp_replica import _bytes, _free_bytes, _items, _margin, _workspace
 
     if swapper is None or not swapper.indices or not hasattr(swapper, "host_weights"):
         return None
@@ -48,8 +47,9 @@ def _wanted(root, swapper, device):
     budget = StageHost._budget()
     if budget is not None and whole > budget:
         return None
-    need = sum(_bytes(p) for p, _ in _items(root, "all")) + swapper.host_bytes()
-    free = _free_bytes(device)[0] + swapper.pool_bytes()
+    items = _items(root, "all")
+    need = sum(_bytes(p) for p, _ in items) + _workspace(items)
+    free = _free_bytes(device)[0] + swapper.pool_bytes() - swapper.host_bytes()
     return need + _margin(need) > free
 
 
@@ -107,6 +107,8 @@ class Streamed:
         )
         return largest * min(len(blocks), self.training.depth + 1)
 
+    @torch.inference_mode(False)  # block swap cannot rebind inference tensors
+    @torch.no_grad()
     def gather(self, param, layout, device):
         """Collective: the whole weight in host RAM; the shard visits the GPU for the gather alone."""
         held, host = self.shards[id(param)]
@@ -118,6 +120,8 @@ class Streamed:
             held.data = empty
         return nn.Parameter(full, requires_grad = False)
 
+    @torch.inference_mode(False)
+    @torch.no_grad()
     def attach(self, replica):
         from ._utils import _attach_block_swap
         from .layout_offload import _point_at

@@ -70,10 +70,14 @@ def _case_streamed(rank, world, tmp, arch):
     model.__dict__[layout_offload.INSTALLED] = True
     sharded = dict(model.named_parameters())
     out = {"greedy": [], "rounds": []}
-    for _ in range(2):  # rollout, training step, rollout, ...
-        out["greedy"].append(
-            [base._generate(m, prompt, do_sample = False, max_new_tokens = 8) for m in (model, plain)]
-        )
+    for inference in (False, True):  # rollout, training step, rollout, ...
+        with torch.inference_mode(inference):
+            out["greedy"].append(
+                [
+                    base._generate(m, prompt, do_sample = False, max_new_tokens = 8)
+                    for m in (model, plain)
+                ]
+            )
         for m in (model, plain):
             m.train()
         grads = []

@@ -309,9 +309,7 @@ class _Replica:
         self.swaps = []  # (module, name, sharded parameter)
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
-        self.streamed = (
-            None  # tp_streamed_replica.Streamed: the offloaded layers, whole, in host RAM
-        )
+        self.streamed = None  # tp_streamed_replica.Streamed
 
     def set(self, obj, key, value):
         d = obj.__dict__
