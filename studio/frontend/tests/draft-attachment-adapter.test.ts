@@ -165,7 +165,7 @@ test("send and explicit removal preserve the delegate contract", async () => {
 });
 
 
-function runtimeScope() {
+function runtimeScope(detached = false) {
   const source = ts.createSourceFile(
     "runtime-provider.tsx",
     readFileSync(new URL("../src/features/chat/runtime-provider.tsx", import.meta.url), "utf8"),
@@ -212,9 +212,10 @@ function runtimeScope() {
     if (deleted) throw new Error("Thread removed");
     return current;
   } }) };
-  const captureCurrent = new Function("aui", "newThreadSwitchStateRef", "isChatThreadDeleted", code)(
-    aui, switchRef, () => tombstoned,
-  ) as () => () => boolean;
+  const chat = { incognito: false, draftEpoch: 0 };
+  const captureCurrent = new Function(
+    "aui", "newThreadSwitchStateRef", "isChatThreadDeleted", "useChatRuntimeStore", "detached", code,
+  )(aui, switchRef, () => tombstoned, { getState: () => chat }, detached) as () => () => boolean;
   const factoryCode = ts.transpileModule(`${helperCode}\n${dbFactory.getText(source)}\nreturn createStudioDbAdapter;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
@@ -233,6 +234,10 @@ function runtimeScope() {
   return {
     captureCurrent,
     pickProject() { switchRef.current.attempt += 1; },
+    temporary(on: boolean) {
+      if (chat.incognito && !on) chat.draftEpoch += 1;
+      chat.incognito = on;
+    },
     switchDraft() {
       switchRef.current.attempt += 1;
       switchRef.current.draftAttempt = switchRef.current.attempt;
@@ -267,6 +272,36 @@ test("a project picked for the draft keeps a file still being read, before and a
   await h.initialize();
   h.switchDraft();
   assert.equal(valid(), true, "sent with the draft that picked it");
+});
+
+test("a temporary chat's file still being read stays out of the next chat on the same thread", async () => {
+  for (const next of ["ordinary", "temporary"]) {
+    const h = runtimeScope();
+    h.temporary(true);
+    const valid = h.captureCurrent();
+    assert.equal(valid(), true);
+    h.temporary(false);
+    if (next === "temporary") h.temporary(true);
+    assert.equal(valid(), false, next);
+  }
+});
+
+test("an ordinary, a side or a saved temporary chat keeps its read when temporary chat is switched", async () => {
+  const ordinary = runtimeScope();
+  const ordinaryValid = ordinary.captureCurrent();
+  ordinary.temporary(true);
+  assert.equal(ordinaryValid(), true);
+  const side = runtimeScope(true);
+  side.temporary(true);
+  const sideValid = side.captureCurrent();
+  side.temporary(false);
+  assert.equal(sideValid(), true);
+  const saved = runtimeScope();
+  saved.temporary(true);
+  const savedValid = saved.captureCurrent();
+  await saved.initialize();
+  saved.temporary(false);
+  assert.equal(savedValid(), true);
 });
 
 test("initialization started before navigation retains the original pending add", async () => {

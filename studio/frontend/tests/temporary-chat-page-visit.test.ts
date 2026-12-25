@@ -206,6 +206,8 @@ function chatThreads() {
     activeThreadId: null,
     contextUsage: null,
     draftMemoryOff: [],
+    draftEpoch: 0,
+    giveUpDraft: () => void (store.draftEpoch += 1),
     setActiveThreadId() {},
     resetDraftChatSettings() {},
     adoptDefaultThreadRun() {},
@@ -250,6 +252,11 @@ function chatThreads() {
     },
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    isQueryDraftId: () => false,
+    composerDraftKey: String,
+    NEW_CHAT_DRAFT_ID: "new",
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     readThreadCreationClaim: () => undefined,
@@ -262,7 +269,7 @@ function chatThreads() {
   )(...Object.values(scope));
   const newThreadSwitchStateRef = {
     current: {
-      activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0,
+      activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, plainDraft: null,
       pendingSavedThreadIds: [], nonceThread: null, landedAttempt: 0,
     },
   };

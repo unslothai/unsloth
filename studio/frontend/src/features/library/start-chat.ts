@@ -32,6 +32,8 @@ export function startLibraryChat(
 ): void {
   const nonce = createModelConfigHandoffRequestId();
   resetToNewChat();
+  // Its files replace the unsent ones.
+  useChatRuntimeStore.getState().giveUpDraft();
   void navigate({ to: "/chat", search: { new: nonce } }).then(() => {
     requestAnimationFrame(() =>
       useLibraryChatHandoffStore.getState().offer(`single:${nonce}`, handoff),

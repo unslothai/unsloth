@@ -3986,9 +3986,9 @@ const Composer: FC<{
   // A parked send must not fire on a failed drop; assigned below.
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
-  const nativeAttachmentOwner = nativeAttachmentOwnerScope
-    ? JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? ""])
-    : threadListItemId ?? "";
+  // Unsent chats share one thread id.
+  const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
+  const nativeAttachmentOwner = JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? "", draftEpoch]);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
     owner: nativeAttachmentOwner,
@@ -4061,7 +4061,7 @@ const Composer: FC<{
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4356,7 +4356,8 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  const restoreDraftFiles = useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend);
+  // Not while a saved chat is about to show: they would be added there.
+  const restoreDraftFiles = useDraftFiles(incognito || draftQueryId || requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -7844,8 +7845,9 @@ const ComposerToolsMenu: FC<{
           files={projectFiles.files}
           onPick={(path) => {
             const chat = aui.threadListItem().getState().id;
+            const { draftEpoch } = useChatRuntimeStore.getState();
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat && useChatRuntimeStore.getState().draftEpoch === draftEpoch);
           }}
         />
       </PlusMenuGroup>

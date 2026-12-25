@@ -3343,6 +3343,12 @@ export function ChatPage({
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
+  // Set with the new chat, not after it, or its draft first counts as the last chat's project.
+  const [shownDraft, setShownDraft] = useState(search.new);
+  if (search.new !== shownDraft) {
+    setShownDraft(search.new);
+    if (search.new) setCurrentProjectId(search.project ?? null);
+  }
   const {
     projects,
     isLoading: projectsLoading,

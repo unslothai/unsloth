@@ -21,6 +21,8 @@ const code = ts.transpileModule(
   `return function render(props) {
   const referenceThreadId = props.threadId;
   const threadListItemId = props.runtimeId;
+  const composerIdentity = props.runtimeId;
+  const requestedThread = props.requested ?? props.runtimeId;
   const threadListItemRemoteId = props.remoteId;
   const composerText = props.text;
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');

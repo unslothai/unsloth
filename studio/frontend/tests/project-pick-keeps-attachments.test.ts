@@ -7,7 +7,7 @@ import test from "node:test";
 import ts from "@typescript/typescript6";
 
 import * as chatUploads from "../src/features/chat/utils/chat-uploads.ts";
-import { isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
+import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
@@ -28,11 +28,17 @@ function chat(search: Search, detached = false) {
   let folder = async () => {};
   let filesMoved = 0;
   let activeProject: string | null = null;
+  let incognito = false;
+  let draftEpoch = 0;
+  let saved: readonly unknown[] = ["kept"];
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
   const store = Object.assign(() => undefined, {
     getState: () => ({
       activeThreadId: "local",
+      incognito,
+      draftEpoch,
+      giveUpDraft: () => void (draftEpoch += 1),
       setActiveThreadId() {},
       setActiveProjectId: (id: string | null) => void (activeProject = id),
       resetDraftChatSettings() {},
@@ -52,6 +58,11 @@ function chat(search: Search, detached = false) {
     "endTemporaryChat",
     "isChatThreadDeleted",
     "takeCarriedDraft",
+    "isQueryDraftId",
+    "awaitsTemporaryCharacterChat",
+    "NEW_CHAT_DRAFT_ID",
+    "composerDraftKey",
+    "keepDraftFiles",
     "openTemporaryCharacterChat",
     `${ts.transpileModule(switchSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText}; return ThreadNewChatSwitch;`,
   )(
@@ -63,6 +74,14 @@ function chat(search: Search, detached = false) {
     () => {},
     () => false,
     draftPick.takeCarriedDraft,
+    isQueryDraftId,
+    (nonce: string) => nonce === "character",
+    NEW_CHAT_DRAFT_ID,
+    composerDraftKey,
+    async (key: string, files: readonly unknown[]) => {
+      assert.equal(key, composerDraftKey(NEW_CHAT_DRAFT_ID));
+      saved = files;
+    },
     async () => {},
   );
   const state = {
@@ -71,6 +90,7 @@ function chat(search: Search, detached = false) {
       hasSwitched: true,
       attempt: 1,
       draftAttempt: 1,
+      plainDraft: null as number | null,
       pendingSavedThreadIds: [],
       nonceThread: null,
       landedAttempt: 1,
@@ -158,6 +178,15 @@ function chat(search: Search, detached = false) {
     filesMoved: () => filesMoved,
     search: () => search,
     attach: () => void (files = 2),
+    temporary: (next: boolean) => {
+      if (incognito && !next) draftEpoch += 1;
+      incognito = next;
+    },
+    epoch: () => draftEpoch,
+    saved: () => saved.length,
+    save: () => void (saved = ["kept"]),
+    // A saved chat opened, as ThreadAutoSwitch leaves it.
+    leave: () => void Object.assign(state.current, { activeNonce: null, plainDraft: null }),
     addDocument: (id = "saved") => void (savedId = id),
     // Another chat on screen, or the same one at a new address.
     show: (next: Search, id: string | null) => {
@@ -190,6 +219,87 @@ test("opening another chat or project still leaves the files behind", async () =
     await c.open(next);
     assert.equal(c.files(), 0, JSON.stringify(next));
   }
+});
+
+test("files attached to an unsent New chat stay when New chat is opened again", async () => {
+  const c = chat({ new: "draft" });
+  await c.open({ new: "first" });
+  c.attach();
+  for (const nonce of ["second", "third"]) {
+    await c.open({ new: nonce });
+    assert.equal(c.files(), 2);
+  }
+});
+
+test("unsent files stay out of projects, links and temporary chats, and theirs out of a New chat", async () => {
+  for (const [other, temporary] of [
+    [{ new: "p", project: "p1" }, false],
+    [{ project: "p1" }, false],
+    [{ new: "query-1" }, false],
+    [{ new: "secret" }, true],
+    [{ new: "character" }, false],
+  ] satisfies [Search, boolean][]) {
+    const c = chat({ new: "draft" });
+    await c.open({ new: "first" });
+    c.attach();
+    c.temporary(temporary);
+    await c.open(other);
+    assert.equal(c.files(), 0, `into ${JSON.stringify(other)}`);
+    c.attach();
+    c.temporary(false);
+    await c.open({ new: "last" });
+    assert.equal(c.files(), 0, `out of ${JSON.stringify(other)}`);
+  }
+});
+
+test("a chat that becomes temporary or a project's in place keeps its files to itself", async () => {
+  const temporary = chat({ new: "draft" });
+  await temporary.open({ new: "first" });
+  temporary.temporary(true);
+  temporary.attach();
+  temporary.temporary(false);
+  await temporary.open({ new: "second" });
+  assert.equal(temporary.files(), 0);
+  const project = chat({ new: "draft" });
+  await project.open({ new: "first" });
+  await project.open({ new: "first", project: "p1" });
+  project.attach();
+  await project.open({ new: "second" });
+  assert.equal(project.files(), 0);
+  await project.open({ new: "second", project: "p1" });
+  await project.open({ new: "second" });
+  project.attach();
+  await project.open({ new: "third" });
+  assert.equal(project.files(), 2, "out of the project again");
+});
+
+test("the saved copy comes back only in the kind of chat it was made in", async () => {
+  // N New chat, A and B projects, T a temporary chat, S a saved chat.
+  for (const [way, kept] of [["NTN", 1], ["NSN", 1], ["NTB", 0], ["NSB", 0], ["NNTB", 0], ["BTB", 1], ["BSB", 1], ["BSA", 0], ["BTN", 0], ["BSN", 0]] as const) {
+    const c = chat({ new: "draft" });
+    for (const [at, to] of [..."N", ...way].entries()) {
+      c.temporary(to === "T");
+      if (to === "S") c.leave();
+      else await c.open({ new: `${way}-${at}`, ...(to === "A" || to === "B" ? { project: to } : {}) });
+      if (at === 1) c.save();
+    }
+    assert.equal(c.saved(), kept, way);
+  }
+  const picked = chat({ new: "draft" });
+  await picked.pick("p1");
+  assert.equal(picked.saved(), 1, "a project picked for the draft takes them along");
+});
+
+test("a draft is given up with its files, and only then", async () => {
+  const c = chat({ new: "draft" });
+  await c.open({ new: "first" });
+  const before = c.epoch();
+  await c.open({ new: "second" });
+  assert.equal(c.epoch(), before);
+  await c.open({ new: "query-1" });
+  assert.equal(c.epoch(), before + 1);
+  await c.pick("p1");
+  assert.equal(c.epoch(), before + 1, "a project picked for it keeps it");
 });
 
 test("a project picked for a link's chat does not keep its files for a later new chat", async () => {

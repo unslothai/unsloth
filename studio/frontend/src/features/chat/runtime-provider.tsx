@@ -190,7 +190,7 @@ import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./too
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
 import { useCharactersStore } from "@/features/characters/store";
-import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
+import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
 import { endLeftTemporaryChats, endTemporaryChat, keepTemporaryChat } from "./utils/temporary-chat-end";
 import { takeCarriedDraft } from "./utils/draft-project-pick";
@@ -357,6 +357,8 @@ import {
   type RunCheckpointScheduler,
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
+import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
+import { keepDraftFiles } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -3315,6 +3317,8 @@ function useStudioRuntimeAdapters(
         const { id, remoteId } = aui.threadListItem().getState();
         const switchState = newThreadSwitchStateRef?.current;
         const draftAttempt = switchState?.draftAttempt;
+        const { incognito, draftEpoch } = useChatRuntimeStore.getState();
+        const temporary = incognito && !detached;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
         return () => {
@@ -3328,7 +3332,8 @@ function useStudioRuntimeAdapters(
           if (isChatThreadDeleted(current.remoteId ?? id)) return false;
           if (remoteId) return true;
           const latest = newThreadSwitchStateRef?.current;
-          if (latest?.draftAttempt === draftAttempt) return true;
+          const kept = !temporary || useChatRuntimeStore.getState().draftEpoch === draftEpoch;
+          if (kept && latest?.draftAttempt === draftAttempt) return true;
           // Only this add's own draft saving qualifies, not a later draft reusing the runtime.
           return Boolean(current.remoteId && draft?.initialized);
         };
@@ -3415,6 +3420,12 @@ type NewThreadSwitchState = {
   // Two switches for the same nonce can be in flight.
   attempt: number;
   draftAttempt: number;
+  // The draft epoch of a New chat; null for a project, temporary chat or link.
+  plainDraft: number | null;
+  // The project whose unsent files are saved.
+  draftProject?: string | null;
+  // The composer on screen is still the saved chat's.
+  savedShown?: boolean;
   attachmentDraft?: AttachmentDraft;
   pendingSavedThreadIds: PendingSavedThreadSwitch[];
   // ?new= survives materialization, so the nonce/thread pair tells return from new.
@@ -3457,6 +3468,8 @@ function ThreadAutoSwitch({
       return;
     }
     newThreadSwitchStateRef.current.activeNonce = null;
+    newThreadSwitchStateRef.current.plainDraft = null;
+    newThreadSwitchStateRef.current.savedShown = true;
     if (mainThreadId !== threadId) {
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
@@ -3600,7 +3613,12 @@ function ThreadNewChatSwitch({
       return;
     }
     const switchState = newThreadSwitchStateRef.current;
+    const { incognito } = useChatRuntimeStore.getState();
+    const savesFiles = !incognito && !awaitsTemporaryCharacterChat(nonce) && !isQueryDraftId(nonce);
+    const plain = savesFiles && !projectId;
+    const plainDraft = () => (plain ? useChatRuntimeStore.getState().draftEpoch : null);
     if (switchState.activeNonce === nonce) {
+      switchState.plainDraft = plainDraft();
       return;
     }
     const recorded =
@@ -3630,10 +3648,21 @@ function ThreadNewChatSwitch({
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
     }
-    const sameDraft = switchState.hasSwitched && takeCarriedDraft(projectId, nonce);
+    // New chat keeps its unsent text, so the files stay too.
+    const sameDraft =
+      switchState.hasSwitched && (takeCarriedDraft(projectId, nonce) || (plain && switchState.plainDraft === plainDraft()));
     const shouldClearAttachments = switchState.hasSwitched && !sameDraft;
+    if (shouldClearAttachments) useChatRuntimeStore.getState().giveUpDraft();
+    if (savesFiles) {
+      // A temporary or saved chat in between leaves the saved copy, which would come back here.
+      if (shouldClearAttachments && (projectId || null) !== (switchState.draftProject || null)) {
+        void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
+      }
+      switchState.draftProject = projectId;
+    }
+    switchState.plainDraft = plainDraft();
     const clearAfterSwitch =
-      shouldClearAttachments && switchState.activeNonce === null;
+      shouldClearAttachments && (switchState.activeNonce === null || switchState.savedShown === true);
     const attempt = switchState.attempt + 1;
     switchState.attempt = attempt;
     if (!sameDraft) switchState.draftAttempt = attempt;
@@ -3688,6 +3717,7 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            switchStateNow.savedShown = false;
             // An unsent chat keeps its thread under a new address, so no change of thread records it below.
             const { mainThreadId: landed } = aui.threads().getState();
             const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
@@ -4790,6 +4820,7 @@ export function ChatRuntimeProvider({
     hasSwitched: false,
     attempt: 0,
     draftAttempt: 0,
+    plainDraft: null,
     pendingSavedThreadIds: [],
     nonceThread: null,
     landedAttempt: 0,
@@ -4824,7 +4855,12 @@ export function ChatRuntimeProvider({
   useEffect(endLeftTemporaryChats, []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
+      const { incognito, draftEpoch } = useChatRuntimeStore.getState();
+      const { activeNonce, plainDraft } = newThreadSwitchStateRef.current;
+      // A project's unsent files are still in the composer.
+      const othersDraft = activeNonce !== null && plainDraft === null;
       newThreadSwitchStateRef.current.hasSwitched = true;
+      newThreadSwitchStateRef.current.plainDraft = incognito || othersDraft ? null : draftEpoch;
     }
   }, [initialThreadId, newThreadNonce]);
 

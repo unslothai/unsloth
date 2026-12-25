@@ -51,6 +51,7 @@ type Destination = {
   draft: string;
   project: string | null;
   runtimeId: string;
+  epoch?: number;
 };
 const original: Destination = {
   key: "project:project-a:draft-one",
@@ -69,6 +70,7 @@ function ownerFor(destination: Destination): string {
     `const ${declaration.getText(source)}; return nativeAttachmentOwner;`,
     {
       threadListItemId: destination.runtimeId,
+      draftEpoch: destination.epoch ?? 0,
       nativeAttachmentOwnerScope: destination.project
         ? `project:${destination.project}:${destination.draft}`
         : null,
@@ -339,6 +341,11 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
       [
         "a new draft in the same project",
         { ...original, key: "project:project-a:draft-two", draft: "draft-two" },
+        false,
+      ],
+      [
+        "the chat after a temporary one",
+        { ...original, key: "single:next", epoch: 1 },
         false,
       ],
     ] as const) {
