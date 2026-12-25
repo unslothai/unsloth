@@ -479,24 +479,6 @@ def _rolling_fit(fit, requested_policy, thread_id):
     return functools.partial(checkpoint.fit_keeping_requests, fit)
 
 
-def _fit_without_reset(
-    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
-):
-    from core.inference.turn_record import fit_without_reset
-    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
-    return fit_without_reset(
-        messages,
-        turn_record,
-        context_length = context_length,
-        max_tokens = max_tokens,
-        count_tokens = count_tokens,
-        estimate_message = kwargs["estimate_message"],
-        source = kwargs.get("source"),
-        searchable = bool(kwargs.get("searchable")),
-        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
-    )
-
-
 def _fit_rolling_remembered(messages, kwargs, fit):
     """`fit_rolling_context`, remembering the cut in memory when the caller has no thread to save it on.
 
@@ -729,6 +711,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import (
     TurnRecord,
+    fit_without_reset as _fit_without_reset,
     recall_budget as later_recall_budget,
     request_text,
 )
@@ -2916,7 +2899,6 @@ def _archive_and_recall(
             return result
 
         if turn_record is not None and turn_record.shown_in(conversation):
-            # The record quotes this turn's own results; only earlier turns are left to recall.
             branch_messages = query_messages
             if sum(message.get("role") == "user" for message in query_messages or ()) < 2:
                 result["counts"] = counts
@@ -10180,6 +10162,12 @@ def _dflash_default_draft_n_max(
             n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
+
+
+def _dflash_adaptive_ok(caps: Optional[Mapping[str, Any]], slots: int) -> bool:
+    """The adaptive depth differs per chat, but DFlash2 needs one depth for all chats of a batch: with several chats
+    writing at once llama-server aborts. A fixed depth is safe."""
+    return bool((caps or {}).get("supports_spec_draft_adaptive")) and slots == 1
 
 
 def _dflash_wants_adaptive(
@@ -56254,6 +56242,7 @@ class LlamaCppBackend:
                 )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
+                    n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     spilled = _spec_target_spilled
                     or _extra_args_draft_offloaded_to_cpu(
@@ -62963,6 +62952,7 @@ class LlamaCppBackend:
         spilled: bool = False,
         target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
+        n_parallel: int = 1,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -63148,7 +63138,7 @@ class LlamaCppBackend:
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
                     muse = getattr(self, "_architecture", None) == "muse-glimmer",
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             if (
                 split_across_gpus
@@ -63285,7 +63275,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             ):
                 flags.append("--spec-draft-adaptive")
@@ -69071,7 +69061,7 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or refits stack more; a reset drops the last, so it may recall again.
+        # Once, or refits stack more; a reset drops it, so it may recall again.
         _conversation_recall_done = False
         _epoch_recall_ids: set[int] = set()
         _recall_released = False
@@ -72563,7 +72553,6 @@ class LlamaCppBackend:
                     _reset_price: dict = {}
 
                     def _next_fit_drops() -> bool:
-                        """The next fit cannot reset, so it drops the oldest results and notes them."""
                         return (
                             not _iteration_can_reset
                             or not _request_uses_checkpoint(context_policy)
@@ -72669,7 +72658,6 @@ class LlamaCppBackend:
                         return _reset_price[shorten_call]
 
                     def _after_larger_fit(probe, shorten_call = False):
-                        """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
                         if not _preflight_succeeded or not _next_fit_drops():
                             return None
                         pending = with_newest_notes_alone([*conversation, probe])
@@ -72709,7 +72697,6 @@ class LlamaCppBackend:
                         room = _room_past(price)
                         page = int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
                         if room < page:
-                            # As beside a whole call: the next fit drops more for a larger result.
                             larger = _after_larger_fit(probe, shorten_call = True)
                             if larger is not None:
                                 room = max(room, min(page, _room_past(larger)))
@@ -73214,12 +73201,10 @@ class LlamaCppBackend:
                                     and decision.tool_call_id
                                     and _exact_prompt_tokens is not None
                                 ):
-                                    # Room that the next fit makes comes first: then this call keeps its text.
                                     _price = _after_next_fit(_size_probe, any_tool = True)
                                     if _price is not None:
                                         _freed = _room(_iteration_max_tokens, min(_spent, _price))
                                         _result_budget = max(_result_budget, min(_freed, _share))
-                                    # Without it, the next fit shortens this call anyway once it is over the budget.
                                     _own = (
                                         _room_without_own_text(
                                             _size_probe, _result_max_tokens, _pending_args
