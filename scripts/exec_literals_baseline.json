@@ -54,9 +54,9 @@
     {
       "file": "studio/backend/core/training/reward_worker_main.py",
       "sink": "compile",
-      "digest": "bff4be78ca0e31c0",
+      "digest": "a47dfc5534409ae4",
       "count": 1,
-      "reason": "Compiles the user's own Python reward source inside the os_sandbox reward worker (python_rewards.py launches it like the chat Python tool); running that code is the feature, and the sandbox is the boundary."
+      "reason": "Compiles the user's own Python reward source inside the os_sandbox reward worker (python_rewards.py launches it like the chat Python tool), under the path of the copy the worker saved in its own folder; running that code is the feature, and the sandbox is the boundary."
     },
     {
       "file": "studio/backend/core/training/reward_worker_main.py",
