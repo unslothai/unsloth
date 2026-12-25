@@ -14059,6 +14059,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from ._residual_width import residual_stream_width
 
 
 def _gc_keep_max_bytes(device = None):
@@ -14227,7 +14228,9 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.plan_shape = None
+        self.given_shape = self.plan_shape = None
+        self.whole = 1
+        self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -14324,6 +14327,7 @@ class _AutoCheckpointSkip:
             handle = register_optimizer_step_pre_hook(_optimizer_pre_hook)
             self.handles.append(handle)
             weakref.finalize(self, handle.remove)
+        self._watch_relayout(True)
         model._unsloth_auto_skip = self
         return self
 
@@ -14331,6 +14335,7 @@ class _AutoCheckpointSkip:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        self._watch_relayout(False)
         if getattr(self.model, "_unsloth_auto_skip", None) is self:
             del self.model._unsloth_auto_skip
 
@@ -14399,6 +14404,54 @@ class _AutoCheckpointSkip:
             return tuple(args[0].shape[:2])
         return None
 
+    def _document_rows(self):
+        return getattr(self.model, "_unsloth_packed_rows_per_document", False)
+
+    def _watch_relayout(self, on):
+        for module in self.model.modules():
+            if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+                module.__dict__.pop("_unsloth_on_relayout", None)
+                if on:
+                    module._unsloth_on_relayout = self._on_relayout
+
+    def _on_relayout(self, cells):
+        """This forward splits its packed rows into document groups of `cells` padded tokens, before any layer runs."""
+        if torch.compiler.is_compiling() or not (self.model.training and torch.is_grad_enabled()):
+            return
+        if self.layer_bytes is None:
+            self.given_shape = (1, cells)
+        elif self.sizing is not None:
+            usual, count = self.last_forward[1], self.count_for(1, cells)
+            self.last_forward = ((1, cells), min(usual, count))
+            if count < usual:
+                self._apply(count)
+                self.forward_count = count
+                self._recount_offload()
+
+    def _size_whole_forward(self):
+        """Documents of mixed lengths run in several groups, and only one group was measured."""
+        given = math.prod(self.given_shape or (0,))
+        self.whole = max([1, *(given / n for n in self.measured_cells.values())])
+        if self.whole > 1:
+            self.layer_bytes = int(self.layer_bytes * self.whole)
+            self.layer_bytes_min = int(self.layer_bytes_min * self.whole)
+            self.kind_bytes = {k: int(v * self.whole) for k, v in self.kind_bytes.items()}
+
+    def _layer_shape(self, hidden):
+        """(batch, tokens) of a layer input: [batch, tokens, hidden], [tokens, hidden] when packed, or
+        [batch, tokens, streams, hidden] with several residual streams."""
+        if self.given_shape is not None and self._document_rows():
+            # Packed documents run on rows of their own there, in several groups: count the whole forward.
+            return self.given_shape
+        shape = hidden.shape[:-1]
+        if len(shape) == 3:
+            config = getattr(self.model, "config", None)
+            if callable(getattr(config, "get_text_config", None)):
+                config = config.get_text_config()
+            if residual_stream_width(config, hidden = 1) == shape[-1]:
+                shape = shape[:-1]
+        return math.prod(shape[:-1]), shape[-1]
+
     def _model_pre_hook(
         self,
         module,
@@ -14413,6 +14466,8 @@ class _AutoCheckpointSkip:
         device = self._plan_device()
         if device is None:
             return
+        if self.layer_bytes is None:
+            self.given_shape = self._input_shape(args, kwargs)
         if self.started is None:
             # Step-local peak: a model-loading spike must not count as activations. The quiet default leaves the
             # user's peak statistics alone and sizes from the all-time peak instead (never lower: conservative).
@@ -14480,8 +14535,9 @@ class _AutoCheckpointSkip:
             return
         hidden = args[0] if args and torch.is_tensor(args[0]) else None
         if hidden is not None and hidden.is_cuda:
-            self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
-            self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
+            self.layer_batch, self.layer_rows = self._layer_shape(hidden)
+            if self._document_rows():
+                self.measured_cells[index] = max(1, math.prod(hidden.shape[:2]))
             self.before = (
                 index,
                 torch.cuda.memory_allocated(hidden.device),
@@ -14662,6 +14718,7 @@ class _AutoCheckpointSkip:
     def plan(self, device):
         self.remove()
         self._recheck_probes()
+        self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
         # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
@@ -14808,6 +14865,7 @@ class _AutoCheckpointSkip:
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
             self._install_step_hooks(device)
+            self._watch_relayout(True)
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
         if multi is None:
@@ -14892,7 +14950,7 @@ class _AutoCheckpointSkip:
             max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
         )
         measured = [i for i in self.measured if i in cost and i not in last.values()]
-        self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
+        self.extra = sum(cost[i] for i in measured) / self.whole if self.non_reentrant else 0
 
     def _chosen(self, count):
         chosen = []
