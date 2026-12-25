@@ -1773,7 +1773,7 @@ def _probe_cache_key(model_name: str) -> str:
     return f"{config_path}\0{st.st_size}:{st.st_mtime_ns}"
 
 
-# Spawned workers start with the dict above empty, so local-dir verdicts also persist on disk.
+# Spawned workers start with the dict above empty, so verdicts also persist on disk.
 _PROBE_DISK_CACHE_NAME = "transformers_tier_probe.json"
 _PROBE_DISK_CACHE_MAX = 256
 
@@ -1787,6 +1787,14 @@ def _local_config_sha(model_name: str) -> str | None:
         return hashlib.sha256((path / "config.json").read_bytes()).hexdigest()
     except (OSError, ValueError):
         return None
+
+
+def _hub_config_sha(model_name: str, cfg: dict | None) -> str | None:
+    """sha256 of a Hub id and its config, or None when the config alone does not decide the parse."""
+    # "configuration_files" sends AutoConfig to another file. The id counts: AutoConfig may guess the type from it.
+    if not isinstance(cfg, dict) or "configuration_files" in cfg or _safe_is_dir(Path(model_name)):
+        return None
+    return hashlib.sha256(json.dumps([model_name, cfg], sort_keys = True).encode()).hexdigest()
 
 
 def _tier_transformers_version(target_dir: str) -> str | None:
@@ -1836,7 +1844,12 @@ def _probe_disk_lookup(disk_key: str, venvs: dict) -> str | None:
     if not isinstance(tier, str) or not isinstance(walked, list) or not walked:
         return None
     for item in walked:
-        if not (isinstance(item, list) and len(item) == 2 and item[0] in venvs):
+        if not (
+            isinstance(item, list)
+            and len(item) == 2
+            and isinstance(item[0], str)
+            and item[0] in venvs
+        ):
             return None
         if _tier_transformers_version(venvs[item[0]][0]) != item[1]:
             return None
@@ -1884,7 +1897,7 @@ def _probe_tier(
     include_default: bool = False,
     floor: str = "530",
 ) -> str:
-    """Lowest tier whose parser loads config; uncertain results use floor, uncached. No Hub sha: it imports huggingface_hub before sidecar is on sys.path."""
+    """Lowest tier whose parser loads config; uncertain results use floor, uncached. Hub ids are saved by config content, not commit: a commit lookup imports huggingface_hub before the sidecar is on sys.path."""
     if os.environ.get("UNSLOTH_DISABLE_TIER_PROBE", "").lower() in ("1", "true", "yes", "on"):
         return floor
     key = _probe_cache_key(model_name)
@@ -1910,6 +1923,9 @@ def _probe_tier(
     order = (("default",) + sidecar_order) if include_default else sidecar_order
 
     config_sha = _local_config_sha(model_name)
+    from_hub = config_sha is None
+    if from_hub:
+        config_sha = _hub_config_sha(model_name, _cached_config_json(model_name, hf_token))
     disk_key = None
     if config_sha is not None:
         disk_key = f"{config_sha}:floor={floor}:def={int(include_default)}:order={','.join(order)}"
@@ -1929,6 +1945,17 @@ def _probe_tier(
             return disk_tier
     walked: list = []
 
+    def _probe_saw_config() -> bool:
+        """The verdict belongs to config_sha: the file did not change between our read and the child's."""
+        if not from_hub:
+            return _local_config_sha(model_name) == config_sha
+        # The child left its copy in the hub cache. Keep only a first-tier success: a killed child
+        # reads as a parse failure, which must not outlive this process.
+        return (
+            len(walked) == 1
+            and _hub_config_sha(model_name, _config_json_from_hf_cache(model_name)) == config_sha
+        )
+
     def _cache(tier: str, *, skipped: bool) -> str:
         # Don't pin a result that depended on a skipped lower tier; re-probe next call.
         if not skipped:
@@ -1936,7 +1963,7 @@ def _probe_tier(
             if (
                 disk_key is not None
                 and all(v is not None for _, v in walked)
-                and _local_config_sha(model_name) == config_sha
+                and _probe_saw_config()
             ):
                 _probe_disk_store(disk_key, tier, walked)
         return tier
