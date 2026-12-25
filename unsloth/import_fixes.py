@@ -2105,7 +2105,7 @@ def _wrapped_tool(tool):
 
 
 def _decode_tool_schemas(tools):
-    """Decodes a dataset's tools that are each their own JSON string (When2Call). A list with
+    """Decodes a dataset's tools that are each their own JSON string. A list with
     anything unreadable is returned as is, for the error transformers raises."""
     if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
         return tools
