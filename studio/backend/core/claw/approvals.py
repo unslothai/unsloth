@@ -456,13 +456,14 @@ class ApprovalBroker:
         if any(r.change == change for r in self.pending()):
             return
         now = int(time.time() * 1000)
+        lines = changed_lines(change[1], change[2])
         request = ApprovalRequest(
             key = self._new_key(),
             kind = "tool",
             approval_id = None,
             session_id = "",
             tool = "edit_file",
-            summary = change[0],
+            summary = f"{change[0]}\n{lines}"[:SUMMARY_CHARS],
             host_access = False,
             origin = turn.origin,
             thread_id = turn.thread_id,
@@ -471,7 +472,7 @@ class ApprovalBroker:
             browser = None,
             created_at = now,
             expires_at = now + int(turn.timeout_s * 1000),
-            detail = f"{change[0]}\n\n{changed_lines(change[1], change[2])}",
+            detail = f"{change[0]}\n\n{lines}",
             change = change,
         )
         self.requests[request.key] = request

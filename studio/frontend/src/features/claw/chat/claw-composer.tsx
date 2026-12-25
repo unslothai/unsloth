@@ -149,7 +149,12 @@ export function ClawComposerTop(): ReactElement | null {
       {waitingFor
         .filter((approval) => approval.kind === "tool" && approval.tool_call_id === null)
         .map((approval) => (
-          <ApprovalItem key={approval.key} approval={approval} />
+          <div
+            key={approval.key}
+            className="glass-float-surface w-full rounded-[calc(22px*var(--ui-space-scale,1))] bg-white p-4 shadow-[var(--composer-shadow)] dark:bg-card"
+          >
+            <ApprovalItem approval={approval} />
+          </div>
         ))}
       {waiting ? (
         <p
