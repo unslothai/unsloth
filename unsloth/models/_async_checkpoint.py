@@ -8,6 +8,14 @@ import time
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 __all__ = [
     "async_checkpoint_enabled",
     "install_async_checkpoint",
@@ -103,7 +111,7 @@ def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup")
             files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
         else:
             continue
-        path = parts[2].strip("/")
+        path = cgroup_path_in_mount(base, parts[2]).strip("/")
         while True:
             directory = os.path.join(base, path) if path else base
             limit = _read_int(os.path.join(directory, files[0]))

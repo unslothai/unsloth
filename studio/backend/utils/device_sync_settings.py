@@ -20,6 +20,7 @@ FIELD_MERGED_SECTIONS = (
     "agentMenu",
     "material",
     "globalSystemPrompt",
+    "characters",
 )
 MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024
 BACKGROUND_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")

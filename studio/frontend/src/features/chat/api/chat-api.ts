@@ -194,6 +194,32 @@ export class StreamInterruptedError extends Error {
   }
 }
 
+type StreamErrorFrame = {
+  message?: string;
+  type?: string;
+  code?: unknown;
+  retry_after?: string;
+  metadata?: { retry_after?: string; terminal?: boolean };
+};
+
+// OpenAI in an open stream (sent on as a 502) and ChatGPT only name the limit.
+const NAMES_RATE_LIMIT =
+  /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
+const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
+
+class ProviderStreamError extends Error {
+  /** Undefined for a used-up quota or a terminal error, which no wait clears. */
+  readonly providerStatus: number | undefined;
+  readonly retryAfter: string | undefined;
+  constructor({ message = "", type, code, retry_after, metadata }: StreamErrorFrame) {
+    super(message || "Stream error");
+    const limited = [type, code, message].some((name) => NAMES_RATE_LIMIT.test(String(name)));
+    if (!metadata?.terminal && !NAMES_USED_UP_QUOTA.test(message))
+      this.providerStatus = limited ? 429 : Number(code);
+    this.retryAfter = retry_after ?? metadata?.retry_after;
+  }
+}
+
 const LENGTH_STOP_ADVICE: Record<LengthStopCause, string> = {
   max_tokens:
     "The model reached the Max Tokens limit before producing a final answer. " +
@@ -425,9 +451,21 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
+function isApiMonitorEntry(
+  entry: ApiMonitorEntry | null | undefined,
+): entry is ApiMonitorEntry {
+  return typeof entry?.id === "string" && typeof entry.endpoint === "string";
+}
+
+// `parseJsonOrThrow` turns a truncated 2xx body into null. Both monitor reads reject it here:
+// callers merge the result in a React state updater, where a throw replaces the page.
 export async function getApiMonitor(): Promise<ApiMonitorResponse> {
   const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+  const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
+  if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
+    throw new Error("Invalid API monitor response");
+  }
+  return snapshot;
 }
 
 export async function getApiMonitorEntry(
@@ -437,7 +475,11 @@ export async function getApiMonitorEntry(
   const response = await authFetch(
     `/api/inference/monitor/${encodeURIComponent(id)}${includePrompt ? "" : "?include_prompt=false"}`,
   );
-  return parseJsonOrThrow<ApiMonitorEntry>(response);
+  const entry = await parseJsonOrThrow<ApiMonitorEntry | null>(response);
+  if (!isApiMonitorEntry(entry)) {
+    throw new Error("Invalid API monitor entry");
+  }
+  return entry;
 }
 
 export async function clearApiMonitor(): Promise<void> {
@@ -1560,13 +1602,11 @@ export async function searchAllProjectFiles(
 export async function readProjectFile(
   projectId: string,
   path: string,
-  signal?: AbortSignal,
+  folder?: number,
 ): Promise<Blob> {
   const query = new URLSearchParams({ path });
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "files/content")}?${query}`,
-    { signal },
-  );
+  if (folder !== undefined) query.set("folder", String(folder));
+  const response = await authFetch(`${projectFilesUrl(projectId, "files/content")}?${query}`);
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
@@ -2661,9 +2701,9 @@ export async function* streamChatCompletions(
 
         const parsed = JSON.parse(dataText) as
           | OpenAIChatChunk
-          | { type?: string; content?: string; error?: { message?: string } };
+          | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          throw new Error(parsed.error.message || "Stream error");
+          throw new ProviderStreamError(parsed.error);
         }
         if ("type" in parsed && parsed.type === "skill_load") {
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;

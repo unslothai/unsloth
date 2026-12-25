@@ -107,8 +107,15 @@ def _require_readable(path: str, depth: int = 0) -> None:
     from fastapi import HTTPException
 
     from core.training.account_jobs import visible_cached_path
+    from utils.paths.path_utils import is_network_or_device_path
 
-    path = os.path.abspath(os.path.expanduser(path))
+    # As the decoders open it: `~` is a plain name, and `..` steps up from where a link leads.
+    if os.pardir in re.split(r"[\\/]", path):
+        if is_network_or_device_path(path):
+            _refuse(path)
+        parent, name = os.path.split(path)
+        path = os.path.join(os.path.realpath(parent), name)
+    path = os.path.abspath(path)
     try:
         visible_cached_path(path, "dataset")
         return

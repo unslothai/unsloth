@@ -116,11 +116,12 @@ def _ran(text: str, plot = False) -> dict:
         ("view_image", "p.png" + MARKED, {"text": "p.png", "images": [PNG]}),
         ("terminal", BIG + PLOT, _ran(BIG, plot = True)),
         ("terminal", "plain", _ran("plain")),
+        ("terminal", "ran" + "\n__FOLDER__:1" + PLOT, {**_ran("ran", plot = True), "folder": 1}),
         ("view_image", "text\n__MCP_IMAGES__: and more", None),
         ("view_image", "text\n__MCP_IMAGES__:[{broken", None),
         ("web_fetch", "a page" + PLOT, None),
     ],
-    ids = ["image", "plot", "plain", "mention", "malformed", "page"],
+    ids = ["image", "plot", "plain", "folder", "mention", "malformed", "page"],
 )
 def test_the_agents_saved_results_reach_the_cards_as_they_did_live(
     client, monkeypatch, tool, saved, shown

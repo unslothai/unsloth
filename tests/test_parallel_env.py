@@ -602,7 +602,6 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(cp = 2, cp_backend = "ring", windowed = True), "cp x attention", "cp_backend=ulysses"),
         (dict(cp = 2, torch = (2, 6)), "cp x torch", "upgrade torch"),
         (dict(pp = 2, trainer = "grpo"), "pp x trainer", "drop pp"),
-        (dict(pp = 2, packing = True), "pp x packing", "packing = False"),
         (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
@@ -1126,7 +1125,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         and ", two stages" not in c.name
         and ", two ranks" not in c.name
     ]
-    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 8
+    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 9
     proven = sorted(c.name for c in moe if not c.missing())
     assert "MoE qwen3_moe x lora+experts x aux off x cp" in proven
     assert "MoE qwen3_moe x full x aux off x fsdp2" in proven

@@ -319,6 +319,7 @@ jobs:
             tests/studio/test_training_worker_contracts.py \
             tests/kaggle/test_studio_gpu_harness.py \
             tests/kaggle/test_studio_tabs.py \
+            tests/test_cgroup_path.py \
             tests/test_ci_backend_pytest_shards.py \
             tests/test_cli_chat_keeps_prompt_whitespace.py \
             tests/test_cli_export_unpacking.py \

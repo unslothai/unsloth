@@ -26,6 +26,7 @@ import { downloadImagePart } from "./image";
 import {
   isSandboxToolResult,
   type SandboxFile,
+  folderSession,
   sandboxFilePath,
 } from "./sandbox-files";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
@@ -496,7 +497,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && localImageName ? (
           <SandboxMediaFigure
             kind="image"
-            url={sandboxFilePath(localResult.sessionId, localImageName)}
+            url={sandboxFilePath(folderSession(localResult), localImageName)}
             filename={baseName(localImageName)}
             title={imageTitle}
             caption={captionPrompt}
@@ -651,7 +652,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && videoFile ? (
           <SandboxMediaFigure
             kind="video"
-            url={sandboxFilePath(localResult.sessionId, videoFile.name)}
+            url={sandboxFilePath(folderSession(localResult), videoFile.name)}
             filename={baseName(videoFile.name)}
             title={prompt || "Generated video"}
             caption={prompt}

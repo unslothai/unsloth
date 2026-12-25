@@ -121,6 +121,11 @@ Read on when the unread part is likely to answer the question better than anothe
 
 _PAGE_PART_LABEL = "[Characters {} to {} of {} on {}]"
 
+_NO_REPLY_PROMPT = """
+The user cannot reply before the report is finished. Write the full report now, even where the chat
+instructions say to ask something or wait first.
+"""
+
 
 def _planner_response_format(max_steps: int) -> dict:
     return {

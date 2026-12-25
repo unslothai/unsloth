@@ -364,6 +364,26 @@ else:
     Float8Tensor = type(None)
 
 
+def float8_block_linear(
+    X,
+    W,
+    bias = None,
+):
+    """X @ W.t() for a torchao Float8Tensor with 128 x 128 scales (load_in_fp8 = "block") through fp8_linear, as for an
+    FP8 repository, else None. torchao's own kernel compiles and times 48 variants per weight shape and per power of
+    two of rows, minutes in the first step of a model with many layer shapes."""
+    if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
+        return None
+    codes, scale = W.qdata, W.scale
+    if _nvfp4_is_transposed_view(codes):
+        # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
+        scale = scale.t()
+    if X.dtype not in (torch_bfloat16, torch_float16):
+        X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
+    out = fp8_linear(X, codes, scale)
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def QUANT_STATE(W):
     return getattr(W, "quant_state", None)
 
@@ -843,12 +863,13 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
-_nf4_lora_linear = _gguf_lora_linear = _fp8_lora_linear = None
+_nf4_lora_linear = _gguf_lora_linear = _gguf_lora_prompt = _fp8_lora_linear = None
 if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
         from .gguf_lora_rows_hip import fp8_lora_linear as _fp8_lora_linear
         from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_prompt as _gguf_lora_prompt
     except Exception:
         pass
 _INT8_DECODE = False
@@ -2626,10 +2647,14 @@ def fast_linear_forward(
     if (
         _gguf_lora_linear is not None
         and temp_lora is None
-        and bsz <= 16
+        and bsz <= 128
         and (
             getattr(type(W_quant), "_unsloth_gguf_blocks", False)
-            or (W.dtype is torch.float8_e4m3fn and isinstance(W_quant, torch_Tensor))
+            or (
+                bsz <= 16  # FP8 with more rows is not measured
+                and W.dtype is torch.float8_e4m3fn
+                and isinstance(W_quant, torch_Tensor)
+            )
         )
         and (lora_A is None) == (lora_B is None)
         and not _is_compiling()
@@ -2709,6 +2734,8 @@ def fast_linear_forward(
             if out is None:
                 out = flat.view(bsz, 1, -1)
             lora_added = True
+        elif isinstance(W, Float8Tensor) and (block := float8_block_linear(X, W)) is not None:
+            out = block
         else:
             out = torch_matmul(X, W.t(), out = out)
     elif type(W_quant) is NVFP4QuantState:
@@ -3124,6 +3151,20 @@ def matmul_lora(
         reshape = True
     else:
         reshape = False
+    if (
+        _gguf_lora_prompt is not None
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and not torch.is_grad_enabled()
+        and not _is_compiling()
+        # The launch reads raw pointers and drops tangents, which no_grad keeps.
+        and not (_functorch_active() or _forward_ad_active())
+        and W.stride(-1) == 1  # the blocks, not their transposed view for a backward
+        and (A is None) == (B is None)
+    ):
+        # Radeon: a short prompt goes through a packed GGUF layer in one launch, the LoRA before the one rounding.
+        done = _gguf_lora_prompt(X, W_quant, A, B, s, out)
+        if done is not None:
+            return done.view(batch, seq_len, -1) if reshape else done
     if XA is not None and XA.dim() == 3:
         XA = XA.reshape(-1, XA.shape[-1])
     # Every branch below writes `out` before the LoRA term reads XA: recompute a caller's XA that shares it.
@@ -3156,12 +3197,16 @@ def matmul_lora(
     )
     if isinstance(W, Float8Tensor):
         assert W.ndim == 2
-        if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
-            # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
-            W = W.dequantize()
+        block = float8_block_linear(X, W)
+        if block is not None:
+            out = block
         else:
-            W = W.contiguous()
-        out = torch_matmul(X, W.t(), out = out)
+            if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
+                # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
+                W = W.dequantize()
+            else:
+                W = W.contiguous()
+            out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
     elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:

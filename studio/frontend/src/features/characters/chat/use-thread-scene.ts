@@ -69,8 +69,3 @@ export function useThreadScene(threadId: string | null | undefined): ThreadScene
     return { threadId, scene, cast, persona: resolvePersona(scene, personas, accountName), isGroup, soloAssistant };
   }, [threadId, scene, characters, personas, accountName]);
 }
-
-/** Whether this thread is a character chat, for UI outside CharacterStage. */
-export function useIsCharacterChat(threadId: string | null | undefined): boolean {
-  return useThreadScene(threadId) !== null;
-}

@@ -1150,6 +1150,9 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:(\d+)(?=\n__IMAGES__:|\Z)")
+
+
 def split_image_names(result: str) -> tuple[str, list[str]]:
     """Validated envelopes only; every one is stripped, and cut once so long MCP output stays linear."""
     marker = "\n__IMAGES__:"
@@ -1258,7 +1261,7 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = split_created_files(result)[0]
+        result = _FOLDER_SENTINEL.sub("", split_created_files(result)[0])
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = split_image_names(result)[0]
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
@@ -1270,7 +1273,11 @@ def card_result(name: str, result: Any, session_id: "str | None") -> Any:
     """Mirrors recoveredToolResult in generation-tool-recovery.ts."""
     if not isinstance(result, str):
         return result
-    text, files = split_created_files(result) if name in _FILE_SENTINEL_TOOLS else (result, [])
+    text, files, ran = result, [], None
+    if name in _FILE_SENTINEL_TOOLS:
+        text, files = split_created_files(result)
+        ran = _FOLDER_SENTINEL.search(text)
+        text = _FOLDER_SENTINEL.sub("", text)
     shown, pictures = split_mcp_images(text)
     if pictures:
         return {"text": shown, "images": pictures}
@@ -1285,6 +1292,7 @@ def card_result(name: str, result: Any, session_id: "str | None") -> Any:
             "images": names,
             "sessionId": session_id or "_default",
             "files": files,
+            **({"folder": int(ran[1])} if ran else {}),
         }
     return result
 
@@ -2099,6 +2107,9 @@ class ToolLoopController:
 
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
+        together = self._batch_start is not None and any(
+            call.key == decision.key for call in self._history[self._batch_start :]
+        )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2109,7 +2120,8 @@ class ToolLoopController:
         )
         result = decision.noop_result
         if decision.action == "duplicate":
-            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + 1
+            # Twice in one reply: the model has not seen the first one's result, so it ignored nothing.
+            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + (not together)
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True

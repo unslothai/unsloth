@@ -32,6 +32,7 @@ const QUEUED_SETTING_KEYS = [
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
+  "pillsUnderResearch",
   "researchWebsitePolicy",
   "researchMcpSources",
   "researchModelTimeoutSeconds",

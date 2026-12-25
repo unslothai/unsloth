@@ -101,6 +101,7 @@ import {
   redirect,
   useMatches,
   useNavigate,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
@@ -508,6 +509,7 @@ function RootLayout() {
   const windowsWallpaperPage = !isChatRoute && windowsTitlebar;
   const { pinned, setPinned, togglePinned } = useSidebarPin();
   const navigate = useNavigate();
+  const router = useRouter();
 
   const rawSearch = useRouterState({ select: (s) => s.location.search }) as
     | Record<string, unknown>
@@ -648,15 +650,20 @@ function RootLayout() {
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
     chatRuntime.setIncognito(incognito);
-    const plain = () =>
+    const plain = (ignoreBlocker = false) =>
       void navigate({
         to: "/chat",
         search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+        ignoreBlocker,
       });
     if (
       !projectId &&
       !incognito &&
-      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+      newChatAsDefaultAssistant(
+        router.history,
+        (thread) => void navigate({ to: "/chat", search: { thread }, ignoreBlocker: true }),
+        () => plain(true),
+      )
     ) {
       return;
     }
