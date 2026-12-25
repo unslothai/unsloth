@@ -5755,7 +5755,7 @@ def _fsdp2_export_on_rank0(
             )
             custom = gather_options(self, arguments) if gather_options is not None else None
             if only:
-                options = dict(include = _fsdp2_peft_saved_frozen(self, arguments))
+                options = dict(include = _fsdp2_lora_gguf_frozen(self, arguments))
             elif custom is not None:
                 options = custom
             elif isinstance(self, PeftModel):
@@ -9601,6 +9601,22 @@ def _fsdp2_peft_saved_frozen(model, arguments):
         )
 
     return include
+
+
+def _fsdp2_lora_gguf_frozen(model, arguments):
+    """Frozen parameters a LoRA GGUF export reads: the adapter save's, and the per-expert scale that
+    `_lora_gguf_per_expert_adapter` folds into the experts' LoRA (Gemma 4 MoE)."""
+    saved = _fsdp2_peft_saved_frozen(model, arguments)
+    config = getattr(model, "config", None)
+    scales = tuple(
+        "." + scale
+        for scale in (
+            _GGUF_LORA_FUSED_EXPERT_STACKS.get(getattr(c, "model_type", None))
+            for c in (config, getattr(config, "text_config", None))
+        )
+        if scale
+    )
+    return lambda name, param: saved(name, param) or name.endswith(scales)
 
 
 def _fsdp2_collective_save(
