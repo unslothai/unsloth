@@ -6666,11 +6666,6 @@ def _idle_race_signature(
     return None if key is None or negative is None else (key, negative, guidance)
 
 
-def _coalesce_prompt_key(family: Any, name: Any, pipe: Any, prompt: str) -> Optional[tuple]:
-    from .diffusion_batch_adapters import DEFAULT_ADAPTER
-    return DEFAULT_ADAPTER.prepare(family, pipe, prompt)
-
-
 def _per_call_activation_scale(state: Any) -> Optional[str]:
     """First denoiser layer with a per-call amax activation scale (dynamic NVFP4), else None. Cached on the module."""
     pipe = getattr(state, "pipe", None)

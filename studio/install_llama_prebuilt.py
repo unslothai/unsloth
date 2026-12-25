@@ -2292,20 +2292,6 @@ def linux_cuda_choice_from_release(
     return LinuxCudaSelection(attempts = attempts, selection_log = selection_log)
 
 
-def latest_published_linux_cuda_tag(host: HostInfo, published_repo: str) -> str | None:
-    for release in iter_published_release_bundles(published_repo):
-        if linux_cuda_choice_from_release(host, release):
-            return release.upstream_tag
-    return None
-
-
-def iter_upstream_releases() -> Iterable[dict[str, Any]]:
-    for release in github_releases(UPSTREAM_REPO, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES):
-        if release.get("draft") or release.get("prerelease"):
-            continue
-        yield release
-
-
 def pinned_published_release_bundle(
     repo: str, published_release_tag: str
 ) -> PublishedReleaseBundle:
@@ -4759,16 +4745,6 @@ def normalize_install_layout(install_dir: Path, host: HostInfo) -> tuple[Path, P
     install_dir.mkdir(parents = True, exist_ok = True)
     build_bin.mkdir(parents = True, exist_ok = True)
     return install_dir / "llama-server", install_dir / "llama-quantize"
-
-
-def discover_installed_executable(install_dir: Path, executable_name: str) -> Path:
-    direct = install_dir / executable_name
-    if direct.exists() and direct.is_file():
-        return direct
-    candidate = next((path for path in install_dir.rglob(executable_name) if path.is_file()), None)
-    if candidate is None:
-        raise PrebuiltFallback(f"{executable_name} was not installed")
-    return candidate
 
 
 def write_exec_wrapper(entrypoint: Path, target: Path) -> None:
@@ -10387,13 +10363,6 @@ def _gfx_is_windows_hip_supported(gfx: str, published_repo: str | None = None) -
         # A family label, not an arch: HIP serves it either way rather than move working members to Vulkan.
         return True
     return token in _windows_hip_gfx_targets(published_repo)
-
-
-def _host_has_windows_hip_prebuilt_gfx(host: HostInfo, published_repo: str | None = None) -> bool:
-    active = _active_rocm_gfx_target(host)
-    if not active:
-        return False
-    return _gfx_is_windows_hip_supported(active, published_repo)
 
 
 def _should_auto_vulkan_for_amd_windows(host: HostInfo, published_repo: str | None = None) -> bool:

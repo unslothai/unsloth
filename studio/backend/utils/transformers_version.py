@@ -2575,11 +2575,6 @@ def _venv_dir_health(venv_dir: str, packages: tuple[str, ...]) -> tuple[bool, bo
     return True, not inconclusive
 
 
-def _venv_t5_is_valid() -> bool:
-    """Backwards-compat: check the Gemma 4 sidecar venv."""
-    return _venv_dir_is_valid(_VENV_T5_550_DIR, _VENV_T5_550_PACKAGES)
-
-
 # spec -> PyPI sha256 digests the pre-install scan verified; set only inside install_with_hashes().
 _install_hashes: dict[str, tuple[str, ...]] = {}
 # The hash-pinned spec whose download did not match its digest, inside install_with_hashes().
@@ -3384,11 +3379,6 @@ def _ensure_venv_t4_457_exists() -> bool:
         _VENV_T4_457_PACKAGES,
         f"transformers {TRANSFORMERS_457_VERSION}",
     )
-
-
-def _ensure_venv_t5_exists() -> bool:
-    """Backwards-compat: ensure the Gemma 4 5.5 sidecar venv exists."""
-    return _ensure_venv_t5_550_exists()
 
 
 # PEP 440-ish release strings only (guards the pip install spec against injection).

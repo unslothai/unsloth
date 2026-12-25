@@ -347,7 +347,7 @@ def test_pip_install_and_the_gate_share_one_filter() -> None:
     """Two copies of the filter list is how the two would disagree, and a disagreement
     here reads as "already installed" for a package the install never had."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    body = source[source.index("def pip_install(") : source.index("def download_file(")]
+    body = source[source.index("def pip_install(") : source.index("# -- Main install sequence")]
     assert "_effective_requirements(req)" in body
     assert "_filter_requirements(" not in body
 
