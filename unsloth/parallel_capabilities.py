@@ -1522,7 +1522,15 @@ def _moe_cells():
                         "compile": ("eager",),
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
-                    if mode == "pp" and precision != "full" and family in _MOE_PP2_FAMILIES:
+                    more = family in _MOE_PP2_MORE_FAMILIES
+                    # Gemma 4 and NemoChonk have no router loss to turn on.
+                    no_aux = more and aux and not family.startswith("qwen")
+                    if (
+                        mode == "pp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not no_aux
+                    ):
                         # First match wins: before the row of any stage count, which ran without checkpointing.
                         two = {
                             **match,
@@ -1530,7 +1538,11 @@ def _moe_cells():
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
                         }
-                        more = family in _MOE_PP2_MORE_FAMILIES
+                        note = (
+                            ""
+                            if more
+                            else "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py"
+                        )
                         proof = f"{_MOE_PP2_MORE if more else _MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
                         cells.append(
                             Cell(
@@ -1539,19 +1551,20 @@ def _moe_cells():
                                 proof,
                                 proof,
                                 "eager: no compiled region",
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                note = note,
                             )
                         )
                         if not more:
                             proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        on_gpus = _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
                         cells.append(
                             Cell(
                                 name + ", two stages, checkpointing, block compile",
                                 {**two, "compile": ("block",)},
                                 proof,
                                 proof,
-                                proof,
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                "; ".join(filter(None, (on_gpus, proof))),
+                                note = note,
                                 min_torch = BLOCK_COMPILE_TORCH,
                             )
                         )
@@ -1614,23 +1627,7 @@ def _moe_cells():
                                     "use_gradient_checkpointing = True (not 'unsloth') runs the measured cell",
                                 )
                             )
-                        block_compile = (
-                            _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
-                            if mode == "pp"
-                            else None
-                        )
-                        if block_compile:
-                            cells.append(
-                                Cell(
-                                    name + ", block compile",
-                                    {**match, "compile": ("block",), "pp": (2,)},
-                                    evidence[0],
-                                    evidence[1],
-                                    block_compile,
-                                    min_torch = BLOCK_COMPILE_TORCH,
-                                )
-                            )
-                        elif not evidence[2].startswith("eager:"):
+                        if not evidence[2].startswith("eager:"):
                             cells.append(
                                 Cell(
                                     name + ", block compile",
