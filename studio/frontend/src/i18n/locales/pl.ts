@@ -2770,6 +2770,16 @@ export const pl = {
         sttLoaded: "Wczytany",
         sttUnavailable:
           "Nie zainstalowano na tym serwerze. Uruchom `unsloth studio update`, aby włączyć dyktowanie lokalne.",
+        sttWhisperCppPending:
+          "whisper.cpp nie jest jeszcze zainstalowany, więc dyktowanie korzysta z Transformers. Studio zainstaluje go w tle, gdy tylko pojawi się zgodna wersja.",
+        sttWhisperCppMissing:
+          "whisper.cpp nie jest zainstalowany, więc dyktowanie korzysta z Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp brakuje plików, więc dyktowanie korzysta z Transformers.",
+        sttWhisperCppRepair:
+          "Uruchom `unsloth studio update`, aby go naprawić.",
+        sttWhisperCppFailed:
+          "whisper.cpp zawiódł, więc dyktowanie korzysta z Transformers do ponownego uruchomienia Studio.",
         sttRetry: "Ponów",
         sttDownloadChecking: "Sprawdzanie stanu pobierania…",
         sttNotDownloaded: "Niepobrany",

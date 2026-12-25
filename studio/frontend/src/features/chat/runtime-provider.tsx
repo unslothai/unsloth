@@ -1654,6 +1654,7 @@ function scheduleGenerationRecovery(
           isMlx: runModel?.isMlx === true,
           maxTokens: run.requestPayload.max_tokens,
           completionTokens,
+          finishReason: run.finishReason,
         });
       let nextMetadata = generationRecoveryMetadata({
         current: currentMetadata,

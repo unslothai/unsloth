@@ -11,9 +11,7 @@ from collections import Counter, defaultdict
 from typing import NamedTuple, Optional
 
 _TOKEN = re.compile(r"\w+|[^\w\s]")
-# A name says more about a place than a bracket does.
 _WORD, _SIGN = 3, 1
-# Below this likeness the nearest place is a chance hit.
 _ALIKE = 0.5
 _SEARCHED_CHARS = 1_000_000
 
@@ -29,13 +27,11 @@ def _weight(token: str) -> int:
 
 
 def _likeness(shared: float, wanted: float, held: float) -> float:
-    """What is missing from a place counts more than what it has besides."""
     return shared / (0.75 * wanted + 0.25 * held)
 
 
 def _place(lines: list[Counter], want: Counter, size: int) -> int:
-    """The first of the ``size`` lines most like ``want``. A token on few lines of the file tells its
-    places apart and one on many does not, so each counts by how rare it is."""
+    """The first of the ``size`` lines most like ``want``, rare tokens counting most."""
     lines_with: Counter = Counter()
     for line in lines:
         lines_with.update(line.keys())
@@ -67,9 +63,8 @@ def nearest_text(
     wanted: str,
     limit: int = 2000,
 ) -> Optional[Nearest]:
-    """The lines of ``text`` most like ``wanted`` and one more on each side, counted from 1. Lines
-    that do not fit ``limit`` characters begin where they stop being what was wanted. None when
-    nothing is like it."""
+    """The lines of ``text`` most like ``wanted`` and one more on each side, counted from 1; those too
+    long for ``limit`` begin where they differ from it."""
     want = Counter(_TOKEN.findall(wanted))
     if not want or limit <= 0 or len(text) > _SEARCHED_CHARS:
         return None

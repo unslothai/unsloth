@@ -2340,6 +2340,16 @@ export const it = {
         sttLoaded: "Caricato",
         sttUnavailable:
           "Non installato su questo server. Esegui `unsloth studio update` per abilitare la dettatura locale.",
+        sttWhisperCppPending:
+          "whisper.cpp non è ancora installato, quindi la dettatura usa Transformers. Studio lo installa in background appena è disponibile una versione compatibile.",
+        sttWhisperCppMissing:
+          "whisper.cpp non è installato, quindi la dettatura usa Transformers.",
+        sttWhisperCppIncomplete:
+          "A whisper.cpp mancano dei file, quindi la dettatura usa Transformers.",
+        sttWhisperCppRepair:
+          "Esegui `unsloth studio update` per ripararlo.",
+        sttWhisperCppFailed:
+          "whisper.cpp non ha funzionato, quindi la dettatura usa Transformers fino al riavvio di Studio.",
         sttRetry: "Riprova",
         sttDownloadChecking: "Verifica dello stato del download…",
         sttNotDownloaded: "Non scaricato",

@@ -294,6 +294,7 @@ import {
   isTestFixtureRepo,
   localSection,
   matchesFormat,
+  mergeChanged,
   orderBySection,
   pickerAlignOffset,
   pickerSide,
@@ -2535,6 +2536,15 @@ export function ComposerModelPicker({
     [hubResults],
   );
   const loraModels = source?.loraModels;
+  const lorasFromChatStore = source?.lorasFromChatStore === true;
+  const loraRefresh = useChatRuntimeStore((s) =>
+    lorasFromChatStore ? s.loraRefresh : 0,
+  );
+  // One per refresh of the fine-tunes, whether or not a row changed.
+  const loraList = useMemo(
+    () => ({ loraModels, loraRefresh }),
+    [loraModels, loraRefresh],
+  );
   const externalModels = source?.externalModels;
 
   // The inventory often reports an audio GGUF as text-generation; the audio catalog's task wins.
@@ -2928,7 +2938,7 @@ export function ComposerModelPicker({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new inventory is the trigger, not an input.
   const quantsEpoch = useMemo(
     () => ({ open }),
-    [open, inventory.cachedGguf, loraModels],
+    [open, inventory.cachedGguf, loraList],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
   useEffect(() => {
@@ -2976,7 +2986,7 @@ export function ComposerModelPicker({
     return () => {
       live = false;
     };
-  }, [online, everOpened, rows, scanVersion, cachedModelById]);
+  }, [online, everOpened, rows, loraList, scanVersion, cachedModelById]);
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
   // One read per row for each refresh of its list; a later read of the row replaces an earlier one.
   const quantReads = useRef(new Map<string, QuantRead>());
@@ -3003,7 +3013,7 @@ export function ComposerModelPicker({
       if (!target || !(local || row.kind === "gguf")) {
         return [];
       }
-      const list = local ? loraModels : cachedRefresh;
+      const list = local ? loraList : cachedRefresh;
       const last = quantReads.current.get(row.key);
       // Null while a rescan is pending: its answer, not this moment, is when to read again.
       if (last && (last.list === list || list === null)) {
@@ -3019,28 +3029,20 @@ export function ComposerModelPicker({
       if (found.length === 0) {
         return;
       }
-      setDiskQuants((prev) => {
-        const next = new Map(prev);
-        for (const [key, list] of found) {
-          if (list) {
-            next.set(key, list);
-          } else if (!next.has(key)) {
-            next.set(key, []);
-          }
-        }
-        return next;
-      });
-      setDevicePartials((prev) => {
-        const next = new Map(prev);
-        for (const [key, , partials] of found) {
-          if (partials?.length) {
-            next.set(key, partials);
-          } else if (partials) {
-            next.delete(key);
-          }
-        }
-        return next;
-      });
+      setDiskQuants((prev) =>
+        mergeChanged(
+          prev,
+          found.map(([key, list]) => [key, list ?? prev.get(key) ?? []]),
+        ),
+      );
+      setDevicePartials((prev) =>
+        mergeChanged(
+          prev,
+          found.flatMap(([key, , partials]) =>
+            partials ? [[key, partials.length ? partials : undefined]] : [],
+          ),
+        ),
+      );
     };
     void (async () => {
       const missed: typeof queue = [];
@@ -3079,7 +3081,7 @@ export function ComposerModelPicker({
         () => true,
       );
     })();
-  }, [open, prefetch, rows, cachedRefresh, loraModels]);
+  }, [open, prefetch, rows, cachedRefresh, loraList]);
 
   const isFavorite = useCallback(
     (row: Row) =>
@@ -5150,6 +5152,7 @@ export function ComposerModelPicker({
           favorite,
           rowActive,
           offerOpen,
+          partials,
           onDisk,
           updateCandidates,
           resolving === row.key,

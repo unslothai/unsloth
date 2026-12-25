@@ -2567,6 +2567,16 @@ export const ja = {
         sttLoaded: "読み込み済み",
         sttUnavailable:
           "このサーバーにはインストールされていません。ローカルの音声入力を有効にするには `unsloth studio update` を実行してください。",
+        sttWhisperCppPending:
+          "whisper.cpp はまだインストールされていないため、音声入力は Transformers で動作します。対応するバージョンが公開され次第、Studio がバックグラウンドでインストールします。",
+        sttWhisperCppMissing:
+          "whisper.cpp がインストールされていないため、音声入力は Transformers で動作します。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp のファイルが不足しているため、音声入力は Transformers で動作します。",
+        sttWhisperCppRepair:
+          "修復するには `unsloth studio update` を実行してください。",
+        sttWhisperCppFailed:
+          "whisper.cpp が失敗したため、Studio を再起動するまで音声入力は Transformers で動作します。",
         sttRetry: "再試行",
         sttDownloadChecking: "ダウンロード状況を確認中…",
         sttNotDownloaded: "未ダウンロード",

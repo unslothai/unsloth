@@ -179,6 +179,7 @@ export function TaskModelPicker({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       externalConnections,
       onPick: (id: string, meta: ModelSelectorChangeMeta) => {

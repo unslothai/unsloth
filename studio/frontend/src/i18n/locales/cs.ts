@@ -2757,6 +2757,16 @@ export const cs = {
         sttLoaded: "Načteno",
         sttUnavailable:
           "Na tomto serveru není nainstalováno. Pokud chcete zapnout místní diktování, spusťte `unsloth studio update`.",
+        sttWhisperCppPending:
+          "whisper.cpp ještě není nainstalován, proto diktování používá Transformers. Studio ho nainstaluje na pozadí, jakmile bude k dispozici vhodná verze.",
+        sttWhisperCppMissing:
+          "whisper.cpp není nainstalován, proto diktování používá Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp chybí soubory, proto diktování používá Transformers.",
+        sttWhisperCppRepair:
+          "Opravíte ho příkazem `unsloth studio update`.",
+        sttWhisperCppFailed:
+          "whisper.cpp selhal, proto diktování používá Transformers, dokud se Studio nerestartuje.",
         sttRetry: "Zkusit znovu",
         sttDownloadChecking: "Kontrola stavu stahování…",
         sttNotDownloaded: "Nestaženo",

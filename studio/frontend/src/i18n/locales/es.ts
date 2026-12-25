@@ -2593,6 +2593,16 @@ export const es = {
         sttLoaded: "Cargado",
         sttUnavailable:
           "No está instalado en este servidor. Ejecuta `unsloth studio update` para habilitar el dictado local.",
+        sttWhisperCppPending:
+          "whisper.cpp aún no está instalado, así que el dictado usa Transformers. Studio lo instala en segundo plano en cuanto haya una versión compatible.",
+        sttWhisperCppMissing:
+          "whisper.cpp no está instalado, así que el dictado usa Transformers.",
+        sttWhisperCppIncomplete:
+          "A whisper.cpp le faltan archivos, así que el dictado usa Transformers.",
+        sttWhisperCppRepair:
+          "Ejecuta `unsloth studio update` para repararlo.",
+        sttWhisperCppFailed:
+          "whisper.cpp ha fallado, así que el dictado usa Transformers hasta que se reinicie Studio.",
         sttRetry: "Reintentar",
         sttDownloadChecking: "Comprobando el estado de la descarga…",
         sttNotDownloaded: "Sin descargar",

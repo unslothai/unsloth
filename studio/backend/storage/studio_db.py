@@ -7801,6 +7801,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
         conn.close()
 
 
+def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
+    """Chat revisions and session marks; any write to a chat moves its revision."""
+    conn = get_connection()
+    try:
+        chats = conn.execute(
+            "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+            " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT session_id, turns_imported, revision FROM external_import_sessions"
+            " WHERE source = ?",
+            (source,),
+        ).fetchall()
+        return {row[0]: row[1] for row in chats}, {row[0]: (row[1], row[2]) for row in marks}
+    finally:
+        conn.close()
+
+
 def _record_external_import_mark(conn: sqlite3.Connection, mark: ExternalImportMark) -> None:
     conn.execute(
         """

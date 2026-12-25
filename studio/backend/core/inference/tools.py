@@ -13880,7 +13880,6 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
-# What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 
@@ -13954,8 +13953,8 @@ def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
 def _edit_not_found(
     before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
 ) -> str:
-    """Names every edit of the call that has no match and shows the text each comes nearest to: one
-    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    """Names each edit without a match and the text nearest to it: told only that it is off, a model
+    sends it again as it was."""
     missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
     error = (
         f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
@@ -17276,7 +17275,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     budget = scope.get("budget_tokens")
     if transcript:
         page_fits = scope.get("page_fits")
-        return conversation_archive.transcript_page(
+        page = conversation_archive.transcript_page(
             str(thread_id),
             scope.get("branch_messages"),
             arguments,
@@ -17287,6 +17286,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
                 or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
             ),
         )
+        # A question is hardly ever in the chat word for word: without "exact" it is looked up as one.
+        if (
+            page != conversation_archive.NO_TURNS_MATCHED
+            or not query.strip()
+            or arguments.get("exact") is True
+            or conversation_archive.cursor_in(arguments.get("cursor"))
+        ):
+            return page
     if budget is not None:
         default_k = 1
         try:
@@ -18559,6 +18566,23 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
+# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+_WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
+_WEB_PDF_TEXTS_LOCK = threading.Lock()
+_WEB_PDF_TEXTS_MAX = 8
+
+
+def _kept_web_pdf_text(key: tuple, text: str | None = None) -> str | None:
+    with _WEB_PDF_TEXTS_LOCK:
+        if text is None:
+            text = _WEB_PDF_TEXTS.pop(key, None)
+        if text is not None:
+            _WEB_PDF_TEXTS[key] = text
+            while len(_WEB_PDF_TEXTS) > _WEB_PDF_TEXTS_MAX:
+                _WEB_PDF_TEXTS.popitem(last = False)
+    return text
+
+
 _USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -19773,23 +19797,28 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
-            from ..rag.parsers import MUPDF_LOCK
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, _MAX_WEB_PDF_PAGES)
+            pdf_text = _kept_web_pdf_text(text_key)
+            if pdf_text is None:
+                from ..rag.parsers import MUPDF_LOCK
 
-            queued_at = time.monotonic()
-            # Indexing can hold the lock for minutes, so Stop must still work while queued.
-            while not MUPDF_LOCK.acquire(timeout = 0.25):
-                if cancel_event is not None and cancel_event.is_set():
-                    return "Failed to fetch URL: cancelled.", "", content_type
-            try:
-                # Time queued behind another PDF is not spent on this read.
-                if deadline is not None:
-                    deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
-            except Exception as exc:
-                logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
-                return "(PDF content could not be read as text)", "", content_type
-            finally:
-                MUPDF_LOCK.release()
+                queued_at = time.monotonic()
+                # Indexing can hold the lock for minutes, so Stop must still work while queued.
+                while not MUPDF_LOCK.acquire(timeout = 0.25):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return "Failed to fetch URL: cancelled.", "", content_type
+                try:
+                    if deadline is not None:
+                        deadline += time.monotonic() - queued_at
+                    pdf_text = _kept_web_pdf_text(text_key)
+                    if pdf_text is None:
+                        pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
+                        _kept_web_pdf_text(text_key, pdf_text)
+                except Exception as exc:
+                    logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
+                    return "(PDF content could not be read as text)", "", content_type
+                finally:
+                    MUPDF_LOCK.release()
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
@@ -20436,8 +20465,7 @@ _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), r
 
 
 def _between_lines(text: str, cut: int) -> int:
-    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
-    over two reads is whole in neither."""
+    """``cut`` moved back to the end of a line, sentence or word: a fact split over two reads is lost."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
     since = cut - min(cut // 8, 400)
@@ -20470,15 +20498,13 @@ def _truncate_page_text(
 
 
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
-    """Where the page ends with ``beside`` characters of matches: they take room the window has
-    left, else the page's own."""
+    """Where the page ends beside ``beside`` characters of matches."""
     room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
     return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
-    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
-    from all of the rest, so the reads that follow need not say them again."""
+    """Passages from all of the page past ``cut`` that bear on the request."""
     request = _REQUEST_TEXT.get()
     if not request or cut <= 0:
         return ""
@@ -25130,8 +25156,6 @@ def _truncate(
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
         from .tool_call_parser import starved_result_message  # noqa: PLC0415
-
-        # What is said instead takes as much room as the result itself.
         if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
             return text + hint
     if reader in _TOOL_TEXT_READERS:

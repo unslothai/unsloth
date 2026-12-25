@@ -2564,6 +2564,16 @@ export const ko = {
         sttLoaded: "로드됨",
         sttUnavailable:
           "이 서버에 설치되어 있지 않습니다. 로컬 받아쓰기를 사용하려면 `unsloth studio update`를 실행하세요.",
+        sttWhisperCppPending:
+          "whisper.cpp가 아직 설치되지 않아 받아쓰기가 Transformers로 실행됩니다. 맞는 버전이 나오는 대로 Studio가 백그라운드에서 설치합니다.",
+        sttWhisperCppMissing:
+          "whisper.cpp가 설치되어 있지 않아 받아쓰기가 Transformers로 실행됩니다.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 파일이 누락되어 받아쓰기가 Transformers로 실행됩니다.",
+        sttWhisperCppRepair:
+          "복구하려면 `unsloth studio update`를 실행하세요.",
+        sttWhisperCppFailed:
+          "whisper.cpp가 실패하여 Studio를 다시 시작할 때까지 받아쓰기가 Transformers로 실행됩니다.",
         sttRetry: "다시 시도",
         sttDownloadChecking: "다운로드 상태를 확인하는 중…",
         sttNotDownloaded: "다운로드되지 않음",

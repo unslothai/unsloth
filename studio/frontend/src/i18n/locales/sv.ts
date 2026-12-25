@@ -2689,6 +2689,16 @@ export const sv = {
         sttLoaded: "Inläst",
         sttUnavailable:
           "Inte installerad på denna server. Kör `unsloth studio update` för att aktivera lokal diktering.",
+        sttWhisperCppPending:
+          "whisper.cpp är inte installerat än, så dikteringen använder Transformers. Studio installerar det i bakgrunden så snart en version passar.",
+        sttWhisperCppMissing:
+          "whisper.cpp är inte installerat, så dikteringen använder Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp saknar filer, så dikteringen använder Transformers.",
+        sttWhisperCppRepair:
+          "Kör `unsloth studio update` för att reparera det.",
+        sttWhisperCppFailed:
+          "whisper.cpp misslyckades, så dikteringen använder Transformers tills Studio startas om.",
         sttRetry: "Försök igen",
         sttDownloadChecking: "Kontrollerar hämtningsstatus …",
         sttNotDownloaded: "Inte hämtad",

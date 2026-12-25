@@ -7,9 +7,11 @@ import { softwareCompositing } from "../chat-background/software-compositing.ts"
 import {
   STEP_MS,
   compositorSteps,
+  decorationName,
   endlessDecoration,
   stepEdge,
 } from "./compositor-steps.ts";
+import { holidayHeld, holidayTime, onHolidayHold } from "./hold.ts";
 
 // Painting in software redraws the whole window for every holiday frame (#24446), so there it runs at half rate.
 function softwarePaint(): boolean {
@@ -65,7 +67,7 @@ function stepLocked(now: number): void {
 }
 
 function releaseLocked(): void {
-  const now = performance.now();
+  const now = holidayTime();
   for (const [a, offset] of locked) {
     if (a.playState === "paused") {
       a.currentTime = offset + now;
@@ -92,7 +94,7 @@ let stepped = false;
 
 function stepSafely(now: number): void {
   try {
-    stepLocked(now);
+    stepLocked(holidayTime(now));
   } catch (err) {
     setTimeout(() => {
       throw err;
@@ -101,9 +103,10 @@ function stepSafely(now: number): void {
 }
 
 function draw(now: number): void {
+  const time = holidayTime(now);
   for (const frame of [...subscribers]) {
     try {
-      frame(now);
+      frame(time);
     } catch (err) {
       // Rethrown async: one broken canvas must not stop the others or the clock.
       setTimeout(() => {
@@ -138,7 +141,7 @@ function scheduleOnGrid(now: number): void {
 
 function schedule(now: number): void {
   const frameMs = holidayFrameMs();
-  if (raf || timer !== undefined || subscribers.size === 0) {
+  if (raf || timer !== undefined || subscribers.size === 0 || holidayHeld()) {
     return;
   }
   if (compositorSteps()) {
@@ -195,6 +198,18 @@ function tick(stamp: number): void {
   schedule(performance.now());
 }
 
+onHolidayHold((held) => {
+  if (!held) {
+    schedule(performance.now());
+    return;
+  }
+  cancelAnimationFrame(raf);
+  raf = 0;
+  clearTimeout(timer);
+  timer = undefined;
+  stepped = false;
+});
+
 export function onHolidayFrame(frame: Frame): () => void {
   subscribers.add(frame);
   schedule(performance.now());
@@ -212,5 +227,40 @@ export function onHolidayFrame(frame: Frame): () => void {
       stepped = false;
       releaseLocked();
     }
+  };
+}
+
+const ASLEEP_AFTER_TICKS = 2 * RESCAN_TICKS;
+
+/** Run the clock for the CSS decorations alone: with snow and embers off, nothing else held them to its rate, and they
+ *  redrew the window at the display's. It sleeps while none is running (reduced motion, a page without them). */
+export function clockDecorations(): () => void {
+  if (compositorSteps()) {
+    return () => undefined;
+  }
+  let stop: (() => void) | undefined;
+  let idle = 0;
+  const frame = () => {
+    idle = locked.size > 0 ? 0 : idle + 1;
+    if (idle > ASLEEP_AFTER_TICKS) {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  const wake = () => {
+    idle = 0;
+    stop ??= onHolidayFrame(frame);
+  };
+  const onStart = (event: AnimationEvent) => {
+    if (decorationName(event.animationName)) {
+      wake();
+    }
+  };
+  document.addEventListener("animationstart", onStart);
+  wake();
+  return () => {
+    document.removeEventListener("animationstart", onStart);
+    stop?.();
+    stop = undefined;
   };
 }

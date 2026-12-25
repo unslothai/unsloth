@@ -2763,6 +2763,16 @@ export const uk = {
         sttLoaded: "Завантажено",
         sttUnavailable:
           "Не інстальовано на цьому сервері. Виконайте `unsloth studio update`, щоб увімкнути локальне диктування.",
+        sttWhisperCppPending:
+          "whisper.cpp ще не інстальовано, тому диктування працює через Transformers. Studio інсталює його у фоні, щойно з'явиться відповідна версія.",
+        sttWhisperCppMissing:
+          "whisper.cpp не інстальовано, тому диктування працює через Transformers.",
+        sttWhisperCppIncomplete:
+          "У whisper.cpp бракує файлів, тому диктування працює через Transformers.",
+        sttWhisperCppRepair:
+          "Щоб виправити це, виконайте `unsloth studio update`.",
+        sttWhisperCppFailed:
+          "Збій whisper.cpp, тому до перезапуску Studio диктування працює через Transformers.",
         sttRetry: "Повторити",
         sttDownloadChecking: "Перевірка стану завантаження…",
         sttNotDownloaded: "Не завантажено",

@@ -2588,6 +2588,16 @@ export const ru = {
         sttLoaded: "Загружено",
         sttUnavailable:
           "Компонент не установлен на этом сервере. Выполните `unsloth studio update`, чтобы включить локальную диктовку.",
+        sttWhisperCppPending:
+          "whisper.cpp ещё не установлен, поэтому диктовка работает через Transformers. Studio установит его в фоне, как только появится подходящая версия.",
+        sttWhisperCppMissing:
+          "whisper.cpp не установлен, поэтому диктовка работает через Transformers.",
+        sttWhisperCppIncomplete:
+          "У whisper.cpp не хватает файлов, поэтому диктовка работает через Transformers.",
+        sttWhisperCppRepair:
+          "Чтобы исправить это, выполните `unsloth studio update`.",
+        sttWhisperCppFailed:
+          "Сбой whisper.cpp, поэтому до перезапуска Studio диктовка работает через Transformers.",
         sttRetry: "Повторить",
         sttDownloadChecking: "Проверка состояния скачивания…",
         sttNotDownloaded: "Не скачано",
