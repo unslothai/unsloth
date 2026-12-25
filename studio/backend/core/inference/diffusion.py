@@ -154,6 +154,7 @@ from .diffusion_multigpu import (
     end_cfg_render,
     flux3_rows_pair_render,
     release_cfg_prefix_kv,
+    cfg_replica_is_current,
     drop_displaced_cfg_router,
     install_cfg_parallel,
     multigpu_mode,
@@ -163,6 +164,7 @@ from .diffusion_multigpu import (
     set_cfg_parallel_fallback,
     placement_status as multigpu_placement_status,
     refine_plan_for_multigpu,
+    replica_scales_enabled,
     uninstall_cfg_parallel,
     with_load_selection,
 )
@@ -1604,6 +1606,15 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     for module, adapter in getattr(pipe, _PINNED_LORA_SIDE_ATTR, None) or ():
         module.set_scale(adapter, float(weights.get(adapter, 0.0)))
     return True
+
+
+def _follow_pinned_scales(pipe: Any, current_copy: bool) -> None:
+    """The denoiser's copy on the second card takes the new scales too; one that cannot is built again."""
+    # LoKR keeps its scales in buffers, which the mirror does not write.
+    follows = current_copy and replica_scales_enabled() and not lora_files.kron_names(pipe)
+    if follows and mirror_cfg_replica_adapter_scales(pipe, logger):
+        return
+    invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
 
 def _bypass_zero_baked_loras(pipe: Any, weights: dict) -> bool:
@@ -20612,11 +20623,12 @@ class DiffusionBackend:
                     return
                 # Pinned scales are tensors the compiled code and the graphs read at run time: no recompile, no recapture.
                 # All at 0, the layers are also bypassed, so the compiled graph is a plain load's (one recapture).
+                current_copy = cfg_replica_is_current(pipe)
                 if _set_pinned_lora_scales(pipe, {}):
                     pipe._unsloth_loras = disabled
                     if _bypass_zero_baked_loras(pipe, {}):
                         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                        invalidate_cfg_replica(pipe, "the LoRA adapters were switched off", logger)
+                    _follow_pinned_scales(pipe, current_copy)
                     return
                 lora_files.set_adapter_weights(pipe, names, [0.0] * len(names))
                 _bypass_zero_baked_loras(pipe, {})
@@ -20651,11 +20663,12 @@ class DiffusionBackend:
         if _remerge_quant_loras(state, pipe, updated):
             return
         weights = {n: w for (n, _p, w) in updated}
+        current_copy = cfg_replica_is_current(pipe)
         if _set_pinned_lora_scales(pipe, weights):
             pipe._unsloth_loras = updated
             if _bypass_zero_baked_loras(pipe, weights):
                 cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                invalidate_cfg_replica(pipe, "the LoRA adapters were switched on or off", logger)
+            _follow_pinned_scales(pipe, current_copy)
             return
         lora_files.set_adapter_weights(
             pipe,

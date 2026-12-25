@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Two cards, an INT8 load with a LoRA: another strength reaches the copy on the second card without building it again.
+The engine, the router, PEFT and a tiny random Z-Image pipeline are real; both "cards" are the CPU."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+peft = pytest.importorskip("peft")
+pytest.importorskip("diffusers.models.transformers.transformer_z_image")
+
+_TESTS = Path(__file__).resolve().parent
+if str(_TESTS) not in sys.path:
+    sys.path.insert(0, str(_TESTS))
+
+from core.inference import diffusion as D  # noqa: E402
+from core.inference import diffusion_multigpu as mg  # noqa: E402
+from core.inference import diffusion_sequence_parallel as sp  # noqa: E402
+from core.inference.diffusion_quant_pad import PadToMinM  # noqa: E402
+from test_diffusion_zimage_rows_pairs import (  # noqa: E402,F401  (fixture)
+    _backend,
+    _clean,
+    _equal,
+    _render,
+)
+
+SWITCH = "UNSLOTH_DIFFUSION_REPLICA_LORA_SCALES"
+PATHS = {"style": "/loras/style.safetensors", "ink": "/loras/ink.safetensors"}
+
+
+@pytest.fixture(autouse = True)
+def _default_switch(monkeypatch):
+    monkeypatch.delenv(SWITCH, raising = False)
+
+
+def _lora_layers(module):
+    return [m for m in module.modules() if isinstance(m.__dict__.get("scaling"), dict)]
+
+
+def _engine(
+    monkeypatch,
+    *,
+    two_cards,
+    names = ("style",),
+    padded = False,
+):
+    """A load that baked ``names`` at 0.8, as ``load_pipeline`` leaves it: adapters attached, scales pinned."""
+    engine, pipe, router = _backend(monkeypatch, two_cards = two_cards)
+    dit = pipe.transformer
+    for i, name in enumerate(names):
+        torch.manual_seed(100 + i)
+        config = peft.LoraConfig(
+            r = 4, lora_alpha = 4, target_modules = ["to_q", "to_k", "to_v"], init_lora_weights = False
+        )
+        peft.inject_adapter_in_model(config, dit, adapter_name = name)
+    layers = _lora_layers(dit)
+    assert layers
+    for layer in layers:
+        layer.set_adapter(list(names))
+        for name in names:
+            layer.set_scale(name, 0.8)
+    if padded:  # as an INT8 load on NVIDIA wraps its small layers
+        parents = [m for m in dit.modules() if getattr(m, "to_q", None) in layers]
+        assert parents
+        for parent in parents:
+            parent.to_q = PadToMinM(parent.to_q)
+    dit.requires_grad_(False)
+    pipe._unsloth_loras = tuple((n, PATHS[n], 0.8) for n in names)
+    pipe._unsloth_loras_baked = True
+    object.__setattr__(engine._state, "transformer_quant", "int8")
+    assert D._pin_baked_lora_scales(pipe, torch.device("cpu")) == len(layers) * len(names)
+    if router is not None:
+
+        def second_card():
+            copy = mg.build_replica(dit, torch.device("cpu"))
+            # On a real second card a copy never shares the source's memory; built outside inference mode, as there.
+            with torch.inference_mode(False):
+                for layer in _lora_layers(copy):
+                    layer.scaling = {n: s.clone() for n, s in layer.scaling.items()}
+            return copy
+
+        router.replica_factory = second_card
+    monkeypatch.setattr(
+        engine,
+        "_resolve_lora_set",
+        lambda specs, **_kw: tuple((n, PATHS[n], float(w)) for n, w in specs),
+    )
+    return engine, pipe, router
+
+
+def _sweep(engine, strengths, **call):
+    out = []
+    for loras in strengths:
+        out += _render(engine, seed = 5, loras = loras, **call)
+    return out
+
+
+GRID = [[("style", w)] for w in (0.8, 0.4, 1.0, 0.8)]
+
+
+@pytest.mark.parametrize("pictures", [1, 2])
+def test_a_strength_grid_builds_the_second_card_copy_once(monkeypatch, pictures):
+    alone, _pipe, _none = _engine(monkeypatch, two_cards = False)
+    want = _sweep(alone, GRID, batch_size = pictures)
+    assert not (want[0] == want[pictures]).all()  # the strength shows in the picture
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    if pictures == 1:
+        sp.note_min_tokens(
+            pipe.transformer, 1
+        )  # a tiny picture splits its steps by tokens like a large one
+    got = _sweep(engine, GRID, batch_size = pictures)
+    assert router.stats["steps_parallel"] > 0 and router.disabled_reason is None, router.stats
+    assert router.stats["replica_rebuilds"] == 0, router.stats
+    if pictures == 2:  # one whole picture per card: the one-card pixels
+        _equal(got, want)
+    else:
+        assert max(int(abs(a.astype(int) - b.astype(int)).max()) for a, b in zip(got, want)) <= 2
+
+
+def test_a_padded_int8_layer_follows_too(monkeypatch):
+    alone, _pipe, _none = _engine(monkeypatch, two_cards = False, padded = True)
+    want = _sweep(alone, GRID, batch_size = 2)
+    engine, _pipe, router = _engine(monkeypatch, two_cards = True, padded = True)
+    got = _sweep(engine, GRID, batch_size = 2)
+    assert router.stats["pairs_parallel"] > 0
+    assert router.stats["replica_rebuilds"] == 0, router.stats
+    _equal(got, want)
+
+
+def test_off_and_on_again_keeps_the_copy(monkeypatch):
+    steps = [[("style", 0.8)], [], [("style", 0.8)]]
+    alone, _pipe, _none = _engine(monkeypatch, two_cards = False)
+    want = _sweep(alone, steps, batch_size = 2)
+    engine, _pipe, router = _engine(monkeypatch, two_cards = True)
+    got = _sweep(engine, steps, batch_size = 2)
+    assert router.stats["pairs_parallel"] > 0
+    assert router.stats["replica_rebuilds"] == 0, router.stats
+    _equal(got, want)
+
+
+def test_two_loras_keep_their_own_strengths_on_both_cards(monkeypatch):
+    names = ("style", "ink")
+    steps = [
+        [("style", 0.8), ("ink", 0.8)],
+        [("style", 0.2), ("ink", 1.0)],
+        [("ink", 0.6)],
+    ]
+    alone, _pipe, _none = _engine(monkeypatch, two_cards = False, names = names)
+    want = _sweep(alone, steps, batch_size = 2)
+    engine, _pipe, router = _engine(monkeypatch, two_cards = True, names = names)
+    got = _sweep(engine, steps, batch_size = 2)
+    assert router.stats["replica_rebuilds"] == 0, router.stats
+    _equal(got, want)
+
+
+def test_the_compiled_calls_stay_warm_for_a_new_strength_only(monkeypatch):
+    engine, _pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    warm = set(router.warm_replica)
+    layers = _lora_layers(router.replica)
+    dicts, held = [m.scaling for m in layers], [m.scaling["style"] for m in layers]
+    assert warm and held
+    engine._apply_loras(engine._state, [("style", 0.4)], None)
+    assert set(router.warm_replica) == warm  # a tensor's value is no compile guard
+    # Written in place: the INT8 kernels of the copy read these very tensors (views of one, with LoRA columns).
+    assert all(m.scaling is d for m, d in zip(layers, dicts))
+    now = [m.scaling["style"] for m in layers]
+    assert all(a is b and a.item() == pytest.approx(0.4) for a, b in zip(held, now))
+    engine._apply_loras(engine._state, [], None)
+    assert not router.warm_replica  # the layers' off flag is one
+
+
+@pytest.mark.parametrize("why", ["switch", "copy out of date", "scale is no tensor", "lokr"])
+def test_a_copy_that_cannot_follow_is_built_again(monkeypatch, why):
+    alone, _pipe, _none = _engine(monkeypatch, two_cards = False)
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    _sweep(alone, GRID[:1], batch_size = 2)
+    if why == "switch":
+        monkeypatch.setenv(SWITCH, "0")
+    elif why == "copy out of date":
+        for each in (engine, alone):
+            weight = _lora_layers(each._state.pipe.transformer)[0].lora_B["style"].weight
+            with torch.no_grad():
+                weight.mul_(3.0)
+    elif why == "lokr":
+        monkeypatch.setattr(D.lora_files, "kron_names", lambda _pipe: ("lokr",))
+    else:
+        _lora_layers(router.replica)[-1].scaling["style"] = 0.8
+    got = _sweep(engine, GRID[1:2], batch_size = 2)
+    assert router.stats["replica_rebuilds"] == 1, router.stats
+    _equal(got, _sweep(alone, GRID[1:2], batch_size = 2))

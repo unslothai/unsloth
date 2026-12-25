@@ -7023,13 +7023,49 @@ def invalidate_cfg_replica(
 
 
 _ADAPTER_SCALE_ATTRS = ("scaling", "_active_adapter", "_disable_adapters")
+# 0: another strength of a LoRA that an INT8 / FP8 load holds builds the second-card copy again
+REPLICA_SCALES_ENV = "UNSLOTH_DIFFUSION_REPLICA_LORA_SCALES"
+
+
+def replica_scales_enabled() -> bool:
+    raw = (os.environ.get(REPLICA_SCALES_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def cfg_replica_is_current(pipe: Any) -> bool:
+    """Whether the second-card copy still is the denoiser as it stands: only such a copy may take just new LoRA scales."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+        module = router.module_ref() if router is not None and router.replica is not None else None
+        return module is not None and weights_fingerprint(module) == router.fingerprint
+    except Exception:  # noqa: BLE001 - unverifiable: the copy is built again
+        return False
+
+
+def _mirror_scales(held: dict, wanted: dict) -> bool:
+    """Bring one layer's scales on the copy to ``wanted``, inside the dict and the tensors it already has: its compiled
+    code and kernels read a pinned scale at run time. True when a Python value changed, which is a compile guard."""
+    torch = _torch()
+    changed = False
+    for name, value in wanted.items():
+        mine = held[name]
+        if isinstance(value, torch.Tensor):
+            if not isinstance(mine, torch.Tensor):
+                raise ValueError(f"the copy holds no tensor for the scale of {name}")
+            mine.copy_(value)
+        elif isinstance(mine, torch.Tensor):
+            raise ValueError(f"the copy holds a tensor for the scale of {name}")
+        elif mine != value:
+            held[name] = value
+            changed = True
+    return changed
 
 
 def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
-    """After a LoRA weight-only change (``set_adapters`` on the same adapter set), copy each adapter layer's scales
-    and active-adapter state onto the CFG-parallel replica instead of dropping it. True when mirrored (the replica now
-    computes what the source does); False when there was nothing to mirror or the layers do not line up, in which case
-    the caller drops the replica as before."""
+    """After a LoRA weight-only change (``set_adapters`` on the same adapter set, or new values in pinned scales), copy
+    each adapter layer's scales and active-adapter state onto the CFG-parallel replica instead of dropping it. True when
+    mirrored (the replica now computes what the source does); False when there was nothing to mirror or the layers do not
+    line up, in which case the caller drops the replica as before."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -7053,22 +7089,29 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
         copy_layer = dst.get(name)
         if copy_layer is None or set(copy_layer.scaling) != set(layer.scaling):
             return False  # a different adapter set: only a rebuild is right
-    for name, layer in src:
-        copy_layer = dst[name]
-        for attr in _ADAPTER_SCALE_ATTRS:
-            if attr in layer.__dict__:
-                value = layer.__dict__[attr]
-                copy_layer.__dict__[attr] = (
-                    dict(value) if isinstance(value, dict) else copy.copy(value)
-                )
+    guards_changed = False
     try:
+        with _torch().no_grad():
+            for name, layer in src:
+                copy_layer = dst[name]
+                for attr in _ADAPTER_SCALE_ATTRS:
+                    if attr not in layer.__dict__:
+                        continue
+                    value = layer.__dict__[attr]
+                    held = copy_layer.__dict__.get(attr)
+                    if isinstance(value, dict):
+                        guards_changed |= _mirror_scales(held, value)
+                    elif held != value:
+                        copy_layer.__dict__[attr] = copy.copy(value)
+                        guards_changed = True
         # the fingerprint covers adapter scales: record the new ones as the replica's, else the next step rebuilds it
         router.fingerprint = weights_fingerprint(module)
-    except Exception:  # noqa: BLE001 - unverifiable: drop the replica as before
+    except Exception:  # noqa: BLE001 - half written or unverifiable: drop the replica as before
         return False
-    # Python-valued scales are guards of a compiled region: both sides may recompile, so they warm one at a time again
-    router.warm_primary.clear()
-    router.warm_replica.clear()
+    if guards_changed:
+        # Python values are guards of a compiled region: both sides may recompile, so they warm one at a time again
+        router.warm_primary.clear()
+        router.warm_replica.clear()
     router.stats["adapter_scale_mirrors"] = router.stats.get("adapter_scale_mirrors", 0) + 1
     if logger is not None:
         logger.info(
