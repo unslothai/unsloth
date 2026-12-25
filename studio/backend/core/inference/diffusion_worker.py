@@ -72,6 +72,7 @@ _SERVER_CALLS = (
     ("core.inference.gpu_residency", "shared_metal_headroom_bytes"),
     ("core.inference.gpu_arbiter", "restore_media_need"),
     ("core.inference.gpu_arbiter", "restore_owner_account"),
+    ("core.inference.image_request_batching", "collecting"),
     ("core.inference.windows_free_pages", "models_in_use"),
     ("hub.services.models.account_access", "foreign_slot_holders"),
     ("hub.services.models.account_access", "require_resident_control"),
@@ -912,6 +913,16 @@ class DiffusionWorkerBackend:
             return self._generate(**kwargs)
 
         return holds_inference(_signed_like(self._idle.generate, generate))
+
+    @property
+    def batch_race(self) -> Callable[..., dict]:
+        from core.inference.inference_gate import holds_inference
+
+        def batch_race(**kwargs: Any) -> dict:
+            _release_cached_vram()
+            return self._client.call("batch_race", **kwargs)
+
+        return holds_inference(_signed_like(self._idle.batch_race, batch_race))
 
     def _generate(self, **kwargs: Any) -> dict[str, Any]:
         from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG

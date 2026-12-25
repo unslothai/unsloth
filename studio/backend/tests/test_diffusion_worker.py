@@ -96,6 +96,9 @@ _FAKE = textwrap.dedent(
         def echo(self, *args, **kwargs):
             return args, kwargs
 
+        def batch_race(self, **kwargs):
+            return kwargs
+
         def boom(self):
             raise ValueError("bad request")
 
@@ -1187,8 +1190,17 @@ def test_the_backend_reads_no_server_state_nobody_sorted():
         "current_policy",  # the database
         "wait_for_sizing",  # this process' own sizing reads
         "inference_holders",  # its idle work is off, or asks ``studio_busy`` too
+        "batch_max",  # the environment
+        "_split",
+        "_drop_tracebacks",
     }
-    modules = {"gpu_arbiter", "gpu_residency", "account_access", "conversation_archive"}
+    modules = {
+        "gpu_arbiter",
+        "gpu_residency",
+        "account_access",
+        "conversation_archive",
+        "image_request_batching",
+    }
     in_the_server = {
         "diffusion_detailer.py",
         "diffusion_engine_router.py",
@@ -1210,8 +1222,46 @@ def test_the_backend_reads_no_server_state_nobody_sorted():
             for node in ast.walk(tree)
             if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) in aliases
         }
-    assert "shared_metal_headroom_bytes" in read
+    assert {"shared_metal_headroom_bytes", "collecting"} <= read
     assert read <= asked | safe
+
+
+def test_every_method_that_renders_or_loads_pauses_the_servers_embedding():
+    # The gate on the backend's own method holds in the worker only, and embedding runs in the server.
+    path = Path(diffusion_worker._BACKEND_PATH) / "core" / "inference" / "diffusion.py"
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    backend = next(n for n in tree.body if getattr(n, "name", "") == "DiffusionBackend")
+    gates = {"holds_inference", "pauses_background_embedding"}
+    gated = {
+        method.name
+        for method in backend.body
+        if isinstance(method, ast.FunctionDef)
+        and not method.name.startswith("_")
+        and (
+            gates & {getattr(decorator, "id", None) for decorator in method.decorator_list}
+            or any(ast.unparse(n) == "self.generate" for n in ast.walk(method))
+        )
+    }
+    assert {"begin_load", "generate", "batch_race"} <= gated
+    assert "UNSLOTH_DIFFUSION_COMPILE_AFTER_LOAD" in diffusion_worker._IDLE_WORK_OFF
+    assert gated - {"after_load_pass"} <= set(vars(DiffusionWorkerBackend))
+
+
+def test_a_batching_race_holds_the_servers_inference_gate(backend, monkeypatch):
+    from core.rag import conversation_archive
+
+    held = []
+    call = backend._client.call
+
+    def recorded(name, *args, **kwargs):
+        held.append((name, conversation_archive.inference_holders()))
+        return call(name, *args, **kwargs)
+
+    monkeypatch.setattr(backend._client, "call", recorded)
+    before = conversation_archive.inference_holders()
+    assert backend.batch_race(width = 64, height = 64) == {"width": 64, "height": 64}
+    assert held == [("batch_race", before + 1)]
+    assert conversation_archive.inference_holders() == before
 
 
 def test_no_helper_of_the_backend_looks_for_a_server_model_nobody_sorted():
