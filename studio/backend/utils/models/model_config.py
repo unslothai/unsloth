@@ -7,6 +7,7 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass, replace as _dataclass_replace
+from types import SimpleNamespace
 from typing import Optional, Dict, Any
 from utils import gguf_names as _gguf_names
 from utils.paths.storage_roots import own_entry, within_account
@@ -1432,6 +1433,18 @@ def keep_commit_listings() -> None:
 def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[frozenset]:
     """The files of *commit*, if this request listed them with the same credential, else None."""
     return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
+
+
+def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
+    """``get_paths_info`` from the open scope's ``model_info`` when that is of *commit* and sizes every path, else []."""
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    if getattr(info, "sha", None) != commit:
+        return []
+    sizes = {sibling.rfilename: sibling.size for sibling in info.siblings or ()}
+    if not all(isinstance(sizes.get(path), int) for path in paths):
+        return []
+    return [SimpleNamespace(path = path, size = sizes[path]) for path in paths]
 
 
 def read_hub_model_info_ahead(repo_id: str, hf_token: HfTokenArg) -> Optional[threading.Thread]:

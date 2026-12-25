@@ -5302,7 +5302,8 @@ def _cached_candidate_matches_revision_size(
     paths = [main, *shards]
     try:
         from huggingface_hub import get_paths_info
-        infos = list(
+        from utils.models.model_config import scoped_paths_info
+        infos = scoped_paths_info(repo_id, hf_token, snap.name, paths) or list(
             call_hub_with_anonymous_retry(
                 get_paths_info,
                 hf_token,
