@@ -200,6 +200,7 @@ export function ViewerPill({
   label,
   floating = true,
   extra = false,
+  menu = false,
   className,
   ...props
 }: {
@@ -208,6 +209,8 @@ export function ViewerPill({
   floating?: boolean;
   /** Past the usual ones: gives up its label first. */
   extra?: boolean;
+  /** Opens a list. */
+  menu?: boolean;
 } & ComponentProps<"button">) {
   return (
     <button
@@ -221,6 +224,9 @@ export function ViewerPill({
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
       <span className={extra ? "max-lg:sr-only" : "max-sm:sr-only"}>{label}</span>
+      {menu && (
+        <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="-mr-1 size-4 text-muted-foreground" />
+      )}
     </button>
   );
 }

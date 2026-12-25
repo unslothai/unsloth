@@ -6,7 +6,7 @@ import {
   Cancel01Icon,
   CheckListIcon,
   Download01Icon,
-  FilterHorizontalIcon,
+  FilterMailIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -38,15 +38,6 @@ export function TileTick({ ticked }: { ticked: boolean }) {
       className={cn(MARK, "left-1 top-1 z-30 size-4.5 ring-1 ring-wash-30", ticked && "bg-foreground text-background ring-foreground")}
     >
       {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3" />}
-    </span>
-  );
-}
-
-export function TileVersions({ count }: { count: number }) {
-  return (
-    <span className={cn(MARK, "left-1 top-1 h-4 min-w-4 px-1 text-ui-10 font-medium tabular-nums")}>
-      <span aria-hidden="true">{count}</span>
-      <span className="sr-only">{count} versions</span>
     </span>
   );
 }
@@ -103,7 +94,7 @@ export function StripMenu<T extends string>({
             }}
             className={cn(HEADER_ICON_BUTTON, shown && "bg-nav-surface-hover")}
           >
-            <HugeiconsIcon icon={FilterHorizontalIcon} strokeWidth={1.75} className="size-icon" />
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>

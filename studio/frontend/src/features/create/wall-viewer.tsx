@@ -47,6 +47,7 @@ function ToolsMenu({
         <ViewerPill
           icon={MagicWand01Icon}
           label="Tools"
+          menu={true}
           floating={wallMedia(item.id) !== "audio"}
           extra={true}
         />

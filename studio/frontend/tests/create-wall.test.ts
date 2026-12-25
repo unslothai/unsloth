@@ -214,16 +214,41 @@ test("Enhance finishes a draft with the words it was drawn from, never a second 
   assert.match(page, /\{ prompt: exact, saved_prompt: prompt\.trim\(\) \}/);
 });
 
-test("each Create page lists its tools along its prompt bar, so the sidebar repeats them only on a phone", () => {
+test("each Create page lists its tools down its left side, never inside the prompt bar", () => {
   for (const page of ["images/images", "video/video", "audio/audio"]) {
     const src = readSrc(`features/${page}-page.tsx`);
+    assert.match(src, /TOOL_RAIL_PANE[,)]/, page);
+    assert.match(src, /<ToolRail \{\.\.\.tools\} dataTour=/, page);
+    // A phone has no room for the rail.
     assert.match(
       src,
-      /className=\{(?:cn\()?COMPOSER_CARD[\s\S]{0,400}<ComposerTools \{\.\.\.tools\} dataTour=/,
+      /<ToolBar \{\.\.\.tools\} dataTour="[\w-]+" \/>\s*<(?:form|div)\s[\s\S]{0,120}COMPOSER_CARD/,
       page,
     );
     assert.match(src, /modelPicker/, page);
   }
+});
+
+test("settings are one list, with Advanced closed at its end", () => {
+  assert.match(
+    readSrc("features/create/create-store.ts"),
+    /setPanelOpen: \(panelOpen\) => set\(\{ panelOpen, advancedOpen: false \}\)/,
+  );
+  for (const page of ["images/images", "video/video"]) {
+    const src = readSrc(`features/${page}-page.tsx`);
+    assert.equal(src.match(/<AdvancedSettings /g)?.length, 1, page);
+    assert.match(
+      src,
+      /<\/AdvancedSettings>\s*\)\}\s*<\/div>\s*<\/CreatePanel>/,
+      page,
+    );
+  }
+});
+
+test("a tile offers one action and its menu, and says what its count counts", () => {
+  const wall = readSrc("features/create/media-wall.tsx");
+  assert.doesNotMatch(wall, /StarPointedIcon|Make a video|Use this prompt/);
+  assert.match(wall, /\{versions\} versions/);
 });
 
 test("up in an empty prompt walks back through what was made, each prompt once", () => {

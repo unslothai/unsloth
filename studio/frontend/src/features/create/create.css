@@ -42,17 +42,6 @@
   visibility: hidden;
 }
 
-.create-tools {
-  scrollbar-width: none;
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--fade-start, 0px),
-    #000 calc(100% - var(--fade-end, 0px)),
-    transparent 100%
-  );
-}
-
 @keyframes create-rise {
   from {
     opacity: 0;

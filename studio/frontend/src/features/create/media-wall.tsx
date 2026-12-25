@@ -2,13 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  Download01Icon,
   Edit03Icon,
   FlimSlateIcon,
   ImageIcon,
   PauseIcon,
   PlayIcon,
-  TextIcon,
+  SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -26,11 +25,7 @@ import {
 } from "react";
 
 import { GalleryPinBadge } from "@/components/gallery-item-menu";
-import {
-  StripSelectionBar,
-  TileTick,
-  TileVersions,
-} from "@/components/gallery-strip-parts";
+import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
 import { Button } from "@/components/ui/button";
 import { stackMoves } from "@/features/images/lib/edit-stacks";
 import {
@@ -60,7 +55,6 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
 import { type GalleryKind, subscribeGalleryChanged } from "@/lib/gallery-flags";
-import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import {
   NO_SELECTION,
   extended,
@@ -102,8 +96,10 @@ export interface WallPending {
 
 const GAP = 8;
 const NOTHING: ReadonlySet<string> = new Set();
-const TILE_ACTION =
-  "pointer-events-auto grid size-8 place-items-center rounded-full bg-black/45 text-white outline-none backdrop-blur-md transition-colors hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white";
+const TILE_NOTE =
+  "pointer-events-none rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white";
+const ON_HOVER =
+  "opacity-0 transition-opacity focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
@@ -254,9 +250,7 @@ const WallTile = memo(function WallTile({
   active,
   onPress,
   fresh,
-  onUsePrompt,
-  onEnhance,
-  quickActions,
+  tileAction,
   menuItems,
 }: {
   item: LibraryItem;
@@ -267,9 +261,7 @@ const WallTile = memo(function WallTile({
   ticked: boolean;
   active: boolean;
   onPress: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
-  onUsePrompt?: (item: LibraryItem) => void;
-  onEnhance?: (item: LibraryItem) => void;
-  quickActions: (item: LibraryItem) => WallAction[];
+  tileAction: (item: LibraryItem) => WallAction | null;
   menuItems?: (item: LibraryItem) => ReactNode;
 }) {
   const media = wallMedia(item.id);
@@ -280,6 +272,7 @@ const WallTile = memo(function WallTile({
   const prompt = wallPrompt(item);
   const seconds = item.media?.durationS;
   const pinned = Boolean(item.media?.pinnedAt);
+  const action = tileAction(item);
   const open = (
     <button
       type="button"
@@ -334,13 +327,6 @@ const WallTile = memo(function WallTile({
             />
           )}
           {media === "video" && hovered && <HoverClip item={item} />}
-          <span
-            className={cn(
-              "pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/0 via-60% opacity-0 transition-opacity",
-              !picking &&
-                "group-focus-within/tile:opacity-100 group-hover/tile:opacity-100",
-            )}
-          />
         </div>
       ) : (
         <AudioFace item={item} />
@@ -350,113 +336,54 @@ const WallTile = memo(function WallTile({
         <>
           <TileTick ticked={ticked} />
           {versions > 1 && (
-            <span className="pointer-events-none absolute right-2 top-2 text-ui-11 font-medium tabular-nums [&>*]:static">
-              <TileVersions count={versions} />
+            <span className={cn(TILE_NOTE, "absolute right-2 top-2")}>
+              {versions} versions
             </span>
           )}
         </>
       ) : (
         <>
-          <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1 text-ui-11 font-medium tabular-nums [&>*]:static [&>span]:pointer-events-none">
-            {versions > 1 && <TileVersions count={versions} />}
+          <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1">
             {visual && media === "video" && seconds ? (
-              <span className="rounded-full bg-black/60 px-2 py-0.5 text-white">
-                {formatClock(seconds)}
-              </span>
+              <span className={TILE_NOTE}>{formatClock(seconds)}</span>
             ) : null}
-            {item.media?.draft && (
-              <span className="rounded-full bg-black/60 px-2 py-0.5 text-white">
-                Draft
+            {item.media?.draft && <span className={TILE_NOTE}>Draft</span>}
+            {versions > 1 && (
+              <span className={cn(TILE_NOTE, ON_HOVER)}>
+                {versions} versions
               </span>
             )}
             {pinned && visual && (
               <GalleryPinBadge
                 noun={media ?? "file"}
                 onUnpin={() => void pinOnWall([item], false)}
-                className="pointer-events-auto size-5"
+                className="pointer-events-auto static size-5"
               />
             )}
           </span>
-          {visual && (
-            <div className="pointer-events-none absolute inset-x-3 bottom-3 grid gap-2 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100">
-              <p className="line-clamp-2 text-ui-13 leading-snug text-white">
-                {prompt}
-              </p>
-              {/* Only pressed once shown: a tap on a phone opens the picture. */}
-              <span className="invisible flex flex-wrap items-center gap-1.5 group-focus-within/tile:visible group-hover/tile:visible">
-                {onEnhance && item.media?.draft && (
-                  <button
-                    type="button"
-                    title="Finish this draft at full size"
-                    onClick={() => onEnhance(item)}
-                    className="pointer-events-auto h-8 rounded-full bg-white px-3.5 text-ui-12 font-medium text-black outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
-                  >
-                    Enhance
-                  </button>
-                )}
-                {[
-                  ...quickActions(item),
-                  ...(onUsePrompt && prompt
-                    ? [
-                        {
-                          label: "Use this prompt",
-                          icon: TextIcon,
-                          run: onUsePrompt,
-                        },
-                      ]
-                    : []),
-                ].map(({ label, icon, run }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    aria-label={label}
-                    title={label}
-                    onClick={() => run(item)}
-                    className={TILE_ACTION}
-                  >
-                    <HugeiconsIcon
-                      icon={icon}
-                      strokeWidth={1.75}
-                      className="size-4"
-                    />
-                  </button>
-                ))}
-              </span>
-            </div>
-          )}
-          <div
-            className={cn(
-              "absolute right-2 top-2 flex items-center gap-1 transition-opacity",
-              !favorite &&
-                "opacity-0 focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
-            )}
-          >
+          {visual && action && (
             <button
               type="button"
-              aria-label={
-                favorite ? "Remove from favorites" : "Add to favorites"
-              }
-              aria-pressed={favorite}
-              onClick={() =>
-                void useLibraryFavoritesStore
-                  .getState()
-                  .setFavorite(item.id, !favorite)
-              }
+              onClick={() => action.run(item)}
               className={cn(
-                "flex size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                visual
-                  ? "bg-black/45 text-white hover:bg-black/65"
-                  : "text-muted-foreground hover:bg-accent",
-                !favorite && "pointer-coarse:hidden",
-                favorite && (visual ? "text-amber-300" : "text-amber-500"),
+                "absolute bottom-2.5 left-2.5 flex h-8 items-center gap-1.5 rounded-full bg-black/60 px-3 text-ui-12 font-medium text-white outline-none backdrop-blur-md hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white pointer-coarse:hidden",
+                ON_HOVER,
               )}
             >
               <HugeiconsIcon
-                icon={StarPointedIcon}
-                strokeWidth={2}
-                className={cn("size-3.5", favorite && "[&_path]:fill-current")}
+                icon={action.icon}
+                strokeWidth={1.75}
+                className="size-4"
               />
+              {action.label}
             </button>
+          )}
+          <div
+            className={cn(
+              "absolute right-2 top-2 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
+              ON_HOVER,
+            )}
+          >
             <WallTileMenu
               item={item}
               favorite={favorite}
@@ -483,18 +410,17 @@ export function MediaWall({
   active,
   kind,
   pending: running,
-  onUsePrompt,
   onEnhance,
-  actions,
+  action,
   menuItems,
   empty,
 }: {
   active: boolean;
   kind: WallMedia;
   pending: readonly WallPending[];
-  onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
-  actions?: (item: LibraryItem) => WallAction[];
+  /** The one thing to do next with a tile of the page's own. */
+  action?: (item: LibraryItem) => WallAction | null;
   /** Entries only the owning page can offer. */
   menuItems?: (item: LibraryItem) => ReactNode;
   empty: ReactNode;
@@ -589,31 +515,21 @@ export function MediaWall({
     [active, setPicked],
   );
   const navigate = useNavigate();
-  const pageActions = useRef(actions);
-  pageActions.current = actions;
-  const quickActions = useCallback(
-    (item: LibraryItem): WallAction[] => [
-      ...(pageActions.current?.(item) ?? []),
-      ...(wallMedia(item.id) === "image"
-        ? [
-            {
-              label: "Edit",
-              icon: Edit03Icon,
-              run: () => void editLibraryImage(navigate, item),
-            },
-            {
-              label: "Make a video",
-              icon: FlimSlateIcon,
-              run: () => void makeVideoFromLibraryImage(navigate, item),
-            },
-          ]
-        : []),
-      {
-        label: "Download",
-        icon: Download01Icon,
-        run: () => void downloadLibraryItems([item]),
-      },
-    ],
+  const page = useRef({ action, onEnhance });
+  page.current = { action, onEnhance };
+  const tileAction = useCallback(
+    (item: LibraryItem): WallAction | null => {
+      const { action: own, onEnhance: enhance } = page.current;
+      if (enhance && item.media?.draft)
+        return { label: "Enhance", icon: SparklesIcon, run: enhance };
+      if (wallMedia(item.id) === "image")
+        return {
+          label: "Edit",
+          icon: Edit03Icon,
+          run: () => void editLibraryImage(navigate, item),
+        };
+      return own?.(item) ?? null;
+    },
     [navigate],
   );
   const press = useCallback(
@@ -761,7 +677,7 @@ export function MediaWall({
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
@@ -818,10 +734,8 @@ export function MediaWall({
                         ticked={picked.ids.has(item.id)}
                         active={active}
                         fresh={fresh.has(item.id)}
-                        quickActions={quickActions}
+                        tileAction={tileAction}
                         onPress={press}
-                        onUsePrompt={onUsePrompt}
-                        onEnhance={onEnhance}
                         menuItems={menuItems}
                       />
                     )}

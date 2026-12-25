@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ScanImageIcon } from "@hugeicons/core-free-icons";
+import { DiceFaces03Icon, ScanImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 
 import { ImageDropzone } from "@/components/image-dropzone";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { COMPOSER_PROMPT_BUTTON } from "@/features/create";
+import { COMPOSER_CHIP, ComposerPopover } from "@/features/create";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { BulbIcon } from "@/lib/bulb-icon";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 
 import { type DescribeModel, describeImage, listDescribeModels } from "./describe-image-api";
 
-export function DescribeImageButton({
+/** Both ways to fill an empty prompt, behind one button. */
+export function PromptIdeas({
   active,
+  onExample,
   stageImage,
   onUse,
   given,
@@ -26,6 +36,7 @@ export function DescribeImageButton({
   onOpenChange: setOpen,
 }: {
   active: boolean;
+  onExample: () => void;
   stageImage: (() => Promise<string>) | null;
   onUse: (prompt: string) => void;
   given: string | null;
@@ -38,6 +49,7 @@ export function DescribeImageButton({
   const [text, setText] = useState("");
   const [running, setRunning] = useState(false);
   const run = useRef<AbortController | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const shown = active && open;
   useEffect(() => {
     if (!shown) {
@@ -89,23 +101,33 @@ export function DescribeImageButton({
 
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <PopoverTrigger asChild={true}>
-            <button type="button" aria-label="Write a prompt from a picture" className={COMPOSER_PROMPT_BUTTON}>
-              <HugeiconsIcon icon={ScanImageIcon} strokeWidth={1.75} className="size-icon" />
-            </button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>Write a prompt from a picture</TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        side="top"
-        align="end"
-        sideOffset={10}
-        collisionPadding={12}
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-3 overflow-y-auto rounded-3xl p-4"
-      >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <Button ref={button} type="button" variant="ghost" className={cn(COMPOSER_CHIP, "order-last")}>
+            <BulbIcon className="size-4" />
+            Ideas
+            <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          sideOffset={8}
+          // Focus back on the button would count as leaving the popover it just opened.
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="w-max"
+        >
+          <DropdownMenuItem onSelect={onExample}>
+            <HugeiconsIcon icon={DiceFaces03Icon} strokeWidth={1.75} className="size-icon" />
+            Try an example prompt
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setOpen(true)}>
+            <HugeiconsIcon icon={ScanImageIcon} strokeWidth={1.75} className="size-icon" />
+            Write a prompt from a picture
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ComposerPopover button={button} className="gap-3">
         <div>
           <p className="text-sm font-medium">Prompt from a picture</p>
           <p className="text-xs text-muted-foreground">A chat model that can see looks at it and writes the prompt.</p>
@@ -198,7 +220,7 @@ export function DescribeImageButton({
             </div>
           </>
         )}
-      </PopoverContent>
+      </ComposerPopover>
     </Popover>
   );
 }

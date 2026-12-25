@@ -9,24 +9,22 @@ export {
   COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
-  COMPOSER_PROMPT_BUTTON,
   COMPOSER_QUEUE,
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerChip,
+  ComposerChipsSlot,
+  ComposerExample,
   ComposerPopover,
   ComposerPrompt,
   ComposerSelect,
   ComposerToggle,
-  ComposerTools,
-  type CreateTool,
-  SettingsToggle,
   StopRing,
 } from "./composer";
 export {
-  AtLevel,
   COMPOSER_MODEL,
+  AdvancedSettings,
   CREATE_PANEL_BODY,
   CreateDock,
   CreateHeader,
@@ -48,6 +46,12 @@ export {
   ComposerDrop,
   dragsPicture,
 } from "./composer-drop";
+export {
+  type CreateTool,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
+} from "./create-tools";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
 export { PictureStrip } from "./picture-thumbs";

@@ -40,7 +40,7 @@ import { Shuffle } from "lucide-react";
 
 import {
   AddPictureButton,
-  AtLevel,
+  AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_CHOOSE,
@@ -54,7 +54,7 @@ import {
   ComposerChip,
   ComposerDrop,
   ComposerPictures,
-  ComposerTools,
+  ComposerExample,
   CreateDock,
   CreateHeader,
   CreatePanel,
@@ -65,7 +65,9 @@ import {
   WallViewer,
   RatioGlyph,
   RatioTiles,
-  SettingsToggle,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
   StopRing,
   TrainButton,
   type WallPending,
@@ -4551,12 +4553,12 @@ function VideoGenerator({
   };
   const wantsEnd = supportsLastFrame && Boolean(firstFrame) && !lastFrame;
   const addLabel = supportsReferences
-    ? "Add a picture"
+    ? "Add picture"
     : wantsEnd
-      ? "Add an end picture"
+      ? "End picture"
       : hasStart
-        ? "Replace the start picture"
-        : "Add a start picture";
+        ? "Replace picture"
+        : "Start picture";
   const frames = [
     {
       src: supportsFirstFrame ? firstFrame : (heldStart?.dataUrl ?? null),
@@ -4847,12 +4849,10 @@ function VideoGenerator({
         }
         onHome={pageMode === "create" ? undefined : () => setPageMode("create")}
         back={pageMode !== "create"}
+        settings={pageMode === "create"}
+        api={pageMode === "create" && <MediaApiButton kind="video" model={status?.loaded ? (status.repo_id ?? null) : null} />}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        <MediaApiButton
-          kind="video"
-          model={status?.loaded ? (status.repo_id ?? null) : null}
-        />
         <LibraryPageLink tab="videos" iconOnly={true} />
         {(pageMode === "train" || canTrain) && (
           <span data-tour="video-mode" className="flex">
@@ -4896,8 +4896,9 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
           >
+            <ToolRail {...tools} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"
@@ -4952,11 +4953,10 @@ function VideoGenerator({
               active={active && pageMode === "create"}
               kind="video"
               pending={wallPending}
-              onUsePrompt={(item) => setPrompt(wallPrompt(item))}
-              actions={(item) =>
+              action={(item) =>
                 wallMedia(item.id) === "video"
-                  ? [{ label: "Continue this clip", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }]
-                  : []
+                  ? { label: "Continue", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }
+                  : null
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
@@ -4980,6 +4980,7 @@ function VideoGenerator({
                 onCancel={(clip) => handleCancelMore([clip])}
                 onCancelAll={() => handleCancelMore(moreClips)}
               />
+              <ToolBar {...tools} dataTour="video-tools" />
               <form
                 data-tour="video-settings"
                 data-testid="video-composer"
@@ -4990,39 +4991,14 @@ function VideoGenerator({
                 }}
               >
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
-                <ComposerTools {...tools} dataTour="video-tools" />
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
-                  slots={
+                  pictures={
                     <ComposerPictures
                       pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
                       onRemove={(index) => frames[index]?.clear()}
-                    >
-                      <AddPictureButton
-                        active={active}
-                        label={addLabel}
-                        caption={supportsReferences ? undefined : wantsEnd ? "End" : hasStart ? "Replace" : "Start"}
-                        title={
-                          picking === "continue"
-                            ? "Pick a clip to continue"
-                            : picking === "animate"
-                              ? "Pick a picture to animate"
-                              : addLabel
-                        }
-                        kind={picking === "continue" ? "video" : "image"}
-                        open={picking !== null || addingPicture}
-                        onOpenChange={(open) => {
-                          setAddingPicture(open);
-                          if (!open) setPicking(null);
-                        }}
-                        onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
-                        onItem={(item) =>
-                          picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
-                        }
-                      />
-                    </ComposerPictures>
+                    />
                   }
-                  onExample={prompt || hasStart ? undefined : () => setPrompt(nextExample())}
                   onClear={prompt ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
@@ -5058,6 +5034,27 @@ function VideoGenerator({
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
                     {isMobileShell && modelPicker}
+                    <AddPictureButton
+                      active={active}
+                      label={addLabel}
+                      title={
+                        picking === "continue"
+                          ? "Pick a clip to continue"
+                          : picking === "animate"
+                            ? "Pick a picture to animate"
+                            : addLabel
+                      }
+                      kind={picking === "continue" ? "video" : "image"}
+                      open={picking !== null || addingPicture}
+                      onOpenChange={(open) => {
+                        setAddingPicture(open);
+                        if (!open) setPicking(null);
+                      }}
+                      onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
+                      onItem={(item) =>
+                        picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
+                      }
+                    />
                     {!hosted && (
                       <>
                         <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizePopover}>
@@ -5077,11 +5074,11 @@ function VideoGenerator({
                         </ComposerChip>
                       </>
                     )}
+                    {!prompt && !hasStart && <ComposerExample onClick={() => setPrompt(nextExample())} />}
                   </div>
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
-                  <SettingsToggle />
                   <div className={COMPOSER_RUN}>
                     {generating ? (
                       <>
@@ -5674,7 +5671,6 @@ function VideoGenerator({
                 </div>
               </Field>
               )}
-              <AtLevel level="advanced" inUse={negativePrompt.trim() !== ""}>
                 {supportsNegative && (
                   <NegativePromptField
                     value={negativePrompt}
@@ -5688,8 +5684,6 @@ function VideoGenerator({
                     }
                   />
                 )}
-              </AtLevel>
-              <AtLevel level="advanced" inUse={settingsChanged}>
                 {!hosted && (
                   <>
                     {fpsOptions == null ? (
@@ -5754,8 +5748,20 @@ function VideoGenerator({
                     )}
                   </>
                 )}
-              </AtLevel>
-              <AtLevel level="advanced" inUse={flowShift !== null || audioFlowShift !== null}>
+                {!hosted && loraCapable && (
+                  <VideoLoraField
+                    catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
+                    selection={loraSelection}
+                    onSelectionChange={setLoraSelection}
+                    baked={status?.baked_loras ?? []}
+                    reloadNeeded={loraReloadNeeded}
+                    strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
+                    reloadDisabled={busy !== null || clipHere || !canReapply}
+                    onReload={handleReapply}
+                  />
+                )}
+              {!hosted && (
+                <AdvancedSettings changed={flowShift !== null || audioFlowShift !== null}>
                 {!hosted && (
                   <>
                     {defaultFlowShift != null && (
@@ -5782,24 +5788,8 @@ function VideoGenerator({
                     )}
                   </>
                 )}
-              </AtLevel>
-              <AtLevel level="advanced" inUse={loraSelection.length > 0}>
-                {!hosted && loraCapable && (
-                  <VideoLoraField
-                    catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
-                    selection={loraSelection}
-                    onSelectionChange={setLoraSelection}
-                    baked={status?.baked_loras ?? []}
-                    reloadNeeded={loraReloadNeeded}
-                    strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
-                    reloadDisabled={busy !== null || clipHere || !canReapply}
-                    onReload={handleReapply}
-                  />
-                )}
-              </AtLevel>
               {!hosted && localRefusal === null && (
-                <AtLevel level="all">
-                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4">
+                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
                     <h3 className="font-heading text-sm font-medium">How the model loads</h3>
                     {advancedControls}
                     {status?.loaded && canReapply && (
@@ -5809,7 +5799,8 @@ function VideoGenerator({
                       </Button>
                     )}
                   </section>
-                </AtLevel>
+              )}
+                </AdvancedSettings>
               )}
             </div>
           </CreatePanel>

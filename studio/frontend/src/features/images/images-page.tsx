@@ -154,7 +154,7 @@ import type {
 } from "@/features/model-picker/components/model-selector/types";
 import {
   AddPictureButton,
-  AtLevel,
+  AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_CHOOSE,
@@ -168,7 +168,7 @@ import {
   ComposerChip,
   ComposerDrop,
   ComposerPictures,
-  ComposerTools,
+  ComposerExample,
   CreateDock,
   CreateHeader,
   CreatePanel,
@@ -181,9 +181,11 @@ import {
   WallViewer,
   RatioGlyph,
   RatioTiles,
-  SettingsToggle,
   StopRing,
+  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
+  ToolBar,
+  ToolRail,
   TrainButton,
   type WallPending,
   readPicture,
@@ -256,7 +258,7 @@ import {
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
-import { DescribeImageButton } from "./describe-image-button";
+import { PromptIdeas } from "./describe-image-button";
 import { ExtendPreview, type ExtendSides, ToolStart } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
@@ -2068,7 +2070,7 @@ export function ImagesPage({
   const [controlType, setControlType] = useState<string>("passthrough");
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
-  const advancedOpen = useCreateView((s) => s.panelOpen && s.level === "all");
+  const advancedOpen = useCreateView((s) => s.panelOpen && s.advancedOpen);
   // One result open over the wall. A tool other than Create always shows its picture.
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
@@ -7466,11 +7468,9 @@ export function ImagesPage({
         }
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
+        settings={pageMode !== "train"}
+        api={pageMode !== "train" && <MediaApiButton kind="images" model={status?.loaded ? (status.repo_id ?? null) : null} />}
       >
-        <MediaApiButton
-          kind="images"
-          model={status?.loaded ? (status.repo_id ?? null) : null}
-        />
         <LibraryPageLink tab="images" iconOnly={true} />
         <span data-tour="images-mode" className="flex">
           <TrainButton
@@ -7510,7 +7510,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", stageShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE, stageShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7526,6 +7526,7 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
+            <ToolRail {...tools} dataTour="images-tools" />
             {stageShown && (
               <PictureStrip
                 active={active}
@@ -7590,7 +7591,6 @@ export function ImagesPage({
                 active={active && !stageShown}
                 kind="image"
                 pending={wallPending}
-                onUsePrompt={(item) => setPromptFor("create", wallPrompt(item))}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 empty={
                   <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
@@ -7602,7 +7602,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pr-[var(--tool-strip,0px)]",
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
                 !stageShown && "hidden",
               )}
             >
@@ -7808,6 +7808,7 @@ export function ImagesPage({
                 onMove={handleMoveQueued}
                 onClear={handleClearQueue}
               />
+              <ToolBar {...tools} dataTour="images-tools" />
               <form
                 data-tour="images-settings"
                 data-testid="images-composer"
@@ -7818,10 +7819,9 @@ export function ImagesPage({
                 }}
               >
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
-                <ComposerTools {...tools} dataTour="images-tools" />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  slots={
+                  pictures={
                     <ComposerPictures
                       pictures={shownSources.map((src) => ({
                         src,
@@ -7829,42 +7829,9 @@ export function ImagesPage({
                         badge: composerImages.length > 1 ? String(composerImages.indexOf(src) + 1) : undefined,
                       }))}
                       onRemove={(index) => removePicture(composerImages.indexOf(shownSources[index]))}
-                    >
-                      {offersPicture && (
-                        <AddPictureButton
-                          active={active}
-                          open={addingPicture}
-                          onOpenChange={setAddingPicture}
-                          label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
-                          title={workflow === "create" ? "Start from a picture" : "Add a picture"}
-                          onFile={(file) => void addPicture(file)}
-                          onItem={(item) => readItem(item, addSource)}
-                        />
-                      )}
-                    </ComposerPictures>
+                    />
                   }
-                  onExample={prompt ? undefined : () => setPrompt(nextExample())}
                   onClear={prompt ? () => setPrompt("") : undefined}
-                  extra={
-                    workflow !== "edit" && (!prompt || describing) && (
-                      <DescribeImageButton
-                        active={active}
-                        open={describing}
-                        onOpenChange={(open) => {
-                          setDescribing(open);
-                          if (!open) setDescribedPicture(null);
-                        }}
-                        stageImage={
-                          selected
-                            ? async () =>
-                                fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
-                            : null
-                        }
-                        onUse={setPrompt}
-                        given={describedPicture}
-                      />
-                    )
-                  }
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -7901,6 +7868,17 @@ export function ImagesPage({
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
                     {isMobile && modelPicker}
+                    {offersPicture && (
+                      <AddPictureButton
+                        active={active}
+                        open={addingPicture}
+                        onOpenChange={setAddingPicture}
+                        label={composerImages.length > 0 && !takesMoreImages ? "Replace picture" : "Add picture"}
+                        title={workflow === "create" ? "Start from a picture" : "Add a picture"}
+                        onFile={(file) => void addPicture(file)}
+                        onItem={(item) => readItem(item, addSource)}
+                      />
+                    )}
                     {workflow === "transform" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
                         Strength {Math.round(strength * 100)}%
@@ -7930,6 +7908,27 @@ export function ImagesPage({
                     >
                       {howMany === 1 ? "1 image" : `${howMany} images`}
                     </ComposerChip>
+                    {prompt && !describing ? null : workflow === "edit" ? (
+                      <ComposerExample onClick={() => setPrompt(nextExample())} />
+                    ) : (
+                      <PromptIdeas
+                        active={active}
+                        onExample={() => setPrompt(nextExample())}
+                        open={describing}
+                        onOpenChange={(open) => {
+                          setDescribing(open);
+                          if (!open) setDescribedPicture(null);
+                        }}
+                        stageImage={
+                          selected
+                            ? async () =>
+                                fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
+                            : null
+                        }
+                        onUse={setPrompt}
+                        given={describedPicture}
+                      />
+                    )}
                   </div>
                   {generateButton.notice ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
@@ -7946,7 +7945,6 @@ export function ImagesPage({
                       </span>
                     )
                   )}
-                  <SettingsToggle />
                   <div className={COMPOSER_RUN}>
                     {busy === "generating" ? (
                       /* Replaces Generate while a run is in flight. Every workflow funnels through the same
@@ -8467,7 +8465,6 @@ export function ImagesPage({
                     />
                   </Field>
                 )}
-              <AtLevel level="advanced" inUse={shownSettings !== null && (steps !== startSteps || effectiveGuidance !== startGuidance)}>
                 {!cloud && (
                   <>
                   <div className="pt-2">
@@ -8503,7 +8500,6 @@ export function ImagesPage({
                   />
                   </>
                 )}
-              </AtLevel>
                 {canDraft && (
                   <div className="flex items-center justify-between gap-3">
                     <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
@@ -8525,10 +8521,7 @@ export function ImagesPage({
                   onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
                 />
               )}
-              <AtLevel level="advanced" inUse={howMany > 1}>
                 {countControls}
-              </AtLevel>
-              <AtLevel level="advanced">
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
@@ -8555,7 +8548,6 @@ export function ImagesPage({
                     }}
                   />
                 )}
-              </AtLevel>
               {!cloud && (
               <Field
                 label="Seed"
@@ -8600,7 +8592,6 @@ export function ImagesPage({
                 </div>
               </Field>
               )}
-              <AtLevel level="advanced" inUse={negativePrompt.trim() !== ""}>
                 {negativeCapable && (
                   <NegativePromptField
                     value={negativePrompt}
@@ -8614,7 +8605,6 @@ export function ImagesPage({
                     }
                   />
                 )}
-              </AtLevel>
               {!external && !loraCapable && offersNativeLoraReload(status) && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
                   <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
@@ -8644,7 +8634,6 @@ export function ImagesPage({
                   </Button>
                 </div>
               )}
-              <AtLevel level="advanced" inUse={loras.length > 0}>
                 {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
                 {loraCapable && (
                   <Field
@@ -8755,8 +8744,6 @@ export function ImagesPage({
                     />
                   </Field>
                 )}
-              </AtLevel>
-              <AtLevel level="advanced" inUse={controlnetId !== ""}>
                 {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
                   <Field
                     label="ControlNet"
@@ -8809,8 +8796,8 @@ export function ImagesPage({
                     </div>
                   </Field>
                 )}
-              </AtLevel>
-              <AtLevel level="advanced" inUse={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}>
+              {(!external || samplerOptions.length > 1 || detailerReady || fastCfgShown || hiresVisible(hiresCapability, workflow)) && (
+              <AdvancedSettings changed={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}>
                 {/* A slider row ends flush with its track, so the label below needs room. */}
                 {samplerOptions.length > 1 && (
                   <Field
@@ -8892,10 +8879,8 @@ export function ImagesPage({
                 )}
                   </>
                 )}
-              </AtLevel>
               {!cloud && !external && (
-                <AtLevel level="all">
-                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4">
+                  <section aria-label="How the model loads" className="grid gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
                     <h3 className="font-heading text-sm font-medium">How the model loads</h3>
                     {advancedControls}
                     {status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
@@ -8905,7 +8890,8 @@ export function ImagesPage({
                       </Button>
                     )}
                   </section>
-                </AtLevel>
+              )}
+              </AdvancedSettings>
               )}
             </div>
           </CreatePanel>

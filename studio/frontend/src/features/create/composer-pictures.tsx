@@ -3,20 +3,16 @@
 
 import { Cancel01Icon, ImageAdd02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useRef } from "react";
+import { useRef } from "react";
 
+import { Button } from "@/components/ui/button";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import type { LibraryItem } from "@/features/library";
 import { blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-import { ComposerPopover } from "./composer";
+import { COMPOSER_CHIP, ComposerPopover } from "./composer";
 import { PictureGrid } from "./picture-thumbs";
 
 const SLOT = "size-[calc(48px*var(--ui-space-scale,1))] rounded-[14px]";
@@ -37,18 +33,16 @@ export async function readPicture(
 export function ComposerPictures({
   pictures,
   onRemove,
-  children,
 }: {
   /** `badge` names a picture's part; without one, several are numbered. */
   pictures: readonly { src: string; label: string; badge?: string }[];
   onRemove: (index: number) => void;
-  children?: ReactNode;
 }) {
-  if (pictures.length === 0 && !children) return null;
+  if (pictures.length === 0) return null;
   return (
     <ul
       aria-label="Pictures to work from"
-      className="flex max-w-[50%] shrink-0 flex-wrap gap-1.5 sm:max-w-60"
+      className="flex flex-wrap gap-2 px-1 pb-1 pt-1.5"
     >
       {pictures.map(({ src, label, badge }, index) => (
         <li key={label} className="group/source create-pop relative">
@@ -80,7 +74,6 @@ export function ComposerPictures({
           </button>
         </li>
       ))}
-      {children && <li className="flex">{children}</li>}
     </ul>
   );
 }
@@ -89,7 +82,6 @@ export function AddPictureButton({
   active,
   label = "Add a picture",
   title = label,
-  caption,
   icon = ImageAdd02Icon,
   kind = "image",
   open,
@@ -100,8 +92,6 @@ export function AddPictureButton({
   active: boolean;
   label?: string;
   title?: string;
-  /** One word under the icon, where the slot has a part to play. */
-  caption?: string;
   icon?: IconSvgElement;
   kind?: "image" | "video";
   open: boolean;
@@ -113,33 +103,17 @@ export function AddPictureButton({
   const button = useRef<HTMLButtonElement>(null);
   return (
     <Popover open={active && open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <PopoverTrigger asChild={true}>
-            <button
-              ref={button}
-              type="button"
-              aria-label={label}
-              className={cn(
-                "flex shrink-0 flex-col items-center justify-center gap-0.5 bg-wash-5 text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-10 aria-expanded:text-foreground",
-                SLOT,
-              )}
-            >
-              <HugeiconsIcon
-                icon={icon}
-                strokeWidth={1.75}
-                className={caption ? "size-4" : "size-5"}
-              />
-              {caption && (
-                <span className="text-ui-10 font-medium leading-tight">
-                  {caption}
-                </span>
-              )}
-            </button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
+      <PopoverTrigger asChild={true}>
+        <Button
+          ref={button}
+          type="button"
+          variant="ghost"
+          className={COMPOSER_CHIP}
+        >
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+          {label}
+        </Button>
+      </PopoverTrigger>
       <ComposerPopover
         button={button}
         // Words come next, and focus back on the button would open its hint over them.

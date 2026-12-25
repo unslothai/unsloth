@@ -8,14 +8,16 @@ import {
   COMPOSER_CHIPS,
   COMPOSER_MODEL,
   COMPOSER_ROW,
-  ComposerTools,
+  ComposerChipsSlot,
   CreateDock,
   CreateHeader,
   HEADER_MODEL,
   CreatePanel,
   MediaWall,
   WallViewer,
-  SettingsToggle,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
   TrainButton,
   type WallPending,
   fileIdOf,
@@ -27,7 +29,6 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { RailAdvancedSlot } from "./components/rail-advanced";
-import { ComposerChipsSlot } from "./components/composer-parts";
 import { LibraryPageLink } from "@/components/media-page-link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -1997,13 +1998,14 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}>
-        {connection || (mode === "transcribe" && transcribeConnection) ? null : (
+      <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}
+        api={connection || (mode === "transcribe" && transcribeConnection) ? null : (
           <UseViaApiButton
             workflow={pageWorkflow}
             model={selectorValue ?? null}
           />
         )}
+      >
         <LibraryPageLink tab="audio" iconOnly={true} />
         <TrainButton
           title={workflowTab.createTrain ? "Fine-tune an audio model" : `Training isn't available for ${workflowTab.label} yet`}
@@ -2013,7 +2015,8 @@ export function AudioPage({
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
-        <div data-tour="audio-output" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
+          <ToolRail {...tools} dataTour="audio-mode" />
           <WallViewer
             active={active}
             kind="audio"
@@ -2055,7 +2058,6 @@ export function AudioPage({
               active={active && !stageShown}
               kind="audio"
               pending={wallPending}
-              onUsePrompt={(item) => setPrompt(wallPrompt(item))}
               empty={
                 <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
                   <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
@@ -2068,7 +2070,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >
@@ -2197,8 +2199,8 @@ export function AudioPage({
             )}
           </div>
           <CreateDock>
+            <ToolBar {...tools} dataTour="audio-mode" />
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
-              <ComposerTools {...tools} dataTour="audio-mode" />
               <div className="hover-scrollbar -mx-1 flex max-h-[min(48dvh,32rem)] flex-col gap-2 overflow-y-auto px-1">
                 {capabilityReady || capabilityLine === null || generateBlocker?.reason === capabilityLine ? null : (
                   <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
@@ -2329,9 +2331,6 @@ export function AudioPage({
                   {isMobile && modelPicker}
                   <div ref={setChipsSlot} className="contents" />
                 </div>
-                <span className="order-2 flex">
-                  <SettingsToggle />
-                </span>
                   {mode === "speak" ? (
                     <>
                       {ttsWorkflow === "edit" ? (
@@ -2434,7 +2433,7 @@ export function AudioPage({
             </div>
           </CreateDock>
         </div>
-        <CreatePanel kind="audio" title="Audio settings" levels={false}>
+        <CreatePanel kind="audio" title="Audio settings">
           <div ref={setAdvancedSlot} className={cn(CREATE_PANEL_BODY, "gap-6")} />
         </CreatePanel>
       </div>

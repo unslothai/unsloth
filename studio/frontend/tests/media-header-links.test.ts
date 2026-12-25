@@ -28,7 +28,7 @@ test("media header links are the chat header's icon buttons, without a divider",
   assert.doesNotMatch(API, /@\[84rem\]/);
 });
 
-test("one header for every mode: what to make in the middle, then API, Library and Train", () => {
+test("one header for every mode: the model and its API, what to make, then Library, Train and Settings", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   for (const [page, kind, tab] of [
     [IMAGES, "images", "images"],
@@ -38,12 +38,13 @@ test("one header for every mode: what to make in the middle, then API, Library a
     assert.match(
       page,
       new RegExp(
-        `<MediaApiButton\\s+kind="${kind}"[\\s\\S]{0,120}/>\\s*<LibraryPageLink tab="${tab}" iconOnly=\\{true\\} />[\\s\\S]{0,160}<TrainButton`,
+        `api=\\{pageMode [!=]== "\\w+" && <MediaApiButton kind="${kind}"[\\s\\S]{0,400}<LibraryPageLink tab="${tab}" iconOnly=\\{true\\} />[\\s\\S]{0,160}<TrainButton`,
       ),
     );
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
+  assert.match(layout, /\{children\}\s*\{settings && <SettingsButton \/>\}/);
   assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
   assert.match(
     layout,

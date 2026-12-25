@@ -8,13 +8,15 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
+import {
+  ChevronDownStandardIcon,
+  ChevronLeftStandardIcon,
+} from "@/lib/chevron-icons";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
-  createContext,
-  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -32,7 +34,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import { useSettingsDialogStore } from "@/features/settings";
 import {
   MEDIA_RAIL_ROOT_ATTR,
@@ -43,13 +44,17 @@ import {
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import {
+  AiSpeechIcon,
+  FilterHorizontalCircleIcon,
+  TestTubeOutlineIcon,
+} from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
-import { type SettingsLevel, TILE_HEIGHT, useCreateView } from "./create-store";
+import { TILE_HEIGHT, useCreateView } from "./create-store";
 
 const ORIGINS = [
   { value: "all", label: "Created and edited" },
@@ -194,24 +199,47 @@ function WallFilter() {
   );
 }
 
-/** The model, what to make, then what the wall shows. `onHome` is set while something else covers the wall. */
-export function CreateHeader({
-  kind,
-  model,
-  onHome,
-  back = false,
-  children,
-}: {
-  kind: MediaRailKind;
-  model?: ReactNode;
-  onHome?: () => void;
-  back?: boolean;
-  children?: ReactNode;
-}) {
-  const { isMobile, pinned } = useSidebar();
+function WallSearch({ className }: { className?: string }) {
+  const query = useCreateView((s) => s.query);
+  const setQuery = useCreateView((s) => s.setQuery);
+  return (
+    <label
+      className={cn(
+        "h-[calc(34px*var(--ui-space-scale,1))] items-center gap-2 rounded-full border border-border pl-3 pr-1 text-ui-13 focus-within:border-ring dark:border-transparent dark:bg-wash-5 dark:focus-within:border-ring",
+        className,
+      )}
+    >
+      <HugeiconsIcon
+        icon={Search01Icon}
+        strokeWidth={1.75}
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <input
+        type="search"
+        aria-label="Search results"
+        placeholder="Search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => event.key === "Escape" && setQuery("")}
+        className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+      />
+      <button
+        type="button"
+        aria-label="Clear search"
+        onClick={() => setQuery("")}
+        className={cn(
+          "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          query === "" && "invisible",
+        )}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+      </button>
+    </label>
+  );
+}
+
+function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
-    query,
-    setQuery,
     origin,
     setOrigin,
     stacked,
@@ -222,114 +250,140 @@ export function CreateHeader({
     setEverything,
     setPicked,
   } = useCreateView();
-  const [asking, setAsking] = useState(false);
-  const searching = asking || query !== "";
-  const endSearch = () => {
-    setQuery("");
-    setAsking(false);
-  };
   const shelf = SHELF[kind];
   return (
-    <div
+    <StripMenu
+      active={true}
+      noun="results"
+      shelf={shelf}
+      filter={origin}
+      filters={kind === "images" || everything ? ORIGINS : []}
+      onFilter={setOrigin}
+      stacked={stacked}
+      onStacked={setStacked}
+      toggles={[
+        {
+          label: "Favorites only",
+          checked: starred,
+          onChange: setStarred,
+        },
+        {
+          label: `Show ${MEDIA.find(({ value }) => value === kind)?.others} too`,
+          checked: everything,
+          onChange: setEverything,
+        },
+      ]}
+      onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
+      onOpenArchive={() =>
+        useSettingsDialogStore.getState().openArchivedMedia(shelf)
+      }
+    >
+      <TileSize />
+    </StripMenu>
+  );
+}
+
+/** Over the panel it opens, where Chat keeps its own. */
+function SettingsButton() {
+  const open = useCreateView((s) => s.panelOpen);
+  const setOpen = useCreateView((s) => s.setPanelOpen);
+  return (
+    <button
+      type="button"
+      title={open ? "Hide settings" : "Show settings"}
+      aria-label={open ? "Hide settings" : "Show settings"}
+      aria-pressed={open}
+      onClick={() => setOpen(!open)}
       className={cn(
-        "pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[44rem]:gap-1.5",
-        "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
-        isMobile
-          ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
-          : !pinned && isTauri
-            ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-            : "pl-4",
+        HEADER_PILL,
+        open
+          ? "bg-foreground text-background"
+          : "bg-wash-8 text-foreground hover:bg-wash-15",
       )}
     >
-      {!isMobile && (
-        <div className="pointer-events-auto flex min-w-0 items-center gap-1.5 justify-self-start">
-          {back && onHome && (
-            <HeaderButton
-              label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-              icon={ChevronLeftStandardIcon}
-              onClick={onHome}
-            />
-          )}
-          {model}
-        </div>
-      )}
-      <MediaSwitch kind={kind} onHome={onHome} />
-      <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 justify-self-end">
-        {!onHome && (
-          <>
-            <WallFilter />
-            {searching ? (
-              <span className="flex h-full items-center gap-1.5 rounded-full bg-wash-5 pl-3 pr-1 text-ui-13">
-                <HugeiconsIcon
-                  icon={Search01Icon}
-                  className="size-3.5 text-muted-foreground"
-                />
-                <input
-                  // biome-ignore lint/a11y/noAutofocus: opened by the search button
-                  autoFocus={asking}
-                  aria-label="Search results"
-                  placeholder="Search"
-                  value={query}
-                  onChange={(event) => {
-                    setAsking(true);
-                    setQuery(event.target.value);
-                  }}
-                  onKeyDown={(event) => event.key === "Escape" && endSearch()}
-                  className="w-36 bg-transparent outline-none placeholder:text-muted-foreground @max-[40rem]:w-24"
-                />
-                <button
-                  type="button"
-                  aria-label="Close search"
-                  onClick={endSearch}
-                  className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-                </button>
-              </span>
-            ) : (
+      <HugeiconsIcon
+        icon={FilterHorizontalCircleIcon}
+        strokeWidth={1.75}
+        className="size-4"
+      />
+      <span className="@max-[56rem]:hidden">Settings</span>
+    </button>
+  );
+}
+
+/** The model, what to make, then what the wall shows. `onHome` is set while something else covers the wall. */
+export function CreateHeader({
+  kind,
+  model,
+  api,
+  onHome,
+  back = false,
+  settings = true,
+  children,
+}: {
+  kind: MediaRailKind;
+  model?: ReactNode;
+  /** How to call the model from code, beside its name. */
+  api?: ReactNode;
+  onHome?: () => void;
+  back?: boolean;
+  /** Off while the page shows something without a settings panel. */
+  settings?: boolean;
+  children?: ReactNode;
+}) {
+  const { isMobile, pinned } = useSidebar();
+  return (
+    <>
+      <div
+        className={cn(
+          "pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[44rem]:gap-1.5",
+          "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+          isMobile
+            ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
+            : !pinned && isTauri
+              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+              : "pl-4",
+        )}
+      >
+        {!isMobile && (
+          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
+            {back && onHome && (
               <HeaderButton
-                label="Search"
-                icon={Search01Icon}
-                onClick={() => setAsking(true)}
+                label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+                icon={ChevronLeftStandardIcon}
+                onClick={onHome}
               />
             )}
-            <StripMenu
-              active={true}
-              noun="results"
-              shelf={shelf}
-              filter={origin}
-              filters={kind === "images" || everything ? ORIGINS : []}
-              onFilter={setOrigin}
-              stacked={stacked}
-              onStacked={setStacked}
-              toggles={[
-                {
-                  label: "Favorites only",
-                  checked: starred,
-                  onChange: setStarred,
-                },
-                {
-                  label: `Show ${MEDIA.find(({ value }) => value === kind)?.others} too`,
-                  checked: everything,
-                  onChange: setEverything,
-                },
-              ]}
-              onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
-              onOpenArchive={() =>
-                useSettingsDialogStore.getState().openArchivedMedia(shelf)
-              }
-            >
-              <TileSize />
-            </StripMenu>
-            <span
-              aria-hidden="true"
-              className="mx-1.5 h-4 w-px bg-border @max-[30rem]:hidden"
-            />
-          </>
+            {model}
+            {api}
+          </div>
         )}
-        {children}
+        <MediaSwitch kind={kind} onHome={onHome} />
+        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 justify-self-end">
+          {!onHome && (
+            <>
+              <span className="contents @max-[60rem]:hidden">
+                <WallFilter />
+              </span>
+              <WallSearch className="flex w-40 @max-[72rem]:w-32 @max-[60rem]:hidden" />
+              <span className="contents @max-[60rem]:hidden">
+                <WallMenu kind={kind} />
+              </span>
+            </>
+          )}
+          {isMobile && api}
+          {children}
+          {settings && <SettingsButton />}
+        </div>
       </div>
-    </div>
+      {!onHome && (
+        <div className="relative z-10 hidden shrink-0 items-center gap-1 px-4 pb-1 pt-1.5 @max-[60rem]:flex max-sm:px-3">
+          <WallSearch className="flex min-w-0 flex-1" />
+          <WallFilter />
+          <WallMenu kind={kind} />
+        </div>
+      )}
+    </>
   );
 }
 
@@ -361,6 +415,9 @@ function HeaderButton({
   );
 }
 
+const HEADER_PILL =
+  "ml-1 flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[56rem]:px-2.5";
+
 export function TrainButton({
   label = "Train",
   title,
@@ -380,18 +437,18 @@ export function TrainButton({
       aria-pressed={pressed}
       onClick={onClick}
       className={cn(
-        "ml-1 flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[60rem]:px-2.5",
+        HEADER_PILL,
         pressed
           ? "bg-foreground text-background"
-          : "bg-wash-5 text-foreground/85 hover:bg-wash-10 hover:text-foreground",
+          : "bg-control-accent/15 text-foreground ring-1 ring-inset ring-control-accent/35 hover:bg-control-accent/25",
       )}
     >
       <HugeiconsIcon
         icon={TestTubeOutlineIcon}
         strokeWidth={1.75}
-        className="size-4"
+        className={cn("size-4", !pressed && "text-control-accent")}
       />
-      <span className="@max-[60rem]:hidden">{label}</span>
+      <span className="@max-[56rem]:hidden">{label}</span>
     </button>
   );
 }
@@ -430,7 +487,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "pointer-events-none absolute bottom-0 left-6 right-[calc(var(--tool-strip,0px)+1.5rem)] z-20 mx-auto flex max-w-[calc(820px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:inset-x-2 max-sm:pb-2 [&>*]:pointer-events-auto",
+          "pointer-events-none absolute bottom-0 left-[calc(var(--tool-rail,0px)+1.5rem)] right-[calc(var(--tool-strip,0px)+1.5rem)] z-20 mx-auto flex max-w-[calc(820px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:inset-x-2 max-sm:pb-2 [&>*]:pointer-events-auto",
           className,
         )}
       >
@@ -518,27 +575,54 @@ export function RatioTiles({
 export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
-const LEVELS: { value: SettingsLevel; label: string }[] = [
-  { value: "basic", label: "Basic" },
-  { value: "advanced", label: "Advanced" },
-  { value: "all", label: "All" },
-];
-const LevelContext = createContext<SettingsLevel>("all");
-
-/** Settings from this level up. `inUse` keeps a changed one in sight on a lower level. */
-export function AtLevel({
-  level,
-  inUse = false,
+/** The settings few people change, at the end of the list. Closed until asked for. */
+export function AdvancedSettings({
+  changed = false,
   children,
 }: {
-  level: Exclude<SettingsLevel, "basic">;
-  inUse?: boolean;
+  /** Something in here is off its default, which a closed section would hide. */
+  changed?: boolean;
   children: ReactNode;
 }) {
-  const current = useContext(LevelContext);
-  const rank = (value: SettingsLevel) =>
-    LEVELS.findIndex((entry) => entry.value === value);
-  return inUse || rank(current) >= rank(level) ? children : null;
+  const open = useCreateView((s) => s.advancedOpen);
+  const setOpen = useCreateView((s) => s.setAdvancedOpen);
+  const id = useId();
+  return (
+    <section className="grid gap-4 border-t border-border/60 pt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={({ currentTarget }) => {
+          setOpen(!open);
+          // It opens below the fold.
+          if (!open)
+            requestAnimationFrame(() =>
+              currentTarget.scrollIntoView({ block: "start" }),
+            );
+        }}
+        className="-mx-2 flex h-10 items-center gap-2 rounded-xl px-2 text-ui-14 font-medium outline-none transition-colors hover:bg-wash-5 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        Advanced
+        {changed && !open && (
+          <span className="rounded-full bg-control-accent/15 px-2 py-0.5 text-ui-11">
+            Changed
+          </span>
+        )}
+        <HugeiconsIcon
+          icon={ChevronDownStandardIcon}
+          strokeWidth={1.75}
+          className={cn(
+            "ml-auto size-4 text-muted-foreground transition-transform motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+      <div id={id} className="grid gap-4 empty:hidden">
+        {open && children}
+      </div>
+    </section>
+  );
 }
 
 /** The settings below the panel's title. A classic scrollbar comes out of the padding, not the content. */
@@ -553,20 +637,15 @@ export function CreatePanel({
   action,
   children,
   tour,
-  levels = true,
 }: {
   kind: MediaRailKind;
   title: string;
   action?: ReactNode;
   children: ReactNode;
   tour?: string;
-  /** Off for a page whose settings are few enough to show at once. */
-  levels?: boolean;
 }) {
   const open = useCreateView((s) => s.panelOpen);
   const setOpen = useCreateView((s) => s.setPanelOpen);
-  const level = useCreateView((s) => s.level);
-  const setLevel = useCreateView((s) => s.setLevel);
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
@@ -641,19 +720,7 @@ export function CreatePanel({
             />
           </Button>
         </div>
-        {levels && (
-          <div className="px-6 pb-4 max-sm:px-4">
-            <PillTabs
-              compact={true}
-              ariaLabel="How many settings to show"
-              className="w-full"
-              value={level}
-              onValueChange={(next) => setLevel(next as SettingsLevel)}
-              tabs={LEVELS}
-            />
-          </div>
-        )}
-        <LevelContext.Provider value={level}>{children}</LevelContext.Provider>
+        {children}
       </div>
     </aside>
   );

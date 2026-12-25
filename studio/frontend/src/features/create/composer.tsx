@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  Cancel01Icon,
-  DiceFaces03Icon,
-  SlidersHorizontalIcon,
-} from "@hugeicons/core-free-icons";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ComponentProps,
   type ReactNode,
   type RefObject,
+  createContext,
+  useContext,
   useEffect,
-  useId,
-  useLayoutEffect,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 
-import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
@@ -39,14 +35,13 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
+import { BulbIcon } from "@/lib/bulb-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { toast } from "@/lib/toast";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import "./create.css";
-import { useCreateView } from "./create-store";
 
 export const COMPOSER_CARD =
   "create-composer @container/composer flex w-full flex-col rounded-[28px] p-2.5 backdrop-blur-2xl";
@@ -58,7 +53,7 @@ export const COMPOSER_ROW =
 export const COMPOSER_RUN =
   "flex shrink-0 items-center gap-1.5 @max-[34rem]/composer:flex-1";
 export const COMPOSER_CHIPS =
-  "flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:-mx-2.5 @max-[34rem]/composer:basis-full @max-[34rem]/composer:px-2.5";
+  "flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:-mx-2.5 @max-[34rem]/composer:basis-full @max-[34rem]/composer:px-2.5";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-5 px-3 text-ui-13 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 aria-expanded:text-foreground dark:hover:bg-wash-10";
 export const COMPOSER_GO =
@@ -69,103 +64,6 @@ export const COMPOSER_STOP =
   "h-[calc(38px*var(--ui-space-scale,1))] shrink-0 gap-2 rounded-full border-0 bg-wash-8 px-4 py-0 text-ui-13 font-medium text-foreground hover:bg-wash-10 dark:hover:bg-wash-10";
 export const COMPOSER_NOTE =
   "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full @max-[34rem]/composer:order-none @max-[34rem]/composer:px-3 @max-[34rem]/composer:text-left";
-
-export interface CreateTool {
-  id: string;
-  label: string;
-  icon: IconSvgElement;
-  /** Why it cannot run now; the button stays visible, greyed, and says so. */
-  blocked?: string;
-}
-
-export function ComposerTools({
-  label,
-  dataTour,
-  tools,
-  value,
-  onPick,
-  fix,
-}: {
-  label: string;
-  dataTour?: string;
-  tools: readonly CreateTool[];
-  value: string | null;
-  onPick: (id: string) => void;
-  fix?: { label: string; onClick: () => void };
-}) {
-  const group = useId();
-  const ref = useRef<HTMLDivElement>(null);
-  const fade = () => {
-    const el = ref.current;
-    if (!el) return;
-    const end = el.scrollWidth - el.clientWidth - el.scrollLeft;
-    el.style.setProperty("--fade-start", el.scrollLeft > 1 ? "28px" : "0px");
-    el.style.setProperty("--fade-end", end > 1 ? "28px" : "0px");
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the open tool scrolls into sight when it changes
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const show = () => {
-      const on = el.querySelector<HTMLElement>("[aria-pressed=true]");
-      if (on && el.scrollWidth > el.clientWidth)
-        el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
-      fade();
-    };
-    show();
-    const observer = new ResizeObserver(show);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [value]);
-  return (
-    <div
-      ref={ref}
-      role="toolbar"
-      aria-label={label}
-      data-tour={dataTour}
-      onScroll={fade}
-      className="create-tools relative isolate mb-2 flex shrink-0 items-center gap-0.5 overflow-x-auto"
-    >
-      {tools.map((tool) => {
-        const on = value === tool.id;
-        return (
-          <button
-            key={tool.id}
-            type="button"
-            aria-pressed={on}
-            aria-disabled={tool.blocked ? true : undefined}
-            title={tool.blocked}
-            onClick={() =>
-              tool.blocked
-                ? toast.info(tool.blocked, { id: "create-tool", action: fix })
-                : onPick(tool.id)
-            }
-            className={cn(
-              "relative flex h-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              on
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-              tool.blocked && "opacity-45 hover:text-muted-foreground",
-            )}
-          >
-            {on && (
-              <SegmentedPill
-                group={`${group}-tools`}
-                className="!bg-wash-8 !shadow-none"
-              />
-            )}
-            <HugeiconsIcon
-              icon={tool.icon}
-              strokeWidth={1.75}
-              className="size-4 shrink-0"
-            />
-            {tool.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 function PromptButton({
   label,
@@ -179,7 +77,7 @@ function PromptButton({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className={COMPOSER_PROMPT_BUTTON}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
         </button>
@@ -189,51 +87,63 @@ function PromptButton({
   );
 }
 
-export const COMPOSER_PROMPT_BUTTON =
-  "grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-8 aria-expanded:text-foreground";
+/** The chips' place on the prompt bar's last row, which the open tool fills. */
+export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
+
+export function ComposerExample({ onClick }: { onClick: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      title="Try an example"
+      onClick={onClick}
+      className={cn(COMPOSER_CHIP, "order-last")}
+    >
+      <BulbIcon className="size-4" />
+      <span className="@max-[44rem]/composer:sr-only">Try an example</span>
+    </Button>
+  );
+}
 
 export function ComposerPrompt({
-  slots,
+  pictures,
   hint,
   onExample,
   onClear,
-  extra,
   children,
 }: {
-  slots?: ReactNode;
+  /** What the prompt works from, on a line above it. */
+  pictures?: ReactNode;
   hint?: string;
   onExample?: () => void;
   onClear?: () => void;
-  extra?: ReactNode;
   children: ReactNode;
 }) {
+  const slot = useContext(ComposerChipsSlot);
   return (
-    <div className="flex min-w-0 items-start gap-2 pl-1.5 has-[>ul]:pl-0">
-      {slots}
-      <div className="min-w-0 flex-1">{children}</div>
-      <div className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center">
-        {hint && (
-          <span className="grid size-8 place-items-center">
-            <InfoHint>{hint}</InfoHint>
-          </span>
-        )}
-        {extra}
-        {onExample && (
-          <PromptButton
-            label="Try an example"
-            icon={DiceFaces03Icon}
-            onClick={onExample}
-          />
-        )}
-        {onClear && (
-          <PromptButton
-            label="Clear the prompt"
-            icon={Cancel01Icon}
-            onClick={onClear}
-          />
-        )}
+    <>
+      {pictures}
+      <div className="flex min-w-0 items-start gap-2 pl-1.5">
+        <div className="min-w-0 flex-1">{children}</div>
+        <div className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center">
+          {hint && (
+            <span className="grid size-8 place-items-center">
+              <InfoHint>{hint}</InfoHint>
+            </span>
+          )}
+          {onClear && (
+            <PromptButton
+              label="Clear the prompt"
+              icon={Cancel01Icon}
+              onClick={onClear}
+            />
+          )}
+        </div>
       </div>
-    </div>
+      {onExample &&
+        slot &&
+        createPortal(<ComposerExample onClick={onExample} />, slot)}
+    </>
   );
 }
 
@@ -439,34 +349,6 @@ export function ComposerToggle({
 /** Fields come from several features; here every label reads like the sliders'. */
 export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
-
-export function SettingsToggle() {
-  const open = useCreateView((s) => s.panelOpen);
-  const setOpen = useCreateView((s) => s.setPanelOpen);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild={true}>
-        <button
-          type="button"
-          aria-label={open ? "Hide settings" : "All settings"}
-          aria-pressed={open}
-          onClick={() => setOpen(!open)}
-          className={cn(
-            COMPOSER_PROMPT_BUTTON,
-            "size-[calc(38px*var(--ui-space-scale,1))] aria-pressed:bg-wash-8 aria-pressed:text-foreground",
-          )}
-        >
-          <HugeiconsIcon
-            icon={SlidersHorizontalIcon}
-            strokeWidth={1.75}
-            className="size-icon"
-          />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>{open ? "Hide settings" : "All settings"}</TooltipContent>
-    </Tooltip>
-  );
-}
 
 export const COMPOSER_QUEUE =
   "create-rise create-composer w-full overflow-hidden rounded-[28px] px-2.5 pb-2.5 text-ui-13 backdrop-blur-2xl";

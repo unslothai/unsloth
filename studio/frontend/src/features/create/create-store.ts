@@ -11,15 +11,14 @@ import type { WallOrigin } from "./wall-items";
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 380, initial: 236 } as const;
 
-export type SettingsLevel = "basic" | "advanced" | "all";
-
 interface CreateView {
   tileHeight: number;
   setTileHeight: (tileHeight: number) => void;
   panelOpen: boolean;
   setPanelOpen: (panelOpen: boolean) => void;
-  level: SettingsLevel;
-  setLevel: (level: SettingsLevel) => void;
+  /** The settings list's last section. Closed each time the list opens. */
+  advancedOpen: boolean;
+  setAdvancedOpen: (advancedOpen: boolean) => void;
   /** Show every kind of media, not just the page's own. */
   everything: boolean;
   setEverything: (everything: boolean) => void;
@@ -46,9 +45,9 @@ export const useCreateView = create<CreateView>()(
       tileHeight: TILE_HEIGHT.initial,
       setTileHeight: (tileHeight) => set({ tileHeight }),
       panelOpen: false,
-      setPanelOpen: (panelOpen) => set({ panelOpen }),
-      level: "basic",
-      setLevel: (level) => set({ level }),
+      setPanelOpen: (panelOpen) => set({ panelOpen, advancedOpen: false }),
+      advancedOpen: false,
+      setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
       everything: false,
       setEverything: (everything) => set({ everything }),
       starred: false,
@@ -67,10 +66,9 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
-      partialize: ({ tileHeight, panelOpen, level, stacked, everything }) => ({
+      partialize: ({ tileHeight, panelOpen, stacked, everything }) => ({
         tileHeight,
         panelOpen,
-        level,
         stacked,
         everything,
       }),

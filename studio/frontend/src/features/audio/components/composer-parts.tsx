@@ -3,15 +3,12 @@
 
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
-import { COMPOSER_INPUT } from "@/features/create";
+import { COMPOSER_INPUT, ComposerChipsSlot } from "@/features/create";
 import { useSettingsDialogStore } from "@/features/settings";
 import { cn } from "@/lib/utils";
-import { type ReactNode, createContext, useContext } from "react";
+import { type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 import { FieldLabel, FieldTag } from "./field";
-
-/** The chips' place on the prompt bar's last row, which the open tool fills. */
-export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
 
 export function ComposerChips({ children }: { children: ReactNode }) {
   const slot = useContext(ComposerChipsSlot);
