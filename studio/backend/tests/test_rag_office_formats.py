@@ -1561,6 +1561,13 @@ def test_xls_refuses_a_workbook_past_the_cell_ceiling(tmp_path, monkeypatch):
         parsers.parse(str(build_xls(tmp_path / "book.xls")))
 
 
+def test_xls_refuses_wide_rows_of_empty_cells(tmp_path, monkeypatch):
+    source = str(build_xls(tmp_path / "book.xls"))
+    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 3)
+    with pytest.raises(ValueError, match = "too many empty cells"):
+        parsers.parse(source)
+
+
 # A .msg looks up properties per attachment; rebuilding the root map each time was quadratic.
 def test_compound_file_walks_each_storage_once(tmp_path):
     reader = cfb.CompoundFile(build_msg(tmp_path / "mail.msg").read_bytes())
@@ -2305,28 +2312,15 @@ def test_ods_refuses_runaway_repeats(tmp_path):
         parsers.parse(str(path))
 
 
-def _gap_rows(
-    rows,
-    gap,
-    tail = "",
-):
-    cells = f'<table:table-cell table:number-columns-repeated="{gap}"/><table:table-cell><text:p>1</text:p></table:table-cell>'
-    row = f"<table:table-row>{cells}{tail}</table:table-row>"
-    return f'<office:spreadsheet><table:table table:name="S">{row * rows}</table:table></office:spreadsheet>'
-
-
-def test_ods_refuses_runaway_empty_columns(tmp_path, monkeypatch):
-    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 100_000)
-    assert _text(_odf(tmp_path / "sparse.ods", _gap_rows(200, 32))).count("1") == 200
-    with pytest.raises(ValueError, match = "repeats too much"):
-        parsers.parse(str(_odf(tmp_path / "gaps.ods", _gap_rows(200, 1023))))
-
-
 def test_ods_keeps_values_past_the_last_expanded_column(tmp_path):
-    tail = (
-        '<table:table-cell table:number-columns-repeated="9"><text:p>2</text:p></table:table-cell>'
+    cells = "".join(
+        f'<table:table-cell table:number-columns-repeated="{repeat}">{text}</table:table-cell>'
+        for repeat, text in [(1999, ""), (1, "<text:p>1</text:p>"), (9, "<text:p>2</text:p>")]
     )
-    path = _odf(tmp_path / "wide.ods", _gap_rows(1, 1999, tail))
+    path = _odf(
+        tmp_path / "wide.ods",
+        f'<office:spreadsheet><table:table table:name="S"><table:table-row>{cells}</table:table-row></table:table></office:spreadsheet>',
+    )
     assert _text(path).split(" | ")[-2:] == ["1", "2"]
 
 

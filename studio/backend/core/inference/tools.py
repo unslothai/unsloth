@@ -12655,14 +12655,18 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
 def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
     """Directory in root whose marker names this chat, so a later launch finds the fallback."""
     name = _sandbox_name(session_id)
-    # Only names derived from this id: tools can write any owner into the marker.
-    candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
-    # Listed once rather than a scan per candidate (33 names).
+    # Every candidate starts with the chat's name, so no such entry means no folder; folded, as some volumes ignore case.
+    start = name.casefold()
     try:
-        entries = sorted(os.listdir(root))
+        entries = sorted(e for e in os.listdir(root) if e.casefold().startswith(start))
+        if not entries:
+            return None
+    except FileNotFoundError:
+        return None
     except OSError:
         entries = []
-    for candidate in candidates:
+    # Only names derived from this id: tools can write any owner into the marker.
+    for candidate in [os.path.join(root, name), *_fallback_candidates(root, session_id)]:
         base = os.path.basename(candidate)
         prefix = f"{base}{_STAGING_SUFFIX}"
         staged = [os.path.join(root, e) for e in entries if e.startswith(prefix)]
@@ -16788,6 +16792,8 @@ def execute_tool(
             cancel_event = cancel_event,
             output_callback = output_callback,
             session_id = session_id,
+            # Project chats share session_id but may each run another model.
+            chat_id = thread_id or session_id,
             website_policy = website_policy,
             timeout = effective_timeout,
         )

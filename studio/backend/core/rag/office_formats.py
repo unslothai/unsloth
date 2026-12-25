@@ -12,6 +12,7 @@ import decimal
 import email
 import email.policy
 import math
+import os
 import posixpath
 import re
 import struct
@@ -27,6 +28,7 @@ Section = tuple[str, "int | None"]
 
 _MAX_MEMBER_BYTES = 128 * 1024 * 1024
 _MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_MIN_READ_COST = 4096  # what a read takes of the total at least: opening a tiny part is not free
 _MAX_COLUMNS = 1024
 _MAX_REPEAT = 1024
 # Parsed XML costs about 100-300 bytes per element, far more than its compressed size.
@@ -35,7 +37,6 @@ _MAX_UNIT_ELEMENTS = 200_000  # one streamed row or string
 _MAX_XML_DEPTH = 512
 # Text a document may add by repeating cells and rows.
 _MAX_REPEATED_CHARS = 32 * 1024 * 1024
-_FREE_GAP = 32  # empty columns before a value that are not charged to it
 
 _NS = {
     "s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -85,9 +86,11 @@ def _q(prefix: str, tag: str) -> str:
     return f"{{{_NS[prefix]}}}{tag}"
 
 
-def _row(cells: list[str]) -> str:
+def _row(cells: list[str], budget: _Budget | None = None) -> str:
     while cells and not cells[-1].strip():
         cells.pop()
+    if budget is not None:
+        budget.widen(len(cells))
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
@@ -95,6 +98,34 @@ def _number(value: float) -> str:
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return repr(value)
+
+
+def read_member(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """ZipFile.read, but no more than ``limit`` bytes are ever unpacked, whatever size the file states."""
+    info = archive.getinfo(name)
+    if info.flag_bits & 0x1:
+        raise ValueError("file is password protected")
+    # These formats allow no others, and the bzip2 and LZMA decoders do not stop at a limit.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError("unsupported archive compression")
+    with archive.open(info) as member:
+        data = member.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("archive member is too large")
+    return data
+
+
+def spend_markup(
+    data: bytes,
+    name: str,
+    budget: _Budget | None = None,
+) -> bytes:
+    """``data``, for a parser that cannot be stopped at _MAX_XML_ELEMENTS: its tags are counted first."""
+    # A parsed attribute costs about twice an element, and real markup has about one for each.
+    tags = data.count(b"<") - data.count(b"</")
+    budget = budget or _Budget(_MAX_XML_ELEMENTS)
+    budget.spend(max(tags, data.count(b"=") // 2), f"{name} is too large to index")
+    return data
 
 
 class _Archive:
@@ -105,6 +136,9 @@ class _Archive:
             raise ValueError("file is not a valid archive") from exc
         self._names = {name.lower(): name for name in self._zip.namelist()}
         self._budget = _MAX_TOTAL_BYTES
+        # Real files, up to 2.6 million elements, hold about one per packed byte; prepared ones far more.
+        packed_mb = os.path.getsize(path) / 2**20
+        self._markup = _Budget(int(_MAX_XML_ELEMENTS * min(max(packed_mb, 1), 2)))
 
     def __enter__(self):
         return self
@@ -119,15 +153,13 @@ class _Archive:
         real = self._names.get(name.lower())
         if real is None:
             raise ValueError(f"missing archive member: {name}")
-        if self._zip.getinfo(real).flag_bits & 0x1:
-            raise ValueError("file is password protected")
-        limit = min(_MAX_MEMBER_BYTES, self._budget)
-        with self._zip.open(real) as member:
-            data = member.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("archive member is too large")
-        self._budget -= len(data)
+        data = read_member(self._zip, real, max(min(_MAX_MEMBER_BYTES, self._budget), 0))
+        self._budget -= max(len(data), _MIN_READ_COST)
         return data
+
+    def markup(self, name: str) -> bytes:
+        """A part for another parser; all of them together stay within one limit."""
+        return spend_markup(self.read(name), name, self._markup)
 
     def _xml_events(self, name: str, events: tuple[str, ...]):
         data = self.read(name)
@@ -695,7 +727,7 @@ def xlsx(path: str) -> list[Section]:
                         cells.append(value)
                     else:
                         cells[col] = value
-                line = _row(cells)
+                line = _row(cells, budget)
                 if line:
                     rows.append(line)
             if rows:
@@ -902,15 +934,25 @@ def pptx(path: str) -> list[Section]:
 
 
 class _Budget:
-    """Caps the text repeated cells and rows add, which their source size does not bound."""
+    """Caps what a document adds that its source size does not bound, such as repeated cells and rows."""
 
-    def __init__(self):
-        self.left = _MAX_REPEATED_CHARS
+    def __init__(self, limit: int | None = None):
+        self.left = self.columns = limit or _MAX_REPEATED_CHARS
 
-    def spend(self, chars: int) -> None:
-        self.left -= chars
+    def spend(
+        self,
+        amount: int,
+        message: str = "document repeats too much content",
+    ) -> None:
+        self.left -= amount
         if self.left < 0:
-            raise ValueError("document repeats too much content")
+            raise ValueError(message)
+
+    def widen(self, columns: int) -> None:
+        """One cell far to the right makes a whole row of separators."""
+        self.columns -= columns
+        if self.columns < 0:
+            raise ValueError("document has too many empty cells")
 
 
 def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> str:
@@ -1039,14 +1081,12 @@ def _odf_row(row: ET.Element, budget: _Budget) -> list[str]:
             # Empty runs before content keep their width; trailing ones are dropped.
             gap += max(int(cell.get(_q("table", "number-columns-repeated"), "1") or 1), 0)
             continue
-        gap = min(gap, max(_MAX_COLUMNS - len(cells), 0))
-        budget.spend(len(" | ") * max(gap - _FREE_GAP, 0))
-        cells += [""] * gap
+        cells += [""] * min(gap, max(_MAX_COLUMNS - len(cells), 0))
         gap = 0
         # A value past the last column is kept; only its position is lost.
         room = max(_MAX_COLUMNS - len(cells), 1)
         cells += [text] * _odf_repeat(cell, "number-columns-repeated", text, room, budget)
-    line = _row(cells)
+    line = _row(cells, budget)
     if not line:
         return []
     return [line] * _odf_repeat(row, "number-rows-repeated", line, _MAX_REPEAT, budget)
@@ -1193,7 +1233,7 @@ def epub(path: str, html_text) -> list[Section]:
                 raise ValueError("file is DRM protected")
             if not zf.has(member):
                 continue
-            text = html_text(zf.read(member)).strip()
+            text = html_text(zf.markup(member)).strip()
             if text:
                 sections.append((text, None))
         return sections
@@ -1863,7 +1903,7 @@ def xls(path: str) -> list[Section]:
         rows = []
         for r in sorted(cells):
             row = cells[r]
-            line = _row([row.get(c, "") for c in range(max(row) + 1)])
+            line = _row([row.get(c, "") for c in range(max(row) + 1)], budget)
             if line:
                 rows.append(line)
         if rows:
