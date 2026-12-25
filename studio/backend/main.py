@@ -3556,6 +3556,7 @@ def get_system_info(
         install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
+            # A load keeps this window closed, and without torchao no later poll answers.
             if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
