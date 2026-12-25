@@ -14698,38 +14698,36 @@ def torchao_install_hint(upgrade = False):
 def require_torchao(feature):
     """Raise an ImportError that names the install command unless a real torchao imports. A stand-in (Windows
     ROCm without torchao) answers every import, so it counts as missing."""
+    error = None
+    missing = f"which is not installed. Install it with {torchao_install_hint()}"
     try:
         import torchao
-    except Exception as error:
+    except Exception as exc:
+        error = exc
         try:
             version = importlib_version("torchao")
         except Exception:
             version = None
-        if version is None or TORCHAO_DISABLED_FOR_OLD_TORCH:
-            state = (
-                "which is not installed"
-                if version is None
-                else f"but torchao {version} does not support this torch"
+        if version is None:
+            problem = missing
+        elif TORCHAO_DISABLED_FOR_OLD_TORCH:
+            problem = (
+                f"but torchao {version} does not support this torch. The message printed while importing "
+                "unsloth names the versions that work together."
             )
-            fix = (
-                f"Install it with {torchao_install_hint()}"
-                if version is None
-                else "The message printed while importing unsloth names the versions that work together."
+        else:
+            problem = (
+                f"but torchao {version} does not import here ({type(exc).__name__}: {exc}). "
+                f"Reinstall it with {torchao_install_hint(upgrade = True)}"
             )
-            raise ImportError(
-                f"Unsloth: {feature} needs torchao, {state}. {fix}", name = "torchao"
-            ) from error
-        raise ImportError(
-            f"Unsloth: {feature} needs torchao, but torchao {version} does not import here "
-            f"({type(error).__name__}: {error}). Reinstall it with {torchao_install_hint(upgrade = True)}",
-            name = "torchao",
-        ) from error
-    if hasattr(torchao, "_unsloth_stub") or isinstance(getattr(torchao, "quantize_", None), type):
-        raise ImportError(
-            f"Unsloth: {feature} needs torchao, which is not installed. "
-            f"Install it with {torchao_install_hint()}",
-            name = "torchao",
-        )
+    else:
+        if not (
+            hasattr(torchao, "_unsloth_stub")
+            or isinstance(getattr(torchao, "quantize_", None), type)
+        ):
+            return
+        problem = missing
+    raise ImportError(f"Unsloth: {feature} needs torchao, {problem}", name = "torchao") from error
 
 
 def fix_transformers_torchao_checkpoint_message():
