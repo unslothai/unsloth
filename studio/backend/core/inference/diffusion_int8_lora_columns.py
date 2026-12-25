@@ -295,7 +295,7 @@ def quantize(
     copies: Optional[int] = None,
     keep: bool = False,
 ) -> Optional[tuple]:
-    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the codes' basis, ``b`` [N, r], ``ws`` [N]; ``copies`` columns share p per rank (None: fewest that hold it). None when ``MAX_COPIES`` cannot hold it. ``keep``: exactly ``copies``, a rank they cannot hold keeps its whole B and gives up room for p."""
+    """``a`` is in the codes' basis. ``keep``: exactly ``copies``; a rank they cannot hold keeps its whole B and gives up room for p."""
     import torch
 
     a, bs = a.double(), b.double() / ws.double()[:, None]
@@ -304,7 +304,7 @@ def quantize(
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
     # alpha splits a product's 14 bits between p (room up to ``hi``) and q
-    # p = 127 for a row of codes at 60 degrees to a. The closest row of 11 public FLUX.3 klein LoRAs gave p = 105.
+    # p = 127 for a row of codes at 60 degrees to a; the closest of 11 public FLUX.3 klein LoRAs gave p = 105.
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
     need = float((lo / hi).max())
@@ -361,11 +361,12 @@ def _plain(layer: Any) -> Optional[tuple]:
 
 
 def _room(layer: Any, name: str, scale: float) -> float:
-    """The scale an adapter's columns are made for: strength 1, or the one in use when that is higher."""
     r = layer.r[name]
     rslora = getattr(layer, "use_rslora", {}).get(name)
     full = abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r))
-    return abs(scale) if abs(scale) > full * (1 + 1e-6) else full  # 1.0 in float32 can round above
+    return (
+        abs(scale) if abs(scale) > full * (1 + 1e-6) else full
+    )  # float32 can round 1.0 above full
 
 
 def make_group(
@@ -373,7 +374,6 @@ def make_group(
     fused: Any = None,
     held: Optional[int] = None,
 ) -> Optional[Group]:
-    """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. ``held``: the columns per rank another card's copy has. None: nothing changed."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -468,7 +468,7 @@ def make_group(
 
 
 def refit(transformer: Any) -> int:
-    """After a strength was written in place: the columns of every adapter whose ``_room`` changed are made again, into the same memory, so the picture is the one a load at that strength gives. No shape, tensor or graph changes. Returns the adapters written."""
+    """After an in-place strength write: remake the columns of each adapter whose ``_room`` changed, in the same memory, so they match a load at that strength. No shape, tensor or graph change."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -659,7 +659,7 @@ def install(
     logger: Any = None,
     like: Any = None,
 ) -> int:
-    """After the scales are pinned, before the first trace; ``like``: the denoiser this one is a copy of, which gets the same columns. Returns the number of LoRA layers now in their GEMM."""
+    """After the scales are pinned, before the first trace; ``like``: the denoiser this one copies, which gets the same columns."""
     global _HANDLE, _QUANT_HANDLE
     import torch
 

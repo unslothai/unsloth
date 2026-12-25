@@ -225,7 +225,6 @@ def _close_rows(
     cos,
     rank = 16,
 ):
-    """Rows at ``cos`` to one of the adapter's directions (Q, K, V in turn)."""
     x = _x()[0].float()
     x /= x.norm(dim = 1, keepdim = True)
     for i in range(len(x)):
@@ -239,7 +238,6 @@ def _pinned(
     monkeypatch,
     base = 1.0,
 ):
-    """A pipe whose LoRA scales were pinned at load, for the engine's own in-place strength change."""
     from core.inference import diffusion
 
     m.modules_ = [getattr(m, t) for t in QKV]
@@ -273,7 +271,7 @@ def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
         cols.install(fresh)
         assert cols.group_of(tuple(getattr(fresh, t) for t in QKV)).copies == group.copies
         loaded = gemm.shared_rotq_linears(x, tuple(getattr(fresh, t) for t in QKV))
-        assert all(map(torch.equal, up, loaded))  # the picture of a load at that strength
+        assert all(map(torch.equal, up, loaded))
         assert set_strength(STRENGTH)
         assert all(map(torch.equal, first, gemm.shared_rotq_linears(x, linears)))
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
@@ -294,7 +292,7 @@ def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeyp
         cols.install(m)
         monkeypatch.setattr(cols, "quantize", full)
         assert not set_strength(2.0) and len(calls) == 2
-        for t in QKV:  # what set_adapters does next
+        for t in QKV:
             getattr(m, t).scaling["style"] = 2.0
         linears = tuple(getattr(m, t) for t in QKV)
         assert cols.group_of(linears) is None
@@ -565,7 +563,6 @@ def test_a_copy_on_another_card_builds_its_own_columns():
 
 
 def _size_for(strength):
-    """A LoRA whose Q / K / V need one column per rank at strength 1 and more for ``strength``."""
     for size in torch.linspace(0.002, 0.04, 39).tolist():
         need = []
         for s in (1.0, strength):

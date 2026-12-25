@@ -7072,8 +7072,8 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
     router.stats["adapter_scale_mirrors"] = router.stats.get("adapter_scale_mirrors", 0) + 1
     try:
         from .diffusion_int8_lora_columns import refit
-        refit(router.replica)  # its own INT8 LoRA columns, made for the strength before
-    except Exception:  # noqa: BLE001 - half written: drop the replica as before
+        refit(router.replica)  # its own columns, made for the old strength
+    except Exception:  # noqa: BLE001 - half written: drop the replica
         return False
     if logger is not None:
         logger.info(
