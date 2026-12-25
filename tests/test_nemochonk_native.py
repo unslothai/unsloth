@@ -451,7 +451,7 @@ class _HostRam:
     take = staticmethod(
         lambda t: (torch.empty(t.numel() * t.element_size(), dtype = torch.uint8), None, 0)
     )
-    to_host = staticmethod(lambda t, host, ready: host.copy_(t) and None)
+    to_host = staticmethod(lambda t, host, ready: (host.copy_(t), None)[1])
     to_card = staticmethod(lambda host, device, after: (host.clone(), None))
     give = wait = staticmethod(lambda *args: None)
     free_vram = staticmethod(lambda device: 1 << 40)
