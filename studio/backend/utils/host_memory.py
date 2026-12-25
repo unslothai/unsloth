@@ -84,6 +84,7 @@ def _reclaimable_file_bytes(
 
 @functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
+    """``relative`` (from /proc/self/cgroup) as the mount at ``root`` shows it. Cached: a moved process gets another one."""
     base = "/"
     try:
         point = os.path.realpath(root)
