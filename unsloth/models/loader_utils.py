@@ -4603,14 +4603,16 @@ def _become_dense_linear(module, weight):
 
 
 def _dequantize_bnb_linear_(module):
-    """Turn a bitsandbytes 4-bit / 8-bit linear into a plain nn.Linear in the dtype it computed in. It still takes any
-    floating dtype and answers in it, as the bitsandbytes layer did."""
+    """Make a bitsandbytes linear a plain nn.Linear in its compute dtype; it still answers in the dtype it is given."""
     from peft.utils.integrations import dequantize_module_weight
     from .llama import _keep_input_dtype
 
     weight, bias = module.weight, module.bias
     dtype = bias.dtype if bias is not None else getattr(module, "compute_dtype", None)
     dense = weight.data if weight.is_floating_point() else dequantize_module_weight(module).data
+    # The int8 `state` holds the packed weight, and PEFT would copy it along.
+    for name in ("state", "quant_state"):
+        module.__dict__.pop(name, None)
     _become_dense_linear(module, dense.to(dtype or torch.float32))
     _keep_input_dtype(module)
 

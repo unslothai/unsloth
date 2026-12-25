@@ -157,6 +157,10 @@ def test_plain_peft_on_a_quantized_decoder(bits):
     )
     copy = next(iter(_saved_copies(model).values()))
     assert copy.requires_grad and copy.is_floating_point()
+    wrapper = model.base_model.model.model.layers[0].self_attn.o_proj
+    for layer in (wrapper.original_module, wrapper.modules_to_save["default"]):
+        assert type(layer) is torch.nn.Linear
+        assert not hasattr(layer, "state") and not hasattr(layer, "quant_state")
     logits = model(ids).logits.float()
     torch.testing.assert_close(logits, want, atol = 2e-2, rtol = 0)
     logits.square().sum().backward()
