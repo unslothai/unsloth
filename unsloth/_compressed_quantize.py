@@ -454,8 +454,9 @@ def main():
     args = ap.parse_args()
 
     if args.cpu:
-        # Before torch is imported. -1 is no device, for ROCm too.
+        # Before torch is imported. -1 is no device, for ROCm too. Intel XPU has no such value: its selector leaves Level Zero out.
         os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+        os.environ["ONEAPI_DEVICE_SELECTOR"] = "opencl:cpu"
     elif args.or_cpu:
         full = _no_room(args.model, args.scheme)
         if full:

@@ -142,7 +142,10 @@ def test_a_card_that_fills_up_later(tmp_path, monkeypatch, capsys):
 def test_the_cpu_run_does_not_see_the_card(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("ONEAPI_DEVICE_SELECTOR", "level_zero:0")
     assert _run(monkeypatch, tmp_path, "--cpu") == (["-1"], 0)
+    assert os.environ["HIP_VISIBLE_DEVICES"] == "-1"
+    assert os.environ["ONEAPI_DEVICE_SELECTOR"] == "opencl:cpu"
     code = "import torch, sys; sys.exit(torch.cuda.is_available())"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
