@@ -5905,6 +5905,42 @@ def _patch_trl_experimental_trainer(name, module):
                 setattr(owner, x, cls)
 
 
+def _build_trl_trainer_when_asked(
+    trainer_file,
+    experimental_name = None,
+    module = None,
+):
+    """Build this trainer the first time its class or config is read (_lazy_trainers.py). False: build it now."""
+    import trl
+    import trl.trainer
+    from ._lazy_trainers import config_module_of, watch_trainer
+
+    if experimental_name is None:
+        module = getattr(trl.trainer, trainer_file)
+        owners = (trl, trl.trainer, config_module_of(module, trainer_file))
+        # Read from TRL before Unsloth was imported: the script holds the class itself and never asks again.
+        prefix = trainer_file.split("_")[0]
+        if any(
+            name.endswith(("Trainer", "Config")) and name.lower().startswith(prefix)
+            for owner in owners[:2]
+            for name in vars(owner)
+        ):
+            return False
+
+        def build():
+            _patch_trl_rl_trainers(trainer_file)
+    else:
+        owners = (
+            sys.modules.get(f"trl.experimental.{experimental_name}"),
+            config_module_of(module, trainer_file),
+        )
+
+        def build():
+            _patch_trl_experimental_trainer(experimental_name, module)
+
+    return watch_trainer(trainer_file, module, _compile_versions_scope(build), owners)
+
+
 @_compile_versions_scope
 def patch_trl_rl_trainers():
     import trl.trainer
@@ -5923,13 +5959,20 @@ def patch_trl_rl_trainers():
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from ._lazy_trainers import lazy_trainers_enabled
+
+    lazy = lazy_trainers_enabled()
     for trainer in all_trainers:
         try:
+            if lazy and trainer != "sft_trainer" and _build_trl_trainer_when_asked(trainer):
+                continue
             _patch_trl_rl_trainers(trainer)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.trainer.{trainer}: {e}")
     for name, module in experimental.items():
         try:
+            if lazy and _build_trl_trainer_when_asked(f"{name}_trainer", name, module):
+                continue
             _patch_trl_experimental_trainer(name, module)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.experimental.{name}: {e}")
