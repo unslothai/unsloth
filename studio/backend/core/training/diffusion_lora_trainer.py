@@ -124,24 +124,37 @@ def _canvas(resolution: Any) -> tuple[int, int]:
     return int(resolution), int(resolution)
 
 
-def _crop_to_canvas(
-    path: str, resolution: Any, center_crop: bool, pick: Any, flip: Any
-) -> tuple[Any, tuple[int, int, int, int, int, int]]:
-    """Cover-resize to the canvas, crop at ``pick(range_x, range_y)``, optionally mirror. Returns
-    CxHxW pixels in [-1, 1] and SDXL time ids (original_h, original_w, crop_top, crop_left,
-    target_h, target_w); a square canvas reproduces the legacy short-side geometry exactly."""
-    import numpy as np
-    import torch
+def _open_resized(path: str, resolution: Any) -> tuple[Any, tuple[int, int]]:
+    """The upright picture cover-resized to the canvas, and its size before the resize."""
     from PIL import Image, ImageOps
 
     from core.inference.mcp_images import flattened_rgb
 
-    cw, ch = _canvas(resolution)
     # apply EXIF orientation before geometry so rotated photos train upright.
     img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
-    original_w, original_h = img.size
-    resized_w, resized_h = cover_resize_dims(original_w, original_h, cw, ch)
-    img = img.resize((resized_w, resized_h), Image.LANCZOS)
+    size = cover_resize_dims(*img.size, *_canvas(resolution))
+    return img.resize(size, Image.LANCZOS), img.size
+
+
+def _crop_to_canvas(
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    pick: Any,
+    flip: Any,
+    resized: Any = None,
+) -> tuple[Any, tuple[int, int, int, int, int, int]]:
+    """Cover-resize to the canvas, crop at ``pick(range_x, range_y)``, optionally mirror. Returns
+    CxHxW pixels in [-1, 1] and SDXL time ids (original_h, original_w, crop_top, crop_left,
+    target_h, target_w); a square canvas reproduces the legacy short-side geometry exactly.
+    ``resized`` is a prior ``_open_resized`` result, reused across crops."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    cw, ch = _canvas(resolution)
+    img, (original_w, original_h) = resized or _open_resized(path, resolution)
+    resized_w, resized_h = img.size
     if center_crop:
         left, top = (resized_w - cw) // 2, (resized_h - ch) // 2
     else:
@@ -172,7 +185,13 @@ def _load_image_tensor(
 
 
 def _load_image_tensor_planned(
-    path: str, resolution: Any, center_crop: bool, u_left: float, u_top: float, flip: bool
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    u_left: float,
+    u_top: float,
+    flip: bool,
+    resized: Any = None,
 ) -> tuple[Any, tuple[int, int, int, int, int, int]]:
     """cache loader preserving ``_load_image_tensor`` crop, flip, and legacy center semantics."""
     return _crop_to_canvas(
@@ -184,6 +203,7 @@ def _load_image_tensor_planned(
             min(int(u_top * (ry + 1)), max(0, ry)),
         ),
         lambda: flip,
+        resized,
     )
 
 
@@ -261,14 +281,11 @@ def _build_sdxl_latent_cache(
     gated = False
     for i, path in enumerate(image_paths):
         variants = []
+        canvas = cfg.resolution if canvases is None else canvases[i]
+        resized = _open_resized(path, canvas) if plan[i] else None
         for u_left, u_top, flip in plan[i]:
             tensor, time_ids = _load_image_tensor_planned(
-                path,
-                cfg.resolution if canvases is None else canvases[i],
-                cfg.center_crop,
-                u_left,
-                u_top,
-                flip,
+                path, canvas, cfg.center_crop, u_left, u_top, flip, resized = resized
             )
             pixel_values = tensor.unsqueeze(0).to(device, dtype = torch.float32)
             with torch.no_grad():
