@@ -40,9 +40,12 @@ _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 
 def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
-    """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
-    if env.pop(GPU_RESOURCE_CACHE_MARKER_ENV, None) == "1":
-        env.pop(GPU_RESOURCE_CACHE_ENV, None)
+    """Drop Studio's own ``AMD_SERIALIZE_COPY`` and ``GPU_RESOURCE_CACHE_SIZE`` defaults from a llama-server env; a user's value stays."""
+    if (
+        env.pop(GPU_RESOURCE_CACHE_MARKER_ENV, None) == "1"
+        and env.get(GPU_RESOURCE_CACHE_ENV) == GPU_RESOURCE_CACHE_DEFAULT
+    ):
+        del env[GPU_RESOURCE_CACHE_ENV]
     if env.pop(AMD_SERIALIZE_COPY_MARKER_ENV, None) != "1":
         return False
     if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:

@@ -1889,7 +1889,7 @@ def _cuda_memory_reading(
                 return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
         if kind == "unified_memory" and apu_pool_is_card():
-            free_mib, total_mib = windows_apu_share_mib(ordinal) or (free_mib, total_mib)
+            free_mib, total_mib = _windows_apu_share_or_no_room(free_mib, total_mib, ordinal)
             kind = "discrete_vram"
         return free_mib, total_mib, kind, None
     except Exception:
@@ -1908,6 +1908,17 @@ def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, 
     except Exception:  # noqa: BLE001 - an optional reading
         return None
     return None if card is None else (card[0] >> 20, card[1] >> 20)
+
+
+def _windows_apu_share_or_no_room(
+    free_mib: Optional[int],
+    total_mib: Optional[int],
+    ordinal: Optional[int] = None,
+) -> tuple[Optional[int], Optional[int]]:
+    """``windows_apu_share_mib`` of a load that relies on it: unreadable means no room, not the driver's larger number."""
+    if sys.platform != "win32":
+        return free_mib, total_mib
+    return windows_apu_share_mib(ordinal) or (0, total_mib)
 
 
 WINDOWS_COMMIT_CREDIT = "windows_commit"
@@ -3760,24 +3771,24 @@ _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB = 2048
 def _windows_ram_for_download_mib() -> Optional[int]:
     """RAM a load can count on after its download: what is free, and everything this server holds now. Not the PC's
     size as on Linux: Windows itself needs more, and Z-Image-Turbo was refused only after its 20 GB were there."""
-    import psutil
-
     available = _available_system_memory_mib()
     if available is None:
         return None
-    held = psutil.Process().memory_info().rss // (1024 * 1024)
-    return int(available) + held - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+    return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+
+
+def _process_rss_mib() -> int:
+    import psutil
+    return psutil.Process().memory_info().rss // (1024 * 1024)
 
 
 def _server_ram_mib() -> int:
     """Ordinary RAM this server holds. Windows counts the GPU memory it uses there too."""
     if sys.platform != "win32":
         return int(_rss_anon_mib() or 0)
-    import psutil
     import torch
 
-    held = psutil.Process().memory_info().rss - torch.cuda.memory_reserved()
-    return max(0, held // (1024 * 1024))
+    return max(0, _process_rss_mib() - torch.cuda.memory_reserved() // (1024 * 1024))
 
 
 def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
@@ -3821,6 +3832,12 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         if not (before_download and on_windows):  # that reading counts it as free
             overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
+        if (
+            on_windows
+        ):  # a page file too small for the weights fails the load, however much RAM is free
+            commit = _windows_commit_headroom_mib()
+            if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
+                return False
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
@@ -3859,10 +3876,13 @@ def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
 def request_device_memory(memory: DeviceMemory, offload_policy: Optional[str]) -> DeviceMemory:
     """``memory`` as the loaded model was planned: only the second run offloads on unified memory."""
     if memory.memory_kind == "unified_memory" and offload_policy not in (None, OFFLOAD_NONE):
-        share = windows_apu_share_mib()
-        if share is not None:
-            free = min(share[1], share[0] + (cuda_reclaimable_bytes() or 0) // (1024 * 1024))
-            memory = replace(memory, free_mib = free, total_mib = share[1])
+        torch = sys.modules.get("torch")
+        if sys.platform == "win32" and torch is not None and _torch_is_rocm(torch):
+            free, total = _windows_apu_share_or_no_room(memory.free_mib, memory.total_mib)
+            free += max(0, cuda_reclaimable_bytes() or 0) // (1024 * 1024)
+            memory = replace(
+                memory, free_mib = free if total is None else min(free, total), total_mib = total
+            )
         return replace(memory, memory_kind = "discrete_vram")
     return memory
 

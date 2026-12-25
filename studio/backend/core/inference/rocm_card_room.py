@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Iterator, Optional
@@ -227,6 +228,8 @@ def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
 
 def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
     """MiB that PyTorch may take for the next picture on a Ryzen AI PC under Windows; None elsewhere."""
+    if sys.platform != "win32":
+        return None
     import torch
 
     from .diffusion_memory import (
@@ -239,7 +242,7 @@ def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
 
     share = windows_apu_share_mib(index)
     if share is None:
-        return None
+        return 0  # unreadable: past the limit Windows ends the process, so only what PyTorch holds already
     if available < system_ram_reserve_mib(available):
         torch.cuda.empty_cache()  # another program took RAM since the last picture
         available = _available_system_memory_mib() or available
@@ -253,9 +256,7 @@ def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
         # A part goes to the GPU whole, tiles do not help: rather leave 3 GB than fail (klein 4B in 16-bit).
         part = largest + 1024 - (torch.cuda.memory_reserved(index) >> 20)
         room = max(room, min(part, available - 3072))
-    return max(
-        0, min(room, share[0])
-    )  # the share is what Windows lets the GPU use, for all programs together
+    return max(0, min(room, share[0]))
 
 
 def ram_is_limited() -> bool:

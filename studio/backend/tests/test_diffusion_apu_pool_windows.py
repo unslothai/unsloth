@@ -30,10 +30,13 @@ def _windows_pc(
     ram_free_gib = 27.5,
     total = HIP_TOTAL,
     server_mib = 0,
+    commit_gib = 30,
 ):
     _pc(monkeypatch, platform = "win32", pool_gib = total / GIB, ram_free_gib = ram_free_gib)
     monkeypatch.setattr(dm, "windows_apu_share_mib", lambda ordinal = None: share)
     monkeypatch.setattr(dm, "_server_ram_mib", lambda: server_mib)
+    commit = None if commit_gib is None else int(commit_gib * GIB)
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: commit)
 
 
 def _load(monkeypatch, tmp_path, denoiser, encoder):
@@ -53,12 +56,17 @@ def test_a_refused_model_loads_from_ordinary_ram(fake_runtime, monkeypatch, tmp_
     )
 
 
-@pytest.mark.parametrize("why", ["too little RAM", "limit not readable"])
+STILL_REFUSED = {
+    "too little RAM": dict(ram_free_gib = 18),
+    "limit not readable": dict(share = None),
+    "page file too small": dict(commit_gib = 15),
+    "commit not readable": dict(commit_gib = None),
+}
+
+
+@pytest.mark.parametrize("why", STILL_REFUSED)
 def test_the_refusal_stands(fake_runtime, monkeypatch, tmp_path, why):
-    _windows_pc(
-        monkeypatch,
-        **(dict(ram_free_gib = 18) if why == "too little RAM" else dict(share = None)),
-    )
+    _windows_pc(monkeypatch, **STILL_REFUSED[why])
     with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
         _load(monkeypatch, tmp_path, 5, 9)
 
@@ -148,12 +156,26 @@ def test_a_request_is_checked_against_the_share(monkeypatch):
     assert dm.request_device_memory(memory, "none") is memory
 
 
-def test_a_picture_stays_inside_the_share(monkeypatch):
+def test_a_limit_that_cannot_be_read_later_leaves_no_room(monkeypatch):
+    # not the driver's number, which is larger than what Windows lets the GPU use
+    _windows_pc(monkeypatch, share = None)
+    monkeypatch.setattr(dm, "cuda_reclaimable_bytes", lambda: 500 << 20)
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", HIP_TOTAL - 300, HIP_TOTAL)
+    assert dm.request_device_memory(memory, "group").free_mib == 500
+    token = dm._APU_POOL_CARD.set(True)
+    try:
+        assert dm._cuda_memory_reading("rocm")[:3] == (0, HIP_TOTAL, "discrete_vram")
+    finally:
+        dm._APU_POOL_CARD.reset(token)
+
+
+@pytest.mark.parametrize("share, limit", [((4 * GIB, SHARE), 6 / 16), (None, 2 / 16)])
+def test_a_picture_stays_inside_the_share(monkeypatch, share, limit):
     import torch
 
     from core.inference import host_pinning, rocm_card_room
 
-    _windows_pc(monkeypatch, share = (4 * GIB, SHARE), total = 16 * GIB)
+    _windows_pc(monkeypatch, share = share, total = 16 * GIB)
     monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 << 30)
     monkeypatch.setattr(
@@ -165,7 +187,7 @@ def test_a_picture_stays_inside_the_share(monkeypatch):
         types.SimpleNamespace(offload_policy = "group", device = "cuda")
     ):
         pass
-    assert seen == [6 / 16, 1.0]  # 2 held + 4 free, although 23 GB of RAM could go
+    assert seen == [limit, 1.0]  # 2 held + 4 free, although 23 GB of RAM could go
 
 
 @pytest.mark.parametrize(
@@ -222,6 +244,7 @@ def _reader(
     used,
     unified = True,
     commit = 60000,
+    ram = 27000,
     records = None,
 ):
     import torch
@@ -243,8 +266,8 @@ def _reader(
     monkeypatch.setattr(
         torch.cuda, "mem_get_info", lambda i: (HIP_TOTAL << 20, HIP_TOTAL << 20), raising = False
     )
-    monkeypatch.setattr(host_memory, "system_available_mib", lambda: 27000)
-    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (commit, 64000))
+    monkeypatch.setattr(host_memory, "system_available_mib", lambda: ram)
+    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: commit and (commit, 64000))
     got = hw.rocm_windows_apu_card_bytes(0.64)
     return None if got is None else (got[0] >> 20, got[1] >> 20)
 
@@ -257,6 +280,8 @@ def test_the_share_is_read_from_windows(monkeypatch):
     )  # every program's use counts
     assert _reader(monkeypatch, used = 2000 << 20, commit = 5000) == (5000, size)
     assert _reader(monkeypatch, used = None) is None
+    assert _reader(monkeypatch, used = 0, commit = None) is None
+    assert _reader(monkeypatch, used = 0, ram = None) is None
     assert _reader(monkeypatch, used = 0, unified = False) is None  # a card
     assert _reader(monkeypatch, used = 0, records = {9: {}}) is None
 
@@ -299,6 +324,7 @@ def test_llama_server_does_not_get_the_default():
     env = {CACHE: "64", rocm_pal_env.GPU_RESOURCE_CACHE_MARKER_ENV: "1"}
     rocm_pal_env.strip_copy_serialize_default(env)
     assert env == {}
-    env = {CACHE: "64"}  # the user's own
-    rocm_pal_env.strip_copy_serialize_default(env)
-    assert env == {CACHE: "64"}
+    for own, marker in (("64", {}), ("512", {rocm_pal_env.GPU_RESOURCE_CACHE_MARKER_ENV: "1"})):
+        env = {CACHE: own, **marker}
+        rocm_pal_env.strip_copy_serialize_default(env)
+        assert env == {CACHE: own}

@@ -4198,8 +4198,9 @@ def rocm_windows_apu_card_bytes(
         free = usable - used
         commit = host_memory.windows_commit_mib()
         for mib in (host_memory.system_available_mib(), commit[0] if commit else None):
-            if mib is not None:
-                free = min(free, int(mib) * 1024**2 + max(0, dedicated - used))
+            if mib is None:
+                return None
+            free = min(free, int(mib) * 1024**2 + max(0, dedicated - used))
         return max(0, free), usable
     except Exception as e:  # noqa: BLE001 - the driver's figure stands
         logger.debug("Windows shared-memory GPU limit unreadable: %s", e)
