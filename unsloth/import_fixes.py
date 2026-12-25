@@ -16364,6 +16364,23 @@ def _ct_prepare_packed_embeddings(model, buffers):
     return packed
 
 
+@contextlib.contextmanager
+def _ct_compress_on_every_rank():
+    """With a process group open, compressed-tensors >= 0.17 compresses each layer on one rank and broadcasts it. Before the
+    weights are read the model is on the meta device and has nothing to send, so every rank prepares all layers itself."""
+    try:
+        from compressed_tensors.compressors.model_compressors import model_compressor
+        shared = model_compressor.is_distributed
+    except (ImportError, AttributeError):
+        yield
+        return
+    model_compressor.is_distributed = lambda: False
+    try:
+        yield
+    finally:
+        model_compressor.is_distributed = shared
+
+
 def fix_compressed_tensors_model_setup():
     """Load the compressed-tensors checkpoints (FP8, NVFP4) that _ct_config_for_unsloth describes."""
     if importlib.util.find_spec("compressed_tensors") is None:
@@ -16397,7 +16414,8 @@ def fix_compressed_tensors_model_setup():
         # Transformers imports the function inside this method, so it is replaced only for this load.
         ct_quantization.apply_quantization_config = apply_quantization_config
         try:
-            result = method(self, model, *args, **kwargs)
+            with _ct_compress_on_every_rank():
+                result = method(self, model, *args, **kwargs)
         finally:
             ct_quantization.apply_quantization_config = apply
         self._unsloth_packed_embeddings = _ct_prepare_packed_embeddings(model, buffers)
