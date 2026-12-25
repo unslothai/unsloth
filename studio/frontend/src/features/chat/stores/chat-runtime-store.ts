@@ -8332,6 +8332,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
       if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
+      // Even if this model keeps MCP off: turning it on here must use the newest list.
+      if (field === "mcpEnabledForChat" && !openChatHolds("mcpChatServerIds")) {
+        useChatRuntimeStore.setState({ mcpChatServerIds: defaultChatApps() });
+      }
       // Different models share installation defaults, but a remembered
       // choice wins on New chat, including a tool this mode would disable.
       const current = state.params.checkpoint;
@@ -8353,9 +8357,6 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       const patch = pillChange(state, field, value === true);
       for (const key of protectedPills) delete patch[key];
-      if (field === "mcpEnabledForChat" && !openChatHolds("mcpChatServerIds")) {
-        patch.mcpChatServerIds = defaultChatApps();
-      }
       Object.assign(patch, pausePillsForResearch(state, patch));
       if (field === "toolsEnabled" && isKimiCheckpoint(state.params.checkpoint)) {
         // Kimi Search and Think are mutually exclusive. A chat's saved Think
