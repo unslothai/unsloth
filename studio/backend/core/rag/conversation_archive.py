@@ -553,6 +553,7 @@ _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
 _prewarm_stop = threading.Event()
 _early_loading = threading.Event()
+_gap_missed = False
 _rest_s = 0.0
 _rest_until = 0.0
 _rested_embedder: Optional[tuple] = None
@@ -608,7 +609,7 @@ def note_branch(
                 _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         if early and key in _noted_branches and not _noted_branches[key][4]:
-            # A compaction earlier in this request noted the turns it evicted; those are still wanted first.
+            # The turns a compaction evicted are wanted first.
             return
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
@@ -677,7 +678,7 @@ def _pause_prewarm() -> None:
         deadline = time.monotonic() + _PAUSE_JOIN_S
         while worker.is_alive() and time.monotonic() < deadline:
             if _early_loading.is_set():
-                # Loading takes seconds and the stop above ends the worker before its first batch: nobody waits.
+                # Loading takes seconds, and the stop ends the worker before its first batch.
                 return
             worker.join(0.05)
         if worker.is_alive():
@@ -685,19 +686,33 @@ def _pause_prewarm() -> None:
 
 
 def _start_prewarm() -> None:
-    global _prewarm_worker
+    global _prewarm_worker, _gap_missed
     with _gap:
-        if _inference_depth or not _noted_branches:
+        if _inference_depth:
             return
-        if _prewarm_worker is not None and _prewarm_worker.is_alive():
+        if _prewarm_worker not in (None, threading.current_thread()) and _prewarm_worker.is_alive():
+            # A stopped worker may still be loading the embedder: it starts this gap's worker as it ends.
+            _gap_missed = _prewarm_stop.is_set()
+            return
+        _gap_missed = False
+        if not _noted_branches:
             return
         jobs = list(_noted_branches.values())
         _noted_branches.clear()
         _prewarm_stop.clear()
         _prewarm_worker = threading.Thread(
-            target = _prewarm_jobs, args = (jobs,), daemon = True, name = "archive-prewarm"
+            target = _run_prewarm, args = (jobs,), daemon = True, name = "archive-prewarm"
         )
         _prewarm_worker.start()
+
+
+def _run_prewarm(jobs: list) -> None:
+    try:
+        _prewarm_jobs(jobs)
+    finally:
+        with _gap:
+            if _gap_missed:
+                _start_prewarm()
 
 
 def _other_work_busy() -> bool:
@@ -778,7 +793,7 @@ def _prewarm_thread(
         if early:
             _early_loading.set()
             try:
-                if not embeddings.warm_if_cheap(model, _gap_closed):
+                if not embeddings.warm_if_cheap(model, lambda: _gap_closed() or stopped()):
                     return
             finally:
                 _early_loading.clear()
@@ -791,6 +806,10 @@ def _prewarm_turns(
     thread_id: str, messages: list[dict], stopped: Callable[[], bool], model: str
 ) -> None:
     from core.inference.context_window import group_turns
+
+    def wanted() -> bool:
+        # Read again for every batch: the chat may be deleted meanwhile.
+        return not (_gap_closed() or stopped()) and can_archive(thread_id)
 
     if not _embedder_free():
         return
@@ -815,10 +834,10 @@ def _prewarm_turns(
             misses = [t for t, v in zip(texts, _cached_vectors(identity, texts)) if v is None]
             todo += misses[:budget]
             budget -= len(misses)
-            while len(todo) >= _PREWARM_BATCH and not (_gap_closed() or stopped()):
+            while len(todo) >= _PREWARM_BATCH and wanted():
                 done += _prewarm_batch(model, identity, todo[:_PREWARM_BATCH])
                 todo = todo[_PREWARM_BATCH:]
-        while todo and not (_gap_closed() or stopped()):
+        while todo and wanted():
             done += _prewarm_batch(model, identity, todo[:_PREWARM_BATCH])
             todo = todo[_PREWARM_BATCH:]
     except _GapClosed:

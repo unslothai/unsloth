@@ -1642,19 +1642,15 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
-# Free RAM to leave beside the weights: torch and sentence-transformers alone take about 1.2 GB.
+# torch and sentence-transformers alone take about 1.2 GB.
 _CHEAP_LOAD_FREE_MIB = 4096
 
 
-def _cheap_to_load(name: str, cancelled: Callable[[], bool]) -> bool:
-    """The files are on disk, no VRAM is taken, RAM is plentiful and torch is importable without a race."""
+def _cheap_to_load(name: str, in_process: bool) -> bool:
+    """The files are on disk, no VRAM is taken and RAM is plentiful; whatever cannot be read is not cheap."""
     from utils import host_memory
 
     device = config.embed_device_preference()
-    # Looked up, not imported: the import alone takes seconds.
-    in_process = (
-        not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
-    )
     if not in_process:
         from utils.hardware import is_apple_silicon
 
@@ -1683,16 +1679,17 @@ def _cheap_to_load(name: str, cancelled: Callable[[], bool]) -> bool:
             return False
     # Twice the files: a half-precision checkpoint is widened to float32 on CPU.
     needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
-    free = host_memory.usable_host_ram_mib()
-    if free is None or free < needed:
-        return False
-    return not in_process or _import_st_in_background(cancelled)
+    readings = [host_memory.system_available_mib(), host_memory.usable_host_ram_mib()]
+    if sys.platform == "win32":
+        # Windows refuses an allocation past the commit limit, whatever RAM is free.
+        commit = host_memory.windows_commit_mib()
+        readings.append(commit[0] if commit else None)
+    return all(free is not None and free >= needed for free in readings)
 
 
 def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
-    """sentence-transformers imported from an idle gap. An image or video load waits for the step in flight in the
-    media window, as for Studio's other background imports, and needs torch and transformers itself. A lost import
-    race ends here instead of pinning the llama-server fallback."""
+    """sentence-transformers imported in the media window, so an image or video load waits only for the step in
+    flight. A lost import race ends here instead of pinning the llama-server fallback."""
     from utils import torch_warmup
 
     torch_warmup.join_background_warm()
@@ -1721,20 +1718,34 @@ def warm(model_name: str | None = None) -> None:
 def warm_if_cheap(
     model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
 ) -> bool:
-    """Load the embedder for work nobody asked for yet; False when that would cost the user something. Never a
-    remote embedder: it is billed and is sent the text."""
+    """Load the embedder for work nobody asked for yet; False when that would cost the user something or when
+    ``cancelled``. Never a remote embedder: it is billed and is sent the text."""
     name = model_name or config.effective_embedding_model()
     if config.is_connection_model(name):
         return False
     if backend_is_loaded(name):
         return True
     try:
-        if not _cheap_to_load(name, cancelled):
+        # Looked up, not imported: the import alone takes seconds.
+        in_process = (
+            not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
+        )
+        if not _cheap_to_load(name, in_process):
             return False
+        if in_process and not _import_st_in_background(cancelled):
+            return False
+        if cancelled():
+            return False
+        if in_process:
+            # Not `warm`: on a failure it falls back to llama-server, which may download or take VRAM.
+            _st_encode(["x"], model_name = name)
+        else:
+            warm(name)
+    except EmbedderTimeoutError:
+        raise
     except Exception:  # noqa: BLE001 - unknown is not cheap
-        logger.debug("embedder cost probe failed for %s", name, exc_info = True)
+        logger.debug("early embedder load failed for %s", name, exc_info = True)
         return False
-    warm(name)
     return True
 
 

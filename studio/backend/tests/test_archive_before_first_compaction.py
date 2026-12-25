@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -257,6 +258,72 @@ def test_nobody_waits_for_the_embedder_to_load(conn, encoded, monkeypatch):
     assert waited < 5.0
 
 
+def test_a_gap_that_opens_while_the_stopped_worker_still_loads_is_used(conn, encoded, monkeypatch):
+    loading, loaded = threading.Event(), threading.Event()
+
+    def slow_load(*_args):
+        loading.set()
+        return loaded.wait(20)
+
+    monkeypatch.setattr(embeddings, "warm_if_cheap", slow_load)
+    turns = _chat(LINE - 600)
+    _save_thread("quick", turns)
+    archive.note_branch("quick", turns, early = True)
+    archive._start_prewarm()
+    assert loading.wait(20)
+    first = archive._prewarm_worker
+    with archive.inference_running():
+        pass
+    assert archive._prewarm_worker is first
+    loaded.set()
+    first.join(20)
+    _end_gap()
+    assert archive._prewarm_worker is not first
+    assert encoded and not archive._noted_branches
+
+
+@pytest.mark.parametrize("when", ["settle", "load", "batch"])
+def test_a_chat_deleted_before_its_batch_is_not_embedded(conn, encoded, monkeypatch, when):
+    from storage import studio_db
+
+    turns = _chat(LINE - 600)
+    _save_thread("deleted", turns)
+
+    def delete(*_args):
+        studio_db.delete_chat_threads(["deleted"])
+        return True
+
+    if when == "settle":
+        archive.note_branch("deleted", turns, early = True)
+        delete()
+    elif when == "load":
+        monkeypatch.setattr(embeddings, "warm_if_cheap", delete)
+    else:
+        encode = embeddings.encode_with_identity
+        monkeypatch.setattr(
+            embeddings, "encode_with_identity", lambda *a, **k: (encode(*a, **k), delete())[0]
+        )
+    archive.note_branch("deleted", turns, early = True)
+    archive._start_prewarm()
+    _end_gap()
+    assert len(encoded) == (archive._PREWARM_BATCH if when == "batch" else 0)
+    assert not archive._noted_branches
+    assert _rows(conn, "deleted") == ([], [])
+
+
+def test_the_chat_belongs_to_the_account_that_noted_it(conn, monkeypatch):
+    """The worker's thread has no account of its own, and another one may be signed in by then."""
+    from utils.account_context import AccountContext, current_account, run_as
+
+    asked = []
+    monkeypatch.setattr(archive, "can_archive", lambda _thread: asked.append(current_account()))
+    other = AccountContext(account_id = "other", username = "other")
+    run_as(other, archive.note_branch, "shared-id", _chat(400), early = True)
+    archive._start_prewarm()
+    _end_gap()
+    assert asked == [other]
+
+
 def test_an_embedder_that_costs_the_user_something_waits_for_the_compaction(
     conn, encoded, monkeypatch
 ):
@@ -296,11 +363,16 @@ def cold_embedder(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "effective_embedding_model", lambda: str(folder))
     monkeypatch.setattr(config, "embed_device_preference", lambda: "auto")
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 8192)
+    monkeypatch.setattr(host_memory, "system_available_mib", lambda: 8192)
+    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (8192, 16384))
     monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: False)
     monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: False)
     monkeypatch.setattr(embeddings, "find_spec", lambda name: object())
     monkeypatch.setattr(embeddings, "_import_st_in_background", lambda _cancelled: True)
     monkeypatch.setattr(embeddings, "warm", loads.append)
+    monkeypatch.setattr(
+        embeddings, "_st_encode", lambda _texts, *, model_name: loads.append(model_name)
+    )
     return loads
 
 
@@ -315,10 +387,14 @@ def test_a_cold_embedder_is_loaded_early_when_it_is_cheap(cold_embedder):
     [
         "little RAM",
         "unknown RAM",
+        "only the container's RAM known",
+        "Windows commit limit",
+        "Windows commit unknown",
         "on the GPU",
         "not downloaded",
         "remote",
         "lost import",
+        "failed load",
         "llama GPU",
     ],
 )
@@ -330,6 +406,19 @@ def test_a_cold_embedder_is_left_alone_when_it_is_not(cold_embedder, monkeypatch
     if case in ("little RAM", "unknown RAM"):
         free = 3000 if case == "little RAM" else None
         monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: free)
+    elif case == "only the container's RAM known":
+        monkeypatch.setattr(host_memory, "system_available_mib", lambda: None)
+    elif case.startswith("Windows"):
+        commit = (3000, 16384) if case.endswith("limit") else None
+        monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: commit)
+        monkeypatch.setattr(embeddings, "sys", SimpleNamespace(platform = "win32"))
+    elif case == "failed load":
+
+        def fail(_texts, *, model_name):
+            raise RuntimeError("broken weights")
+
+        # `warm` would go on with llama-server.
+        monkeypatch.setattr(embeddings, "_st_encode", fail)
     elif case == "on the GPU":
         monkeypatch.setattr(config, "embed_device_preference", lambda: "gpu")
     elif case == "not downloaded":
@@ -353,6 +442,52 @@ def test_a_cold_embedder_is_left_alone_when_it_is_not(cold_embedder, monkeypatch
         monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
     assert embeddings.warm_if_cheap() is False
     assert cold_embedder == []
+
+
+@pytest.mark.parametrize("llama", [False, True])
+def test_nothing_is_loaded_after_the_stop(cold_embedder, monkeypatch, llama):
+    from core.rag import config
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    if llama:
+        weights = config.effective_embedding_model() + "/model.safetensors"
+        monkeypatch.setattr(config, "embed_device_preference", lambda: "cpu")
+        monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+        monkeypatch.setattr(
+            LlamaServerBackend, "cached_model_path", staticmethod(lambda m: weights)
+        )
+    assert embeddings.warm_if_cheap(None, lambda: True) is False
+    assert cold_embedder == []
+    assert embeddings.warm_if_cheap() is True
+
+
+@pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
+@pytest.mark.parametrize("percent", [None, 45, 90])
+@pytest.mark.parametrize("sticky", [0, 4])
+def test_the_last_count_of_a_fit_that_drops_nothing_is_the_whole_prompt(policy, percent, sticky):
+    from core.inference import llama_cpp
+
+    kept = 0
+    for words in range(400, WINDOW, 200):
+        messages = _next_question(_chat(words))
+        count = llama_cpp._LastCount(_words)
+        fitted, truncation = llama_cpp._fit_with_instruction_pins(
+            messages,
+            context_length = WINDOW,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            archive_health = {"degraded": False},
+            sticky_dropped = sticky,
+            keeps_boundary = True,
+            context_policy = policy,
+            compaction_percent = percent,
+        )
+        if truncation is None:
+            kept += 1
+            assert fitted == messages
+            assert count.tokens == _words(messages)
+    assert kept
 
 
 @pytest.mark.parametrize("stop_at", [None, "transformers.modeling_utils"])
