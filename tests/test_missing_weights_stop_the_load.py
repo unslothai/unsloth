@@ -173,6 +173,22 @@ def test_a_repo_requantized_on_load_still_counts_as_quantized(tmp_path):
     assert not mw._repo_is_quantized(_save(_moe(), tmp_path / "plain"), None)
 
 
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_first_load_that_quantizes_to_fp4_is_checked(tmp_path, monkeypatch):
+    import inspect
+
+    from unsloth.models import onthefly_quant as oq
+
+    base = transformers.PreTrainedModel
+    for name in ("_load_pretrained_model", "_finalize_model_loading"):
+        monkeypatch.setattr(base, name, staticmethod(inspect.unwrap(getattr(base, name))))
+    monkeypatch.setattr(oq, "_HOOKS_INSTALLED", [False])
+    monkeypatch.setattr(oq, "_QUANT_DEVICES", ("cuda", "xpu", "cpu"))
+    path = _save(_moe(), tmp_path, "self_attn.q_proj")
+    with oq.onthefly_fp4_loading("nvfp4"), pytest.raises(RuntimeError, match = "random values"):
+        _load(path)
+
+
 def test_the_switch_silences_both(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("UNSLOTH_WARN_UNINITIALIZED", "0")
     _load(_save(_moe(), tmp_path / "all", "experts"))

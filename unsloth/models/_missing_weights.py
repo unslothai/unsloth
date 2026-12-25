@@ -169,7 +169,8 @@ def _report(model, load_config, lost):
     quantized = _repo_is_quantized(name, load_config)
     everywhere = [] if quantized else _in_every_decoder_layer(model, lost)
     if quantized or everywhere:
-        first = everywhere + [n for n in lost if n not in set(everywhere)]
+        seen = set(everywhere)
+        first = everywhere + [n for n in lost if n not in seen]
         raise RuntimeError(_message(model, name, first, quantized, stop = True))
     _active.warning = _message(model, name, lost, quantized, stop = False)
 
