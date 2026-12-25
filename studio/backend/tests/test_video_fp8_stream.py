@@ -73,7 +73,7 @@ def test_placement_follows_torchao_offload_plan(
     plan = _plan(policy)
     seen = []
 
-    def offload_plan(p, scheme):
+    def offload_plan(p, scheme, **_k):
         seen.append(scheme)
         return (
             None
@@ -91,7 +91,7 @@ def test_placement_follows_torchao_offload_plan(
 
 
 def test_whole_module_plan_without_a_pin_budget_is_not_streamed(monkeypatch, fam, fp8_gemm):
-    monkeypatch.setattr(dm, "torchao_offload_plan", lambda p, s: p)
+    monkeypatch.setattr(dm, "torchao_offload_plan", lambda p, s, **_k: p)
     monkeypatch.setattr(dm, "torchao_scheme_streams", lambda scheme, **kw: True)
     monkeypatch.setattr(dm, "_torchao_stream_pinnable", lambda p, reclaimable_host_mib = 0: False)
     assert vid._video_torchao_seed_placement(fam, "fp8", CUDA_BF16, _plan("model")) is None
@@ -105,7 +105,7 @@ def test_placement_declines(monkeypatch, fam, fp8_gemm, case):
     """int8 keeps its torchao-free twin; a resident plan needs nothing; no fp8 GEMM (A100), a non-bf16 or non-CUDA
     target, the kill switch and the modular workflow (MiniMax-H3 places its own denoiser) keep today's decline."""
     calls = []
-    monkeypatch.setattr(dm, "torchao_offload_plan", lambda p, s: calls.append(s) or p)
+    monkeypatch.setattr(dm, "torchao_offload_plan", lambda p, s, **_k: calls.append(s) or p)
     scheme, target, plan = "fp8", CUDA_BF16, _plan("group")
     if case == "int8":
         scheme = "int8"
@@ -145,7 +145,7 @@ def _planner(monkeypatch, fam, *, resident, placement):
     monkeypatch.setattr(
         vid,
         "_video_torchao_seed_placement",
-        lambda fam, scheme, target, plan: seen.append((scheme, plan)) or placement,
+        lambda fam, scheme, target, plan, *_a: seen.append((scheme, plan)) or placement,
     )
     monkeypatch.setattr(vid, "_video_native_hosted_scheme", lambda fam, scheme, target: None)
     native: list = []

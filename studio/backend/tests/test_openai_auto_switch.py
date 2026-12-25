@@ -1427,6 +1427,39 @@ def _as_chat_tools_key(account, fn, *args, **kwargs):
     return run_as(key, fn, *args, **kwargs)
 
 
+@pytest.mark.parametrize(
+    "opted_in, enabled, downloaded, status, loads",
+    [
+        (True, True, True, None, 1),
+        (True, False, True, 404, 0),
+        (True, True, False, 404, 0),  # switching never starts a download
+        (False, True, True, 403, 0),
+    ],
+)
+def test_an_inference_key_switches_only_when_opted_in(
+    monkeypatch, opted_in, enabled, downloaded, status, loads
+):
+    b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF") if downloaded else None
+    _, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), b, enabled = enabled)
+    downloads = []
+
+    async def download(*args, **_kw):
+        downloads.append(args)
+
+    monkeypatch.setattr(inference_route, "_maybe_auto_download_model", download)
+    key = replace(OWNER, via_api_key = True, load_policy = "never", model_switch = opted_in)
+    error = None
+    try:
+        run_as(key, _run_hook, "unsloth/B-GGUF:Q4_K_M")
+    except HTTPException as exc:
+        error = exc
+    assert (error and error.status_code) == status
+    assert len(rec.calls) == loads and downloads == []
+    if status == 403:
+        assert "allow model switching for this key in Settings > API" in str(error.detail)
+        assert "Always" not in str(error.detail)
+
+
 def test_a_chat_tools_key_never_replaces_the_loaded_model(monkeypatch):
     monkeypatch.setattr("utils.multi_model_settings.get_multi_model_enabled", lambda: False)
     b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")
@@ -7111,9 +7144,9 @@ def test_chat_count_tokens_does_not_replay_studio_compaction_on_passthrough(monk
 
 
 @pytest.mark.parametrize("checkpoint_boundary", [True, False])
-@pytest.mark.parametrize("context_length", [2048, 16384])
+@pytest.mark.parametrize(("context_length", "percent"), [(2048, None), (16384, None), (15360, 10)])
 def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
-    monkeypatch, checkpoint_boundary, context_length
+    monkeypatch, checkpoint_boundary, context_length, percent
 ):
     _count_tokens_backend(monkeypatch)
     backend = inference_route.get_llama_cpp_backend()
@@ -7144,16 +7177,19 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
         thread_id = "compacted-thread",
         context_overflow = "truncate_oldest",
         context_policy = "checkpoint" if checkpoint_boundary else "rolling",
+        compaction_percent = percent,
         max_tokens = 512,
         enable_tools = False,
     )
 
     body = _counted_body(payload)
 
-    if context_length == 2048:
+    if context_length == 2048 or percent:
         assert 1536 < body["input_tokens"] < 2048
         final = counted[1]
         assert "Passage 0" not in json.dumps(final)
+        if percent:
+            assert "Passage 1" not in json.dumps(counted.pop())
         # A checkpoint replay also prices restating the compacted turn, which does not fit here.
         assert len(counted) == (3 if checkpoint_boundary else 2)
         assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
@@ -10887,7 +10923,6 @@ def test_scan_folder_removal_revokes_additions_only_cache_trust(monkeypatch):
 
 
 def test_scan_folder_storage_removals_report_if_a_row_changed(monkeypatch):
-    from hub.storage import scan_folders
     class _Connection:
         def __init__(self, rowcount):
             self.rowcount = rowcount
@@ -10903,26 +10938,23 @@ def test_scan_folder_storage_removals_report_if_a_row_changed(monkeypatch):
         def close(self):
             self.closed = True
 
-    for storage in (studio_db, scan_folders):
-        for rowcount, expected in ((1, True), (0, False)):
-            connection = _Connection(rowcount)
-            monkeypatch.setattr(storage, "get_connection", lambda connection = connection: connection)
+    for rowcount, expected in ((1, True), (0, False)):
+        connection = _Connection(rowcount)
+        monkeypatch.setattr(studio_db, "get_connection", lambda connection = connection: connection)
 
-            assert storage.remove_scan_folder(7) is expected
-            assert connection.committed
-            assert connection.closed
+        assert studio_db.remove_scan_folder(7) is expected
+        assert connection.committed
+        assert connection.closed
 
 
 def test_out_of_range_scan_folder_ids_remove_nothing(monkeypatch):
     import sqlite3
 
-    from hub.storage import scan_folders
-    for storage in (studio_db, scan_folders):
-        connection = sqlite3.connect(":memory:")
-        connection.execute("CREATE TABLE scan_folders (id INTEGER PRIMARY KEY, path TEXT)")
-        monkeypatch.setattr(storage, "get_connection", lambda connection = connection: connection)
-        for folder_id in (2**63, -(2**63) - 1):
-            assert storage.remove_scan_folder(folder_id) is False
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE scan_folders (id INTEGER PRIMARY KEY, path TEXT)")
+    monkeypatch.setattr(studio_db, "get_connection", lambda: connection)
+    for folder_id in (2**63, -(2**63) - 1):
+        assert studio_db.remove_scan_folder(folder_id) is False
 
 
 def test_noop_scan_folder_removals_do_not_invalidate_the_index(monkeypatch):

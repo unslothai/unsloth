@@ -6,6 +6,8 @@ export interface ReportedOffloadFitTier {
   gpuGb: number;
   systemRamGb: number;
   requiresQuantisedStreaming?: boolean;
+  requiresDenseQuant?: boolean;
+  sharedMemory?: boolean;
 }
 
 /** Malformed tiers are dropped, never coerced; missing streaming flag means required. */
@@ -37,6 +39,8 @@ export function normalizeReportedOffloadFitTiers(
         gpuGb,
         systemRamGb,
         requiresQuantisedStreaming: t.requires_quantised_streaming !== false,
+        ...(t.requires_dense_quant === true && { requiresDenseQuant: true }),
+        ...(t.shared_memory === true && { sharedMemory: true }),
       });
     }
     if (kept.length) out[repoId.trim().toLowerCase()] = kept;

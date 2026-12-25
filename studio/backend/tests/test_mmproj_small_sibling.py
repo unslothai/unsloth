@@ -115,6 +115,7 @@ def _cells(group, vram, profiles):
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     """Child harness processes per group, the same way the golden matrix runs them."""
+    H.needs_fork()
     root = tmp_path_factory.mktemp("mmsib")
     models_dir = root / "models"
     H.materialize(str(models_dir))
@@ -131,7 +132,8 @@ def plans(tmp_path_factory):
         (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
         env = dict(os.environ)
         env.pop(SWITCH, None)
-        env.pop("LAUNCH_PLAN_ENV", None)
+        # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+        env["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
         res = subprocess.run(
             [
                 sys.executable,

@@ -19,6 +19,8 @@ from core.inference.diffusion_families import (
 )
 from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
+from ._sparse_file import extend_sparse
+
 MIRROR = "unsloth/FLUX.1-dev"
 UPSTREAM = "black-forest-labs/FLUX.1-dev"
 FINETUNE = "someone/flux-dev-finetune"
@@ -43,7 +45,7 @@ def _safetensors(path: Path, mib: int) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as fh:
         fh.write(len(header).to_bytes(8, "little") + header)
-        fh.truncate(8 + len(header) + numel * 2)
+        extend_sparse(fh, 8 + len(header) + numel * 2)
 
 
 def _snapshot(

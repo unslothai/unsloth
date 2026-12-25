@@ -52,9 +52,14 @@ def cell_text(value):
 _SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
 
 
+def system_column(columns):
+    return next((name for name in _SYSTEM_COLUMNS if name in columns), None)
+
+
 def system_cells(examples, rows):
     """The first system-prompt column present, else a None per row."""
-    return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), [None] * rows)
+    name = system_column(examples)
+    return [None] * rows if name is None else examples[name]
 
 
 _SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
@@ -137,6 +142,40 @@ def message_list_columns(dataset):
         ):
             columns.add(column)
     return columns
+
+
+def join_question_options(examples, mapping):
+    """Combine two mapped inputs into one user turn for letter-answer reading tasks."""
+    role = mapping.get("question")
+    if role not in ("user", "human", "instruction") or "question" not in examples:
+        return examples
+    if mapping.get("answer") not in ("assistant", "gpt", "output"):
+        return examples
+    if not any(mapping.get(k) in ("system", "input") for k in ("article", "passage", "context")):
+        return examples
+    keys = [k for k in ("options", "choices") if mapping.get(k) == role and k in examples]
+    if len(keys) != 1:
+        return examples
+
+    def combine(question, options):
+        if not options:
+            return question
+        if not isinstance(question, str) or not isinstance(options, list):
+            return cell_text(question) + "\n\n" + cell_text(options)
+        if not 2 <= len(options) <= 26 or not all(isinstance(s, str) for s in options):
+            return question + "\n\n" + cell_text(options)
+        lines = [s.strip() for s in options]
+        labels = [chr(65 + i) for i in range(len(lines))]
+        if not all(s.startswith((f"{c}. ", f"{c}) ", f"({c}) ")) for c, s in zip(labels, lines)):
+            lines = [f"{c}. {s}" for c, s in zip(labels, lines)]
+        if all(f"\n{line}\n" in f"\n{question}\n" for line in lines):
+            return question
+        return question.rstrip() + "\n\n" + "\n".join(lines)
+
+    key = keys[0]
+    result = {k: v for k, v in examples.items() if k != key}
+    result["question"] = [combine(q, opts) for q, opts in zip(examples["question"], examples[key])]
+    return result
 
 
 def cell_turns(

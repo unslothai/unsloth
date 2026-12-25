@@ -2478,6 +2478,7 @@ def test_install_prebuilt_falls_back_to_older_release_plan(
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append((llama_tag, initial_fallback_used))
         if llama_tag == "b9002":
@@ -3790,6 +3791,7 @@ def test_install_prebuilt_skips_when_older_release_fallback_matches_existing_ins
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append(llama_tag)
         raise PrebuiltFallback("validation failed for latest release")
@@ -4005,6 +4007,7 @@ def test_install_prebuilt_same_tag_upstream_failure_uses_older_unsloth_release_p
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         attempted.append((llama_tag, release_tag, attempts[0].source_label))
         if llama_tag == "b9002":
@@ -6720,6 +6723,7 @@ _VALIDATOR_KEYWORD_ONLY = {
         "backend_request",
         "rocm_gfx",
         "walk_back",
+        "failed_downloads",
     ),
     "validate_prebuilt_choice": (
         "requested_tag",
@@ -8218,3 +8222,16 @@ def test_a_second_update_on_a_bundle_without_the_visual_server_downloads_nothing
     assert installs == [
         choice.name
     ], "the second update re-extracted a bundle that has no visual-server"
+
+
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_bundle_rejected_for_libgomp_names_the_package(monkeypatch, tmp_path, missing, named):
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT, "linux_missing_libraries", lambda *a, **k: [missing]
+    )
+    with pytest.raises(PrebuiltFallback, match = f"missing={missing}") as err:
+        INSTALL_LLAMA_PREBUILT.preflight_linux_installed_binaries(
+            [tmp_path / "llama-server", tmp_path / "llama-quantize"], tmp_path, linux_host()
+        )
+    command = "sudo apt-get update && sudo apt-get install -y libgomp1"
+    assert str(err.value).count(command) == named

@@ -539,6 +539,15 @@ def remote_code_fingerprint(files: dict[str, str]) -> str:
     return h.hexdigest()
 
 
+class RemoteCodeFiles(dict):
+    def __init__(self):
+        super().__init__()
+        # key -> (repo, filename there); an own file may be named "a/b--c.py", so the key cannot tell.
+        self.external: dict[str, tuple[str, str]] = {}
+        # The keys auto_map names: what transformers starts from. The other files may never run.
+        self.entries: set[str] = set()
+
+
 def repo_remote_code_files(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -549,7 +558,7 @@ def repo_remote_code_files(
     import json
     from pathlib import Path
 
-    files: dict[str, str] = {}
+    files = RemoteCodeFiles()
     try:
         from utils.paths import is_local_path, normalize_path
 
@@ -817,6 +826,8 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
     hf_hub_download = anonymous_retrying(hf_hub_download)
     list_repo_files = anonymous_retrying(list_repo_files)
 
+    if isinstance(files, RemoteCodeFiles):
+        files.entries = {fn if repo is None else f"{repo}--{fn}" for repo, fn in refs}
     entries: dict = {}
     for repo, fn in refs:
         if repo is None:
@@ -867,4 +878,6 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
                 )
                 return False
             files[f"{repo}--{fn}"] = _read_python_source(Path(fp))
+            if isinstance(files, RemoteCodeFiles):
+                files.external[f"{repo}--{fn}"] = (repo, fn)
     return True

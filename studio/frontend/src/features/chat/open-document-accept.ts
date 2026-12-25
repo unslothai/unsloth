@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export const OPEN_DOCUMENT_SPREADSHEET_MIME =
-  "application/vnd.oasis.opendocument.spreadsheet";
-export const OPEN_DOCUMENT_TEXT_MIME =
-  "application/vnd.oasis.opendocument.text";
+export const MAX_OPEN_DOCUMENT_ARCHIVE_BYTES = 50 * 1024 * 1024;
+export const MAX_OPEN_DOCUMENT_XML_BYTES = 10 * 1024 * 1024;
+
 export const OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS = ".ods,.odt";
-export const OPEN_DOCUMENT_ATTACHMENT_ACCEPT = [
-  OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
-  OPEN_DOCUMENT_SPREADSHEET_MIME,
-  OPEN_DOCUMENT_TEXT_MIME,
-].join(",");
 
 export function isOpenDocumentAttachmentName(filename: string): boolean {
   const lower = filename.toLowerCase();
@@ -20,20 +14,15 @@ export function isOpenDocumentAttachmentName(filename: string): boolean {
 }
 
 export const RTF_ATTACHMENT_EXTENSIONS = ".rtf";
-export const RTF_MIMES = ["application/rtf", "text/rtf"];
-export const RTF_ATTACHMENT_ACCEPT = [
-  RTF_ATTACHMENT_EXTENSIONS,
-  ...RTF_MIMES,
-].join(",");
 
 export function isRtfAttachmentName(filename: string): boolean {
   return filename.toLowerCase().endsWith(RTF_ATTACHMENT_EXTENSIONS);
 }
 
-// RAG_DOCUMENT_UPLOAD_ACCEPT minus browser-read types; spelled out so this module stays a chat-barrel leaf.
+// RAG_DOCUMENT_UPLOAD_ACCEPT minus browser-read types and the lists above; spelled out so this module stays a chat-barrel leaf.
 export const SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS = [
   ".doc,.docm,.dotx,.dotm,.xls,.xlt,.xltx,.xltm,.ppt,.pps,.pptm,.potx,.potm,.ppsx,.ppsm",
-  ".odp,.ott,.ots,.otp,.msg,.mht,.mhtml,.epub,.xhtml,.xht",
+  ".odp,.ott,.ots,.otp,.msg,.eml,.mht,.mhtml,.epub,.xhtml,.xht",
 ].join(",");
 // RAG's MAX_UPLOAD_BYTES.
 export const MAX_SERVER_DOCUMENT_BYTES = 200 * 1024 * 1024;
@@ -42,6 +31,13 @@ export function isServerDocumentAttachmentName(name: string): boolean {
   const lower = name.toLowerCase();
   return SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS.split(",").some((ext) =>
     lower.endsWith(ext),
+  );
+}
+
+/** Types the backend parser reads: a sent one holds the extracted text, not the file. */
+export function isServerReadAttachmentName(name: string): boolean {
+  return (
+    isServerDocumentAttachmentName(name) || isOpenDocumentAttachmentName(name) || isRtfAttachmentName(name)
   );
 }
 

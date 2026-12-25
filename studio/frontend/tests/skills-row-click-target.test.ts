@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-const DIALOG = readSrc("features/chat/components/chat-skills-dialog.tsx");
+const DIALOG = readSrc("features/chat/components/skills-section.tsx");
 
 const SKILL_ROW = /\nfunction SkillRow\([\s\S]*?\n\}\n/;
 const ROW_ROOT = /return \(\s*<div\s+className=\{cn\(\s*"([^"]*)"/;

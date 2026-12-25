@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -1590,7 +1591,7 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
@@ -2254,7 +2255,9 @@ def _tile_batch_cap(vae: Any, z: Any) -> int:
     try:
         from .diffusion_memory import user_budget_reserve_bytes
 
-        free, total = _torch().cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
         norm_out = getattr(getattr(vae, "decoder", None), "norm_out", None)
         c_last = int(norm_out.gamma.numel()) if norm_out is not None else 128
@@ -2657,6 +2660,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -2942,6 +2947,11 @@ def _ltx_conv_frames(
         if kt == 1
         else None
     )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out

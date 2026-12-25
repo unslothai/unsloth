@@ -7,7 +7,6 @@ import test from "node:test";
 import {
   RTF_ATTACHMENT_EXTENSIONS,
   TOOL_ONLY_ATTACHMENT_EXTENSIONS,
-  OPEN_DOCUMENT_ATTACHMENT_ACCEPT,
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
 } from "../src/features/chat/open-document-accept.ts";
 import {
@@ -103,16 +102,13 @@ const MIME_ARM_EXTENSION_RE =
   /^\s*((?:"[^"]+"\s*\|?\s*)+)=>\s*Some\("image\//gm;
 const COMPOSER_IMAGE_ACCEPT_RE = /accept=\{CHAT_IMAGE_ACCEPT\}/;
 const IMAGE_DRAIN_CONVERTS_PER_FILE_RE =
-  /const drainPendingImages[\s\S]*?try \{[^}]*?file = await normalizeChatImage\(\s*await nativeAttachmentIntentToFile\(intent\),?\s*\);\s*\} catch \(error\) \{\s*\/\/[^\n]*\n[^\n]*\n\s*readFailures \+= 1;\s*lastReadError = error;\s*continue;/;
+  /useNativeAttachmentDrain\(\s*"Image",\s*nativeDrop,\s*normalizeChatImage,?\s*\)/;
 const VISION_ADAPTER_ACCEPT_RE =
   /class VisionImageAdapter[^{]*\{\s*accept = CHAT_IMAGE_ACCEPT;/;
-const OPEN_DOCUMENT_EXTENSION_RE = /\.ods/;
-const RTF_ADAPTER_RE =
-  /class RtfAttachmentAdapter[^{]*\{\s*accept = RTF_ATTACHMENT_ACCEPT;[\s\S]*?readRtfAttachmentContent\(file, file\.name\)[\s\S]*?new CompositeAttachmentAdapter\(\[[\s\S]*?new RtfAttachmentAdapter\(\),/;
+const SERVER_DOCUMENT_ADAPTER_RE =
+  /class ServerDocumentAttachmentAdapter[^{]*\{\s*accept = \[\s*SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*RTF_ATTACHMENT_EXTENSIONS,\s*\]\.join\(","\);/;
 const TOOL_ONLY_ADAPTER_RE =
-  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?new RtfAttachmentAdapter\(\),\s*new ToolOnlyAttachmentAdapter\(\),\s*\]\)/;
-const OPEN_DOCUMENT_ADAPTER_ACCEPT_RE =
-  /class OpenDocumentAttachmentAdapter[^{]*\{[\s\S]*?accept = OPEN_DOCUMENT_ATTACHMENT_ACCEPT;/;
+  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?largeFallback\(new OfficeAttachmentAdapter\(\)\),\s*new ToolOnlyAttachmentAdapter\(detached\),\s*\]\)/;
 const OPEN_DOCUMENT_DROP_TO_COMPOSER_RE =
   /const composerAttachments = \[[\s\S]*?\.\.\.registered\.docs,[\s\S]*?\.\.\.registered\.images,[\s\S]*?await attachOptions\.onAttachDocuments\?\.\([\s\S]*?composerAttachments/;
 const OPEN_DOCUMENT_REGISTRATION_CLASS_RE =
@@ -124,7 +120,7 @@ const OPEN_DOCUMENT_BACKEND_GATE_RE =
 const OPEN_DOCUMENT_CHAT_QUEUE_RE =
   /const handleNativeDocumentDrop = useCallback\([\s\S]*?addOpenDocumentAttachments\(nativeAttachmentTargetKey, intents\)[\s\S]*?onAttachDocuments: handleNativeDocumentDrop/;
 const OPEN_DOCUMENT_DRAIN_RE =
-  /takeOpenDocumentAttachments\(targetKey\)[\s\S]*?nativeAttachmentIntentToFile\(intent\)[\s\S]*?await aui\.composer\(\)\.addAttachment\(file\)/;
+  /useNativeAttachmentDrain\(\s*"OpenDocument",\s*nativeDrop,?\s*\)/;
 
 function attachmentIntent(id: string): NativeIntent {
   return {
@@ -162,14 +158,13 @@ test("documents are an attachment drop, one or many", () => {
 });
 
 test("OpenDocument picker types are accepted by native drops", () => {
-  assert.match(OPEN_DOCUMENT_ATTACHMENT_ACCEPT, OPEN_DOCUMENT_EXTENSION_RE);
   for (const extension of OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS.split(",")) {
     const path = `/docs/file${extension.toUpperCase()}`;
     assert.equal(classifyDropPaths([path]).kind, "docs", path);
     assert.ok(SUPPORTED_DROP_HINT.includes(extension));
   }
 
-  assert.match(RUNTIME_PROVIDER, OPEN_DOCUMENT_ADAPTER_ACCEPT_RE);
+  assert.match(RUNTIME_PROVIDER, SERVER_DOCUMENT_ADAPTER_RE);
 
   const nativeDropSource = readSrc("features/native-intents/use-native-drop.ts");
   assert.match(nativeDropSource, OPEN_DOCUMENT_DROP_TO_COMPOSER_RE);
@@ -195,7 +190,7 @@ test("OpenDocument picker types are accepted by native drops", () => {
 });
 
 for (const [format, extensions, adapter, rustList] of [
-  ["RTF", RTF_ATTACHMENT_EXTENSIONS, RTF_ADAPTER_RE, "RTF_ATTACHMENT_EXTS"],
+  ["RTF", RTF_ATTACHMENT_EXTENSIONS, SERVER_DOCUMENT_ADAPTER_RE, "RTF_ATTACHMENT_EXTS"],
   [
     "Tool-only",
     TOOL_ONLY_ATTACHMENT_EXTENSIONS,

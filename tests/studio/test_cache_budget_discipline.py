@@ -24,8 +24,6 @@ PIP_CACHE_JOBS = {
     ("notebooks-ci.yml", "api-introspect"),
     # Eight matrix legs install the same 709-line Colab freeze; cron and dispatch only.
     ("notebooks-ci.yml", "smoke-install"),
-    ("studio-backend-ci.yml", "pytest"),
-    ("studio-backend-ci.yml", "repo-cpu-tests"),
     ("studio-export-capability-ci.yml", "capability"),
     ("version-compat-ci.yml", "zoo-imports-under-spoof"),
     ("version-compat-ci.yml", "grpo-fake-run"),

@@ -438,10 +438,15 @@ test("the rail is anchored to its corner, not placed from JS", () => {
 });
 
 test("a missing audio.cpp runtime reads as a first install, not unknown → latest", () => {
-  assert.match(
-    LLAMA,
-    /row\.component === "audio\.cpp" && row\.installedTag === null\s*\?\s*t\("runtimeUpdate\.installAudio"\)[\s\S]*\{lead \? `\$\{lead\} ` : null\}/,
-  );
+  const expression = LLAMA.match(/const lead =([^;]+);/)?.[1];
+  assert.ok(expression, "the version line has no lead text");
+  const lead = new Function("row", "t", "updateComponentName", `return (${expression});`);
+  const leadOf = (component: string, installedTag: string | null) =>
+    lead({ component, installedTag }, (key: string) => key, (name: string) => name);
+  assert.equal(leadOf("audio.cpp", null), "runtimeUpdate.installAudio");
+  assert.equal(leadOf("audio.cpp", "v1"), null);
+  assert.match(LLAMA, /\{lead \? `\$\{lead\} ` : null\}/);
+  assert.match(LLAMA, /\{lead \? null : <>\{from\} &rarr; <\/>\}/);
   assert.match(
     LLAMA,
     /title = firstInstall\s*\?\s*t\("runtimeUpdate\.installingAudio"\)/,

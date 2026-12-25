@@ -35,6 +35,7 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("mmq_few_multi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
@@ -67,7 +68,9 @@ def _set(row, pre = ""):
 
 
 def _spec_types(argv):
-    return {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--spec-type"}
+    return {
+        t for i, a in enumerate(argv[:-1]) if a == "--spec-type" for t in argv[i + 1].split(",")
+    }
 
 
 @pytest.mark.parametrize("cell", ["m32", "m24", "m32_win"])
@@ -101,7 +104,13 @@ def test_only_env_changes(plans):
     on = {
         k: v
         for k, v in (plans["m32"]["env_added"] or {}).items()
-        if k not in (KEY, "LLAMA_DEV_TOPK_NUCLEUS", "LLAMA_SERVER_LM_TAIL_MERGE")
+        if k
+        not in (
+            KEY,
+            "LLAMA_DEV_TOPK_NUCLEUS",
+            "LLAMA_SERVER_LM_TAIL_MERGE",
+            "LLAMA_SERVER_PROMPT_SHARE",
+        )
     }
     assert on == dict(plans["m32_stock"]["env_added"] or {})
     assert H.summary({**plans["m32"], "env_added": {}}) == H.summary(

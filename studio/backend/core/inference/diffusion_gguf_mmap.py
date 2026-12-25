@@ -80,6 +80,12 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
 
 
 def install_gguf_mmap(logger: Any = None) -> bool:
+    """Shapes come first, even with mmap off: diffusers' own reader (Windows) needs them too."""
+    try:
+        from utils.gguf_dims import read_padded_ggufs
+        read_padded_ggufs()
+    except ImportError:  # no gguf: diffusers reports that itself
+        pass
     if not gguf_mmap_enabled():
         return False
     try:

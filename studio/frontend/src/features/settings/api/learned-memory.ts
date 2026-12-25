@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import type { ProjectMemoryMode } from "@/features/chat/types";
+import type { ProjectMemoryMode } from "@/features/chat";
 import {
   formatApiErrorBody,
   readFastApiError,

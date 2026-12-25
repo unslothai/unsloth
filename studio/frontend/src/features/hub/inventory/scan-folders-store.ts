@@ -52,6 +52,11 @@ export function subscribeScanFolders(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** A reread that changed nothing keeps the list it had, so no surface draws it again. */
+function keepSame(folders: ScanFolderInfo[]): ScanFolderInfo[] {
+  return JSON.stringify(folders) === JSON.stringify(state.folders) ? state.folders : folders;
+}
+
 /** Concurrent callers share one request. */
 export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
   if (inFlight) return inFlight;
@@ -62,7 +67,7 @@ export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
     .then((folders) => {
       // May predate a mutation that landed meanwhile: reread rather than drop it.
       superseded = seq !== mutationSeq;
-      if (!superseded) setState({ folders, loaded: true, error: null });
+      if (!superseded) setState({ folders: keepSame(folders), loaded: true, error: null });
       return state.folders;
     })
     .catch((error: unknown) => {
@@ -78,7 +83,7 @@ export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
   return request;
 }
 
-function revalidateScanFolders(): void {
+export function revalidateScanFolders(): void {
   if (inFlight || mutating > 0) return;
   void refreshScanFolders().catch(() => undefined);
 }
@@ -134,12 +139,8 @@ export async function removeScanFolderFromStore(id: number): Promise<void> {
   setState({ folders: state.folders.filter((row) => row.id !== id) });
 }
 
-export function useScanFolders(enabled = true): ScanFoldersState {
-  const snapshot = useSyncExternalStore(
-    subscribeScanFolders,
-    getScanFoldersState,
-    getScanFoldersState,
-  );
+function useSnapshot<T>(read: () => T, enabled: boolean): T {
+  const snapshot = useSyncExternalStore(subscribeScanFolders, read, read);
   // Read on every open: health changes without an inventory bump (a scan finishing, a fix outside Studio).
   useEffect(() => {
     if (!enabled) return;
@@ -147,6 +148,17 @@ export function useScanFolders(enabled = true): ScanFoldersState {
     return subscribeInventory(revalidateScanFolders);
   }, [enabled]);
   return snapshot;
+}
+
+export function useScanFolders(enabled = true): ScanFoldersState {
+  return useSnapshot(getScanFoldersState, enabled);
+}
+
+const getFolders = () => state.folders;
+
+/** The folders alone: a large list is not drawn again when a reread starts and ends. */
+export function useScanFolderList(enabled = true): ScanFolderInfo[] {
+  return useSnapshot(getFolders, enabled);
 }
 
 export function resetScanFoldersStoreForTests(): void {

@@ -6,6 +6,7 @@ registry so no picker misroutes; GGUF is DiT-only, needs a base repo"""
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from dataclasses import dataclass, field
@@ -750,6 +751,9 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # Gemma3 TE counted at bf16 resident (~24.4), not its fp32 hub size.
         bf16_components_gb = (37.8, 24.4, 5.5),
         gguf_repo = "unsloth/LTX-2.3-GGUF",
+        # The repo root holds the dev files: 40 steps of four passes each, against 8 single ones for distilled/.
+        gguf_default_subdir = "distilled",
+        gguf_root_label = "dev",
         # pre-cast Gemma3-12B TE (fp32 ~49 GB on the hub, pre-cast ~13.2 GB): the biggest download win
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/LTX-2-FP8"),),
         # fp8 default; ComfyUI uses gemma_3_12B_it_fp4_mixed; hosted layerwise fp8 is nearest.
@@ -781,7 +785,13 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             # No auto_prequant_when_resident: Auto keeps bf16 where the DiT stays resident. Re-gate 2026-11-24 (RTX PRO
             # 6000, Studio defaults, 8 clips): INT8 weights 0.213 mean / 0.376 max LPIPS vs bf16 (bf16 A/A 0.000), CI
             # upper 0.289 against the 0.05 video bar, for 1.22x. INT8 stays where bf16 does not fit and on request.
-            untiled_vae = UntiledVae(bytes_per_latent_pixel = 2.5 * 2**20, output_scale = (16, 4)),
+            # 1280x704x121 on an RTX 5060 Ti: 8221 MiB in use, 11630 MiB reserved at an estimate of 10047 MiB
+            untiled_vae = UntiledVae(
+                bytes_per_latent_pixel = 2.5 * 2**20,
+                output_scale = (16, 4),
+                measured_margin = (1.16, 512),
+                measured_up_to = (31, 44 * 80),
+            ),
             preview_factors = "wan22_5b",
             auto_static_skip = (
                 ("wan-ai/wan2.2-ti2v-5b-diffusers", (("default", 2), ("max", 3), ("steps", 50))),
@@ -1249,7 +1259,7 @@ def unsupported_video_checkpoint_reason(
     """Why a Wan 2.1 / FastWan / AnyFlow pick, or a Cosmos3 checkpoint that is not a generator, cannot load, or None.
     ``wan21_checkpoint``: the selected checkpoint of a pick that already resolved to a Wan2.1 family, whose last segment
     may omit the Wan2.1 token (``i2v-14b-480p-Q4_K_M.gguf``) and is judged as if it carried it; containers never are."""
-    needles = [normalize_family_name(str(identifier)) for identifier in identifiers if identifier]
+    needles = [normalize_family_name(model_identity(str(i))) for i in identifiers if i]
     if wan21_checkpoint:
         needle = normalize_family_name(str(wan21_checkpoint))
         needles.append(needle)
@@ -1417,6 +1427,32 @@ def pipeline_available_video_families(*, device: Optional[str] = None) -> tuple[
         for fam in _FAMILIES
         if family_selectable(fam) and not (device == "mps" and fam.modular_workflow)
     )
+
+
+@functools.cache
+def video_family_capabilities(
+    *, detect_device: bool = True
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    # Cache provisional and measured catalogs separately: idle status must not import torch,
+    # and on Metal the actual device probe allocates and syncs, so later polls reuse its answer.
+    from .diffusion_device import resolve_diffusion_device_target
+
+    device = resolve_diffusion_device_target().device if detect_device else None
+    available = pipeline_available_video_families(device = device)
+    return (
+        tuple(fam.name for fam in available),
+        tuple(fam.name for fam in available if fam.modular_workflow),
+    )
+
+
+def unloaded_video_status() -> dict:
+    """VideoBackend.status() with nothing loaded, less the fields that equal the response defaults."""
+    from utils.hardware import hardware as hw
+
+    supported, modular = video_family_capabilities(
+        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+    )
+    return {"supported_families": list(supported), "modular_families": list(modular)}
 
 
 def resolve_video_base_repo(
@@ -1725,7 +1761,7 @@ def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
-    return [str(i).strip().lower() for i in identifiers if i and str(i).strip()]
+    return [model_identity(str(i).strip()).lower() for i in identifiers if i and str(i).strip()]
 
 
 def video_checkpoint_refusal(fam: VideoFamily, *identifiers: Optional[str]) -> Optional[str]:

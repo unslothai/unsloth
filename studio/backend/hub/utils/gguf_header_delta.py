@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from loggers import get_logger
+from utils.gguf_dims import drop_padded_dims
 
 logger = get_logger(__name__)
 
@@ -151,7 +152,12 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
         offset = u64()
         tensors.append((name, dims, ggml_type, offset))
     data_offset = -(-pos // alignment) * alignment
-    return GgufLayout(data_offset, tuple(tensors))
+    # Newer llama.cpp pads shapes to 4 dims; drop the padding so re-uploads compare equal.
+    shapes = drop_padded_dims([dims for _name, dims, _type, _offset in tensors])
+    return GgufLayout(
+        data_offset,
+        tuple((name, dims, *rest) for (name, _dims, *rest), dims in zip(tensors, shapes)),
+    )
 
 
 def _layout_of_local(path: Path, cap: int) -> GgufLayout:

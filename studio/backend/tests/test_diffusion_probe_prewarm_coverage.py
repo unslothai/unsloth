@@ -19,6 +19,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_gemm as g8
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -76,6 +77,8 @@ class _Card:
             g8.INT8_GEMM_TMA_ENV,
         ):
             monkeypatch.delenv(name, raising = False)
+        # an installed INT8 library would serve the faked RTX 30
+        monkeypatch.setenv(cut.CUTLASS_ENV, "0")
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
         monkeypatch.setattr(torch.cuda, "synchronize", lambda index = None: None)
@@ -247,7 +250,7 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
     assert "self._load_token == token" in test and "cancel_event.is_set()" in test
 
 
-def test_unload_joins_the_early_warm_up():
+def test_unload_stops_and_joins_the_early_warm_up():
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     unload = next(
         n
@@ -261,14 +264,14 @@ def test_unload_joins_the_early_warm_up():
     )
     calls = [n for n in ast.walk(unload) if isinstance(n, ast.Call)]
     teardown = [c.lineno for c in calls if ast.unparse(c.func) == "self._unload_locked"]
-    joins = [c.lineno for c in calls if ast.unparse(c.func).endswith("join_early_probe_prewarm")]
+    joins = [c.lineno for c in calls if ast.unparse(c.func).endswith("stop_early_probe_prewarm")]
     assert teardown and joins and min(joins) > max(teardown)
     # Not in _unload_locked: load_pipeline calls it too, and a join there would end the overlap with the weight read.
     locked = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_unload_locked"
     )
     assert not any(
-        isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
+        isinstance(c, ast.Call) and ast.unparse(c.func).endswith("_early_probe_prewarm")
         for c in ast.walk(locked)
     )
 

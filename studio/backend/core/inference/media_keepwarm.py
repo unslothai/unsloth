@@ -198,9 +198,20 @@ def end_request(owner: str, *, counted: bool = True) -> None:
 
 def _diffusion_engine() -> Any:
     # Via the router (sd.cpp must unload sd-server); skip if neither module is imported, avoids torch
-    if not {"core.inference.diffusion", "core.inference.sd_cpp_backend"} & set(sys.modules):
+    if (
+        "core.inference.diffusion" not in sys.modules
+        and "core.inference.sd_cpp_backend" not in sys.modules
+    ):
         return None
-    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+    from core.inference.diffusion_engine_router import (
+        ENGINE_DIFFUSERS,
+        active_engine_name,
+        get_active_diffusion_engine,
+    )
+
+    # The router itself imports sd_cpp_backend, so ask for the selected engine's own module.
+    if active_engine_name() == ENGINE_DIFFUSERS and "core.inference.diffusion" not in sys.modules:
+        return None
     return get_active_diffusion_engine()
 
 
@@ -215,6 +226,8 @@ _ENGINES = {DIFFUSION: _diffusion_engine, VIDEO: _video_engine}
 
 
 def engine_if_imported(owner: str) -> Any:
+    """The owner's engine, or None while its module was never imported: nothing is loaded or loading
+    then. An import still running in another thread counts as imported and is waited for."""
     return _ENGINES[owner]()
 
 
@@ -328,7 +341,13 @@ def _user_pinned(
 
 
 async def idle_unload_step() -> None:
-    """The media half of one idle_unload_loop tick. Inert when the TTL is off."""
+    """The media half of one idle_unload_loop tick. The unload is inert when the TTL is off."""
+    dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
+    if dense is not None:
+        try:
+            await asyncio.to_thread(dense.release_if_tight, "free memory is low")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("video dense weight release failed: %s", exc)
     ttl = await asyncio.to_thread(_effective_ttl)
     if ttl <= 0:
         return

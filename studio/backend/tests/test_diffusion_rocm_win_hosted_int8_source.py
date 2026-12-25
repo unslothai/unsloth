@@ -28,7 +28,7 @@ from core.inference import diffusion_native_hosted as NH  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
 from core.inference import diffusion_rocm_hosted_int8 as RH  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
-from core.inference import rocm_bf16  # noqa: E402
+from core.inference import prequant_legacy_int8, rocm_bf16  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 from core.inference.diffusion_memory import OFFLOAD_NONE  # noqa: E402
 
@@ -55,6 +55,8 @@ def _stub_torchao(monkeypatch):
 def win_rocm(monkeypatch):
     """Windows ROCm: torchao is the stub, gfx1151, the compiled RDNA int8 tier ready; no header probe (no network)."""
     _stub_torchao(monkeypatch)
+    # remembered per process: an earlier test may have asked with the real torchao
+    monkeypatch.setattr(prequant_legacy_int8, "_SUPPORTED", None)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)

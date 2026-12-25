@@ -10,7 +10,8 @@ import { fingerprintToken } from "./token-fingerprint";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 256;
-const MAX_CONCURRENT = 3;
+// The Train picker shows its first row only once its 15 pinned models are looked up.
+const MAX_CONCURRENT = 8;
 type CachedAdditionalField =
   | "safetensors"
   | "tags"

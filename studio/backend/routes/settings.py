@@ -8,6 +8,7 @@ import functools
 import hashlib
 import json
 import re
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -1068,6 +1069,7 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    moe_reserve_mib: Optional[int] = None
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1556,12 +1558,27 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         return False
 
 
+def _vram_budget_moe_reserve_mib() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference import llama_cpp as lc
+
+        if not lc.LlamaCppBackend._sysmem_fallback_risk():
+            return None
+        mib = lc._windows_sysmem_fit_margin_mib(lc._WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB)
+        return int(mib) if mib > lc._LLAMA_FIT_TARGET_DEFAULT_MIB else None
+    except Exception:
+        return None
+
+
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
         reload_required = _vram_budget_reload_required(fraction),
+        moe_reserve_mib = _vram_budget_moe_reserve_mib(),
     )
 
 
@@ -1633,6 +1650,7 @@ def update_hugging_face_cache(
 @_owner_settings_router.get("/caches", response_model = CacheInventoryResponse)
 async def get_caches(
     refresh: bool = False,
+    group: Optional[Literal["packages", "compile", "models"]] = None,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> CacheInventoryResponse:
@@ -1643,11 +1661,14 @@ async def get_caches(
     It is the interactive button, and a walk of a large hub or triton cache is
     seconds of stat calls in the shared executor with no memo in front of it, so
     only a UI session may ask for one. A plain read stays open to an API key.
+
+    ``group`` narrows ``refresh`` to one group of caches: after a model or
+    dataset changed, only ``models`` can have a new size.
     """
     if refresh:
         require_ui_session(via_api_key)
     # Cold walks of a large hub or triton cache take seconds, so this runs off the event loop.
-    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh)
+    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh, group = group)
     return CacheInventoryResponse(**inventory)
 
 
@@ -2816,6 +2837,51 @@ def update_openai_auto_switch(
         media_idle_unload_active = get_media_auto_unload_idle_seconds() > 0,
         media_auto_switch_model = media_auto_switch,
     )
+
+
+class ConnectionModelAccess(BaseModel):
+    key_id: StrictInt = Field(gt = 0)
+    model: StrictStr = Field(min_length = 1, max_length = 128)
+    enabled: StrictBool
+
+
+@_owner_settings_router.get("/connection-models")
+def get_connection_models(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    return {
+        "keys": storage.connection_api_keys(current_subject),
+        "models": available_models(),
+    }
+
+
+@_owner_settings_router.patch("/connection-models")
+def change_connection_model_access(
+    payload: ConnectionModelAccess,
+    credential: tuple = Depends(get_current_credential),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    # A removed or disabled model must still be revocable.
+    if payload.enabled and payload.model not in available_models():
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Model providers.")
+    try:
+        updated = storage.set_connection_model_access(
+            *credential, payload.key_id, payload.model, payload.enabled
+        )
+    except storage.CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    if not updated:
+        raise HTTPException(status_code = 404, detail = "API key unavailable.")
+    return get_connection_models(credential[0], via_api_key)
 
 
 class ModelAliasEntry(BaseModel):
@@ -5475,12 +5541,12 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "video": False,
     "audio": False,
     "train": True,
-    "recipes": False,
-    "export": False,
     "api": False,
     "tasks": False,
     "translate": False,
     "characters": False,
+    "recipes": False,
+    "export": False,
     "monitor": False,
     "assistants": False,
 }
@@ -5806,6 +5872,7 @@ class ChatPrefsPayload(BaseModel):
     newChatComposerPosition: Optional[int] = Field(None, ge = 0, le = 100)
     showTurnNavigation: Optional[bool] = None
     richTextPaste: Optional[bool] = None
+    temporaryChatByDefault: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
     followUpQuestions: Optional[bool] = None
 
@@ -5877,6 +5944,12 @@ class GlobalSystemPromptPayload(BaseModel):
     systemVariables: Optional[str] = None
 
 
+class CharacterPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    exampleDialogue: Optional[Literal["always", "never"]] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5887,6 +5960,7 @@ class ClientPreferencesPayload(BaseModel):
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
     globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+    characters: Optional[CharacterPrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):

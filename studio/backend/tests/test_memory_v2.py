@@ -1354,7 +1354,9 @@ def test_dreaming_removes_expired_facts_from_legacy_memory(db):
     assert chat_memory.read()["entries"] == {}
 
 
-def test_an_over_budget_legacy_mirror_drops_the_outdated_value(db):
+@pytest.mark.parametrize("cap", [2048, 16384])
+def test_legacy_mirror_respects_the_configured_cap(db, monkeypatch, cap):
+    monkeypatch.setenv("UNSLOTH_STUDIO_MEMORY_MAX_BYTES", str(cap))
     from core import chat_memory
     from routes.settings import MemoryRecordPatch, put_memory_record
 
@@ -1374,7 +1376,11 @@ def test_an_over_budget_legacy_mirror_drops_the_outdated_value(db):
         ),
         profile = "default",
     )
-    assert set(chat_memory.read()["entries"]) == {"padding_a", "padding_b"}
+    entries = chat_memory.read()["entries"]
+    if cap == 2048:
+        assert set(entries) == {"padding_a", "padding_b"}
+    else:
+        assert entries["editor"]["value"].startswith("You prefer Emacs.")
 
 
 def test_legacy_injection_path_escapes_the_wrapper(db):
@@ -1398,7 +1404,7 @@ def test_legacy_injection_path_escapes_the_wrapper(db):
     db[1]["memory_retrieval_enabled"] = False
     block = chat_memory.context("t1", 4096, thread = {"id": "t1", "projectId": None})
     assert block["text"].count("</remembered_facts>") == 1
-    assert "< /remembered_facts>" in block["text"]
+    assert r"<\/remembered_facts>" in block["text"]
     conn.close()
 
 

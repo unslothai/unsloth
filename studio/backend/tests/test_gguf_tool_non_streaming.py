@@ -3,6 +3,9 @@
 
 """With stream:false, the GGUF tool path returns one JSON chat.completion, not an SSE body."""
 
+import json
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -101,6 +104,52 @@ class _EventsBackend(_ToolGgufBackend):
 
     def generate_chat_completion_with_tools(self, **kwargs):
         yield from self._events
+
+
+def _tool_round(call_id):
+    card = {"tool_name": "python", "tool_call_id": call_id}
+    return [
+        {"type": "tool_start", **card, "arguments": {}},
+        {"type": "tool_end", **card, "result": "391\n"},
+    ]
+
+
+def _streamed_text(response):
+    frames = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
+    return "".join(
+        choice["delta"].get("content") or ""
+        for frame in frames
+        for choice in frame.get("choices") or []
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({}, "First, 17*23.\n\nNow 391+9.\n\n- 391\n- 400"),
+        ({"X-Unsloth-Events": "1"}, "First, 17*23.Now 391+9.- 391\n- 400"),
+    ],
+    ids = ["api-client", "studio-ui"],
+)
+def test_streamed_text_of_each_tool_round_is_its_own_paragraph(monkeypatch, headers, expected):
+    events = [
+        *_tool_round("c0"),
+        {"type": "content", "text": "First,"},
+        {"type": "content", "text": "First, 17*23."},
+        *_tool_round("c1"),
+        *_tool_round("c2"),
+        {"type": "content", "text": "Now 391+9."},
+        *_tool_round("c3"),
+        {"type": "content", "text": "- 391"},
+        {"type": "content", "text": "- 391\n- 400"},
+    ]
+    response = _client(monkeypatch, _EventsBackend(events)).post(
+        "/chat/completions",
+        json = {**_payload(stream = True), "permission_mode": "off"},
+        headers = headers,
+    )
+
+    assert _streamed_text(response) == expected
 
 
 def test_non_streaming_missing_usage_defaults_to_zero(monkeypatch):

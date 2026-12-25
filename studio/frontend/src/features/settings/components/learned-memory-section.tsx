@@ -33,11 +33,14 @@ import {
   getMemoryContext,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
+import {
+  type MemoryDraft,
+  updateMemoryDrafts,
+  usePersonalizationDraftsStore,
+} from "../stores/personalization-drafts-store";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
-
-type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
 function newMemoryDraft(): MemoryDraft {
   return {
@@ -49,6 +52,11 @@ function newMemoryDraft(): MemoryDraft {
     value: "",
   };
 }
+
+function formatKb(bytes: number): string {
+  return (bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
@@ -65,8 +73,13 @@ export function LearnedMemorySection() {
   const memoryScopeRequested = useSettingsDialogStore(
     (state) => state.memoryScopeRequested,
   );
+  const [draftScope] = useState(() => {
+    if (memoryScopeRequested) return "";
+    const last = Object.keys(usePersonalizationDraftsStore.getState().memories).at(-1);
+    return last ? (JSON.parse(last)[0] as string) : "";
+  });
   const [projectId, setProjectId] = useState(
-    memoryScopeRequested?.projectId ?? "",
+    memoryScopeRequested?.projectId ?? draftScope,
   );
   useEffect(() => {
     if (!memoryScopeRequested) return;
@@ -81,9 +94,15 @@ export function LearnedMemorySection() {
   >([]);
   useEffect(() => {
     void listChatProjects()
-      .then(setProjects)
+      .then((loaded) => {
+        setProjects(loaded);
+        // A draft can outlive its project.
+        if (!loaded.some((project) => project.id === draftScope)) {
+          setProjectId((id) => (id === draftScope ? "" : id));
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [draftScope]);
   return (
     <div ref={ref}>
       <SettingsSection
@@ -133,7 +152,7 @@ const PROJECT_SCOPE_HINTS = {
     "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions.",
   project_only:
     "Used only in this project's chats, which leave your personal memories out. Good for its stack, conventions and decisions.",
-  off: "Memory is off for this project, so its chats don't use these. Change it in Edit project.",
+  off: "Memory is off for this project, so its chats don't use these. Change it in the project's Settings tab.",
 } as const;
 
 function MemoryEditor({
@@ -149,7 +168,15 @@ function MemoryEditor({
 }) {
   const factId = useId();
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  const [draft, setDraft] = useState(newMemoryDraft);
+  // Untouched text stays here; the store holds only what was typed.
+  const [blank, setBlank] = useState(newMemoryDraft);
+  const draftKey = memory
+    ? JSON.stringify([projectId, memory.account_id, memory.profile])
+    : "";
+  const typed = usePersonalizationDraftsStore((state) =>
+    state.memories[draftKey]?.at(-1),
+  );
+  const draft = blank.kind === "edit" ? blank : (typed ?? blank);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -212,7 +239,12 @@ function MemoryEditor({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       try {
-        setMemory(await requestMemory(query));
+        const latest = await requestMemory(query);
+        if (latest.account_id !== memory.account_id || latest.profile !== memory.profile) {
+          setBlank(newMemoryDraft());
+          setConfirmClear(false);
+        }
+        setMemory(latest);
       } catch {
         /* Keep the last readable state. */
       }
@@ -221,14 +253,30 @@ function MemoryEditor({
       setBusy(false);
     }
   }
+  function discardDraft(discarded: MemoryDraft) {
+    updateMemoryDrafts(draftKey, (drafts) =>
+      drafts.filter(
+        ({ key, value }) =>
+          key !== discarded.key || value !== discarded.value,
+      ),
+    );
+    setBlank(newMemoryDraft());
+  }
   async function saveDraft() {
     if (await save({ key: draft.key, value: draft.value })) {
-      setDraft(newMemoryDraft());
+      discardDraft(draft);
     }
   }
-  async function deleteMemory(key: string) {
-    if ((await save({ key, value: null })) && key === draft.key) {
-      setDraft(newMemoryDraft());
+  async function deleteMemories(key?: string) {
+    // Settings can reopen before this finishes; keep anything typed since.
+    const covered = usePersonalizationDraftsStore
+      .getState()
+      .memories[draftKey]?.filter((other) => key === undefined || other.key === key);
+    if (await save(key === undefined ? { clear: true } : { key, value: null })) {
+      updateMemoryDrafts(draftKey, (drafts) =>
+        drafts.filter((other) => !covered?.includes(other)),
+      );
+      if (key === undefined || key === blank.key) setBlank(newMemoryDraft());
     }
   }
   const count = Object.keys(memory?.entries ?? {}).length;
@@ -251,7 +299,7 @@ function MemoryEditor({
           label="Memory in this chat"
           description={
             chatProjectOff
-              ? "Off because this chat's project has memory turned off. Change it in Edit project."
+              ? "Off because this chat's project has memory turned off. Change it in the project's Settings tab."
               : "Controls reading and saving facts in the current chat."
           }
         >
@@ -299,7 +347,20 @@ function MemoryEditor({
               size="sm"
               disabled={busy}
               onClick={() => {
-                setDraft({ kind: "edit", key: entryKey, value: entry.value });
+                const kept = usePersonalizationDraftsStore
+                  .getState()
+                  .memories[draftKey]?.find(({ key }) => key === entryKey);
+                if (kept) {
+                  updateMemoryDrafts(draftKey, (drafts) => [
+                    ...drafts.filter((other) => other !== kept),
+                    kept,
+                  ]);
+                }
+                setBlank(
+                  kept
+                    ? newMemoryDraft()
+                    : { kind: "edit", key: entryKey, value: entry.value },
+                );
                 document.getElementById(factId)?.focus();
               }}
             >
@@ -309,7 +370,7 @@ function MemoryEditor({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => void deleteMemory(entryKey)}
+              onClick={() => void deleteMemories(entryKey)}
             >
               Delete
             </Button>
@@ -344,15 +405,20 @@ function MemoryEditor({
           }
           value={draft.value}
           disabled={!memory || busy}
-          onChange={(event) =>
-            setDraft({ ...draft, value: event.target.value })
-          }
+          onChange={(event) => {
+            const next = { ...draft, value: event.target.value };
+            updateMemoryDrafts(draftKey, (drafts) => [
+              ...drafts.filter(({ key }) => key !== next.key),
+              ...(next.kind === "edit" || next.value ? [next] : []),
+            ]);
+            if (blank.kind === "edit") setBlank(newMemoryDraft());
+          }}
         />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <span className="text-xs tabular-nums text-muted-foreground">
             {count} {count === 1 ? "memory" : "memories"}
             {memory && count > 0
-              ? ` · ${Math.round((memory.used_bytes / memory.max_bytes) * 100)}% full`
+              ? ` · ${formatKb(memory.used_bytes)} / ${formatKb(memory.max_bytes)} KB used`
               : ""}
           </span>
           <div className="ml-auto flex items-center gap-2">
@@ -360,7 +426,7 @@ function MemoryEditor({
               <Button
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setDraft(newMemoryDraft())}
+                onClick={() => discardDraft(draft)}
               >
                 Cancel
               </Button>
@@ -420,11 +486,7 @@ function MemoryEditor({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                void save({ clear: true }).then((saved) => {
-                  if (saved) setDraft(newMemoryDraft());
-                });
-              }}
+              onClick={() => void deleteMemories()}
             >
               Delete memories
             </AlertDialogAction>

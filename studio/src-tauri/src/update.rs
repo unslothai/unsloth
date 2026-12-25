@@ -1,5 +1,4 @@
 use crate::diagnostics::{self, AttemptLog, DiagnosticsState};
-use crate::process::trim_line_endings;
 use log::{error, info, warn};
 use process_wrap::std::*;
 use std::io::BufRead;
@@ -154,13 +153,36 @@ fn read_lossy_lines<R: std::io::Read>(
     mut on_line: impl FnMut(String),
 ) -> std::io::Result<()> {
     let mut reader = std::io::BufReader::new(stream);
-    let mut buf = Vec::new();
+    let mut line = Vec::new();
+    let mut emit = |line: &mut Vec<u8>| {
+        on_line(String::from_utf8_lossy(line).into_owned());
+        line.clear();
+    };
+    let mut after_cr = false;
     loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf)? == 0 {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            if !line.is_empty() {
+                emit(&mut line);
+            }
             return Ok(());
         }
-        on_line(String::from_utf8_lossy(trim_line_endings(&buf)).into_owned());
+        let read = chunk.len();
+        for &byte in chunk {
+            match byte {
+                b'\n' if after_cr => {}
+                b'\n' => emit(&mut line),
+                b'\r' if line.is_empty() => continue,
+                b'\r' => emit(&mut line),
+                _ => line.push(byte),
+            }
+            after_cr = byte == b'\r';
+        }
+        reader.consume(read);
     }
 }
 
@@ -608,6 +630,21 @@ mod tests {
         .unwrap();
 
         assert_eq!(lines, ["bad\u{fffd}", "[TAURI:STEP] next"]);
+    }
+
+    #[test]
+    fn reader_passes_on_each_redraw_of_a_line_and_keeps_blank_ones() {
+        let mut lines = Vec::new();
+        read_lossy_lines(
+            Cursor::new(b"a\r\n\r\n\n\r  deps 1/2\r  deps 2/2\n  done"),
+            |line| lines.push(line),
+        )
+        .unwrap();
+
+        assert_eq!(
+            lines,
+            ["a", "", "", "  deps 1/2", "  deps 2/2", "  done"]
+        );
     }
 
     #[test]

@@ -15,7 +15,8 @@ from core.memory import extraction
 from storage import studio_db
 from utils.account_context import current_account_id
 
-MAX_BYTES = 2048
+DEFAULT_MAX_BYTES = memory_store.DEFAULT_MAX_BYTES
+max_bytes = memory_store.max_bytes
 # Sent outside the byte-capped facts block on ordinary chats.
 MEMORY_GUIDANCE = (
     "Only report a persistent memory change as successful when a memory tool confirms it. "
@@ -166,8 +167,54 @@ def read(project_id = None, thread_id = None):
             revision = revision,
             entries = entries,
             used_bytes = size(entries),
-            max_bytes = MAX_BYTES,
+            max_bytes = max_bytes(),
         )
+    finally:
+        conn.close()
+
+
+def copy_project(source_id, project_id):
+    conn = _connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        profile = memory_store.DEFAULT_PROFILE
+        revision, entries = _scope_state(conn, source_id, profile)
+        if not revision:
+            return
+        # Worktrees inherit only readable legacy facts, never another profile
+        # or the source project's chat identifiers.
+        entries = _eligible_entries(conn, "project", source_id, profile, entries)
+        for key, entry in entries.items():
+            source = memory_store._find_by_key(conn, "project", source_id, profile, key)
+            entry["source_thread_id"] = None
+            memory_store._insert_record(
+                conn,
+                scope = "project",
+                project_id = project_id,
+                profile = profile,
+                category = source["category"],
+                key = key,
+                fact = source["fact"],
+                thread_id = None,
+                message_ids = None,
+                confidence = source["confidence"],
+                importance = source["importance"],
+                pinned = source["pinned"],
+                expires_at = min(
+                    (t for t in (source["expires_at"], source["valid_to"]) if t is not None),
+                    default = None,
+                ),
+                provenance = source["provenance"],
+                allow_forgotten = False,
+                supersede = False,
+                event_actor = "project_copy",
+                validate = False,
+            )
+        conn.execute(
+            "INSERT INTO learned_memory VALUES(?,?,1,?)",
+            ("project:" + project_id, project_id, json.dumps(entries)),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -215,6 +262,7 @@ def update(
         if revision != current:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
         use_legacy = profile == memory_store.DEFAULT_PROFILE
+        previous_size = size(entries)
         if value is None:
             removed = memory_store.forget_key(
                 conn,
@@ -267,7 +315,8 @@ def update(
             if key in entries and entries[key]["value"] == value:
                 return current
             entries[key] = dict(value = value, updated_at = time.time_ns(), source_thread_id = thread_id)
-            if use_legacy and size(entries) > MAX_BYTES:
+            # A store over a lowered cap can still shrink.
+            if use_legacy and size(entries) > max(max_bytes(), previous_size):
                 raise ValueError("Memory is full. Shorten or remove an existing memory.")
             # A structured-store rejection also rolls back the legacy write.
             mirrored = memory_store.upsert_legacy(
@@ -318,15 +367,6 @@ def _check_profile(profile, expected_profile):
         expected_profile if expected_profile is not None else memory_store.DEFAULT_PROFILE
     ) != profile:
         raise ValueError("Memory profile changed. Read the latest memory before editing again.")
-
-
-def _neutralize(value: str) -> str:
-    """A stored fact must not be able to close the wrapper early."""
-    return (
-        str(value)
-        .replace("</remembered_facts>", "< /remembered_facts>")
-        .replace("<remembered_facts>", "< remembered_facts>")
-    )
 
 
 def context(
@@ -422,7 +462,8 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(_neutralize(fact["value"]), ensure_ascii=False)}\n'
+            value = memory_store.fact_json(fact["value"])
+            line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)
@@ -670,7 +711,7 @@ def execute(arguments, thread_id):
                 extra = f" (+{len(matches) - 8} more, narrow the query)" if len(matches) > 8 else ""
                 return "Matching memory keys: " + ", ".join(matches[:8]) + extra
             key = matches[0]
-        value = json.dumps(_neutralize(entries[key]["value"]), ensure_ascii = False)
+        value = memory_store.fact_json(entries[key]["value"])
         return f"Saved fact: {scope}.{key} = {value}"
     if "value" not in arguments:
         return "Error: Supply value, or null to forget a fact."

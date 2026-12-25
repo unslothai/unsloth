@@ -15,6 +15,7 @@ import {
 import { repinExportedGgufAfterDelete } from "./repin-exported-gguf";
 import { loadPickerGgufVariants } from "./gguf-discovery";
 import { firstIndexByKey } from "./option-index";
+import { sameRowProps } from "./same-row-props";
 
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
@@ -63,6 +64,7 @@ import {
   TrainIcon,
   TransportConflictDialog,
   DELETABLE_LOCAL_SOURCES,
+  type CachedCopyInfo,
   deleteCachedModel,
   deleteLocalModel,
   invalidateGgufVariantsCache,
@@ -97,7 +99,7 @@ import {
   addScanFolderToStore,
   folderDisplayName,
   removeScanFolderFromStore,
-  useScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
 import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
@@ -118,6 +120,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -127,7 +130,7 @@ import {
   useModelMemory,
 } from "@/hooks/use-model-memory";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
-import { fetchSystemInfo } from "@/hooks/use-system";
+import { probeMediaCapabilities } from "@/hooks/use-system";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -238,6 +241,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
 import {
@@ -245,7 +249,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { AMBER, fitVerdict, isOverBudget } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -279,6 +283,7 @@ import {
   isMobileVariant,
   isRecommendableFormat,
   loadScopedGpu,
+  withMediaLoadRam,
   matchesFormatFilter,
   orderRecommendedRows,
   paramsFromId,
@@ -920,7 +925,9 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
+  const statusVerdict = status
+    ? fitVerdict(status, unifiedLoadBudgetGb !== null)
+    : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -928,11 +935,11 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : fitVerdict
+      : statusVerdict
         ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
+            label: t(statusVerdict.labelKey),
+            tone: statusVerdict.tone,
+            hint: t(statusVerdict.hintKey),
           }
         : null;
   if (!verdict) return null;
@@ -1123,6 +1130,7 @@ function artifactBudget(gpu: {
   systemRamAvailableGb: number;
   denseQuantSchemes?: readonly string[];
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: DeviceBudget["extraOffloadFitTiers"];
   loadDeviceSharesHostMemory?: boolean;
 }): DeviceBudget & { hostPooledMemory?: boolean } {
@@ -1133,6 +1141,7 @@ function artifactBudget(gpu: {
     // Judges a pre-quantised row by that checkpoint's size, not the bf16 shards it replaces.
     denseQuantSchemes: gpu.denseQuantSchemes,
     quantisedStreaming: gpu.quantisedStreaming,
+    mediaCapabilitiesPending: gpu.mediaCapabilitiesPending,
     extraOffloadFitTiers: gpu.extraOffloadFitTiers,
   };
 }
@@ -1222,7 +1231,7 @@ function ConnectedGroupHeading({
               <button
                 type="button"
                 onClick={onConfigure}
-                aria-label={configureLabel ?? "Connection settings"}
+                aria-label={configureLabel ?? "Provider settings"}
                 className={cn(
                   HEADING_ACTION_CLASS,
                   "opacity-0 group-hover/heading:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -1236,7 +1245,7 @@ function ConnectedGroupHeading({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="tooltip-compact">
-              {configureLabel ?? "Connection settings"}
+              {configureLabel ?? "Provider settings"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -1257,34 +1266,7 @@ function ConnectedGroupHeading({
   );
 }
 
-export function ModelRow({
-  label,
-  meta,
-  selected,
-  loaded = false,
-  onClick,
-  companionTable = false,
-  vramStatus,
-  vramEst,
-  vramBudget,
-  gpuGb,
-  tooltipText,
-  hubUrl,
-  optionProps,
-  onArrowDownIntoChildren,
-  capabilities,
-  hideOwner,
-  downloaded,
-  partial,
-  partialResumable,
-  showVision,
-  quantChip,
-  tags,
-  alignMeta,
-  showSize,
-  memory,
-  className,
-}: {
+interface ModelRowProps {
   label: string;
   meta?: string | null;
   selected?: boolean;
@@ -1295,6 +1277,8 @@ export function ModelRow({
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
+  /** Free RAM a measured offload tier asks for; replaces the bf16 size in the tooltip. */
+  offloadRamGb?: number;
   gpuGb?: number;
   tooltipText?: ReactNode;
   /** Hugging Face address shown on hover for Hub rows. */
@@ -1320,7 +1304,37 @@ export function ModelRow({
   showSize?: boolean;
   memory?: ModelMemorySource;
   className?: string;
-}) {
+}
+
+const ModelRowView = memo(function ModelRowView({
+  label,
+  meta,
+  selected,
+  loaded = false,
+  onClick,
+  companionTable = false,
+  vramStatus,
+  vramEst,
+  vramBudget,
+  offloadRamGb,
+  gpuGb,
+  tooltipText,
+  hubUrl,
+  optionProps,
+  onArrowDownIntoChildren,
+  capabilities,
+  hideOwner,
+  downloaded,
+  partial,
+  partialResumable,
+  showVision,
+  quantChip,
+  tags,
+  alignMeta,
+  showSize,
+  memory,
+  className,
+}: ModelRowProps) {
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
@@ -1334,7 +1348,7 @@ export function ModelRow({
           ? curatedBudgetText(vramEst, gpuGb, vramBudget)
           : `Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`
         : vramStatus === "offload"
-          ? `~${formatGiB(vramEst)} memory. Might be slower with RAM offloading.`
+          ? `${offloadRamGb ? `Needs ~${formatGiB(offloadRamGb)} of free RAM` : `~${formatGiB(vramEst)} memory`}. Might be slower with RAM offloading.`
           : vramStatus === "tight" || vramStatus === "marginal"
             ? `~${formatGiB(vramEst)} VRAM (tight fit on ${formatGiB(gpuGb)})`
             : `~${formatGiB(vramEst)} VRAM`
@@ -1696,6 +1710,31 @@ export function ModelRow({
     );
   }
   return content;
+}, sameRowProps);
+
+/** A list draws its rows again several times while it opens and on every key of a search. A row whose
+ *  data is unchanged keeps its drawing, and its handlers still reach the latest props. */
+export function ModelRow(props: ModelRowProps) {
+  const [latest] = useState(() => new LatestBox<ModelRowProps>());
+  useLayoutEffect(() => {
+    latest.set(props);
+  });
+  const [handlers] = useState(() => ({
+    onClick: () => latest.get().onClick(),
+    onArrowDownIntoChildren: () => latest.get().onArrowDownIntoChildren?.() ?? false,
+    onFocus: () => latest.get().optionProps?.onFocus(),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) =>
+      latest.get().optionProps?.onKeyDown(event),
+  }));
+  const { onClick, onArrowDownIntoChildren, onFocus, onKeyDown } = handlers;
+  return (
+    <ModelRowView
+      {...props}
+      onClick={onClick}
+      onArrowDownIntoChildren={onArrowDownIntoChildren}
+      optionProps={props.optionProps && { ...props.optionProps, onFocus, onKeyDown }}
+    />
+  );
 }
 
 interface DeviceRowActions {
@@ -1923,13 +1962,15 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
             ),
             successMessage: `Deleted ${c.repo_id}`,
             disabled: deleteDisabled,
-            onConfirm: async () => {
+            onConfirm: async (together) => {
               const a = actions.get();
               await deleteCachedModel(
                 c.repo_id,
                 undefined,
                 a.hfToken || undefined,
                 c.cache_path || undefined,
+                false,
+                together,
               );
               // Repo-wide, so quant pins go too.
               actions.get().unpinRepo(c.repo_id);
@@ -1996,7 +2037,7 @@ function renderDeviceGgufExpander({
         onUpdate: (quant, expectedBytes) =>
           actions.get().updateGgufVariant(c.repo_id, quant, expectedBytes),
         updateDisabled,
-        onDelete: async (quant, cachePath) => {
+        onDelete: async (quant, cachePath, together) => {
           const a = actions.get();
           await deleteCachedModel(
             c.repo_id,
@@ -2004,6 +2045,8 @@ function renderDeviceGgufExpander({
             a.hfToken || undefined,
             cachePath ??
               (mediaPageForTask(c.task) ? c.cache_path || undefined : undefined),
+            false,
+            together,
           );
           actions.get().prunePinnedQuantValidation(c.repo_id, quant);
           actions.get().refreshCachedLists();
@@ -2188,7 +2231,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
               ),
               successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 const hfToken = actions.get().hfToken;
                 await deleteCachedModel(
                   c.repo_id,
@@ -2198,6 +2241,8 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
                     variant.cache_path ??
                     (mediaPageForTask(c.task) ? c.cache_path : undefined) ??
                     undefined,
+                  false,
+                  together,
                 );
                 if (isChatGgufTask(c.task)) {
                   await reconcileGgufPinsAfterDelete(c.repo_id, hfToken || undefined);
@@ -2316,13 +2361,15 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
                 ),
                 successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)}`,
                 disabled: deleteDisabled,
-                onConfirm: async () => {
+                onConfirm: async (together) => {
                   const hfToken = actions.get().hfToken;
                   await deleteCachedModel(
                     c.repo_id,
                     undefined,
                     hfToken || undefined,
                     c.cache_path || undefined,
+                    false,
+                    together,
                   );
                   if (isChatGgufTask(c.task)) {
                     // Another remembered folder may still hold a pinned quant.
@@ -2776,7 +2823,11 @@ function GgufVariantExpander({
     renderUpdateDescription?: (quant: string) => ReactNode;
     getUpdateSuccessMessage?: (quant: string) => string;
     updateDisabled?: boolean;
-    onDelete?: (quant: string, cachePath?: string | null) => Promise<void> | void;
+    onDelete?: (
+      quant: string,
+      cachePath?: string | null,
+      together?: CachedCopyInfo[],
+    ) => Promise<void> | void;
     deleteTitle?: string;
     renderDeleteDescription?: (quant: string) => ReactNode;
     getDeleteSuccessMessage?: (quant: string) => string;
@@ -3016,6 +3067,7 @@ function GgufVariantExpander({
         cardGb,
         hostQuantLadder,
         repoId,
+        tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
     [
       variantGroups,
@@ -3026,6 +3078,8 @@ function GgufVariantExpander({
       cardGb,
       hostQuantLadder,
       repoId,
+      diffusionLoad,
+      unifiedLoadBudgetGb,
     ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
@@ -3468,8 +3522,8 @@ function GgufVariantExpander({
                           getDeleteVariantSuccessMessage?.(v.quant) ??
                           `Deleted ${repoId} ${v.quant}`,
                         disabled: deleteDisabled,
-                        onConfirm: async () => {
-                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path);
+                        onConfirm: async (together) => {
+                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path, together);
                           if (isChatGgufTask(pipelineTag)) {
                             await reconcileGgufPinsAfterDelete(repoId, hfToken);
                           } else if (pinnedKeys.includes(pinKey(repoId, v.quant))) {
@@ -3733,7 +3787,7 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
 type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
-  { value: "provider", label: "Connection" },
+  { value: "provider", label: "Provider" },
   { value: "name", label: "Name" },
   { value: "recent", label: "Recent" },
 ];
@@ -3957,7 +4011,17 @@ export function HubModelPicker({
   };
   cpuLoad?: boolean;
 }) {
-  const gpu = useGpuInfo();
+  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
+  // task-scoped but runs its GGUFs under llama.cpp / whisper.
+  const diffusionLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const gpuInfo = useGpuInfo();
+  const gpu = useMemo(
+    () => (diffusionLoad ? withMediaLoadRam(gpuInfo) : gpuInfo),
+    [diffusionLoad, gpuInfo],
+  );
   const inferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
@@ -3976,12 +4040,6 @@ export function HubModelPicker({
       ),
     [task, quantFormatsKey],
   );
-  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
-  // task-scoped but runs its GGUFs under llama.cpp / whisper.
-  const diffusionLoad = useMemo(() => {
-    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
-    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
-  }, [task]);
   const imageLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return (
@@ -3991,7 +4049,10 @@ export function HubModelPicker({
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
-    if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
+    if (!open || !diffusionLoad) return;
+    const closed = new AbortController();
+    void probeMediaCapabilities(closed.signal);
+    return () => closed.abort();
   }, [open, diffusionLoad]);
   // Run settings is the chat load form, which the Images and Video pages never read.
   const onConfigure = diffusionLoad ? undefined : onConfigureProp;
@@ -4389,7 +4450,7 @@ export function HubModelPicker({
     setUpdateConflictKey(null);
   }, [updateConflictKey]);
 
-  const { folders: scanFolders } = useScanFolders();
+  const scanFolders = useScanFolderList();
   const [folderInput, setFolderInput] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -4513,7 +4574,9 @@ export function HubModelPicker({
 
   useEffect(() => {
     listRecommendedFolders()
-      .then(setRecommendedFolders)
+      .then((next) =>
+        setRecommendedFolders((prev) => (prev.join("\n") === next.join("\n") ? prev : next)),
+      )
       .catch(() => {});
   }, []);
 
@@ -4594,6 +4657,7 @@ export function HubModelPicker({
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4759,14 +4823,22 @@ export function HubModelPicker({
   const hubRowsShowSize =
     formatFilter === "mlx" || formatFilter === "safetensors";
 
-  const curatedRow = useCallback(
-    (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
-        name: id,
-        tags: [] as string[],
-      },
-    [catalog, hostClass, denseQuantSchemes],
-  );
+  // Asked several times per row and render; the label only changes with these.
+  const curatedRow = useMemo(() => {
+    const labels = new Map<string, { name: string; tags: string[] }>();
+    return (id: string) => {
+      let label = labels.get(id);
+      if (!label) {
+        label = (catalog &&
+          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
+          name: id,
+          tags: [],
+        };
+        labels.set(id, label);
+      }
+      return label;
+    };
+  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */
   const curatedOfferable = useCallback(
@@ -4902,6 +4974,7 @@ export function HubModelPicker({
           }))
       );
     };
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
     const unslothRows = orderRecommendedRows({
       seeds: catalogSeedRows,
       results: recommendedSearch.results,
@@ -4911,11 +4984,9 @@ export function HubModelPicker({
       familyOf: catalog
         ? (id) => groupForRepoId(id, catalog)?.canonicalId.toLowerCase()
         : undefined,
-      pinnedFamilies: catalog
-        ?.filter((g) => g.pinToTop)
-        .map((g) => g.canonicalId.toLowerCase()),
-      pinnedTogether: catalog
-        ?.filter((g) => g.pinToTop && g.pinRowsTogether)
+      pinnedFamilies: pinned?.map((g) => g.canonicalId.toLowerCase()),
+      pinnedTogether: pinned
+        ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
     });
@@ -5028,6 +5099,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         est: number;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     /** Returns the verdict, not a boolean, so `marginal`/`partial` still badge. */
@@ -5145,6 +5217,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -6805,6 +6878,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         detail: string | null;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
@@ -6820,6 +6894,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           detail: params ? formatCompact(params) : null,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -7390,12 +7465,14 @@ export function HubModelPicker({
             systemRamGb={expanderRamGb || undefined}
             budgetKnown={expanderBudgetGpu.budgetKnown}
             variantActions={{
-              onDelete: async (variantQuant, cachePath) => {
+              onDelete: async (variantQuant, cachePath, together) => {
                 await deleteCachedModel(
                   entry.id,
                   variantQuant,
                   hfToken || undefined,
                   cachePath ?? undefined,
+                  false,
+                  together,
                 );
                 prunePinnedQuantValidation(entry.id, variantQuant);
                 refreshCachedLists();
@@ -7640,12 +7717,14 @@ export function HubModelPicker({
               ),
               successMessage: `Deleted ${entry.repoId} ${entry.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 await deleteCachedModel(
                   entry.repoId,
                   entry.quant,
                   hfToken || undefined,
                   pinnedCopyPath ?? undefined,
+                  false,
+                  together,
                 );
                 refreshCachedLists();
                 if (isChatGgufTask(diffusionTaskById.get(entry.repoId.toLowerCase()))) {
@@ -8141,7 +8220,7 @@ export function HubModelPicker({
               connectedMatches.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
                   {externalModels.length === 0
-                    ? "No models from your connections. Set up in Settings then Connections."
+                    ? "No models from your providers. Set up in Settings then Model providers."
                     : "No models match your search."}
                 </div>
               ) : (
@@ -8195,7 +8274,7 @@ export function HubModelPicker({
                                 ? () => onConfigureConnection(group.providerId)
                                 : undefined
                             }
-                            configureLabel={`${group.providerName} connection settings`}
+                            configureLabel={`${group.providerName} provider settings`}
                           />
                         ) : null}
                         {collapsed
@@ -8855,6 +8934,7 @@ export function HubModelPicker({
                                 vramStatus={info?.status ?? null}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
+                                offloadRamGb={info?.ramGb}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -8887,12 +8967,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();
@@ -8983,6 +9065,9 @@ export function HubModelPicker({
                               vramBudget={
                                 isKnownGgufRepo(id) ? undefined : vram?.budget
                               }
+                              offloadRamGb={
+                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
+                              }
                               gpuGb={
                                 isKnownGgufRepo(id)
                                   ? expanderGpuGb
@@ -9023,12 +9108,14 @@ export function HubModelPicker({
                               systemRamGb={expanderRamGb || undefined}
                               budgetKnown={expanderBudgetGpu.budgetKnown}
                               variantActions={{
-                                onDelete: async (quant, cachePath) => {
+                                onDelete: async (quant, cachePath, together) => {
                                   await deleteCachedModel(
                                     id,
                                     quant,
                                     hfToken || undefined,
                                     cachePath ?? undefined,
+                                    false,
+                                    together,
                                   );
                                   prunePinnedQuantValidation(id, quant);
                                   refreshCachedLists();
@@ -9166,12 +9253,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();
@@ -9264,6 +9353,7 @@ export function HubModelPicker({
           onOpenChange={(next) => {
             if (!next) setInfoModel(null);
           }}
+          providerId={infoModel.model.providerId}
           modelId={infoModel.providerModelId}
           displayName={infoModel.model.name}
           providerName={infoModel.model.providerName}

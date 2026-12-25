@@ -35,6 +35,9 @@ def test_ctx_policy_switch_takes_the_old_floor(monkeypatch):
 
 @pytest.mark.timeout(600)
 def test_12gb_rocm_plan_logs_the_share_and_floor(tmp_path):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     here = os.path.dirname(os.path.abspath(__file__))
     out = tmp_path / "plan.json"
     r = subprocess.run(
@@ -56,14 +59,14 @@ def test_12gb_rocm_plan_logs_the_share_and_floor(tmp_path):
         env = dict(os.environ, LAUNCH_PLAN_LOG_LEVEL = "INFO"),
     )
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    res = json.loads(out.read_text())["results"]
+    res = json.loads(out.read_text(encoding = "utf-8"))["results"]
     assert res
     for cid, row in res.items():
         argv = row["argv"]
         assert argv[argv.index("--spec-type") + 1] == "none", cid
         assert row["spec_fallback_reason"] == "mtp_partial_offload", cid
     log = "".join(
-        open(p, errors = "replace").read()
+        open(p, encoding = "utf-8", errors = "replace").read()
         for p in glob.glob(str(tmp_path / "work" / "*" / "studio.log"))
     )
     assert (

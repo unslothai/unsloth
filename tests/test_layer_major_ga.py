@@ -224,7 +224,7 @@ def _train(
         learning_rate = 1e-2,
         logging_steps = 1,
         report_to = [],
-        save_strategy = "no",
+        save_strategy = extra_args.pop("save_strategy", "no"),
         use_cpu = extra_args.pop("use_cpu", True),
         seed = 0,
         dataloader_num_workers = 0,
@@ -1337,11 +1337,41 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     stub._prepare_inputs = types.MethodType(transformers.Trainer._prepare_inputs, stub)
     assert mod._instance_overrides(stub) == "_prepare_inputs"
     del stub._prepare_inputs
+    stub.get_eval_dataloader = stub.get_test_dataloader = lambda *a, **k: None
+    assert mod._instance_overrides(stub) is None
     # offload_layers' evaluate / predict demotion wrappers (marked) keep the trainer eligible; an unmarked one does not.
     stub.evaluate = lambda *a, **k: None
     assert mod._instance_overrides(stub) == "evaluate"
     stub.evaluate._unsloth_layer_major_safe = True
     assert mod._instance_overrides(stub) is None
+
+
+@pytest.mark.parametrize("feature", ["optimizer_state", "async_checkpoint", "cpu_step"])
+def test_offloaded_optimizer_and_async_checkpoints_keep_the_windows(
+    ga, tmp_path, monkeypatch, feature
+):
+    from unsloth.models._async_checkpoint import install_async_checkpoint
+    from unsloth.optimizers.cpu_offload_step import install_cpu_optimizer_step
+    from unsloth.optimizers.state_offload import install_optimizer_state_offload
+
+    mod, engine = ga
+    install, env, extra = {
+        "optimizer_state": (install_optimizer_state_offload, "UNSLOTH_OFFLOAD_OPTIMIZER_STATE", {}),
+        "async_checkpoint": (
+            install_async_checkpoint, "UNSLOTH_ASYNC_CHECKPOINT", dict(save_strategy = "steps", save_steps = 1),
+        ),
+        # Float32 LoRA weights: this step declines and leaves its wrapper behind.
+        "cpu_step": (install_cpu_optimizer_step, "UNSLOTH_CPU_OPTIMIZER_STEP", {}),
+    }[feature]  # fmt: skip
+    monkeypatch.setenv(env, "1")
+    installed = []
+    _with_init(monkeypatch, lambda self: installed.append(install(self)))
+    engine.layer_major_stats(reset = True)
+    standard = _train(mod, tmp_path, monkeypatch, "0", **extra)
+    assert _windows(engine) == 0
+    windows = _train(mod, tmp_path, monkeypatch, "1", **extra)
+    assert installed == [True, True] and _windows(engine) == 2
+    _same(standard, windows)
 
 
 # ---------------------------------------------------------------- round 5 review fixes (each fails without its fix)

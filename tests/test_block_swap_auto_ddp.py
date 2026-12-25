@@ -149,6 +149,8 @@ def resolve(monkeypatch):
         _extract(
             LOADER_UTILS,
             (
+                "_plan_host_tables",
+                "_plan_with_fewest_slots",
                 "resolve_auto_block_swap",
                 "_sharded_data_parallel_launch",
                 "_single_card_device_map",

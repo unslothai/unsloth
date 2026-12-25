@@ -2244,6 +2244,17 @@ def _turned_off_in_optim_args(args):
     return False
 
 
+def optim_rounds_bf16(optim, args = None):
+    """Whether optim steps bf16 adapters, matching restore_unrounded_auto_bf16_adapters_; other names keep float32."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    known = ("adamw_torch", "adamw_8bit", "adamw_bnb_8bit", "adamw_4bit", "unsloth_adamw_4bit")
+    return (
+        name.removeprefix("paged_").startswith((*known, "adamw_32bit"))
+        and bf16_stochastic_rounding_enabled()
+        and not _turned_off_in_optim_args(args)
+    )
+
+
 def _refresh_accelerate_saved_step(optimizer):
     """Re-point accelerate's GradScaler-saved step at inner.step: step hooks added after prepare() would be dropped."""
     seen = set()
@@ -2303,10 +2314,11 @@ def restore_unrounded_auto_bf16_adapters_(optimizer):
     if optimizer is None:
         return 0
     covered = getattr(optimizer, "_unsloth_sr_index", None) or {}
+    own = bf16_stochastic_rounding_enabled() and getattr(optimizer, "_unsloth_rounds_bf16", False)
     restored = 0
     for p in list(_auto_adapters(optimizer, torch.bfloat16)):
         original = p.__dict__.pop("_unsloth_auto_fp32", None)
-        if id(p) not in covered:
+        if not own and id(p) not in covered:
             p.data = original if original is not None else p.data.to(torch.float32)
             restored += 1
     if restored:

@@ -466,6 +466,19 @@ def test_lengths_that_miss_a_document_keep_every_segment():
 
 
 @needs_native
+def test_packed_rows_report_the_tokens_their_layers_get():
+    model, told, seen = _tiny_native(), [], []
+    model.model._unsloth_on_relayout = told.append
+    model.model.layers[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[0] * args[0].shape[1])
+    )
+    positions = torch.cat([torch.arange(n) for n in [31] + [2] * 20])[None]
+    with torch.no_grad():
+        model(input_ids = torch.ones_like(positions), position_ids = positions, use_cache = False)
+    assert len(seen) == 2 and told == [sum(seen)]
+
+
+@needs_native
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU beside the CPU token ids")
 def test_relayout_reads_token_ids_from_another_device():
     text = _tiny_native().model.cuda()
@@ -622,8 +635,9 @@ def test_packed_row_logps_and_grads_equal_per_document_runs():
         (-alone.sum()).backward()
     got = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
     assert got.keys() == want.keys()
+    # atol: float32 sums run in another order, up to 3.5e-6 apart on torch 2.16.
     for name in want:
-        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = name)
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5, msg = name)
 
 
 def test_relayout_groups_bound_the_padding_of_many_packed_documents():

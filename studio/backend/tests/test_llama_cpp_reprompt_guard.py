@@ -9,6 +9,8 @@ import sys
 import types as _types
 from pathlib import Path
 
+import pytest
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -414,6 +416,39 @@ def test_step_labelled_results_are_not_a_plan():
     ]
     for content in plans:
         assert is_short_intent_without_action(content), content
+
+
+CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
+
+
+@pytest.mark.parametrize(
+    "said, stalls",
+    [
+        ("Now I have all six codes. Let me list them in order:" + CODES, False),
+        ("I will now compile the final output as requested: one line per file." + CODES, False),
+        ("I will now present the final list.\n\nThe six codes are:" + CODES, False),
+        ("Je vais répondre. I'll give you the six codes:" + CODES, False),
+        ("First, I'll list the six codes in order:" + CODES, False),
+        ("I'll sum up:\n\n1. Read throughput: 125 MB/s\n2. Write throughput: 90 MB/s", False),
+        # Nothing under it.
+        ("Let me list them in order:", True),
+        ("First, I'll list the six codes in order:", True),
+        ("I will now present the final list.", True),
+        ("Let me list the codes so far:" + CODES + "\n\nLet me run the seventh command.", True),
+        # What stands under it is the work itself.
+        ("Let me present the plan:\n\n1. Read the first list\n2. Read the second list", True),
+        (
+            "Let me present the plan:\n\n1. **Read files**: open each list\n2. **Add**: the totals",
+            True,
+        ),
+        ("Let me work through them:\n\n- [ ] Read the first file\n+ Compute the totals", True),
+        ("I'll compile the code:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```", True),
+        ("Let me run it:\n\n<tool_call>\n<function=terminal>\n<parameter=command>\nls -la", True),
+    ],
+)
+def test_an_announced_answer_with_the_answer_under_it_is_not_a_plan(said, stalls):
+    from core.inference.tool_call_parser import is_short_intent_without_action
+    assert is_short_intent_without_action(said) is stalls
 
 
 # ── End-to-end guard semantics on realistic responses ──────────────

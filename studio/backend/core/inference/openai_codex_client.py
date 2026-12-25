@@ -36,9 +36,11 @@ from core.inference.openai_codex_auth import (
     CodexReauthorizationRequired,
 )
 from core.inference.openai_responses_shared import (
-    normalize_function_schema,
     responses_function_call,
     responses_function_output,
+    responses_function_tools,
+    responses_text_format,
+    responses_tool_choice,
     response_event_type,
     responses_usage_to_chat,
 )
@@ -99,8 +101,7 @@ def _responses_input(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str
         if role == "tool":
             call_id = _codex_call_id(message.get("tool_call_id"))
             if call_id:
-                output = content if isinstance(content, str) else json.dumps(content)
-                items.append(responses_function_output(call_id, output))
+                items.append(responses_function_output(call_id, content))
             continue
         if role == "assistant":
             extra = message.get("extra_content")
@@ -982,51 +983,18 @@ class OpenAICodexClient:
             "text": {"verbosity": "low"},
             "include": ["reasoning.encrypted_content"],
             "prompt_cache_key": affinity,
-            "tool_choice": "auto",
+            "tool_choice": responses_tool_choice(tool_choice) or "auto",
             "parallel_tool_calls": True,
         }
-        response_type = response_format.get("type") if isinstance(response_format, dict) else None
-        if response_type == "json_object":
-            body["text"]["format"] = {"type": "json_object"}
-        elif response_type == "json_schema":
-            schema = response_format.get("json_schema")
-            if isinstance(schema, dict) and isinstance(schema.get("schema"), dict):
-                body["text"]["format"] = {
-                    "type": "json_schema",
-                    "name": str(schema.get("name") or "response"),
-                    "schema": schema["schema"],
-                    "strict": bool(schema.get("strict", True)),
-                }
+        if text_format := responses_text_format(response_format):
+            body["text"]["format"] = text_format
         # Codex Responses endpoint rejects max_output_tokens; do not forward a token cap.
         if self._fast_mode:
             body["service_tier"] = "priority"
         if reasoning_effort:
             body["reasoning"] = {"effort": reasoning_effort, "summary": "auto"}
-        if tools:
-            converted = []
-            for tool in tools:
-                function = (
-                    tool.get("function")
-                    if isinstance(tool, dict) and tool.get("type") == "function"
-                    else None
-                )
-                if isinstance(function, dict) and function.get("name"):
-                    converted.append(
-                        {
-                            "type": "function",
-                            "name": function["name"],
-                            "description": function.get("description", ""),
-                            "parameters": normalize_function_schema(function.get("parameters")),
-                        }
-                    )
-            if converted:
-                body["tools"] = converted
-        if isinstance(tool_choice, str) and tool_choice in ("auto", "none", "required"):
-            body["tool_choice"] = tool_choice
-        elif isinstance(tool_choice, dict):
-            fn = tool_choice.get("function") or {}
-            if fn.get("name"):
-                body["tool_choice"] = {"type": "function", "name": fn["name"]}
+        if function_tools := responses_function_tools(tools):
+            body["tools"] = function_tools
         request_id = hashlib.sha256(f"{affinity}\0{time.time_ns()}".encode()).hexdigest()[:32]
         headers = {
             "Authorization": f"Bearer {self._token}",

@@ -36,7 +36,10 @@ import {
   trainingDatasetCacheRejections,
 } from "./dataset-cache-rejection";
 import { checkDecisionDatasetColumns } from "./decision-dataset";
-import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
+import {
+  readsOwnColumns,
+  shouldUseVisionDatasetCheck,
+} from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
 import { isRawTextDatasetFormat } from "./training-methods";
 import { normalizeTrainingStartError } from "./training-start-errors";
@@ -559,7 +562,11 @@ async function submitFreshTrainingRun(
     usePlatformStore.getState().isCpuTrainingHost(),
   );
   const parallelFields = currentParallelRequestFields();
-  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
+  const offloadLayers = offloadForLayout(
+    built.offload_layers,
+    parallelFields,
+    useTrainingParallelStore.getState().capabilities,
+  );
   const payload = {
     ...built,
     ...parallelFields,
@@ -696,6 +703,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
+    !readsOwnColumns(config.trainingMethod) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

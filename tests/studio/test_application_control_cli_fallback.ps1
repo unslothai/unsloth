@@ -64,6 +64,8 @@ $writeFn    = Get-FunctionText $install "Write-UnslothCmdShim"
 $probeFn    = Get-FunctionText $install "Test-ShimLaunchBlocked"
 $shimFileFn = Get-FunctionText $install "Test-UnslothCmdShimFile"
 $preferFn   = Get-FunctionText $install "Test-UnslothCmdShimPreferred"
+$sacOff     = 'function Test-SmartAppControlOn { $false }'
+$sacOn      = 'function Test-SmartAppControlOn { $true }'
 
 # An empty extraction would make every case below pass vacuously.
 Check "extraction kept the policy code"    ($blockFn -match '1260')
@@ -482,6 +484,7 @@ try {
     $sb = [scriptblock]::Create(@"
 param(`$Path)
 $blockFn
+$sacOff
 $probeFn
 Test-ShimLaunchBlocked -Path `$Path
 "@)
@@ -507,6 +510,7 @@ try {
     $prefSb = [scriptblock]::Create(@"
 param(`$ShimExe, `$ShimCmd)
 $blockFn
+$sacOff
 $probeFn
 $preferFn
 Test-UnslothCmdShimPreferred -ShimExe `$ShimExe -ShimCmd `$ShimCmd
@@ -522,8 +526,83 @@ Test-UnslothCmdShimPreferred -ShimExe `$ShimExe -ShimCmd `$ShimCmd
     if (Test-Path -LiteralPath $exe) {
         Check "a runnable .exe keeps it"   (-not (& $prefSb $exe $cmd))
     }
+    $started = Join-Path $prefTmp "started"
+    $sacSb = [scriptblock]::Create(@"
+param(`$Path)
+$blockFn
+$sacOn
+$($probeFn -replace '\[System\.Diagnostics\.Process\]::Start', "New-Item '$started' #")
+Test-ShimLaunchBlocked -Path `$Path
+"@)
+    [System.IO.File]::WriteAllText($exe, "MZ")
+    Check "Smart App Control names the .cmd" (& $sacSb $exe)
+    Check "without starting the .exe"  (-not (Test-Path -LiteralPath $started))
 } finally {
     Remove-Item -LiteralPath $prefTmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Get-InstallerStatement {
+    param([type] $Kind, [string] $Contains)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($install, [ref]$null, [ref]$null)
+    $found = @($ast.FindAll({ param($n) $n -is $Kind -and $n.Extent.Text.Contains($Contains) }, $true) |
+        Sort-Object { $_.Extent.Text.Length })
+    if ($found.Count -eq 0) { throw "no $($Kind.Name) with '$Contains' in $install" }
+    return $found
+}
+$language = "System.Management.Automation.Language"
+$linkTry = (Get-InstallerStatement ([type]"$language.TryStatementAst") '$shimUpdated = $true')[0].Extent.Text
+$shortcutsOnly = (Get-InstallerStatement ([type]"$language.IfStatementAst") '$ShortcutShimDir = Join-Path' |
+    Where-Object { $_.Clauses[0].Item1.Extent.Text -eq '$ShortcutsOnly' })[0].Extent.Text
+$shadowHint = (Get-InstallerStatement ([type]"$language.IfStatementAst") 'Windows blocks that file here')[0].Extent.Text
+
+$dirTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-shimdir-" + [guid]::NewGuid().ToString("N"))
+function Invoke-ShimDir {
+    param([string] $Statement, [string] $Sac, [switch] $OldExe, [switch] $CmdInTheWay)
+    Remove-Item -LiteralPath $dirTmp -Recurse -Force -ErrorAction SilentlyContinue
+    $bin = Join-Path $dirTmp "bin"
+    $scripts = Join-Path (Join-Path $dirTmp "unsloth_studio") "Scripts"
+    $null = New-Item -ItemType Directory -Path $bin, $scripts
+    foreach ($name in "python.exe", "unsloth.exe") { [System.IO.File]::WriteAllText((Join-Path $scripts $name), "MZ") }
+    if ($OldExe) { [System.IO.File]::WriteAllText((Join-Path $bin "unsloth.exe"), "MZ old") }
+    if ($CmdInTheWay) { $null = New-Item -ItemType Directory -Path (Join-Path $bin "unsloth.cmd") }
+    $said = & ([scriptblock]::Create(@"
+param(`$StudioHome, `$ShimDir, `$Scripts)
+`$ErrorActionPreference = "Stop"
+`$script:UnslothCmdShimMarker = "$ShimMarker"
+`$script:UnslothCliTrampoline = "$Trampoline"
+`$ShortcutsOnly = `$true; `$TauriMode = `$false; `$StudioRedirectMode = "env"
+`$VenvDir = Join-Path `$StudioHome "unsloth_studio"
+`$VenvPython = Join-Path `$Scripts "python.exe"; `$UnslothExe = Join-Path `$Scripts "unsloth.exe"
+`$ShimExe = Join-Path `$ShimDir "unsloth.exe"; `$_ourCmdShim = Join-Path `$ShimDir "unsloth.cmd"
+function substep { `$args[0] }
+function New-StudioShortcuts { }
+function Restore-StudioTempEnvironment { }
+$relFn
+$contentFn
+$shimFileFn
+$writeFn
+$blockFn
+$Sac
+$probeFn
+$Statement
+"@)) $dirTmp $bin $scripts
+    return [pscustomobject]@{
+        Names = (@(Get-ChildItem -LiteralPath $bin | Sort-Object Name | ForEach-Object Name) -join " ")
+        Said  = (@($said) -join "`n")
+    }
+}
+try {
+    Write-Host "with Smart App Control on, only the .cmd is left to answer to 'unsloth'"
+    Check "a new install makes no .exe"        ((Invoke-ShimDir $linkTry $sacOn).Names -eq "")
+    Check "a reinstall removes the old .exe"   ((Invoke-ShimDir $linkTry $sacOn -OldExe).Names -eq "")
+    Check "it is made where the switch is off" ((Invoke-ShimDir $linkTry $sacOff).Names -eq "unsloth.exe")
+    Check "'studio update' removes the old .exe" ((Invoke-ShimDir $shortcutsOnly $sacOn -OldExe).Names -eq "unsloth.cmd")
+    Check "but not without a .cmd"             ((Invoke-ShimDir $shortcutsOnly $sacOn -OldExe -CmdInTheWay).Names -eq "unsloth.cmd unsloth.exe")
+    Check "and keeps it where the switch is off" ((Invoke-ShimDir $shortcutsOnly $sacOff -OldExe).Names -eq "unsloth.cmd unsloth.exe")
+    Check "another unsloth on PATH: names the .cmd" ((Invoke-ShimDir $shadowHint $sacOn).Said -match "unsloth\.cmd instead")
+    Check "not where the switch is off"        ((Invoke-ShimDir $shadowHint $sacOff).Said -eq "")
+} finally {
+    Remove-Item -LiteralPath $dirTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # The .cmd marker proves ownership for _IsStudioRoot, which gates a recursive delete.

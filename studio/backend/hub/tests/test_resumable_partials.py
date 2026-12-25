@@ -162,6 +162,23 @@ def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path
     assert probed == [str(first), str(second)]
 
 
+@pytest.mark.parametrize("on_windows, expected_all", [(True, False), (False, True)])
+def test_mount_table_only_queries_every_volume_off_windows(monkeypatch, on_windows, expected_all):
+    calls: list[bool] = []
+    psutil = types.ModuleType("psutil")
+
+    def disk_partitions(all = False):
+        calls.append(all)
+        return [types.SimpleNamespace(mountpoint = "C:\\", fstype = "NTFS")]
+
+    psutil.disk_partitions = disk_partitions
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(rp, "_ON_WINDOWS", on_windows)
+
+    assert rp._mounts() == [("C:\\", "NTFS")]
+    assert calls == [expected_all]
+
+
 def test_a_network_cache_keeps_the_stock_writer(tmp_path, monkeypatch):
     """Network mounts are non-local, since NFS local_lock=flock keeps flock locks client-local."""
     for fstype in ("nfs4", "lustre", "gpfs", "cifs"):

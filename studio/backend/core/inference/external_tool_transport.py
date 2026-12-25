@@ -23,6 +23,7 @@ from core.inference.external_provider import (
     _is_kimi_k3,
     with_studio_timings,
 )
+from core.inference.providers import is_deepseek_api
 
 
 # The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
@@ -47,6 +48,7 @@ class OAICompatTransport:
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    grammar_tools: list[dict[str, Any]] | None = None
     before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
@@ -94,13 +96,11 @@ class OAICompatTransport:
         self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None
         # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
-        self.preserves_reasoning = client.provider_type in (
-            "llama_cpp",
-            "unsloth_studio",
-            "vllm",
-            "minimax",
-            "deepseek",
-        ) or _is_kimi_k3(client.provider_type, model)
+        self.preserves_reasoning = (
+            client.provider_type in ("llama_cpp", "unsloth_studio", "vllm", "minimax")
+            or is_deepseek_api(client.provider_type, getattr(client, "base_url", None))
+            or _is_kimi_k3(client.provider_type, model)
+        )
 
     def stream(
         self,
@@ -193,6 +193,8 @@ class OAICompatTransport:
                         self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
+            if tools and self.grammar_tools:
+                request_kwargs = {**request_kwargs, "grammar_tools": self.grammar_tools}
             lines = self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,

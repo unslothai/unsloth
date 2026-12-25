@@ -32,6 +32,7 @@ from .text_format_validators import (
     register_text_format_local_callable_validators,
     split_text_format_local_callable_validators,
 )
+from .tiktoken_compat import tiktoken_or_stand_in
 
 _IMAGE_CONTEXT_PATCHED = False
 
@@ -946,10 +947,11 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
     _apply_data_designer_local_image_route_patch()
-    from data_designer.interface.data_designer import (  # pyright: ignore[reportMissingImports]
-        DEFAULT_SEED_READERS,
-        DataDesigner,
-    )
+    with tiktoken_or_stand_in():
+        from data_designer.interface.data_designer import (  # pyright: ignore[reportMissingImports]
+            DEFAULT_SEED_READERS,
+            DataDesigner,
+        )
 
     if artifact_path is None:
         # Packaged Unsloth can run with cwd=/, so pin the artifact root.
