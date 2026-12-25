@@ -93,7 +93,7 @@ def _model_is_downloaded(engine: str, model: str) -> bool:
             return bool(stt_mtmd_sidecar.is_model_downloaded(model))
         if engine == "gguf":
             from core.inference import stt_ggml_sidecar
-            return stt_ggml_sidecar._cached_model_path(model) is not None
+            return stt_ggml_sidecar.is_model_downloaded(model)
         if engine == "audiocpp":
             from core.inference import stt_audiocpp_sidecar
 

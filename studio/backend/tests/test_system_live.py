@@ -4,6 +4,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
+import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -152,6 +156,56 @@ def test_route_retakes_the_baseline_after_a_long_gap(client, monkeypatch):
 
     clock["now"] += 1.0
     assert client.get("/api/system/live").json()["interval_s"] == pytest.approx(1.0)
+
+
+@pytest.fixture
+def grandchild():
+    """This process with a child and a grandchild; yields both pids."""
+    # The grandchild prints its own pid: macOS renames a Python process moments after it starts.
+    code = (
+        "import subprocess, sys; "
+        "subprocess.call([sys.executable, '-c', 'import os; print(os.getpid(), flush = True); input()'])"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code], stdin = subprocess.PIPE, stdout = subprocess.PIPE, text = True
+    )
+    try:
+        yield child.pid, int(child.stdout.readline())
+    finally:
+        child.communicate("\n\n", timeout = 30)
+
+
+def _tree_rows():
+    rows, started_at = system_live._read_processes(psutil)
+    assert started_at == psutil.Process().create_time()
+    return [(row.pid, row.name) for row in rows]
+
+
+def test_process_rows_match_psutils_own_walk(monkeypatch, grandchild):
+    rows = _tree_rows()
+    monkeypatch.setattr(system_live, "linux_descendant_pids", lambda pid: None)
+    walked = _tree_rows()
+    assert rows[0] == walked[0] and rows[0][1] == "Unsloth Studio"
+    assert set(rows) == set(walked) and len(rows) == len(walked)
+    assert set(grandchild) <= {pid for pid, _ in rows}
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "the kernel lists children on Linux"
+)
+def test_a_tick_does_not_read_every_process_on_linux(monkeypatch, grandchild):
+    def _scan(*args, **kwargs):
+        raise AssertionError("read every process on the host")
+
+    monkeypatch.setattr(psutil.Process, "children", _scan)
+    assert set(grandchild) <= {pid for pid, _ in _tree_rows()}
+
+
+def test_a_child_that_exits_during_the_walk_is_left_out(monkeypatch):
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    monkeypatch.setattr(system_live, "linux_descendant_pids", lambda pid: [gone.pid])
+    assert [name for _, name in _tree_rows()] == ["Unsloth Studio"]
 
 
 def test_route_requires_auth():

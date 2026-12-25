@@ -43,6 +43,8 @@ import { useUserProfileStore } from "@/features/profile/stores/user-profile-stor
   useChatRuntimeStore,
   useExternalProvidersStore,
   validateSttModel,
+  whisperCppFallbackReason,
+  type WhisperCppProblem,
 } from "@/features/chat";
 import {
   type GgufVariantsResponse,
@@ -127,6 +129,14 @@ import {
 } from "../stores/voice-settings-store";
 
 // Languages shared by browser speech recognition and local STT.
+const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
+
+const WHISPER_CPP_NOTICE = {
+  pending: "settings.voice.dictation.sttWhisperCppPending",
+  not_installed: "settings.voice.dictation.sttWhisperCppMissing",
+  incomplete: "settings.voice.dictation.sttWhisperCppIncomplete",
+  failed: "settings.voice.dictation.sttWhisperCppFailed",
+} as const satisfies Record<WhisperCppProblem, string>;
 const DICTATION_LANGUAGES: { value: string; label: string }[] = [
   { value: "auto", label: "" }, // label rendered via i18n
   { value: "romanized", label: "Romanized (Latin letters)" },
@@ -892,6 +902,9 @@ export function VoiceTab() {
     | "downloaded"
     | "error";
   const [sttPhase, setSttPhase] = useState<SttPhase>("idle");
+  const [sttDevice, setSttDevice] = useState<string | null>(null);
+  const [whisperCppProblem, setWhisperCppProblem] =
+    useState<WhisperCppProblem | null>(null);
   const [statusNonce, setStatusNonce] = useState(0);
   const [sttUnloading, setSttUnloading] = useState(false);
   const isLocalEngine = dictationEngine === "model";
@@ -1064,6 +1077,7 @@ export function VoiceTab() {
         // backend serves it through Transformers instead of failing. Fall back to the Transformers
         // status here too, or the model shows as unavailable and download is blocked even though it
         // works. mtmd and audio.cpp models run nowhere else, so they never fall back.
+        setWhisperCppProblem(whisperCppFallbackReason(status, sttModel));
         const engineStatus = sttEngineStatusFor(status, sttModel);
         if (
           !engineStatus?.available &&
@@ -1739,6 +1753,18 @@ export function VoiceTab() {
                       ))}
                     </SelectContent>
                   </Select>
+                ) : null}
+                {whisperCppProblem ? (
+                  <p
+                    data-testid="stt-whisper-cpp-fallback"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {t(WHISPER_CPP_NOTICE[whisperCppProblem])}
+                    {/* The desktop app has no such command. */}
+                    {whisperCppProblem === "incomplete" && !isTauri
+                      ? ` ${t("settings.voice.dictation.sttWhisperCppRepair")}`
+                      : null}
+                  </p>
                 ) : null}
               </div>
             </SettingsRow>

@@ -103,12 +103,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { setDesktopShellReady } from "./desktop-shell-ready";
-import {
-  measureThinScrollbar,
-  watchLowDeviceScale,
-  watchThreadScrollbarGutter,
-} from "./low-device-scale";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import {
   type LogicalWindowSize,

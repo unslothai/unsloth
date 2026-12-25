@@ -2749,6 +2749,16 @@ export const id = {
         sttLoaded: "Dimuat",
         sttUnavailable:
           "Tidak terinstal di server ini. Jalankan `unsloth studio update` untuk mengaktifkan dikte lokal.",
+        sttWhisperCppPending:
+          "whisper.cpp belum terinstal, jadi dikte memakai Transformers. Studio menginstalnya di latar belakang begitu ada versi yang cocok.",
+        sttWhisperCppMissing:
+          "whisper.cpp tidak terinstal, jadi dikte memakai Transformers.",
+        sttWhisperCppIncomplete:
+          "Ada berkas whisper.cpp yang hilang, jadi dikte memakai Transformers.",
+        sttWhisperCppRepair:
+          "Jalankan `unsloth studio update` untuk memperbaikinya.",
+        sttWhisperCppFailed:
+          "whisper.cpp gagal, jadi dikte memakai Transformers sampai Studio dimulai ulang.",
         sttRetry: "Coba lagi",
         sttDownloadChecking: "Memeriksa status unduhan…",
         sttNotDownloaded: "Belum diunduh",

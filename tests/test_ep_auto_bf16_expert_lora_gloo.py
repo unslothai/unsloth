@@ -99,6 +99,8 @@ dtypes = sorted({(".experts." in n, str(p.dtype)) for n, p in model.named_parame
 
 
 def _run(tmp_path, optim, tag):
+    from spawned_exit import rank_command
+
     probe = tmp_path / "probe.py"
     probe.write_text(_PROBE)
     from tests._rendezvous_port import free_port
@@ -121,7 +123,7 @@ def _run(tmp_path, optim, tag):
     logs = [open(tmp_path / f"{optim}_{tag}_{rank}.log", "w+") for rank in range(2)]
     procs = [
         subprocess.Popen(
-            [sys.executable, str(probe), str(tmp_path), str(_ROOT), optim, tag],
+            rank_command(str(probe), str(tmp_path), str(_ROOT), optim, tag),
             env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
             stdout = logs[rank],
             stderr = subprocess.STDOUT,

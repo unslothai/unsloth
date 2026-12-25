@@ -747,8 +747,10 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  whisperCppFallbackReason,
   type SttDownloadStatus,
   type SttEngine,
+  type WhisperCppProblem,
 } from "./adapters/studio-model-dictation-adapter";
 export {
   StudioSpeechSynthesisAdapter,

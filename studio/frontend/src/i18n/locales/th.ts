@@ -2656,6 +2656,16 @@ export const th = {
         sttLoaded: "โหลดแล้ว",
         sttUnavailable:
           "ไม่ได้ติดตั้งบนเซิร์ฟเวอร์นี้ เรียกใช้ `unsloth studio update` เพื่อเปิดใช้การป้อนตามคำบอกภายในเครื่อง",
+        sttWhisperCppPending:
+          "ยังไม่ได้ติดตั้ง whisper.cpp การป้อนตามคำบอกจึงใช้ Transformers Studio จะติดตั้งให้ในเบื้องหลังทันทีที่มีเวอร์ชันที่เข้ากันได้",
+        sttWhisperCppMissing:
+          "ไม่ได้ติดตั้ง whisper.cpp การป้อนตามคำบอกจึงใช้ Transformers",
+        sttWhisperCppIncomplete:
+          "ไฟล์ของ whisper.cpp ขาดหายไป การป้อนตามคำบอกจึงใช้ Transformers",
+        sttWhisperCppRepair:
+          "เรียกใช้ `unsloth studio update` เพื่อซ่อมแซม",
+        sttWhisperCppFailed:
+          "whisper.cpp ล้มเหลว การป้อนตามคำบอกจึงใช้ Transformers จนกว่าจะเริ่ม Studio ใหม่",
         sttRetry: "ลองอีกครั้ง",
         sttDownloadChecking: "กำลังตรวจสอบสถานะการดาวน์โหลด…",
         sttNotDownloaded: "ยังไม่ได้ดาวน์โหลด",

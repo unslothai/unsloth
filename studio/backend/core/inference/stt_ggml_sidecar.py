@@ -104,13 +104,25 @@ class SttEngineUnavailableError(SttUnavailableError):
     """whisper-server is not installed; the GGUF dictation engine is off."""
 
 
+# The other names of a curated Whisper size: "whisper-small", "openai/whisper-small",
+# "unsloth/whisper-small" (what /v1/models lists) and "unslothai/whisper-small-GGUF".
+_WHISPER_SIZE_NAME = re.compile(
+    r"(?:(?:openai|unsloth)/)?whisper-(?P<size>[a-z0-9-]+)|unslothai/whisper-(?P<gguf>[a-z0-9-]+)-gguf",
+    re.IGNORECASE,
+)
+
+
 def resolve_ggml_model_id(model: Optional[str]) -> str:
-    """Validate a curated GGML model id. Custom repos are not supported here."""
+    """The curated GGML model id ``model`` names. Custom repos are not supported here."""
     if model is None or not str(model).strip():
         return DEFAULT_GGML_STT_MODEL
     normalized = str(model).strip()
     if normalized in GGML_STT_MODELS:
         return normalized
+    named = _WHISPER_SIZE_NAME.fullmatch(normalized)
+    size = (named["size"] or named["gguf"]).lower() if named else None
+    if size in GGML_STT_MODELS:
+        return size
     raise SttModelIdError(
         f"STT model '{model}' is not a curated GGUF dictation model. "
         f"Choose one of: {', '.join(GGML_STT_MODELS)}."
@@ -286,20 +298,24 @@ def runtime_inference_failure() -> Optional[str]:
         return _runtime_inference_failure
 
 
-def is_available() -> bool:
+def unavailable_reason() -> Optional[str]:
     binary = find_whisper_server_binary()
     if binary is None:
-        return False
+        return "not_installed"
     if not slim_runtime_intact(binary):
-        return False
+        return "incomplete"
     if runtime_inference_failure() is not None:
-        return False
+        return "failed"
     try:
         import av  # noqa: F401
     except Exception:
         # No PyAV means every transcription 501s on decode.
-        return False
-    return True
+        return "incomplete"
+    return None
+
+
+def is_available() -> bool:
+    return unavailable_reason() is None
 
 
 def ensure_engine_available() -> str:
@@ -372,6 +388,13 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
     return env
+
+
+def is_model_downloaded(model: Optional[str]) -> bool:
+    try:
+        return _cached_model_path(resolve_ggml_model_id(model)) is not None
+    except Exception:  # noqa: BLE001 - a name whisper.cpp does not serve is not on the disk
+        return False
 
 
 # Model file download: single files, deliberately outside the Model Hub flow.
@@ -917,9 +940,11 @@ class GgmlSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         *,
         timestamps: bool = False,
+        task: str = "transcribe",
     ) -> dict:
         """Accepts any container PyAV decodes, under the same validation and caps as the
-        Transformers sidecar; ``timestamps`` adds whisper.cpp's segments."""
+        Transformers sidecar; ``timestamps`` adds whisper.cpp's segments and ``task``
+        ``translate`` answers in English."""
         self._raise_if_update_in_progress()
         ensure_engine_available()
         model_id = resolve_ggml_model_id(model)
@@ -943,7 +968,14 @@ class GgmlSttSidecar:
                     self.load(model_id)
                 else:
                     self.load(model_id, request_cancel_event = cancel_event)
-                payload = self._post_inference(wav_bytes, lang, fast, cancel_event, timestamps)
+                payload = self._post_inference(
+                    wav_bytes,
+                    lang,
+                    fast,
+                    cancel_event,
+                    timestamps,
+                    **({"translate": True} if task == "translate" else {}),
+                )
                 if cancel_event is not None and cancel_event.is_set():
                     raise SttTranscriptionCancelledError("Transcription cancelled.")
             except Exception:
@@ -977,6 +1009,7 @@ class GgmlSttSidecar:
         fast: bool,
         cancel_event: Optional[threading.Event] = None,
         timestamps: bool = False,
+        translate: bool = False,
     ) -> dict:
         boundary = uuid.uuid4().hex
         fields = {
@@ -989,6 +1022,8 @@ class GgmlSttSidecar:
         if timestamps:
             # Spares a second language detection pass over the audio.
             fields["no_language_probabilities"] = "true"
+        if translate:
+            fields["translate"] = "true"
         parts: list[bytes] = []
         for name, value in fields.items():
             parts.append(

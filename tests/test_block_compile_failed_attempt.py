@@ -49,6 +49,16 @@ def _model(dropout):
     return model
 
 
+@pytest.fixture
+def compile_enabled():
+    """CI sets UNSLOTH_COMPILE_DISABLE=1. Not through `monkeypatch`, which the test undoes halfway."""
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+        env.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+        yield
+
+
+@pytest.mark.usefixtures("compile_enabled")
 @pytest.mark.parametrize("dropout", [0.0, 0.2])
 @pytest.mark.parametrize("graphs_that_work", [1, 2, 3, 4])
 def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, monkeypatch):

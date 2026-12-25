@@ -2576,6 +2576,16 @@ export const ar = {
         sttLoaded: "مُحمَّل",
         sttUnavailable:
           "غير مثبّت على هذا الخادم. نفّذ `unsloth studio update` لتفعيل الإملاء المحلي.",
+        sttWhisperCppPending:
+          "لم يُثبَّت whisper.cpp بعد، لذا يعمل الإملاء عبر Transformers. يثبّته Studio في الخلفية فور توفّر إصدار مناسب.",
+        sttWhisperCppMissing:
+          "whisper.cpp غير مثبّت، لذا يعمل الإملاء عبر Transformers.",
+        sttWhisperCppIncomplete:
+          "تنقص whisper.cpp بعض الملفات، لذا يعمل الإملاء عبر Transformers.",
+        sttWhisperCppRepair:
+          "نفّذ `unsloth studio update` لإصلاحه.",
+        sttWhisperCppFailed:
+          "فشل whisper.cpp، لذا يعمل الإملاء عبر Transformers حتى إعادة تشغيل Studio.",
         sttRetry: "إعادة المحاولة",
         sttDownloadChecking: "جارٍ التحقق من حالة التنزيل…",
         sttNotDownloaded: "لم يُنزَّل",
