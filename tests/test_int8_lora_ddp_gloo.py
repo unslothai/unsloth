@@ -236,7 +236,35 @@ def test_a_backend_other_than_ddp_keeps_the_loaded_base(packed):
     assert f8t.settle_int8_lora_auto(packed.model, inputs) is None
 
 
-def test_context_parallel_from_the_config_keeps_the_loaded_base(monkeypatch):
+@pytest.mark.parametrize("sharded", [True, False])
+def test_context_parallel_counts_the_tokens_of_one_gpu(packed, monkeypatch, sharded):
+    """2 rows of 1,024 tokens: SFT cuts them before the vote, DPO and GRPO after it, where a GPU trains half of them."""
+    from unsloth.models import float8_training as f8t
+
+    seen = []
+    monkeypatch.setattr(
+        f8t,
+        "_plan_int8_lora_nf4",
+        lambda model, bases, inputs: (
+            seen.append(inputs["input_ids"].shape),
+            (bases, 1 << 30, None),
+        )[1],
+    )
+
+    def note(trainer):
+        trainer.model._unsloth_int8_lora_longest = (4, 4097)
+
+    monkeypatch.setattr(f8t, "note_longest_int8_batch", note)
+    packed.trainer._context_parallel_manager = types.SimpleNamespace(
+        size = 2, backend = "ulysses", in_training_step = sharded
+    )
+    assert packed.settle() == "int8"
+    assert seen == [(2, 1024 if sharded else 512)]
+    assert packed.model._unsloth_int8_lora_longest == (4, 2049)
+
+
+@pytest.mark.parametrize("backend", ["ulysses", "ring"])
+def test_ring_attention_keeps_the_loaded_base(monkeypatch, backend):
     from unsloth.models import int8_lora_ddp
 
     class Wrapped:
@@ -244,10 +272,11 @@ def test_context_parallel_from_the_config_keeps_the_loaded_base(monkeypatch):
 
     monkeypatch.setattr("torch.nn.parallel.DistributedDataParallel", Wrapped)
     monkeypatch.setattr("torch.distributed.get_world_size", lambda group = None: 2)
-    ddp, trainer = Wrapped(), types.SimpleNamespace(_context_parallel_manager = None)
-    assert int8_lora_ddp.ddp_module(ddp, trainer) is ddp
-    trainer._context_parallel_manager = object()
-    assert int8_lora_ddp.ddp_module(ddp, trainer) is None
+    ddp = Wrapped()
+    trainer = types.SimpleNamespace(
+        _context_parallel_manager = types.SimpleNamespace(backend = backend)
+    )
+    assert int8_lora_ddp.ddp_module(ddp, trainer) is (ddp if backend == "ulysses" else None)
 
 
 def test_frozen_weights_that_ddp_reads_stay_as_loaded(packed):
