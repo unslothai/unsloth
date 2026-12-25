@@ -394,6 +394,75 @@ def inkling2_merge_source(
     return original, None
 
 
+def _unpack_expert_stack(
+    weight,
+    scale,
+    amax = None,
+    denominator = None,
+):
+    """The bytes ``Inkling2LoopDequantizeExperts`` gives for a packed expert stack; None for an unknown layout."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import numpy as np
+    import torch
+    from transformers.core_model_loading import Inkling2LoopDequantizeExperts
+
+    nvfp4 = amax is not None
+    # NVFP4: two values per byte, a scale per 16 values. MXFP8: one value per byte, a scale per 32.
+    kinds = (torch.uint8, torch.float8_e4m3fn) if nvfp4 else (torch.float8_e4m3fn, torch.uint8)
+    group = 8 if nvfp4 else 32
+    if (
+        (weight.dtype, scale.dtype) != kinds
+        or weight.device.type != "cpu"
+        or weight.dim() != 3
+        or tuple(scale.shape) != (*weight.shape[:2], weight.shape[2] // group)
+        or weight.shape[2] % group
+        or (nvfp4 and amax.numel() != weight.shape[0])
+    ):
+        return None
+    E, R, N = weight.shape
+    byte = torch.arange(256, dtype = torch.uint8)
+    if nvfp4:
+        values = torch.tensor(Inkling2LoopDequantizeExperts.E2M1_VALUES, dtype = torch.float32)
+        pairs = torch.stack((values[byte.int() & 15], values[byte.int() >> 4]), dim = -1)
+        table = pairs * byte.view(torch.float8_e4m3fn).float()[:, None, None]
+        factors = amax.float().view(-1) / denominator.float()
+        tables = [
+            (table * f).to(torch.bfloat16).view(torch.int32).view(-1).numpy() for f in factors
+        ]
+        out = torch.empty(E, R, 2 * N, dtype = torch.bfloat16)
+        written = out.view(torch.int32).numpy()
+    else:
+        table = byte.view(torch.float8_e4m3fn).float() * torch.exp2(byte.float() - 127)[:, None]
+        tables = [table.to(torch.bfloat16).view(torch.int16).view(-1).numpy()] * E
+        out = torch.empty(E, R, N, dtype = torch.bfloat16)
+        written = out.view(torch.int16).numpy()
+    codes, scales = weight.view(torch.uint8).numpy(), scale.view(torch.uint8).numpy()
+    rows = 16  # keeps the index in the CPU's cache
+    buffers = threading.local()
+
+    def unpack(expert):
+        if not hasattr(buffers, "index"):
+            buffers.index = np.empty((rows, N // group, group), np.intp)
+        for start in range(0, R, rows):
+            part = slice(start, min(start + rows, R))
+            index = buffers.index[: part.stop - start]
+            index[...] = scales[expert, part, :, None]
+            index <<= 8
+            index |= codes[expert, part].reshape(index.shape)
+            np.take(
+                tables[expert],
+                index.reshape(len(index), N),
+                out = written[expert, part],
+                mode = "clip",
+            )
+
+    with ThreadPoolExecutor(max(1, min(E, torch.get_num_threads()))) as pool:
+        list(pool.map(unpack, range(E)))
+    return out
+
+
 def save_inkling2_merged_16bit(
     model,
     tokenizer,
@@ -595,7 +664,12 @@ def save_inkling2_merged_16bit(
                 for p in patterns
                 if key + p[len("weight") :] in weight_map
             }
-            W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
+            W = None
+            if len(found) > 1:
+                W = _unpack_expert_stack(*(found.get(p) for p in patterns))
+            if W is None:
+                W = dequant.convert(found, patterns, ["out"], model = None)["out"]
+            W = W.to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
