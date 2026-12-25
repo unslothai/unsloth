@@ -77,7 +77,11 @@ def _hooked(
         monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", switch)
-    monkeypatch.setattr(TritonKernel, "codegen_kernel", TritonKernel.codegen_kernel)
+    # Another test in this process may have installed the hook of the real module: start from torch's own method.
+    stock = TritonKernel.codegen_kernel
+    while getattr(stock, "_unsloth_fixed_sum_blocks", False):
+        stock = stock.__wrapped__
+    monkeypatch.setattr(TritonKernel, "codegen_kernel", stock)
     M = _load(name)
     getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
     return M
