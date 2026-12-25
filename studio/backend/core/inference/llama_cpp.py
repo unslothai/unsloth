@@ -16788,6 +16788,10 @@ _CKPT_MIN_SPAN_ARCHS = {
 }
 
 
+def _ckpt_min_span_measured_os(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return sys.platform.startswith("linux")
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured with the whole model on the GPU."""
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
@@ -17663,6 +17667,16 @@ _PIN_OPT_INS = (
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
+    ),
+    # Inkling-2-Mini: the first word of a new short chat comes after 0.76x the time on an RTX 4060 Ti 16 GB. Measured on Linux only.
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _ckpt_min_span_measured_os,
+        value = "64",
+        gpu_only = True,
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.

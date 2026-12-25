@@ -587,6 +587,8 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+PROFILES["ckpt_span"] = {"ckpt_span_lib": True}
+PROFILES["ckpt_span_off"] = {"ckpt_span_lib": True, "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"}}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -1087,6 +1089,12 @@ def cells(full = None):
         add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
     add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
     add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
+    # Inkling 2 on one NVIDIA card: set on Linux, not on Windows, not for a model that was not measured.
+    for vram in (16, 24):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ckpt_span")
+    add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span_off")
+    add("cuda-win", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span")
+    add("cuda-linux", "qwen35_9b_q4kxl", 16, 4, 64, "ckpt_span")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
