@@ -123,3 +123,30 @@ def test_every_load_routes_the_model():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     ]
     assert "_route_linears_through_onednn" in called
+    assert "fit_torch_to_physical_cores" in called
+
+
+@pytest.mark.parametrize(
+    "threads, cores, env, want",
+    [
+        (32, 16, None, [16]),
+        (32, 16, "24", []),
+        (16, 16, None, []),
+        (4, 16, None, []),
+        (8, None, None, []),
+    ],
+    ids = ["hyperthreads", "user's value", "MKL's own default", "a smaller pool", "unknown cores"],
+)
+def test_the_embedder_takes_physical_cores(monkeypatch, threads, cores, env, want):
+    from utils import cpu_threads
+
+    if env is None:
+        monkeypatch.delenv("OMP_NUM_THREADS", raising = False)
+    else:
+        monkeypatch.setenv("OMP_NUM_THREADS", env)
+    monkeypatch.setattr(cpu_threads, "_linux_physical_cores", lambda: cores)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
+    taken = []
+    monkeypatch.setattr(torch, "set_num_threads", taken.append)
+    cpu_threads.fit_torch_to_physical_cores()
+    assert taken == want

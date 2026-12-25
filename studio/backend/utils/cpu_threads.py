@@ -550,6 +550,21 @@ def fit_threads_to_affinity() -> None:
             apply_openblas_runtime_cap()
 
 
+def fit_torch_to_physical_cores() -> None:
+    """One thread per physical core for the calling thread's torch pool, as torch takes with MKL. Without MKL
+    (AMD's Linux wheels) it takes every logical CPU, and the hyperthreads spin at each barrier: 0.9 s instead of
+    0.04 s for one embedded chunk on 16 cores. A set OMP_NUM_THREADS stays."""
+    torch = sys.modules.get("torch")
+    if torch is None or os.environ.get("OMP_NUM_THREADS", "").strip():
+        return
+    try:
+        cores = _linux_physical_cores()
+        if cores and cores < torch.get_num_threads():
+            torch.set_num_threads(cores)
+    except Exception:  # noqa: BLE001 -- a thread cap must never break a load
+        return
+
+
 class _TorchLoader(importlib.abc.Loader):
     __slots__ = ("_loader",)
 

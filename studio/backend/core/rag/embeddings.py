@@ -21,7 +21,11 @@ from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
 from typing import Any, Callable
 
-from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
+from utils.cpu_threads import (
+    fit_threads_to_affinity,
+    fit_torch_to_physical_cores,
+    runtime_capped_openblas_loaded,
+)
 from utils.hardware.hardware import DeviceType, get_device
 from utils.process_lifetime import forks_wait, let_waiting_forks_in
 from utils.transformers_dtype import dtype_kwargs
@@ -753,6 +757,7 @@ def _load(name: str):
                         _model = SentenceTransformer(load_target, **st_kwargs)
                 finally:
                     _emit_load_reports(report)
+            fit_torch_to_physical_cores()
             _route_linears_through_onednn(_model)
             _let_forks_wait(_model)
             _name = name
