@@ -1827,7 +1827,6 @@ def test_start_auto_sync_launches_worker_after_transient_database_error(monkeypa
     original_thread_stop = folder_sync._thread_stop
     original_stop = folder_sync._stop.is_set()
     monkeypatch.setattr(folder_sync.rag_db, "rag_available", unavailable_while_locked)
-    # Only what `folder_sync` sees: background work of an earlier test may start threads meanwhile.
     monkeypatch.setattr(folder_sync, "account_thread", FakeThread)
     folder_sync._thread = None
     folder_sync._thread_stop = None
