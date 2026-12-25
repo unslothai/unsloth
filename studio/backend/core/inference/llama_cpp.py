@@ -15334,7 +15334,7 @@ _QWEN4_PROMPT_ROOM = {
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on."""
+    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
