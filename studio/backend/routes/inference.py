@@ -95,6 +95,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 import re as _re
 from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -1795,15 +1796,23 @@ def _chat_role_chunk(completion_id, created, model_name) -> str:
     )
 
 
+def _chat_text_chunk(completion_id, created, model_name, delta: dict) -> str:
+    """Byte-identical to ``_chat_chunk_sse`` for a text delta, without building any models."""
+    frame = to_json(
+        {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model_name,
+            "choices": [{"index": 0, "delta": delta}],
+        }
+    )
+    return f"data: {frame.decode()}\n\n"
+
+
 def _chat_content_chunk(completion_id, created, model_name, text) -> str:
     """A content-delta chunk carrying ``text``."""
-    return _chat_chunk_sse(
-        completion_id,
-        created,
-        model_name,
-        delta = ChoiceDelta(content = text),
-        finish_reason = None,
-    )
+    return _chat_text_chunk(completion_id, created, model_name, {"content": text})
 
 
 def _speech_reply_audio(item: dict) -> dict:
@@ -1813,12 +1822,8 @@ def _speech_reply_audio(item: dict) -> dict:
 
 def _chat_reasoning_chunk(completion_id, created, model_name, text) -> str:
     """Reasoning delta with empty content alongside, so strict OpenAI adapters do not drop it."""
-    return _chat_chunk_sse(
-        completion_id,
-        created,
-        model_name,
-        delta = ChoiceDelta(content = "", reasoning_content = text),
-        finish_reason = None,
+    return _chat_text_chunk(
+        completion_id, created, model_name, {"content": "", "reasoning_content": text}
     )
 
 
@@ -3799,6 +3804,7 @@ async def _aiter_llama_stream_items(
     paused_at_item = 0.0
     # Parked time before the latest first-token renewal is already behind the renewed deadline.
     paused_at_first = 0.0
+    client_left = None if request is None else _disconnect_poll(request)
 
     def _observe(item) -> bool:
         if isinstance(item, str) and (
@@ -3824,7 +3830,7 @@ async def _aiter_llama_stream_items(
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 return
-            if request is not None and await request.is_disconnected():
+            if client_left is not None and await client_left():
                 if cancel_event is not None:
                     cancel_event.set()
                 return
@@ -6061,6 +6067,21 @@ async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
             logger.debug("Failed to close response on disconnect: %s", e)
     except asyncio.CancelledError:
         return
+
+
+def _disconnect_poll(request):
+    """Asking ``is_disconnected`` per token costs as much as the token, so it is asked at most every 10 ms."""
+    due = 0.0
+
+    async def client_left() -> bool:
+        nonlocal due
+        now = time.monotonic()
+        if now < due:
+            return False
+        due = now + 0.01
+        return await request.is_disconnected()
+
+    return client_left
 
 
 async def _await_disconnect_then_cancel(request, cancel_event) -> None:
@@ -36060,8 +36081,9 @@ async def _proxy_to_external_provider(
                         cancel_event = cancel_event,
                     )
                 )
+                client_left = _disconnect_poll(request)
                 async for line in generator:
-                    if cancel_event.is_set() or await request.is_disconnected():
+                    if cancel_event.is_set() or await client_left():
                         await generator.aclose()
                         break
                     if not _ui_events and is_ui_control_sse_line(line):
@@ -39898,6 +39920,7 @@ async def produce_openai_chat_completions(
 
                         gen = audio_input_generate()
                         gen_step = ThreadStepper(gen).next
+                        client_left = _disconnect_poll(request)
                         _DONE = object()
                         cancelled = False
                         while True:
@@ -39906,7 +39929,7 @@ async def produce_openai_chat_completions(
                                 # Flag failed so the middleware does not claim a preview-owned model.
                                 mark_current_response_failed()
                                 break
-                            if await request.is_disconnected():
+                            if await client_left():
                                 cancel_event.set()
                                 api_monitor.finish(monitor_id, "cancelled")
                                 mark_current_response_failed()
@@ -40522,22 +40545,6 @@ async def produce_openai_chat_completions(
         )
         _gguf_perf_callback = _gguf_prefill_signal if payload.stream else _gguf_monitor_callback
 
-        def _gguf_chat_delta_line(delta: ChoiceDelta, finish_reason = None) -> str:
-            if delta.reasoning_content is not None and delta.content is None:
-                delta = delta.model_copy(update = {"content": ""})
-            chunk = ChatCompletionChunk(
-                id = completion_id,
-                created = created,
-                model = model_name,
-                choices = [
-                    ChunkChoice(
-                        delta = delta,
-                        finish_reason = finish_reason,
-                    )
-                ],
-            )
-            return f"data: {chunk.model_dump_json(exclude_none = True)}\n\n"
-
         # ── Tool-calling path (agentic loop) ──────────────────
         # mcp_enabled also opens the loop but must still honor a CLI --disable-tools policy.
         from state.tool_policy import get_tool_policy as _get_tool_policy_g
@@ -40975,6 +40982,7 @@ async def produce_openai_chat_completions(
                     # In a thread so the event loop stays free for disconnect detection.
                     gen = gguf_generate_with_tools()
                     gen_step = ThreadStepper(gen).next
+                    client_left = _disconnect_poll(request)
                     prev_text = ""
                     _gguf_display_strip = _StreamingDisplayStrip(
                         auto_heal_tool_calls = _gguf_auto_heal_tool_calls,
@@ -41012,14 +41020,18 @@ async def produce_openai_chat_completions(
                         if reasoning_delta:
                             api_monitor.mark_first_token(monitor_id)
                             chunks.append(
-                                _gguf_chat_delta_line(
-                                    ChoiceDelta(reasoning_content = reasoning_delta)
+                                _chat_reasoning_chunk(
+                                    completion_id, created, model_name, reasoning_delta
                                 )
                             )
                         if visible_delta:
                             visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
-                            chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = visible_delta)))
+                            chunks.append(
+                                _chat_content_chunk(
+                                    completion_id, created, model_name, visible_delta
+                                )
+                            )
                         return chunks
 
                     def _flush_reasoning_extractor():
@@ -41029,14 +41041,18 @@ async def produce_openai_chat_completions(
                             # Held-back markers can make this the FIRST output of all.
                             api_monitor.mark_first_token(monitor_id)
                             chunks.append(
-                                _gguf_chat_delta_line(
-                                    ChoiceDelta(reasoning_content = final_reasoning)
+                                _chat_reasoning_chunk(
+                                    completion_id, created, model_name, final_reasoning
                                 )
                             )
                         if final_visible:
                             final_visible = text_break.before(final_visible)
                             api_monitor.append_reply(monitor_id, final_visible)
-                            chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = final_visible)))
+                            chunks.append(
+                                _chat_content_chunk(
+                                    completion_id, created, model_name, final_visible
+                                )
+                            )
                         return chunks
 
                     # Set by the frame that ends a park: other tabs clear their prompt on it, so it
@@ -41046,7 +41062,7 @@ async def produce_openai_chat_completions(
                         if cancel_event.is_set():
                             mark_current_response_failed()
                             break
-                        if await request.is_disconnected():
+                        if await client_left():
                             cancel_event.set()
                             mark_current_response_failed()
                             api_monitor.finish(monitor_id, "cancelled")
@@ -41167,13 +41183,14 @@ async def produce_openai_chat_completions(
                             for chunk in _release_held_mention() + _flush_reasoning_extractor():
                                 yield chunk
                             api_monitor.mark_first_token(monitor_id)
-                            yield _gguf_chat_delta_line(
-                                ChoiceDelta(
-                                    tool_calls = [
-                                        {"index": index, **call}
-                                        for index, call in enumerate(event["tool_calls"])
-                                    ]
-                                )
+                            yield _chat_tool_calls_chunk(
+                                completion_id,
+                                created,
+                                model_name,
+                                [
+                                    {"index": index, **call}
+                                    for index, call in enumerate(event["tool_calls"])
+                                ],
                             )
                             continue
 
@@ -41227,13 +41244,15 @@ async def produce_openai_chat_completions(
                         reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                         if reasoning_delta:
                             api_monitor.mark_first_token(monitor_id)
-                            yield _gguf_chat_delta_line(
-                                ChoiceDelta(reasoning_content = reasoning_delta)
+                            yield _chat_reasoning_chunk(
+                                completion_id, created, model_name, reasoning_delta
                             )
                         if visible_delta:
                             visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
-                            yield _gguf_chat_delta_line(ChoiceDelta(content = visible_delta))
+                            yield _chat_content_chunk(
+                                completion_id, created, model_name, visible_delta
+                            )
 
                     for chunk in _release_held_mention() + _flush_reasoning_extractor():
                         yield chunk
@@ -41841,6 +41860,7 @@ async def produce_openai_chat_completions(
                     # In a thread so the event loop stays free for disconnect detection.
                     gen = gguf_generate()
                     gen_step = ThreadStepper(gen).next
+                    client_left = _disconnect_poll(request)
                     prev_text = ""
                     reasoning_extractor = _new_chat_reasoning_extractor()
                     _stream_usage = None
@@ -41851,7 +41871,7 @@ async def produce_openai_chat_completions(
                         if cancel_event.is_set():
                             mark_current_response_failed()
                             break
-                        if await request.is_disconnected():
+                        if await client_left():
                             cancel_event.set()
                             mark_current_response_failed()
                             api_monitor.finish(monitor_id, "cancelled")
@@ -41915,21 +41935,25 @@ async def produce_openai_chat_completions(
                         reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                         if reasoning_delta:
                             api_monitor.mark_first_token(monitor_id)
-                            yield _gguf_chat_delta_line(
-                                ChoiceDelta(reasoning_content = reasoning_delta)
+                            yield _chat_reasoning_chunk(
+                                completion_id, created, model_name, reasoning_delta
                             )
                         if visible_delta:
                             api_monitor.append_reply(monitor_id, visible_delta)
-                            yield _gguf_chat_delta_line(ChoiceDelta(content = visible_delta))
+                            yield _chat_content_chunk(
+                                completion_id, created, model_name, visible_delta
+                            )
 
                     final_reasoning, final_visible = reasoning_extractor.finish()
                     if final_reasoning:
                         # Held-back markers can make this the FIRST output of all.
                         api_monitor.mark_first_token(monitor_id)
-                        yield _gguf_chat_delta_line(ChoiceDelta(reasoning_content = final_reasoning))
+                        yield _chat_reasoning_chunk(
+                            completion_id, created, model_name, final_reasoning
+                        )
                     if final_visible:
                         api_monitor.append_reply(monitor_id, final_visible)
-                        yield _gguf_chat_delta_line(ChoiceDelta(content = final_visible))
+                        yield _chat_content_chunk(completion_id, created, model_name, final_visible)
 
                     if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
                         remember_image_answer(_image_prefix, prev_text)
@@ -43148,6 +43172,7 @@ async def produce_openai_chat_completions(
 
                 gen = sf_generate_with_tools()
                 gen_step = ThreadStepper(gen).next
+                client_left = _disconnect_poll(request)
                 prev_text = ""
                 _sf_display_strip = _StreamingDisplayStrip(
                     auto_heal_tool_calls = _sf_auto_heal_tool_calls,
@@ -43210,7 +43235,7 @@ async def produce_openai_chat_completions(
                         backend.reset_generation_state(cancel_event)
                         mark_current_response_failed()
                         break
-                    if await request.is_disconnected():
+                    if await client_left():
                         cancel_event.set()
                         backend.reset_generation_state(cancel_event)
                         mark_current_response_failed()
@@ -44017,6 +44042,7 @@ async def produce_openai_chat_completions(
                 _DONE = object()  # sentinel for generator exhaustion
                 gen = generate()
                 gen_step = ThreadStepper(gen).next
+                client_left = _disconnect_poll(request)
                 while True:
                     if cancel_event.is_set():
                         backend.reset_generation_state(cancel_event)
@@ -44063,7 +44089,7 @@ async def produce_openai_chat_completions(
                             else {"error": {"message": _msg, "type": "server_error"}}
                         )
                         return
-                    if await request.is_disconnected():
+                    if await client_left():
                         cancel_event.set()
                         backend.reset_generation_state(cancel_event)
                         mark_current_response_failed()
@@ -55313,6 +55339,7 @@ async def _anthropic_tool_stream(
             context_refusal.open_slot()
             gen = run_gen()
             gen_step = ThreadStepper(gen).next
+            client_left = _disconnect_poll(request)
             _next_task = None
             # The in-loop poll fires only between events, so a mid-prefill disconnect needs a watcher.
             disconnect_watcher = asyncio.create_task(
@@ -55320,7 +55347,7 @@ async def _anthropic_tool_stream(
             )
             try:
                 while True:
-                    if cancel_event.is_set() or await request.is_disconnected():
+                    if cancel_event.is_set() or await client_left():
                         cancel_event.set()
                         # Flag failed so the middleware won't claim a preview-owned model for this stream.
                         mark_response_failed(getattr(request, "scope", None))
@@ -55409,6 +55436,7 @@ async def _anthropic_plain_stream(
 
             gen = run_gen()
             gen_step = ThreadStepper(gen).next
+            client_left = _disconnect_poll(request)
             _next_task = None
             # Watcher cancels on disconnect since the in-loop poll only runs between chunks, not mid-prefill.
             disconnect_watcher = asyncio.create_task(
@@ -55416,7 +55444,7 @@ async def _anthropic_plain_stream(
             )
             try:
                 while True:
-                    if cancel_event.is_set() or await request.is_disconnected():
+                    if cancel_event.is_set() or await client_left():
                         cancel_event.set()
                         # Mark cancelled streams failed so the middleware does not claim a preview-owned model.
                         mark_response_failed(getattr(request, "scope", None))

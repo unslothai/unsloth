@@ -61,6 +61,7 @@ except Exception:
     use_experts_implementation = None
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 
 __all__ = [
@@ -2693,6 +2694,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         past_key_values = cache if cache is not None else past_key_values
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         # Continue the cache only when it holds everything but the newest token; else start over.
         if not (
             isinstance(past_key_values, DeepseekV41Cache)
