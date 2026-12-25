@@ -297,6 +297,7 @@ import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
+  DEFAULT_RESOLUTION,
   defaultSizeFor,
   defaultsFor,
   defaultsKeyFor,
