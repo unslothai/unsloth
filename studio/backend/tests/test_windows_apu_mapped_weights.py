@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan on an AMD APU with fixed graphics memory under Windows maps weights that are larger than
-the free RAM: Qwen4-35B-A3B (36 GB) took 266 to 304 s to start unmapped on Strix Halo with 32 GB of
-RAM, 46 to 52 s mapped. A 17 GB model starts faster unmapped and keeps its mode."""
+"""Vulkan on an AMD APU under Windows maps weights that fit its fixed memory but not the free RAM."""
 
 from __future__ import annotations
 
