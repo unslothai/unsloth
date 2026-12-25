@@ -767,7 +767,28 @@ async function bootKimi(t: TestContext) {
     const { toolsEnabled, reasoningEnabled, deepResearchEnabled } = store.getState();
     return { search: toolsEnabled, thinking: reasoningEnabled, research: deepResearchEnabled };
   };
-  return { runtime, store, armResearchThenThinking, seen };
+  const open = (id: string | null) => {
+    store.getState().setActiveThreadId(id);
+    store.getState().applyThreadScopedSettings(
+      id,
+      id === null ? null : sanitizeThreadScopedSettings(threadRows.rows.get(id) ?? {}),
+    );
+  };
+  const reopen = async () => {
+    await runtime.awaitThreadScopedSettingsWrite(THREAD);
+    open("another-chat");
+    await runtime.awaitThreadScopedSettingsWrite(THREAD);
+    open(THREAD);
+  };
+  const openResearchChat = () => {
+    threadRows.rows.set(THREAD, { toolsEnabled: false, reasoningEnabled: false });
+    threadRows.rows.set("another-chat", { toolsEnabled: false, reasoningEnabled: false, deepResearchEnabled: false });
+    open(THREAD);
+    armResearchThenThinking();
+  };
+  const grantFullAccess = (threadId: string) =>
+    store.getState().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "session" });
+  return { runtime, store, armResearchThenThinking, seen, reopen, openResearchChat, grantFullAccess };
 }
 
 test("Search stays off after Research when Kimi is thinking", async (t) => {
@@ -801,27 +822,45 @@ test("a prompt queued under Research keeps Kimi thinking, without Search", async
 });
 
 test("a Kimi chat saved with Research and Thinking reopens with both, also after the run", async (t) => {
-  const { runtime, store, armResearchThenThinking, seen } = await bootKimi(t);
-  const open = (id: string | null) => {
-    store.getState().setActiveThreadId(id);
-    store.getState().applyThreadScopedSettings(
-      id,
-      id === null ? null : sanitizeThreadScopedSettings(threadRows.rows.get(id) ?? {}),
-    );
-  };
-  const reopen = async () => {
-    await runtime.awaitThreadScopedSettingsWrite(THREAD);
-    open("another-chat");
-    open(THREAD);
-  };
-  threadRows.rows.set(THREAD, { toolsEnabled: false, reasoningEnabled: false });
-  threadRows.rows.set("another-chat", { toolsEnabled: false, reasoningEnabled: false, deepResearchEnabled: false });
-  open(THREAD);
-  armResearchThenThinking();
+  const { store, seen, reopen, openResearchChat } = await bootKimi(t);
+  openResearchChat();
   await reopen();
   assert.deepEqual(seen(), { search: false, thinking: true, research: true });
   store.getState().setDeepResearchEnabled(false, { remember: false });
   assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+});
+
+test("visiting a chat with Full access keeps the Search a Kimi chat paused for Research", async (t) => {
+  const { store, seen, reopen, openResearchChat, grantFullAccess } = await bootKimi(t);
+  openResearchChat();
+  grantFullAccess("another-chat");
+  await reopen();
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
+  store.getState().setReasoningEnabled(false);
+  store.getState().setDeepResearchEnabled(false);
+  assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+});
+
+test("a Kimi chat given Full access during Research reopens with Thinking", async (t) => {
+  const { runtime, seen, reopen, openResearchChat, grantFullAccess } = await bootKimi(t);
+  openResearchChat();
+  await runtime.awaitThreadScopedSettingsWrite(THREAD);
+  grantFullAccess(THREAD);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
+});
+
+test("leaving a Kimi Research chat for a temporary one keeps its Thinking", async (t) => {
+  const { store, seen, reopen, openResearchChat } = await bootKimi(t);
+  openResearchChat();
+  store.getState().setIncognito(true);
+  store.getState().setActiveThreadId(null);
+  store.getState().setIncognito(false);
   await reopen();
   assert.deepEqual(seen(), { search: false, thinking: true, research: false });
 });

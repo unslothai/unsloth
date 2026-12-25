@@ -1404,8 +1404,8 @@ function pausePillsForResearch(
       !(isClampedPillKey(key) && isPillClampedOff(next, key)) &&
       !(key === "toolsEnabled" && searchYields);
   }
-  // Saved too, or the chat reopens with Search on and drops Thinking.
-  if (!next.deepResearchEnabled && own.toolsEnabled && searchYields) {
+  // Saved once this chat's Research is saved off, or it reopens without Thinking. A chat switch saves neither.
+  if (!next.deepResearchEnabled && own.toolsEnabled && searchYields && chatEndedResearch()) {
     captureThreadScopedEdit("toolsEnabled", null, false);
   }
   return { ...patch, ...shown, pillsUnderResearch: next.deepResearchEnabled ? own : null };
@@ -6836,6 +6836,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           target[key] = value;
         }
       }
+      const pausedByResearch =
+        (nextState.deepResearchEnabled ?? state.deepResearchEnabled) && chatPicksResearchOverTools();
       // Full Access and explicitly pinned tools take priority over inherited Research.
       if (
         (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
@@ -6863,8 +6865,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         (target.toolsEnabled ?? ownPill(state, "toolsEnabled")) === true &&
         (applied.reasoningEnabled ?? state.reasoningEnabled) === true
       ) {
-        applied.reasoningEnabled = false;
-        if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
+        if (pausedByResearch) {
+          // Full access ended this chat's Research, so Search yields as it does live.
+          target.toolsEnabled = false;
+        } else {
+          applied.reasoningEnabled = false;
+          if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
+        }
       }
       if (threadId !== null && (stored === null || heldFields.size > 0)) {
         scheduleThreadScopedSettingsWrite(
@@ -8268,6 +8275,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 function openChatHolds(key: ThreadScopedSettingKey): boolean {
   return isHeldThreadScopedField(key) || threadScopedOverride(key) !== undefined;
+}
+
+function chatEndedResearch(): boolean {
+  return (heldThreadScopedParamValue("deepResearchEnabled") ??
+    activeThreadScopedSettings?.deepResearchEnabled) === false;
 }
 
 function chatPicksResearchOverTools(): boolean {
