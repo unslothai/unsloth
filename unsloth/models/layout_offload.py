@@ -10,7 +10,7 @@ it goes first and the swap second: from_pretrained / get_peft_model under such a
 - pipeline parallel: in Trainer.__init__ after the split; offload_layers = N names the same N layers one process
   would swap, and each stage swaps those it owns ("auto": each stage plans for itself). A checkpoint larger than the
   GPU is read per stage (models/pp_load.py), and then `StageHost` puts those layers in host RAM as they are read, so a
-  stage may be larger than its GPU too;
+  stage may be larger than its GPU too (not with FSDP2, which shards the loaded stage before the swap);
 - native FSDP2: it shards the trained weights only, and each rank swaps its whole frozen layers after shard_model. On
   2x RTX 3090 (2.6B parameters, 16 of 32 layers) that took 0.87 s per step and 3.5 GB, FSDP2's own CPU offload 2.06 s
   and 6.4 GB. Its own offload, which also moves trained weights and keeps one host copy over all ranks, still takes the
@@ -400,6 +400,8 @@ def stage_host(layers, owned, load_bytes, device, config):
     """The StageHost of the load in progress, or None. load_bytes: a callable with the whole checkpoint's size."""
     if not _LOADING or _LOADING[-1][0] is None or device.type != "cuda":
         return None
+    if layout_cuts() == "fsdp2":
+        return None  # FSDP2 shards the stage first and refuses swapped layers: `install` follows it
     entry = _LOADING[-1]
     entry[2] = StageHost(
         entry[0], layers, owned, max(1, load_bytes() // len(layers)), device, config, entry[1]

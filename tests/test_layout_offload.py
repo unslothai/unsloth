@@ -205,6 +205,55 @@ def test_a_stage_reads_only_its_own_swapped_layers_into_host_ram(monkeypatch):
         _stage(monkeypatch, (8, 2), range(0, 4), budget = 30)
 
 
+def test_a_stage_under_fsdp2_swaps_after_the_shard(launch, monkeypatch):
+    monkeypatch.setattr(layout_offload, "StageHost", lambda *a: "host")
+    args = (range(8), range(4), lambda: 80, torch.device("cuda", 0), None)
+    for cut, host in (("pp", "host"), ("fsdp2", None)):
+        launch(cut)
+        with layout_offload.stage_loading((4, 2)) as entry:
+            assert layout_offload.stage_host(*args) == host and entry[2] == host
+
+
+@pytest.mark.parametrize("gathered", [0, 1])
+def test_a_replica_that_does_not_fit_offloads_the_layers_again(monkeypatch, gathered):
+    from unsloth.models import tp_replica
+
+    model = Model()
+    shards = [layer.up.weight for layer in model.model.layers]
+    mesh = types.SimpleNamespace(get_group = lambda: None, size = lambda: 2)
+    monkeypatch.setattr(tp_replica, "_refusal", lambda *a: None)
+    monkeypatch.setattr(tp_replica.tpn, "_tp_meshes", lambda root: [mesh])
+    monkeypatch.setattr(tp_replica.tpn, "_param_layouts", lambda root: {})
+    back = []
+
+    def bring_back(root, group, what):
+        root.__dict__[layout_offload._BACK] = ([1], 2)
+
+    def put_back(root):
+        del root.__dict__[layout_offload._BACK]
+        back.append([layer.up.weight for layer in root.model.layers])
+
+    def plan(*a):
+        if not gathered:
+            raise RuntimeError("needs a whole replica")
+        items = [(layer.up.weight, [(layer.up, "weight")]) for layer in model.model.layers]
+        return items, torch.device("cpu"), False
+
+    def full(param, *a):
+        if param is shards[gathered]:
+            raise RuntimeError("needs a whole replica")
+        return torch.nn.Parameter(param.data.clone(), requires_grad = False)
+
+    monkeypatch.setattr(layout_offload, "bring_back", bring_back)
+    monkeypatch.setattr(layout_offload, "put_back", put_back)
+    monkeypatch.setattr(tp_replica, "_plan", plan)
+    monkeypatch.setattr(tp_replica, "_full_params4bit", full)
+    with pytest.raises(RuntimeError, match = "whole replica"):
+        tp_replica.gather_replica(model)
+    assert len(back) == 1 and all(a is b for a, b in zip(back[0], shards))  # onto the shards
+    assert tp_replica._REPLICA not in model.__dict__
+
+
 def test_auto_moves_out_what_the_step_needs(monkeypatch):
     # 4 layers of 10 + 40 for the step fit 100 bytes; in 70 bytes 20 are missing: 2 layers, and 3 slots to fetch into.
     assert _stage(monkeypatch, ("auto", 2), range(0, 4)).indices == []
