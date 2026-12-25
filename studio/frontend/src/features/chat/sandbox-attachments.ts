@@ -66,8 +66,7 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
 }
 
 function editHint(name: string, path: string): string {
-  // Told to "edit" a .docx, small models write plain text over it.
-  const verb = isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
+  const verb =isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
   return `; to change the file, ${verb} ${JSON.stringify(path)} in the project`;
 }
 

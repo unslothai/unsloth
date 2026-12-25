@@ -91,7 +91,6 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   return writes as Promise<void>;
 }
 
-/** An unsent chat that moves to a new worktree finds its project files at the same paths there. */
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
   const moved = files.filter((file) => projectPlaceOf(file)?.sessionId === from);
   for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });

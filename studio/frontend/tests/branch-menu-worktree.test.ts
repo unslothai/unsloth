@@ -47,7 +47,6 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[]) {
     stubs({
       react: { ...effects, useEffect() {}, useState: (initial: unknown) => [states.length ? states.shift() : initial, () => {}] },
       "react/jsx-runtime": stubJsxRuntime(),
-      // As in the browser overlay, which renders outside the chat's runtime provider.
       "@assistant-ui/react": {
         useAui: () => ({ composer: () => assert.fail("requires an AuiProvider") }),
       },
