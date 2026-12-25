@@ -159,9 +159,7 @@ def decode_raw_read_leaves(model):
     for mixer in model.modules():
         if not _is_mamba_mixer(mixer):
             continue
-        cls = type(mixer)
-        path = getattr(cls, "slow_forward", None) or getattr(cls, "torch_forward", None)
-        multiplied = _leaves_multiplied(path or cls.forward)
+        multiplied = _leaves_multiplied(type(mixer))
         for leaf in _RAW_WEIGHT_LEAVES:
             module = mixer._modules.get(leaf)
             weight = getattr(module, "weight", None)
@@ -475,13 +473,20 @@ def _leaves_called(fn):
     return frozenset(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}(" in source)
 
 
-def _leaves_multiplied(fn):
-    """Leaves whose matrix the forward multiplies itself. Unknown source: dt_proj, as in every release so far."""
-    try:
-        source = inspect.getsource(inspect.unwrap(fn))
-    except (OSError, TypeError):
-        return ("dt_proj",)
-    return tuple(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}.weight @" in source)
+def _leaves_multiplied(cls):
+    """Leaves whose matrix one of the mixer's forwards multiplies itself (transformers 4: with mamba_ssm, to answer).
+    Unknown source: dt_proj, as in every release so far."""
+    found = set()
+    for name in ("forward", "slow_forward", "torch_forward", "cuda_kernels_forward"):
+        fn = getattr(cls, name, None)
+        if fn is None:
+            continue
+        try:
+            source = inspect.getsource(inspect.unwrap(fn))
+        except (OSError, TypeError):
+            return {"dt_proj"}
+        found.update(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}.weight @" in source)
+    return found
 
 
 def _mark_applied(applied, leaf, module, args):
