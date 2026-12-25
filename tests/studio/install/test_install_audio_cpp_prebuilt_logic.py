@@ -2851,6 +2851,67 @@ def test_a_cpu_fallback_that_tried_the_wheels_does_not_retry_them_for_a_new_rele
     assert len(attempts) == 1
 
 
+@pytest.mark.parametrize("wheels_work", [True, False])
+@pytest.mark.parametrize("old_record", [False, True])
+def test_chat_only_arm64_takes_the_first_release_with_a_cuda_bundle(
+    monkeypatch, tmp_path, old_record, wheels_work
+):
+    def release(tag, *kinds):
+        parts = [
+            _release(tmp_path / tag, f"audio-{tag}-bin-ubuntu-arm64-{kind}.zip", tag = tag)
+            for kind in kinds
+        ]
+        checksums = {k: v for part in parts for k, v in part["checksums"].items()}
+        return {
+            **parts[0],
+            "assets": [a for part in parts for a in part["assets"]],
+            "checksums": checksums,
+        }
+
+    _stub_install_io(monkeypatch)
+    published = [release("v0.9.1-unsloth.1", "cpu")]
+    runtime, attempts, lookups = [], [], []
+
+    def pip_install(wheels, what):
+        attempts.append(wheels)
+        runtime.extend(wheels if wheels_work else ())
+
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(M, "torch_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "preferred_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: (13, 0))
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
+    monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: bool(runtime))
+    monkeypatch.setattr(M, "_pip_install_wheels", pip_install)
+    monkeypatch.setattr(M, "_release_index", lambda *a, **k: lookups.append(a) or published[-1])
+    monkeypatch.setattr(M, "_latest_tag_via_download_host", lambda repo: published[-1]["tag_name"])
+    target = tmp_path / "audio.cpp"
+    record_path = target / M.INSTALL_RECORD
+
+    def install():
+        assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+        return json.loads(record_path.read_text())
+
+    record = install()
+    if old_record:  # written before arm64 could use the wheels
+        record["cuda_runtime_wheels_tried"] = False
+        record.pop("cuda_bundle_missing", None)
+        record_path.write_text(json.dumps(record))
+        install()
+    asked = len(lookups)
+    assert install()["backend"] == "cpu"
+    assert (len(lookups), attempts) == (asked, [])  # the same release is not looked up again
+
+    published.append(release("v0.9.2-unsloth.1", "cpu", "cuda13"))
+    assert install()["backend"] == ("cuda" if wheels_work else "cpu")
+    assert len(attempts) == 1
+    published.append(release("v0.9.3-unsloth.1", "cpu", "cuda13"))
+    assert install()["release_tag"] == "v0.9.3-unsloth.1"
+    assert len(attempts) == 1  # wheels that failed are not retried for every release
+
+
 def _windows_chat_only_host(
     monkeypatch,
     tmp_path,
