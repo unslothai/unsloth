@@ -42014,6 +42014,7 @@ async def produce_openai_chat_completions(
                     # In a thread so the event loop stays free for disconnect detection.
                     gen = gguf_generate()
                     gen_step = ThreadStepper(gen).next
+                    abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
                     client_left = _disconnect_poll(request)
                     prev_text = ""
                     reasoning_extractor = _new_chat_reasoning_extractor()
@@ -42039,8 +42040,12 @@ async def produce_openai_chat_completions(
                                 next_task,
                                 _gguf_prefill_signal,
                                 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
+                                abandoned,
                             ):
                                 yield stall_line
+                            if not next_task.done():
+                                mark_current_response_failed()
+                                break
                             cumulative = next_task.result()
                         finally:
                             if next_task.done():
@@ -42161,20 +42166,10 @@ async def produce_openai_chat_completions(
                             cancel_event.set()
                         task_to_drain = next_task
                         next_task = None
-                        while task_to_drain is not None and not task_to_drain.done():
-                            try:
-                                await asyncio.shield(task_to_drain)
-                            except asyncio.CancelledError:
-                                cancel_event.set()
-                                continue
-                            except Exception:
-                                break
-                        if task_to_drain is not None and task_to_drain.done():
-                            try:
-                                task_to_drain.exception()
-                            except (asyncio.CancelledError, Exception):
-                                pass
-                        if gen is not None and not stream_completed:
+                        drained = task_to_drain is None or await _drain_gguf_step(
+                            task_to_drain, gen, cancel_event, abandoned
+                        )
+                        if gen is not None and drained and not stream_completed:
                             try:
                                 await asyncio.to_thread(gen.close)
                             except (RuntimeError, ValueError):
