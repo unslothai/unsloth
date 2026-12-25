@@ -110,7 +110,7 @@ def test_an_edit_that_the_cards_have_room_for_is_not_refused(
 @pytest.mark.parametrize("why", ["second card full", "switched off", "little RAM"])
 def test_the_refusal_stays_where_the_edit_has_no_place(place, monkeypatch, why):
     second = 4_000 if why == "second card full" else 11_400
-    backend = place(_split_pipe(), T4, 10_700, second, ram = 8_000 if why == "little RAM" else 24_000)
+    backend = place(_split_pipe(), T4, 10_700, second, ram = 4_000 if why == "little RAM" else 24_000)
     if why == "switched off":
         monkeypatch.setenv(ENV, "0")
     with pytest.raises(dm.ImageActivationShortfallError):
@@ -119,7 +119,7 @@ def test_the_refusal_stays_where_the_edit_has_no_place(place, monkeypatch, why):
 
 
 def test_only_a_card_that_is_short_takes_system_memory(place):
-    # 4 pictures: 5 GiB per card in RAM, and 4 GiB stay free for the computer
+    # both halves would take 9 GiB, and 4 GiB stay free for the computer
     assert _edit(place(_split_pipe(), T4, 10_700, 11_400, ram = 9_500), 4)["images"]
 
 
@@ -244,7 +244,7 @@ def test_the_real_denoiser_makes_the_same_bits(fast_forward, place, backend21, m
     ):
         init = hp.Store.__init__
         with monkeypatch.context() as patch:
-            patch.setattr(hp.Store, "__init__", lambda s, _keep, n: init(s, keep, n))
+            patch.setattr(hp.Store, "__init__", lambda s, _keep, n, _size: init(s, keep, n))
             _edit(place(pipe, GB16, free, second), 4, **extra)
         assert not hp.active(pipe) and hp.card_stores(tp2._stack(split)) is None
         return pipe.latents, pipe.in_ram
