@@ -3,7 +3,9 @@
 """A bitsandbytes 4-bit load that does not fit on the GPU loads again with offload_layers = "auto"; every other load
 runs once, as before."""
 
+import ast
 import inspect
+from pathlib import Path
 
 import pytest
 import torch
@@ -11,6 +13,7 @@ import torch
 ao = pytest.importorskip("unsloth.models.bnb_auto_offload")
 lu = pytest.importorskip("unsloth.models.loader_utils")
 
+ROOT = Path(__file__).resolve().parents[1]
 SPILL = lu._BNB_CPU_SPILL_PREFIX + ". Make sure you have enough GPU RAM to fit the quantized model."
 
 
@@ -178,3 +181,17 @@ def test_both_entry_points_are_decorated_and_keep_their_signature(name):
         load = getattr(load, "__wrapped__", None)
     assert any(str(path).endswith("bnb_auto_offload.py") for path in seen)
     assert "load_in_4bit" in inspect.signature(getattr(unsloth, name).from_pretrained).parameters
+
+
+@pytest.mark.parametrize(
+    ("path", "function"),
+    [("core/export/worker.py", "run_export_process"), ("core/training/trainer.py", "load_model")],
+)
+def test_studio_keeps_its_own_offload_choice(path, function):
+    source = (ROOT / "studio/backend" / path).read_text(encoding = "utf-8")
+    body = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == function
+    )
+    assert f'os.environ["{ao.AUTO_OFFLOAD_4BIT_ENV}"] = "0"' in ast.get_source_segment(source, body)
