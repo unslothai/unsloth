@@ -1087,7 +1087,8 @@ def _router_statistics(
             rows = rows + layers * tokens
         else:
             taken = flat.repeat_interleave(top_k).expand(layers, -1).reshape(-1)
-            probs = probs + flat @ per_token
+            # Not flat @ per_token: autocast runs a matmul in bfloat16.
+            probs = probs + (per_token * flat.unsqueeze(-1)).sum(dim = 0)
             rows = rows + layers * flat.sum()
         counts = counts + torch.zeros_like(counts).scatter_add_(0, selected.reshape(-1), taken)
     return torch.cat([counts, probs, rows.reshape(1)])

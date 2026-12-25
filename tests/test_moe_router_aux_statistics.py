@@ -161,6 +161,18 @@ def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
     ].norm() < 0.03  # 0.022; 0.041 without the mean taken out
 
 
+@pytest.mark.parametrize("masked", [False, True])
+def test_statistics_stay_float32_under_autocast(masked):
+    """Training runs the loss under bfloat16 autocast, which would round the sums over all tokens."""
+    E, k, rows = 8, 2, 512
+    logits = [x.detach() for x in _logits(3, rows, E, torch.bfloat16)]
+    mask = torch.ones(1, rows, dtype = torch.long) if masked else None
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        stats = pp_native._router_statistics(tuple(logits), E, k, mask)
+    probs = sum(x.softmax(-1).float().sum(0) for x in logits)
+    torch.testing.assert_close(stats[E : 2 * E], probs, rtol = 1e-5, atol = 0)
+
+
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
     """Zoo's generated module holds the function wrapped in torch.compile: neither the check at load nor training runs
     the wrapper."""
