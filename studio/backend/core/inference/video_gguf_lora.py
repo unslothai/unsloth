@@ -33,8 +33,7 @@ def layer_class() -> Any:
     from .video_lora import SIDE_BRANCH_ADAPTER as adapter
 
     class SideBranchLinear(LoraLinear):
-        """PEFT's plain LoRA Linear, whose multiply adds into the output the packed layer just made: no second
-        full-size tensor, and the sum is rounded once."""
+        """PEFT's plain LoRA Linear, adding into the packed layer's output: no second full-size tensor, one rounding."""
 
         def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
             # An offload or cast hook on a factor only runs when the factor is called.

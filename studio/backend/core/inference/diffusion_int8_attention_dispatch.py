@@ -969,7 +969,6 @@ def _ltx2_gguf_card(index: int) -> bool:
 
 
 def ltx2_gguf_int8_but_for_a_lora(dit: Any, target: Any) -> bool:
-    """Whether this GGUF, loaded without its LoRA, would run its attention in INT8."""
     from . import diffusion_gguf_w8a8 as w8
     return bool(getattr(dit, w8._WHOLE, False)) and _ltx2_gguf_card(w8._card_index(target))
 

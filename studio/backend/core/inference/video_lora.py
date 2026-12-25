@@ -1099,7 +1099,6 @@ def _side_branch_deltas(
     family: Optional[str],
     **read: Any,
 ) -> dict:
-    """``read_deltas`` by layer name, every one checked against ``module``."""
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
@@ -1142,7 +1141,6 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
 def _side_branch_factors(
     module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
 ) -> dict:
-    """``{layer: (A, B)}``, validated and stacked along the rank."""
     import torch
     return {
         m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
@@ -1227,7 +1225,6 @@ SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
 SWITCHABLE_ATTR = "_unsloth_switchable_loras"
 # True: a load without the LoRAs runs another, faster build, so leaving one out loads the model
 FASTER_WITHOUT_ATTR = "_unsloth_faster_without_loras"
-# On an adapted GGUF layer: the dtype its B was rounded to at load.
 SIDE_BRANCH_DTYPE_ATTR = "_unsloth_side_branch_dtype"
 
 
@@ -1247,8 +1244,7 @@ def record_packed_source(
     *,
     target: Any = None,
 ) -> bool:
-    """Let a placed GGUF build take other strengths in place, unless they also sit where ``rescale_side_branch_`` does
-    not write: merged into the text connectors, or in the denoiser's parts on another card."""
+    """Let a placed GGUF build take other strengths in place, except where ``rescale_side_branch_`` does not write."""
     from .diffusion_int8_attention_dispatch import ltx2_gguf_int8_but_for_a_lora
     from .diffusion_layer_split_plan import is_layer_split
 
@@ -1262,16 +1258,14 @@ def record_packed_source(
         return False
     try:
         setattr(pipe, SIDE_BRANCH_SOURCE_ATTR, side_branch_source(request, specs, paths))
-    except OSError:  # a file deleted since it was read: the next strength is a load
+    except OSError:
         return False
     setattr(pipe, FASTER_WITHOUT_ATTR, ltx2_gguf_int8_but_for_a_lora(denoiser, target))
     return True
 
 
 def strength_in_place(pipe: Any) -> bool:
-    """Whether the build can take other strengths without a load."""
     import os
-
     switch = (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
     return getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None and switch not in (
         "0",
@@ -1356,15 +1350,12 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Rewrite every ``B`` in its own storage, device and host copies alike, as ``attach_side_branch_`` (a GGUF:
-    ``video_gguf_lora.attach_``) would build it for ``files`` (in the attached order). Not while a render runs. Raises
-    before the first write on a mismatch."""
+    """Rewrite each copy of every ``B`` as the attach builds it; not during a render; raises before any write."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    # As stored, and one layer at a time below: a multi-GB LoRA is never in RAM twice.
     deltas = _side_branch_deltas(
         module, files, label = label, family = family, keep_zero = True, as_stored = True
     )
@@ -1454,7 +1445,6 @@ def baked_lora_names(pipe: Any) -> list[str]:
 
 
 def held_loras(pipe: Any) -> list[str]:
-    """The LoRAs in the build's memory, those switched off in place included."""
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
     return [str(m[0]) for m in source[1]] if source else [s["id"] for s in baked_lora_specs(pipe)]
 

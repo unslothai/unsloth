@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: a load that only changes LoRA strengths rewrites them in the resident model and ends bit for bit
-where a fresh load would. The GGUF side of it is in test_video_gguf_lora.py."""
-
 from __future__ import annotations
 
 import os
@@ -133,7 +130,6 @@ def test_a_ram_copy_made_during_a_render_changes_too(files, monkeypatch):
 
 @pytest.mark.parametrize("policy", ["model", "top"])
 def test_a_denoiser_a_stopped_clip_left_on_the_card(files, policy):
-    """The offload that follows goes back to the kept host copies, so those need the new strength too."""
     from core.inference import diffusion_memory as dm
 
     net = _fresh([(files[0], 1.0)])
@@ -157,7 +153,7 @@ def test_a_denoiser_a_stopped_clip_left_on_the_card(files, policy):
     kept = [v for k, v in host.items() if any(v.data_ptr() == p.data_ptr() for p in _b(net))]
     assert len(kept) == 3
     for p in _b(net):
-        p.data = p.data.clone()  # stands in for the copy on the card
+        p.data = p.data.clone()
     video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
     want = _b(_fresh([(files[0], 0.4)]))
     assert all(torch.equal(p, w) for p, w in zip(_b(net), want))
@@ -209,7 +205,6 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     # A merged LoRA has no side branch to change.
     merged = types.SimpleNamespace(transformer = _net())
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
-    # A GGUF's branch whose source was not recorded (``record_packed_source``): the page must offer a reload.
     gguf = types.SimpleNamespace(transformer = _fresh(held))
     video_lora.mark_baked(gguf, baked, specs)
     assert video_lora.lora_fuse_status(gguf) == video_lora.LORA_FUSE_SIDE_BRANCH

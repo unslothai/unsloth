@@ -430,13 +430,10 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert status["loaded"] and status["model_kind"] == "gguf" and status["lora_refusal"] is None
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
-    # the next strength needs no load
     assert status["lora_strength_in_place"] is bool(loras)
     # a memory peak measured without the LoRA, or with another one, is not read for a load with it
     assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)
 
-
-# ---- a new strength without a load -------------------------------------------------------------
 
 REQUEST = ("unsloth/LTX-2.5-GGUF", "Q4_K_M")
 _LAYERS = [
@@ -456,7 +453,6 @@ def _factor_file(
     scale = None,
     names = _LAYERS,
 ):
-    """A LoRA whose strength is not a clean number in its dtype; ``scale``: how the file states its alpha."""
     g = torch.Generator().manual_seed(rank)
     st, metadata = {}, None
     for n in names:
@@ -489,7 +485,6 @@ def _loaded(
     files,
     request = REQUEST,
 ):
-    """The pipe a GGUF load ends with: the real attach, then the record of where the factors came from."""
     pipe = types.SimpleNamespace(transformer = dit, connectors = connectors)
     specs, baked = _asked(files)
     fam = _family("ltx-2.5")
@@ -569,7 +564,6 @@ def test_a_new_strength_is_the_fresh_load_bit_for_bit(
         _same_bits(now, fresh(*weights))
         # Same parameters in the same storage: nothing compiled, pinned or captured goes stale.
         assert all(now[k] is held[k] and now[k].data_ptr() == where[k] for k in held)
-    # One of two at 0: its rows add nothing, the other's are the fresh load's.
     assert _change(monkeypatch, backend, files(0.0, 0.6))
     want = fresh(0.0, 0.6)
     now = _factors(dit)
@@ -577,8 +571,7 @@ def test_a_new_strength_is_the_fresh_load_bit_for_bit(
         b = now[f"{n}.B"]
         assert not b[:, :3].any()
         assert n not in _LAYERS[1:3] or torch.equal(b[:, 3:], want[f"{n}.B"])
-    assert not _change(monkeypatch, backend, files(0.0, 0.6))  # an unchanged load is a real one
-    # Left out is the same as 0, and a LoRA swapped for another one is a load.
+    assert not _change(monkeypatch, backend, files(0.0, 0.6))
     switched = {k: v.clone() for k, v in now.items()}
     assert _change(monkeypatch, backend, files(1.3, 0.6))
     assert _change(monkeypatch, backend, files(1.3, 0.6)[1:])
@@ -591,7 +584,6 @@ def test_a_new_strength_is_the_fresh_load_bit_for_bit(
 
 
 def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved, tmp_path):  # noqa: F811
-    """Frames and soundtrack, through the real render; at 0 they are the model's own."""
     from core.inference import video_ltx25
 
     monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "1")
@@ -632,7 +624,6 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
         got = clip(backend, f"changed{strength}")
         assert same(got, clip(loaded(strength), f"fresh{strength}")), strength
         assert not same(got, first)
-    # Taken out of the picker: the model's own clip, and no factor is multiplied.
     assert _change(monkeypatch, backend, [])
     pipe = backend._state.pipe
     held = [m for m in pipe.transformer.modules() if hasattr(m, "lora_A")]
@@ -680,7 +671,7 @@ def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp
         return video_lora.record_packed_source(held, REQUEST, specs, [path])
 
     assert again()
-    held.transformer._unsloth_cfg_router = object()  # a copy of the denoiser on a second card
+    held.transformer._unsloth_cfg_router = object()
     assert not again()
     del held.transformer._unsloth_cfg_router
     setattr(held, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
@@ -693,7 +684,6 @@ def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp
 
 
 def test_a_lora_switched_off_keeps_its_memory_price(monkeypatch, tmp_path):
-    """Its factors still stream with the blocks, so a peak measured on the bare model is too low for it."""
     dit, connectors = _models("2.5")
     path = _factor_file(tmp_path, dit, "one", 3, torch.float32)
     pipe = _loaded(_pack(dit), connectors, [(path, 1.0)])
@@ -749,7 +739,6 @@ def test_a_cast_denoiser_loads_again(monkeypatch, tmp_path):
 
 
 def test_the_factors_are_read_as_stored_and_one_layer_at_a_time(monkeypatch, tmp_path):
-    """A 5 GB LoRA in fp32 next to itself is what a 32 GB PC does not have."""
     dit, connectors = _models("2.5")
     path = _factor_file(tmp_path, dit, "one", 3, torch.bfloat16)
     _pack(dit, torch.bfloat16)
@@ -762,7 +751,6 @@ def test_the_factors_are_read_as_stored_and_one_layer_at_a_time(monkeypatch, tmp
         return read[-1]
 
     def stacking(terms):
-        # the layer before this one is already in place
         widened.append([bool(p.any()) for k, p in _factors(dit).items() if k.endswith("B")])
         return real_stack(terms)
 
@@ -779,7 +767,6 @@ def test_the_factors_are_read_as_stored_and_one_layer_at_a_time(monkeypatch, tmp
 
 
 def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
-    """The next quant in the same folder, or the same file exported again, is another model."""
     backend = video_mod.VideoBackend()
     asked = []
     monkeypatch.setattr(backend, "validate_load_request", lambda *a, **k: _family("ltx-2.5"))
@@ -814,7 +801,6 @@ def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
     assert request("a-Q4_K_M.gguf", base = str(tmp_path)) != first
     (tmp_path / "a-Q4_K_M.gguf").write_bytes(b"new weights")
     assert request("a-Q4_K_M.gguf") != first
-    # A load may also name the file itself.
     file = tmp_path / "a-Q6_K.gguf"
     for name in (file.name, None):
         mark = video_mod._local_file_mark(str(file), name)

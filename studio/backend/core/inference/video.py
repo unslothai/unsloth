@@ -948,8 +948,7 @@ def _video_comfy_key_map(fam: Any) -> Any:
 
 
 def _local_file_mark(repo_id: str, filename: Optional[str]) -> Optional[tuple[int, int]]:
-    """Size and time of a local checkpoint (``repo_id`` is its folder, or the file itself): one exported again is another
-    model. None for a Hub pick."""
+    """Size and time of a local checkpoint: one exported again is another model. None for a Hub pick."""
     try:
         root = Path(repo_id).expanduser()
         if not (filename or root.is_file()):
@@ -17459,8 +17458,7 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths, or leaves LoRAs out, to the resident build. False: load as
-        usual."""
+        """Apply a load that only changes LoRA strengths or drops LoRAs to the resident build; False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
