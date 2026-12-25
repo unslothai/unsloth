@@ -251,6 +251,12 @@ def test_a_gguf_is_sized_by_its_bits_before_the_download(pc, pair, model, pick, 
     assert pc(*pair, model, **pick) == card
 
 
+def test_a_lora_keeps_a_tight_gguf_on_the_card_with_more_room(pc):
+    lora = {"loras": [types.SimpleNamespace(id = "x", weight = 1.0)]}
+    assert pc(*SMALL, "flux.3-klein", **KLEIN_Q4, **lora) == "3060"
+    assert pc(*SMALL, "ltx-2.5", **LTX_Q4, **lora) == "5070"  # streams either way
+
+
 def test_a_third_card_can_make_room_for_a_cut(pc):
     assert pc("3060+5070", (0.1, 0.9), "ltx-2.5", **LTX_Q4) == "5070"
     assert pc("3060+5070+3060", (0.1, 0.9, 0.1), "ltx-2.5", **LTX_Q4) == "3060"

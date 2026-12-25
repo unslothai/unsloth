@@ -576,7 +576,8 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
             measured = calibrated_image_activation(fam.name)
             low = measured.headroom(tiled = True) if measured else work
             high = work if _references_unpriced(fam) else low
-            rule["need_mib"] = min(rule["need_mib"], most + beside + high)
+            if not getattr(request, "loras", None):  # an adapter of unknown size may need the slack
+                rule["need_mib"] = min(rule["need_mib"], most + beside + high)
             rule["split_mib"] = least + beside + low
         if fam.name == ("minimax-h3" if gguf else "minimax-h3-image"):
             rule["split_mib"] = _NEVER_CUT_MIB
