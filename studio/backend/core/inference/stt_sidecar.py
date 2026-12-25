@@ -258,6 +258,17 @@ _WHISPER_LANGUAGE_ALIASES = {
 }
 
 
+# transformers' Whisper LANGUAGES codes, so a known language needs no transformers import.
+WHISPER_LANGUAGE_CODES = frozenset(
+    """
+    af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha
+    haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr
+    ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg
+    th tk tl tr tt uk ur uz vi yi yo yue zh
+    """.split()
+)
+
+
 def normalize_whisper_language(language: Optional[str]) -> Optional[str]:
     if not language:
         return None
@@ -1888,11 +1899,13 @@ class WhisperSttSidecar:
         model_id = resolve_model_id(model)
         if model_id in STT_MODELS:
             ensure_stt_available()
-        known_languages = _known_whisper_languages()
-        if lang is not None and known_languages is not None and lang not in known_languages:
-            raise SttLanguageError(
-                f"Language '{language}' is not supported by STT model '{model_id}'."
-            )
+        if lang is not None and lang not in WHISPER_LANGUAGE_CODES:
+            # The import waits until here: it takes seconds, and only a code it may refuse needs it.
+            known_languages = _known_whisper_languages()
+            if known_languages is not None and lang not in known_languages:
+                raise SttLanguageError(
+                    f"Language '{language}' is not supported by STT model '{model_id}'."
+                )
         try:
             cached = self._ensure_model_downloaded(model_id)
         except SttModelNotDownloadedError:

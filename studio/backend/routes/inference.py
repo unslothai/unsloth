@@ -45399,14 +45399,21 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         )
         from core.inference.stt_mlx import mlx_stt_available
 
-        whisper_ready = stt_sidecar.is_available()
+        whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
+        whisper_ids = {
+            model_id
+            for model_id in stt_sidecar.STT_MODELS
+            if stt_sidecar.is_model_downloaded(model_id)
+        }
+        # is_available imports transformers, so it is asked only when a copy's row depends on it.
+        has_copy = bool(whisper_loaded or whisper_ids or _downloaded_custom_stt_ids(catalog_at))
+        whisper_ready = has_copy and stt_sidecar.is_available()
         ggml_ready = stt_ggml_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
-        mlx_only = not whisper_ready and mlx_stt_available()
+        mlx_only = has_copy and not whisper_ready and mlx_stt_available()
         if whisper_ready or mlx_only:
-            whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
             if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
                 loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
         ggml_loaded = None
@@ -45432,7 +45439,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         whisper_copies: dict[str, list[str]] = {}
         for model_id, repo_id in stt_sidecar.STT_MODELS.items():
             copies = []
-            if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+            if whisper_ready and model_id in whisper_ids:
                 copies.append(repo_id)
             if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
                 copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])
