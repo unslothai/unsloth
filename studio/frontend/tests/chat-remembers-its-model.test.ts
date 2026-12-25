@@ -251,15 +251,9 @@ test("a first send's model correction writes a pick made after queueing", async 
 });
 
 test("adopting a connected model takes the chat's saved Thinking", () => {
-  assert.match(
-    page,
-    /const adoptedThinking = adopted\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? state\.reasoningEnabled\)\s*: state\.reasoningEnabled;/,
-  );
-  assert.match(
-    page,
-    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? store\.reasoningEnabled\)\s*: store\.reasoningEnabled;/,
-  );
-  assert.equal(page.match(/: adoptedThinking\s*: true\s*: adoptedThinking,/g)?.length, 2);
+  // external-model-capabilities.test.ts covers what keeping the chat's choices does.
+  assert.match(page, /keepsChoices: adopted,\s*reasoningEnabled: state\.reasoningEnabled,/);
+  assert.match(page, /keepsChoices,\s*reasoningEnabled: store\.reasoningEnabled,/);
 });
 
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
@@ -475,14 +469,12 @@ test("the automatic switch runs once per chat open", () => {
 });
 
 test("adopting a chat's connected Kimi model keeps its restored Search and Thinking pills", () => {
-  assert.match(page, /const isKimi =\s*!meta\?\.adoptOnly &&\s*kimiSearchExcludesThinking\(/);
   // Any external switch sets or clears it, and only the matching checkpoint consumes it.
   assert.match(page, /adoptedExternalCheckpointRef\.current = meta\?\.adoptOnly \? value : null;/);
   assert.match(
     page,
     /const adopted = adoptedExternalCheckpointRef\.current === inferenceCheckpoint;\s*if \(adopted\) adoptedExternalCheckpointRef\.current = null;/,
   );
-  assert.match(page, /const isKimi =\s*!adopted &&\s*kimiSearchExcludesThinking\(provider\?\.providerType, selection\.modelId\);/);
 });
 
 test("the automatic switch only adopts a slot, it never reaches /load", () => {
@@ -521,7 +513,8 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     page,
     /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*(?:\/\/[^\n]*\s*)?if \(\s*userPick &&\s*\(userPickCountRef\.current !== picksAtStart \|\|\s*readModelLoadEpochs\(\)\.intent !== intentAtStart\)\s*\) \{\s*return;\s*\}\s*await stageOrLoad\(selection\);/,
   );
-  assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
+  assert.match(page, /const keepsChoices =\s*meta\?\.adoptOnly === true \|\|/);
+  assert.match(page, /pinned: pinnedEffort,\s*restore: keepsChoices,/);
   assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);
   // Bails after the adopt check and before the lease that every /load holds.
   const select = slice(runtimeHook, "const selectModel = useCallback", "let lifecycleLease");

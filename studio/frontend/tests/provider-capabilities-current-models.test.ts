@@ -691,13 +691,12 @@ test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they wer
 });
 
 test("a saved Search choice survives selecting or reloading Kimi K3", () => {
-  const page = readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat/chat-page.tsx"),
-    "utf8",
-  );
-  assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
-  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+  const chat = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat");
+  const page = readFileSync(path.join(chat, "chat-page.tsx"), "utf8");
+  const capabilities = readFileSync(path.join(chat, "lib/external-model-capabilities.ts"), "utf8");
+  assert.doesNotMatch(page, /isKimi|=== "kimi"/);
+  // The one place both sites share keys on the helper; an automatic adoption skips the fresh-pick reset.
+  assert.match(capabilities, /const isFreshKimiPick =\s*!keepsChoices && kimiSearchExcludesThinking\(/);
 });
 
 test("a fresh load starts at the model's own effort default when it is offered", () => {

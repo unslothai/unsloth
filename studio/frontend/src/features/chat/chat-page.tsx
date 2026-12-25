@@ -210,7 +210,6 @@ import {
   subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
-import { codeToolCanRun } from "./api/code-tool-placement";
 import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
@@ -258,7 +257,6 @@ import {
   isExternalModelId,
   parseExternalModelId,
 
-  providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
 import { checkHardwareOnTyping } from "./hardware-on-typing";
@@ -294,15 +292,8 @@ import {
 import {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
-  providerSupportsPreserveThinking,
   getProviderCapabilities,
-  kimiSearchExcludesThinking,
   modelCatalogVersion,
-  providerHostsCodeExecution,
-  providerSupportsBuiltinCodeExecution,
-  providerSupportsBuiltinImageGeneration,
-  providerSupportsBuiltinWebFetch,
-  providerSupportsBuiltinWebSearch,
   reasoningFieldsAfterCatalogRefresh,
   resolveExternalReasoningEffort,
   subscribeModelCatalog,
@@ -331,17 +322,17 @@ import {
   registerComparePaneRunPreparer,
 } from "./compare-run-ownership";
 import { checkpointMatchesPick } from "./lib/resident-model-match";
+import {
+  externalModelCapabilities,
+  withNewerChoices,
+} from "./lib/external-model-capabilities";
 import { compareModelDisplayName } from "./lib/external-model-label";
 import { BypassPermissionsConfirmDialog } from "./bypass-permissions-menu-item";
 import { RootSandboxSetupDialog } from "./sandbox-setup-dialog";
 import {
-  CHAT_CODE_TOOLS_ENABLED_KEY,
-  CHAT_TOOLS_ENABLED_KEY,
-  CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
-  loadOptionalBool,
   localMediaReadyFromStatus,
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
@@ -349,10 +340,6 @@ import {
   reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
-  rememberedModelPill,
-  threadScopedOverride,
-  resolvePreserveThinkingOnLoad,
-  resolveToolsEnabledOnLoad,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -3654,109 +3641,16 @@ export function ChatPage({
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
       noteEffortDisplacedByPin(state.reasoningEffort);
     }
-    const supportsBuiltinWebSearch = providerSupportsBuiltinWebSearch(
-      provider?.providerType,
-      selection.modelId,
-      provider?.baseUrl,
-    );
-    const supportsBuiltinCodeExecution = providerSupportsBuiltinCodeExecution(
-      provider?.providerType,
-      selection.modelId,
-      provider?.baseUrl,
-      provider?.apiType,
-    );
-    const supportsBuiltinImageGeneration =
-      providerSupportsBuiltinImageGeneration(
-        provider?.providerType,
-        selection.modelId,
-        provider?.baseUrl,
-        provider?.apiType,
-      );
-    const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
-      provider?.providerType,
-    );
-    // Kimi's k2.6/k2.5 default to thinking enabled server-side, so the Think pill comes up clicked. Search stays
-    // off; the composer's mutual-exclusion handlers flip the two. Per https://platform.kimi.ai/docs/models.
-    const isKimi =
-      !adopted &&
-      kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
-    // The chat's saved Thinking: the outgoing model may have constrained the live flag.
-    const adoptedThinking = adopted
-      ? (threadScopedOverride("reasoningEnabled") ?? state.reasoningEnabled)
-      : state.reasoningEnabled;
-    // Web search on by default only for Anthropic and OpenAI, both with structured citations.
-    // OpenRouter and Kimi work on opt-in but are less reliable.
-    const searchOnByDefault =
-      supportsBuiltinWebSearch &&
-      (provider?.providerType === "anthropic" ||
-        provider?.providerType === "openai");
-    // Open chat's pills, then New chat's remembered ones; else a model switch reverts to global.
-    const storedToolsEnabled =
-      threadScopedOverride("toolsEnabled") ??
-      rememberedModelPill("toolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_TOOLS_ENABLED_KEY);
-    const storedCodeToolsEnabled =
-      threadScopedOverride("codeToolsEnabled") ??
-      rememberedModelPill("codeToolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-    const storedWebFetchToolsEnabled =
-      threadScopedOverride("webFetchToolsEnabled") ??
-      rememberedModelPill("webFetchToolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
-    // Unsloth runs Search and Code itself for any capable provider, so a self-hosted connection has no
-    // hosted flag to key off; keying on those alone dropped the saved preference.
-    const supportsStudioToolsHere =
-      providerModelSupportsStudioTools(
-        provider?.providerType,
-        selection.modelId,
-      ) === true;
-    const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
-    const canRunCode = codeToolCanRun({
-      hostedCodeExecutionForThisTurn: supportsBuiltinCodeExecution,
-      providerHostsCodeExecution: providerHostsCodeExecution(
-        provider?.providerType,
-        provider?.baseUrl,
-        provider?.apiType,
-      ),
-      supportsStudioTools: supportsStudioToolsHere,
-    });
-    const nextToolsEnabled = canSearch
-      ? isKimi
-        ? false
-        : (storedToolsEnabled ?? searchOnByDefault)
-      : false;
     useChatRuntimeStore.setState({
-      supportsReasoning: reasoningCaps.supportsReasoning,
-      reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
-      reasoningStyle: reasoningCaps.reasoningStyle,
-      supportsReasoningOff: reasoningCaps.supportsReasoningOff,
-      reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
-      reasoningEffort: nextReasoningEffort,
-      reasoningEnabled: reasoningCaps.supportsReasoning
-        ? reasoningCaps.supportsReasoningOff
-          ? isKimi
-            ? true
-            : adoptedThinking
-          : true
-        : adoptedThinking,
-      supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
+      ...externalModelCapabilities({
+        checkpoint: inferenceCheckpoint,
+        provider,
+        modelId: selection.modelId,
+        reasoning: reasoningCaps,
+        keepsChoices: adopted,
+        reasoningEnabled: state.reasoningEnabled,
       }),
-      supportsTools: supportsStudioToolsHere,
-      deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
-        .deepResearchEnabled,
-      supportsBuiltinWebSearch,
-      supportsBuiltinCodeExecution,
-      supportsBuiltinImageGeneration,
-      supportsBuiltinWebFetch,
-      toolsEnabled: nextToolsEnabled,
-      codeToolsEnabled: canRunCode ? (storedCodeToolsEnabled ?? false) : false,
-      // Default Fetch off (Anthropic bills per fetch); deliberate opt-in.
-      webFetchToolsEnabled: supportsBuiltinWebFetch
-        ? (storedWebFetchToolsEnabled ?? false)
-        : false,
+      reasoningEffort: nextReasoningEffort,
     });
     // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
     // model, and hydration refreshes what it reads, so it has to be applied last.
@@ -4713,6 +4607,7 @@ export function ChatPage({
             }
             // Cancellation can finish after clearCheckpoint; reapply the full external capability state.
             if (externalCapabilityPatch) {
+              externalCapabilityPatch = withNewerChoices(externalCapabilityPatch, live, value);
               useChatRuntimeStore.setState(externalCapabilityPatch);
             }
           });
@@ -4735,6 +4630,9 @@ export function ChatPage({
           },
         );
         const effortLevels = reasoningCaps.reasoningEffortLevels;
+        // Going back to the chat's own model while a local one loads is not a fresh pick either.
+        const keepsChoices =
+          meta?.adoptOnly === true || value === currentCheckpoint;
         const pinnedEffort = externalReasoningTakesEffort(reasoningCaps)
           ? pinnedReasoningEffort(value, effortLevels)
           : null;
@@ -4748,7 +4646,7 @@ export function ChatPage({
               ? (takeEffortDisplacedByPin() ?? store.reasoningEffort)
               : store.reasoningEffort,
           pinned: pinnedEffort,
-          restore: meta?.adoptOnly === true,
+          restore: keepsChoices,
         });
         if (pinnedEffort && nextReasoningEffort !== store.reasoningEffort) {
           noteEffortDisplacedByPin(store.reasoningEffort);
@@ -4758,74 +4656,7 @@ export function ChatPage({
           selectedProvider?.providerType === "openrouter" &&
           selectedExternal?.modelId === "openrouter/free";
         store.setCheckpoint(value, null);
-        const supportsBuiltinWebSearch = providerSupportsBuiltinWebSearch(
-          selectedProvider?.providerType,
-          selectedExternal?.modelId,
-          selectedProvider?.baseUrl,
-        );
-        const supportsBuiltinCodeExecution =
-          providerSupportsBuiltinCodeExecution(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          );
-        const supportsBuiltinImageGeneration =
-          providerSupportsBuiltinImageGeneration(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          );
-        const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
-          selectedProvider?.providerType,
-        );
-        // See sibling useEffect: Kimi's k2.x default to thinking enabled. Search stays off; the
-        // composer's mutual exclusion flips them.
-        const isKimi =
-          !meta?.adoptOnly &&
-          kimiSearchExcludesThinking(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-          );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
-        const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
-          : store.reasoningEnabled;
-        // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
-        const searchOnByDefault =
-          supportsBuiltinWebSearch &&
-          (selectedProvider?.providerType === "anthropic" ||
-            selectedProvider?.providerType === "openai");
-        const storedToolsEnabled =
-          threadScopedOverride("toolsEnabled") ??
-          loadOptionalBool(CHAT_TOOLS_ENABLED_KEY);
-        const storedCodeToolsEnabled =
-          threadScopedOverride("codeToolsEnabled") ??
-          loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-        const storedWebFetchToolsEnabled =
-          threadScopedOverride("webFetchToolsEnabled") ??
-          loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
-        const supportsStudioToolsHere =
-          providerModelSupportsStudioTools(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-          ) === true;
-        const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
-        const canRunCode = codeToolCanRun({
-          hostedCodeExecutionForThisTurn: supportsBuiltinCodeExecution,
-          providerHostsCodeExecution: providerHostsCodeExecution(
-            selectedProvider?.providerType,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          ),
-          supportsStudioTools: supportsStudioToolsHere,
-        });
-        const nextToolsEnabled = canSearch
-          ? isKimi
-            ? false
-            : (storedToolsEnabled ?? searchOnByDefault)
-          : false;
         externalCapabilityPatch = {
           activeGgufVariant: null,
           ...loadedContextFields(null),
@@ -4834,36 +4665,15 @@ export function ChatPage({
           // Clear previous-model counters, including per-thread copies, or stale stats show.
           contextUsage: null,
           contextUsageByThreadId: {},
-          supportsReasoning: reasoningCaps.supportsReasoning,
-          reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
-          reasoningStyle: reasoningCaps.reasoningStyle,
-          supportsReasoningOff: reasoningCaps.supportsReasoningOff,
-          reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
-          reasoningEffort: nextReasoningEffort,
-          reasoningEnabled: reasoningCaps.supportsReasoning
-            ? reasoningCaps.supportsReasoningOff
-              ? isKimi
-                ? true
-                : adoptedThinking
-              : true
-            : adoptedThinking,
-          supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
+          ...externalModelCapabilities({
+            checkpoint: value,
+            provider: selectedProvider,
+            modelId: selectedExternal?.modelId,
+            reasoning: reasoningCaps,
+            keepsChoices,
+            reasoningEnabled: store.reasoningEnabled,
           }),
-          supportsTools: supportsStudioToolsHere,
-          supportsBuiltinWebSearch,
-          supportsBuiltinCodeExecution,
-          supportsBuiltinImageGeneration,
-          supportsBuiltinWebFetch,
-          toolsEnabled: nextToolsEnabled,
-          codeToolsEnabled: canRunCode
-            ? (storedCodeToolsEnabled ?? false)
-            : false,
-          webFetchToolsEnabled: supportsBuiltinWebFetch
-            ? (storedWebFetchToolsEnabled ?? false)
-            : false,
+          reasoningEffort: nextReasoningEffort,
           ...(stillOnOpenRouterFree ? {} : { lastOpenRouterChosenModel: null }),
         };
         useChatRuntimeStore.setState(externalCapabilityPatch);
