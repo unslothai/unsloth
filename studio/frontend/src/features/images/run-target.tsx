@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { CloudIcon, ComputerIcon } from "@hugeicons/core-free-icons";
+import { ComputerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
-import { InfoHint } from "@/components/ui/info-hint";
 import {
   Select,
   SelectContent,
@@ -19,29 +16,19 @@ import {
 import { ApiProviderLogo } from "@/features/chat";
 import { newConnectionRequest } from "@/features/chat/external-providers";
 import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import { PANEL_SELECT, PanelRow, PanelSelect } from "@/features/create";
 import type { ExternalModelOption } from "@/features/model-picker/components/model-selector/types";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
   choiceOptionLabel,
   type ConnectedImageModel,
   connectedChoiceValues,
-  connectionToOpen,
   lostComputer,
   runNote,
   type UnreachableComputer,
 } from "./lib/connected-models";
 
-const LAST_CONNECTED_KEY = "unsloth_images_connected_model";
-
-function lastConnected(): string | null {
-  try {
-    return localStorage.getItem(LAST_CONNECTED_KEY);
-  } catch {
-    return null;
-  }
-}
-
+const LOCAL = "local";
 const isComputer = (model: ExternalModelOption) => model.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
 
 function byProvider(models: readonly ExternalModelOption[]) {
@@ -73,24 +60,6 @@ export function RunTarget({
   onPick: (id: string) => void;
   onLocal: () => void;
 }) {
-  const [asking, setAsking] = useState(false);
-  const connected = value !== null || (asking && models.length === 0);
-  const pick = (id: string) => {
-    try {
-      localStorage.setItem(LAST_CONNECTED_KEY, id);
-    } catch {
-    }
-    onPick(id);
-  };
-  const change = (target: string) => {
-    setAsking(target === "connected");
-    if (target === "local") {
-      onLocal();
-      return;
-    }
-    const id = connectionToOpen(models, unreachable, lastConnected());
-    if (id) pick(id);
-  };
   const openConnections = () => useSettingsDialogStore.getState().openDialog("connections");
   const openAddComputer = () =>
     useSettingsDialogStore.getState().openConnectionSettings(newConnectionRequest(REMOTE_UNSLOTH_PROVIDER_TYPE));
@@ -100,70 +69,28 @@ export function RunTarget({
   const offKey = (computer: UnreachableComputer) => `off:${computer.provider_id}`;
 
   return (
-    <div data-testid="images-run-target" className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          Run on
-          <InfoHint>
-            This computer uses the model you load above. Connected uses an image model of a provider you added in
-            Settings, such as OpenAI or Google Gemini, or the one loaded on another computer running Unsloth.
-          </InfoHint>
-        </span>
-        <PillTabs
-          compact
-          fit
-          ariaLabel="Where to run"
+    <div data-testid="images-run-target" className="grid gap-1.5">
+      <PanelRow
+        label="Run on"
+        hint="This computer uses the model you load above. Or pick an image model of a provider you added, such as OpenAI or Google Gemini, or the one loaded on another computer running Unsloth."
+      >
+        <Select
+          value={checking ? "" : lost ? offKey(lost) : (value ?? LOCAL)}
+          onValueChange={(id) => {
+            if (id === LOCAL) onLocal();
+            else if (id === "add") openConnections();
+            else if (id === "computer") openAddComputer();
+            else onPick(id);
+          }}
           disabled={disabled}
-          value={connected ? "connected" : "local"}
-          onValueChange={change}
-          tabs={[
-            {
-              value: "local",
-              label: "This computer",
-              icon: <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />,
-            },
-            {
-              value: "connected",
-              label: "Connected",
-              icon: <HugeiconsIcon icon={CloudIcon} className="size-3.5 shrink-0" />,
-            },
-          ]}
-        />
-      </div>
-      {connected && value === null && (
-        <div className="space-y-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
-          {unreachable.map((computer) => (
-            <p key={computer.provider_id}>
-              <span className="font-medium text-foreground">{computer.provider_name}</span>: {computer.problem}
-            </p>
-          ))}
-          <p>
-            Add OpenAI, Google Gemini or your own image server once, and its image models show up here and in chat&apos;s
-            Create image. Another computer running Unsloth works too.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openConnections}>
-              Add a provider
-            </Button>
-            {unreachable.length === 0 && (
-              <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openAddComputer}>
-                Another computer…
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {value !== null && (
-        <>
-          <Select
-            value={checking ? "" : lost ? offKey(lost) : value}
-            onValueChange={(id) => (id === "add" ? openConnections() : id === "computer" ? openAddComputer() : pick(id))}
-            disabled={disabled}
-          >
-            <SelectTrigger aria-label="Connected image model" className="w-full">
-              <SelectValue placeholder="Checking the connection…" />
-            </SelectTrigger>
-            <SelectContent>
+        >
+          <SelectTrigger aria-label="Where to run" className={PANEL_SELECT}>
+            <SelectValue placeholder="Checking the connection…" />
+          </SelectTrigger>
+          <SelectContent align="end" className="create-menu">
+            <SelectGroup>
+              <SelectItem value={LOCAL}>This computer</SelectItem>
+            </SelectGroup>
               {computers.length + unreachable.length > 0 && (
                 <SelectGroup>
                   <SelectLabel>Other computers</SelectLabel>
@@ -216,15 +143,14 @@ export function RunTarget({
                   <SelectItem value="computer">Another computer…</SelectItem>
                 )}
               </SelectGroup>
-            </SelectContent>
-          </Select>
+          </SelectContent>
+        </Select>
+      </PanelRow>
           {(hosted || lost) && (
-            <p role={lost ? "status" : undefined} className="text-ui-11 leading-snug text-muted-foreground">
+            <p role={lost ? "status" : undefined} className="text-ui-12 leading-snug text-muted-foreground">
               {hosted ? runNote(hosted) : `${lost?.provider_name}: ${lost?.problem}`}
             </p>
           )}
-        </>
-      )}
     </div>
   );
 }
@@ -240,23 +166,13 @@ export function ConnectedModelSettings({
 }) {
   const current = connectedChoiceValues(model, values);
   return model.choices.map((choice) => (
-    <div key={choice.field} className="grid gap-1.5">
-      <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-        {choice.label}
-        {choice.hint ? <InfoHint>{choice.hint}</InfoHint> : null}
-      </span>
-      <Select value={current[choice.field]} onValueChange={(value) => onChange(choice.field, value)}>
-        <SelectTrigger aria-label={choice.label} className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {choice.options.map((option) => (
-            <SelectItem key={option} value={option}>
-              {choiceOptionLabel(option)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <PanelSelect
+      key={choice.field}
+      label={choice.label}
+      hint={choice.hint}
+      value={current[choice.field]}
+      onChange={(value) => onChange(choice.field, value)}
+      options={choice.options.map((option) => [option, choiceOptionLabel(option)])}
+    />
   ));
 }

@@ -22,6 +22,7 @@ import {
   COMPOSER_INPUT,
   COMPOSER_NOTE,
   COMPOSER_RUN,
+  PanelGroup,
   COMPOSER_STOP,
   ComposerPrompt,
   StopRing,
@@ -339,56 +340,23 @@ export function TtsRailFields({
         </ComposerPrompt>
       )}
       {toolPanels}
-      {/* Always shown: where the model loads is an advanced choice on every audio page. */}
-      <RailAdvanced
-        description={
-          musicGeneration
-            ? "Generation length and model options. Changes apply to the next audio clip."
-            : samplingControls
-              ? "Generation sampling. Changes apply to the next audio clip."
-              : audioOptionSpecs.length > 0
-                ? "Model options. Changes apply to the next audio clip."
-                : "Where the model loads. Changes apply to the next load."
-        }
-      >
-        {/* Fields keep the rail's own spacing; the shared disclosure packs its children tighter. */}
-        <div className="flex flex-col gap-6">
-          {/* Field inlined: its label needs a form control, and PillTabs is a tablist. */}
-          <div className="grid gap-2">
-            <span className="text-ui-13 font-medium text-foreground">
-              Load model into
-            </span>
-            <PillTabs
-              ariaLabel="Load model into"
-              value={audioDevice === "cpu" ? "cpu" : "auto"}
-              disabled={busy !== null}
-              onValueChange={(value) => {
-                const next = value === "cpu" ? "cpu" : "auto";
-                if (next === audioDevice) return;
-                // MiniMax needs CUDA; the backend refusal cannot save an already-ejected model.
-                if (next === "cpu" && status?.audio_type === "minimax_music3") {
-                  toast.info(
-                    "MiniMax Music 3 needs a GPU, so it cannot be held in CPU RAM.",
-                  );
-                  return;
-                }
-                setAudioDeviceState(next);
-                if (ttsLoaded) handleEject();
-              }}
-              fit={true}
-              className="h-[calc(30px*var(--ui-space-scale,1))] self-start [&>button]:h-[calc(30px*var(--ui-space-scale,1))] [&>button]:px-6"
-              tabs={[
-                { value: "auto", label: "GPU when available" },
-                { value: "cpu", label: "CPU RAM" },
-              ]}
-            />
-            {/* Phrased as the next load: another client may have loaded the model on the other device. */}
-            <p className="text-ui-12 leading-normal text-muted-foreground">
-              {audioDevice === "cpu"
-                ? "New loads go into system RAM instead of the GPU. Slower to generate, and no GPU memory is used."
-                : "New loads use the GPU when there is one, and the CPU otherwise."}
-            </p>
-          </div>
+      <RailAdvanced>
+        <PanelGroup
+          title="Sound"
+          action={
+            Object.keys(audioOptionValues).length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-mr-2 h-6 rounded-full px-2 text-ui-12 text-muted-foreground"
+                onClick={handleAudioOptionsReset}
+              >
+                Reset
+              </Button>
+            )
+          }
+        >
           {!musicGeneration && samplingControls ? (
             <ParamSlider
               label="Temperature"
@@ -436,28 +404,47 @@ export function TtsRailFields({
             />
           ) : null}
           {audioOptionSpecs.length > 0 ? (
-            <>
-              <AudioOptionFields
-                specs={audioOptionSpecs}
-                values={audioOptionValues}
-                onChange={handleAudioOptionChange}
-                disabled={busy === "generating"}
-                family={status?.audio_family}
-              />
-              {Object.keys(audioOptionValues).length > 0 ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="self-start"
-                  onClick={handleAudioOptionsReset}
-                >
-                  Reset model options
-                </Button>
-              ) : null}
-            </>
+            <AudioOptionFields
+              specs={audioOptionSpecs}
+              values={audioOptionValues}
+              onChange={handleAudioOptionChange}
+              disabled={busy === "generating"}
+              family={status?.audio_family}
+            />
           ) : null}
-        </div>
+        </PanelGroup>
+        {/* Always shown: where the model loads is a choice on every audio page. */}
+        <PanelGroup title="Load model into">
+            <PillTabs
+              ariaLabel="Load model into"
+              value={audioDevice === "cpu" ? "cpu" : "auto"}
+              disabled={busy !== null}
+              onValueChange={(value) => {
+                const next = value === "cpu" ? "cpu" : "auto";
+                if (next === audioDevice) return;
+                // MiniMax needs CUDA; the backend refusal cannot save an already-ejected model.
+                if (next === "cpu" && status?.audio_type === "minimax_music3") {
+                  toast.info(
+                    "MiniMax Music 3 needs a GPU, so it cannot be held in CPU RAM.",
+                  );
+                  return;
+                }
+                setAudioDeviceState(next);
+                if (ttsLoaded) handleEject();
+              }}
+              className="w-full"
+              tabs={[
+                { value: "auto", label: "GPU when available" },
+                { value: "cpu", label: "CPU RAM" },
+              ]}
+            />
+            {/* Phrased as the next load: another client may have loaded the model on the other device. */}
+            <p className="text-ui-12 leading-normal text-muted-foreground">
+              {audioDevice === "cpu"
+                ? "New loads go into system RAM instead of the GPU. Slower to generate, and no GPU memory is used."
+                : "New loads use the GPU when there is one, and the CPU otherwise."}
+            </p>
+        </PanelGroup>
       </RailAdvanced>
     </>
   );

@@ -216,7 +216,7 @@ export function ParamSlider({
   onDraft?: (value: number | null) => void;
   format?: (value: number) => string | undefined;
   info?: ReactNode;
-  /** Beside an inline slider's label. */
+  /** Beside the label. */
   labelAction?: ReactNode;
   valueSize?: number;
   disabled?: boolean;
@@ -281,6 +281,7 @@ export function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <NumericValueInput
           value={shown}

@@ -25,5 +25,5 @@ test("the tabs follow the run target: a provider, another computer, the loaded m
 
 // The page is one component, so this part of its layout is read from source.
 test("a provider's Edit shows no size of its own", () => {
-  assert.match(PAGE, /!unifiedEditActive && !\(cloud && workflow === "edit"\) && sizeControls/);
+  assert.match(PAGE, /!unifiedEditActive && !\(cloud && workflow === "edit"\) && \(\s*<PanelGroup[\s\S]{0,200}\{sizeControls\}/);
 });

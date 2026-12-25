@@ -70,3 +70,15 @@ export { MediaWall, type WallAction, type WallPending } from "./media-wall";
 export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";
+export {
+  PANEL_SELECT,
+  PanelCount,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSeed,
+  PanelSelect,
+  PanelSlider,
+  PanelSwitch,
+  SizeBoxes,
+} from "./panel-parts";

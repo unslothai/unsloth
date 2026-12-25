@@ -27,7 +27,6 @@ import {
   Clock01Icon,
   Cancel01Icon,
   FlimSlateIcon,
-  HistoryIcon,
   ImageAdd02Icon,
   ImageCropIcon,
   ImageIcon,
@@ -36,7 +35,6 @@ import {
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Shuffle } from "lucide-react";
 
 import {
   AddPictureButton,
@@ -68,14 +66,21 @@ import {
   ToolBar,
   ToolRail,
   WallBar,
+  PanelCount,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSeed,
+  PanelSelect,
+  PanelSlider,
+  PanelSwitch,
+  SizeBoxes,
   StopRing,
   TrainButton,
   type WallPending,
   readPicture,
   wallMedia,
-  wallPrompt,
   ModelSettingsBar,
-  ResetValue,
   announceModelSettings,
   dismissModelSettings,
   loadedModelRef,
@@ -215,12 +220,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { InfoHint } from "@/components/ui/info-hint";
-import { Switch } from "@/components/ui/switch";
-import { useSidebar } from "@/components/ui/sidebar";
 import { NegativePromptField } from "@/components/negative-prompt-field";
 import {
   ASPECT_RATIOS,
-  AspectRatioSelect,
   DimensionSelect,
   matchAspect,
 } from "@/components/media-size-controls";
@@ -295,7 +297,6 @@ import type {
   ExternalModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
-import { ParamSlider } from "@/features/chat";
 import { ModelLoadCompactStatus, ModelLoadDescription } from "@/features/chat/components/model-load-status";
 import {
   MediaGenerationPresetControl,
@@ -659,67 +660,6 @@ const IDLE_PROGRESS: VideoLoadProgress = {
 // What the load toast shows while the backend saves the chat model's context ahead of this load.
 const SAVING_PROGRESS: VideoLoadProgress = { ...IDLE_PROGRESS, phase: "saving_chat_context" };
 
-// Chat's slider, shared with Create. Signature kept for the call sites below.
-function SliderField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-  initial,
-}: {
-  label: string;
-  hint?: ReactNode;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-  /** The model's own value: a reset button shows while `value` differs. */
-  initial?: number;
-}) {
-  return (
-    <ParamSlider
-      inline={true}
-      label={label}
-      info={hint}
-      value={value}
-      min={min}
-      max={max}
-      step={step}
-      onChange={onChange}
-      labelAction={
-        initial !== undefined &&
-        value !== initial && <ResetValue label={label} value={initial} onReset={() => onChange(initial)} />
-      }
-    />
-  );
-}
-
-function Field({
-  label,
-  hint,
-  className,
-  children,
-}: {
-  label: string;
-  hint?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      <div className="flex items-center gap-1">
-        <label className="text-xs font-medium text-muted-foreground">{label}</label>
-        {hint && <InfoHint>{hint}</InfoHint>}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 // "Auto: X" when the backend decided, warning tone when an explicit request was declined.
 function ResolvedBadge({
   status,
@@ -733,10 +673,10 @@ function ResolvedBadge({
   const badge = (
     <span
       className={cn(
-        "shrink-0 rounded-full px-1 py-px text-ui-9 font-medium uppercase tracking-wider",
+        "shrink-0 text-ui-11",
         info.tone === "warn"
-          ? "bg-destructive/15 text-destructive"
-          : "bg-muted text-muted-foreground",
+          ? "rounded-full px-1.5 bg-destructive/15 text-destructive"
+          : "text-muted-foreground",
       )}
     >
       {info.label}
@@ -753,7 +693,7 @@ function ResolvedBadge({
 
 function BuildRow({ label, value, badge }: { label: string; value: string; badge?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center justify-between gap-3 text-ui-12">
       <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-muted-foreground">
         {label}
         {badge}
@@ -770,14 +710,7 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
   const loraFuse = loraFuseLabel(status.lora_fuse);
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-border/60 px-2.5 py-2 text-ui-11">
-      <div className="flex items-center gap-1 pb-0.5 text-xs font-medium text-muted-foreground">
-        Loaded build
-        <InfoHint>
-          What the loaded model is actually running, reported by the backend. A control whose
-          requested value could not be used shows it next to that control, with the reason.
-        </InfoHint>
-      </div>
+    <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
       <BuildRow
         label="Transformer"
         value={
@@ -827,7 +760,7 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
             : "Native SDPA"
         }
       />
-    </div>
+    </PanelGroup>
   );
 }
 
@@ -880,56 +813,6 @@ async function installCosmosGuardrail(): Promise<void> {
   } catch (err) {
     toast.error("Could not install cosmos-guardrail", { id, description: failureMessage(err) });
   }
-}
-
-function AdvancedSelect({
-  label,
-  hint,
-  badge,
-  value,
-  onValueChange,
-  options,
-}: {
-  label: string;
-  hint?: ReactNode;
-  badge?: ReactNode;
-  value: string;
-  onValueChange: (v: string) => void;
-  options: ReadonlyArray<SelectOption>;
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs font-medium text-muted-foreground">
-          {label}
-          {hint && <InfoHint>{hint}</InfoHint>}
-          {badge}
-        </span>
-        <Select value={value} onValueChange={onValueChange}>
-          <SelectTrigger className="h-8 w-[min(calc(160px*var(--ui-space-scale,1)),50%)] shrink-0 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {options.map(([v, l, disabledReason]) => (
-              <SelectItem key={v} value={v} className="text-xs" disabled={!!disabledReason}>
-                {disabledReason ? (
-                  // Disabled items take no pointer events, so the reason is shown inline rather than as a tooltip.
-                  <span className="flex flex-col items-start gap-0.5">
-                    <span>{l}</span>
-                    <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-10 leading-snug text-muted-foreground">
-                      {disabledReason}
-                    </span>
-                  </span>
-                ) : (
-                  l
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    </div>
-  );
 }
 
 function ReferenceVideoTrimStatus({
@@ -4251,30 +4134,16 @@ function VideoGenerator({
     );
   const readyToGenerate = hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
 
-  const advancedControls = (
+  const loadControls = (
     <>
-      <AdvancedSelect {...familySelect} badge={<ResolvedBadge status={status} controlKey="family_override" />} />
-      <AdvancedSelect
-        label="Memory"
-        hint="auto measures free VRAM. fast keeps everything resident. balanced streams the transformer. low_vram also streams the text encoders and tiles the VAE decode (lowest VRAM, slowest)."
-        badge={<ResolvedBadge status={status} controlKey="memory_mode" />}
-        value={memoryMode}
-        onValueChange={(v) => setMemoryMode(v as typeof memoryMode)}
-        options={[
-          ["auto", "Auto"],
-          ["fast", "Fast (resident)"],
-          ["balanced", "Balanced"],
-          ["low_vram", "Low VRAM"],
-        ]}
-      />
       {!nativeOnly && (
       <>
-      <AdvancedSelect
+      <PanelSelect
         label="Speed"
         hint="Auto compiles every model at load: a clip takes minutes to denoise, so the one-time compile always pays for itself within a single run. eager = fused kernels, no compile. max adds TF32 + fused QKV, plus the step cache on 20+ step models."
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
-        onValueChange={(v) => setSpeedMode(v as typeof speedMode)}
+        onChange={(v) => setSpeedMode(v as typeof speedMode)}
         options={[
           ["auto", "Auto"],
           ["off", "Off (bit-exact)"],
@@ -4286,12 +4155,12 @@ function VideoGenerator({
       {/* The dense transformer_quant fast path engages only on a full-pipeline load, so gate the
           control and otherwise show why it is unavailable. */}
       {!status?.loaded || status.model_kind === "pipeline" ? (
-        <AdvancedSelect
+        <PanelSelect
           label="Precision"
           hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps plain bf16 for models where quantising was measured as no faster or visibly different, and when the device or memory plan can't take it, so Auto is not always the fastest choice. The header reports what Auto picked. Off always runs bf16."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
-          onValueChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
+          onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
           options={[
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (bf16)"],
@@ -4313,19 +4182,33 @@ function VideoGenerator({
           ]}
         />
       ) : (
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Precision
-          </span>
-          <span className="text-xs text-muted-foreground/60">Full-pipeline models only</span>
-        </div>
+        <PanelRow label="Precision">
+          <span className="text-right text-ui-12 text-muted-foreground">Full pipelines only</span>
+        </PanelRow>
       )}
-      <AdvancedSelect
+      </>
+      )}
+      <PanelSelect
+        label="Memory"
+        hint="auto measures free VRAM. fast keeps everything resident. balanced streams the transformer. low_vram also streams the text encoders and tiles the VAE decode (lowest VRAM, slowest)."
+        badge={<ResolvedBadge status={status} controlKey="memory_mode" />}
+        value={memoryMode}
+        onChange={(v) => setMemoryMode(v as typeof memoryMode)}
+        options={[
+          ["auto", "Auto"],
+          ["fast", "Fast (resident)"],
+          ["balanced", "Balanced"],
+          ["low_vram", "Low VRAM"],
+        ]}
+      />
+      {!nativeOnly && (
+      <>
+      <PanelSelect
         label="Text encoder precision"
         hint={`Shrinks the text encoder to save memory, at some cost to quality. Default lets the model choose, which can be its hosted quantized encoder; pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} Restoring a clip's settings restores the precision it ran with. The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
-        onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
+        onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
         options={withNvfp4Option(
           [
             ["auto", "Default"],
@@ -4338,12 +4221,12 @@ function VideoGenerator({
           nvfp4Diffusion,
         )}
       />
-      <AdvancedSelect
+      <PanelSelect
         label="Attention"
         hint={ATTENTION_SELECT_HINT}
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
-        onValueChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
+        onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
         options={[
           ["auto", "Auto"],
           ["native", "Native SDPA"],
@@ -4352,20 +4235,33 @@ function VideoGenerator({
           ["sage", "SageAttention (INT8)"],
         ]}
       />
-      <AdvancedSelect
+      <PanelSelect
         label={INT8_ATTENTION_LABEL}
         hint={INT8_ATTENTION_HINT}
         badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
         value={int8Attention}
-        onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
+        onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
         options={INT8_ATTENTION_OPTIONS}
       />
+      <PanelSelect
+        label="Step cache"
+        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph; Wan2.2 A14B and LTX-2 run uncached. Auto uses it for text-to-video (no keyframes or references), at or above the step count it was measured at, on Wan2.2 TI2V 5B on every speed tier but Off/Eager, and on HunyuanVideo 1.5 and MiniMax-H3 on Max only. First-Block-Cache reuses the transformer tail across steps (larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
+        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
+        value={transformerCache}
+        onChange={(v) => setTransformerCache(v as typeof transformerCache)}
+        options={[
+          ["auto", "Auto"],
+          ["off", "Off"],
+          ["fbcache", "First-Block-Cache"],
+          ["static", "Static skip"],
+        ]}
+      />
       {gpuChoices.length > 0 && (
-        <AdvancedSelect
+        <PanelSelect
           label="GPU"
           hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one clip is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
-          onValueChange={setSelectedGpu}
+          onChange={setSelectedGpu}
           options={[
             ["auto", "Auto"],
             ...gpuChoices.map(
@@ -4378,34 +4274,24 @@ function VideoGenerator({
           ]}
         />
       )}
-      <AdvancedSelect
-        label="Step cache"
-        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph; Wan2.2 A14B and LTX-2 run uncached. Auto uses it for text-to-video (no keyframes or references), at or above the step count it was measured at, on Wan2.2 TI2V 5B on every speed tier but Off/Eager, and on HunyuanVideo 1.5 and MiniMax-H3 on Max only. First-Block-Cache reuses the transformer tail across steps (larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
-        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
-        value={transformerCache}
-        onValueChange={(v) => setTransformerCache(v as typeof transformerCache)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
-        ]}
-      />
       </>
       )}
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          Live preview
-          <InfoHint>Show a rough preview of the first frame while the clip denoises. Costs no measurable speed and never changes the final video.</InfoHint>
-        </span>
-        <Switch
-          checked={livePreview}
-          onCheckedChange={(on) => setLivePreviewOff(!on)}
-          aria-label="Live preview"
-        />
-      </div>
-      <LoadedBuildSummary status={status} />
     </>
+  );
+  const modelControls = (
+    <PanelSelect
+      {...familySelect}
+      onChange={familySelect.onValueChange}
+      badge={<ResolvedBadge status={status} controlKey="family_override" />}
+    />
+  );
+  const runControls = (
+      <PanelSwitch
+        label="Live preview"
+        hint="Show a rough preview of the first frame while the clip denoises. Costs no measurable speed and never changes the final video."
+        checked={livePreview}
+        onChange={(on) => setLivePreviewOff(!on)}
+      />
   );
 
   const modelPicker = (
@@ -4490,7 +4376,7 @@ function VideoGenerator({
     },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", icon: ImageIcon },
+      { id: "animate", label: "Animate", apart: true, icon: ImageIcon },
       { id: "continue", label: "Continue", icon: ArrowRight02Icon },
       {
         id: "restyle",
@@ -4619,39 +4505,24 @@ function VideoGenerator({
     generateNow();
   });
   const durationField = (
-    <Field
+    <PanelSelect
       label="Duration"
-      hint="Clip length in seconds at the current frame rate. Valid lengths are set by the model's temporal lattice."
-    >
-      <Select
-        value={String(numFrames)}
-        onValueChange={(v) => {
-          const frames = Number(v);
-          setDurationIntentSeconds(frames / fps);
-          setNumFrames(frames);
-        }}
-      >
-        <SelectTrigger className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {durationOptions.map((o) => (
-            <SelectItem key={o.frames} value={String(o.frames)}>
-              {o.seconds.toFixed(1)}s · {o.frames} frames
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+      hint="Clip length at the current frame rate. The model sets which lengths are possible."
+      value={String(numFrames)}
+      onChange={(v) => {
+        const frames = Number(v);
+        setDurationIntentSeconds(frames / fps);
+        setNumFrames(frames);
+      }}
+      options={durationOptions.map((o) => [String(o.frames), `${o.seconds.toFixed(1)} s · ${o.frames} frames`])}
+    />
   );
-  const runsField = (
-    <SliderField
-      label="Runs"
-      hint="How many clips to make, one after another. Each run uses the next seed, so the clips differ and can be reproduced."
+  const clipCount = (
+    <PanelCount
+      label="Clips"
+      hint="Made one after another. Each uses the next seed, so they differ and can be made again."
       value={runs}
-      min={1}
       max={RUNS_MAX}
-      step={1}
       onChange={setRuns}
     />
   );
@@ -4672,31 +4543,34 @@ function VideoGenerator({
       }}
     />
   );
-  const ratioField = (
-      <Field
-        label="Aspect ratio"
-        hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height. With a keyframe or a clip to continue staged, Match source keeps its own shape."
-      >
-        <AspectRatioSelect
-          value={sourceSized ? MATCH_SOURCE : aspect}
-          onValueChange={changeAspect}
-          portrait={sourceSized ? shownSize[1] > shownSize[0] : portrait}
-          onFlip={flipDimensions}
-          extraItems={
-            canvasSource && matchedResolution ? (
-              <SelectItem value={MATCH_SOURCE}>Match source</SelectItem>
-            ) : null
-          }
-        />
-      </Field>
+  // Only worth a place at the top when there is something to choose, or this computer cannot make video.
+  const runOnFirst = hosted !== null || connectedModels.length > 0 || localRefusal !== null;
+  const runOnRow = (
+    <VideoRunOn
+      models={connectedModels}
+      hosted={hosted}
+      localReason={
+        localRefusal && (
+          <p className="text-ui-12 leading-snug text-muted-foreground">
+            {localRefusal}
+          </p>
+        )
+      }
+      onPick={setGenerator}
+      onLocal={() => setGenerator("")}
+    />
   );
-  const sizeFields = (
+  const sizeHint = `Sizes go in steps of ${sizeLimits.multiple} pixels. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes may lower quality.`;
+  const sizeControls = (
     <>
-      <Field
-        label="Resolution"
-        hint={`Width and height in pixels, in steps of ${sizeLimits.multiple}. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes keep about the same pixel count and may lower quality.`}
-      >
-        <div className="flex items-center gap-2">
+      {ratioTiles}
+      {canvasSource && matchedResolution && !sourceSized && (
+        <Button type="button" size="sm" variant="secondary" onClick={() => changeAspect(MATCH_SOURCE)}>
+          Match the {startFrom === "continue" ? "clip" : "picture"}
+        </Button>
+      )}
+      <SizeBoxes
+        width={
           <DimensionSelect
             icon={ArrowLeftRightIcon}
             label="Width"
@@ -4705,6 +4579,8 @@ function VideoGenerator({
             options={dimOptions}
             snap={(n) => snapVideoDim(n, sizeLimits)}
           />
+        }
+        height={
           <DimensionSelect
             icon={ArrowUpDownIcon}
             label="Height"
@@ -4713,49 +4589,25 @@ function VideoGenerator({
             options={dimOptions}
             snap={(n) => snapVideoDim(n, sizeLimits)}
           />
-        </div>
-        {!sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
-          <p className="text-ui-11 leading-snug text-muted-foreground">
-            Not one of the model's trained sizes, so quality may be lower.
-          </p>
-        )}
-      </Field>
-
-      <Field
+        }
+        onFlip={flipDimensions}
+      />
+      {!sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
+        <p className="text-ui-12 leading-snug text-muted-foreground">
+          Not one of the model&apos;s trained sizes, so quality may be lower.
+        </p>
+      )}
+      <PanelSelect
         label="Trained sizes"
         hint="The sizes the loaded model was trained at, which give the best quality. Portrait sizes are marked."
-      >
-        <Select
-          value={trainedSizeValue(videoSize, sizeLimits, sourceSized)}
-          onValueChange={(v) => {
-            const preset = resolutionPresets.find(([w, h]) => `${w}x${h}` === v);
-            if (preset) applySize(preset[0], preset[1]);
-          }}
-        >
-          <SelectTrigger aria-label="Trained sizes" className="w-full">
-            <SelectValue placeholder="Choose a trained size" />
-          </SelectTrigger>
-          <SelectContent>
-            {resolutionPresets.map(([w, h]) => (
-              <SelectItem key={`${w}x${h}`} value={`${w}x${h}`}>
-                {w} × {h}
-                {h > w ? " (portrait)" : ""}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-    </>
-  );
-  const sizePopover = (
-    <>
-      {ratioTiles}
-      {canvasSource && matchedResolution && !sourceSized && (
-        <Button type="button" size="sm" variant="secondary" onClick={() => changeAspect(MATCH_SOURCE)}>
-          Match the {startFrom === "continue" ? "clip" : "picture"}
-        </Button>
-      )}
-      {sizeFields}
+        value={trainedSizeValue(videoSize, sizeLimits, sourceSized)}
+        placeholder="Choose"
+        onChange={(v) => {
+          const preset = resolutionPresets.find(([w, h]) => `${w}x${h}` === v);
+          if (preset) applySize(preset[0], preset[1]);
+        }}
+        options={resolutionPresets.map(([w, h]) => [`${w}x${h}`, `${w} × ${h}${h > w ? " (portrait)" : ""}`])}
+      />
     </>
   );
 
@@ -5044,7 +4896,7 @@ function VideoGenerator({
                     />
                     {!hosted && (
                       <>
-                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizePopover}>
+                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeControls}>
                           {shownSize[0]} × {shownSize[1]}
                         </ComposerChip>
                         <ComposerChip
@@ -5053,7 +4905,7 @@ function VideoGenerator({
                           popover={
                             <>
                               {durationField}
-                              {runsField}
+                              {clipCount}
                             </>
                           }
                         >
@@ -5155,53 +5007,23 @@ function VideoGenerator({
             }
           >
             <div className={CREATE_PANEL_BODY}>
-              <VideoRunOn
-                models={connectedModels}
-                hosted={hosted}
-                localReason={
-                  localRefusal && (
-                    <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-snug text-muted-foreground">
-                      {localRefusal}
-                    </p>
-                  )
-                }
-                onPick={setGenerator}
-                onLocal={() => setGenerator("")}
-              />
-              {!hosted && shownModel && shownSettings && (
-                <ModelSettingsBar
-                  kind="video"
-                  model={shownModel}
-                  settings={shownSettings}
-                  current={{
-                    steps,
-                    guidance,
-                    ...(sourceSized ? {} : { width: videoSize[0], height: videoSize[1] }),
-                  }}
-                  changed={settingsChanged}
-                  onApply={(recipe) => {
-                    setSteps(recipe.steps);
-                    setGuidance(recipe.guidance);
-                    if (recipe.source === "saved" && recipe.width && recipe.height) {
-                      applySize(recipe.width, recipe.height);
-                    }
-                  }}
-                />
-              )}
+              {runOnFirst && <PanelGroup>{runOnRow}</PanelGroup>}
               {supportsKeyframes && (
-                <div className="grid gap-2" data-testid="video-keyframes">
-                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    {supportsLastFrame ? "Start and end frame" : "Start frame"}
-                    <InfoHint>
+                <PanelGroup
+                  title={supportsLastFrame ? "Start and end frame" : "Start frame"}
+                  hint={
+                    <>
                       {supportsLastFrame
                         ? "Optional. A start frame animates that picture; an end frame makes the clip land on one; both make it travel between them. Text-to-video is what you get with neither. The start frame is stretched onto the canvas and the end frame is centre-cropped, which is how the model was conditioned."
                         : "Optional. The clip starts on this picture and animates it (image-to-video); without one it is text-to-video. Match source picks the resolution preset closest to the picture's shape, and the picture is centre-cropped onto it."}
-                    </InfoHint>
-                  </span>
+                    </>
+                  }
+                >
+                <div className="grid gap-2" data-testid="video-keyframes">
                   <div className={supportsLastFrame ? "grid grid-cols-2 gap-2" : "grid gap-2"}>
                     {supportsFirstFrame && (
                       <div className="grid gap-1.5">
-                        <span className="text-ui-11 text-muted-foreground/70">Start frame</span>
+                        <span className={cn("text-ui-11 text-muted-foreground/70", !supportsLastFrame && "hidden")}>Start frame</span>
                         <ImageDropzone
                           key={restoreGeneration}
                           value={firstFrame}
@@ -5238,20 +5060,22 @@ function VideoGenerator({
                     </p>
                   )}
                 </div>
+                </PanelGroup>
               )}
 
               {supportsReferences && (
-                <div className="grid gap-2">
-                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    References
-                    <InfoHint>
+                <PanelGroup
+                  title="References"
+                  hint={
+                    <>
                       Lock the clip to a character, style, motion, camera move or voice. Name them in
                       the prompt by the tags below -- "use the cat from &lt;Picture 1&gt;, match the
                       shot rhythm of &lt;Video 1&gt;" -- since order is what the model reads them by.
                       At most 9 pictures, 3 videos and 3 audio clips, 12 in all. Audio needs a picture
                       or a video to go with it.
-                    </InfoHint>
-                  </span>
+                    </>
+                  }
+                >
 
                   <div className="grid grid-cols-3 gap-2">
                     {referenceImages.map((image, index) => (
@@ -5500,7 +5324,7 @@ function VideoGenerator({
                   )}
 
                   {canPickReferenceSize && (
-                    <Field
+                    <PanelField
                       label="Reference detail"
                       hint="How reference pictures are sized. Match keeps them at the clip's own pixel area. Max encodes them at 2048px for stronger identity fidelity, and rides every sampling step, so it can be several times slower."
                     >
@@ -5516,22 +5340,24 @@ function VideoGenerator({
                           <SelectItem value="max">Max (2048px, slower)</SelectItem>
                         </SelectContent>
                       </Select>
-                    </Field>
+                    </PanelField>
                   )}
-                </div>
+                </PanelGroup>
               )}
 
               {supportsContinuation && (
-                <div className="grid gap-2" data-testid="video-continuation">
-                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    Continue a clip
-                    <InfoHint>
+                <PanelGroup
+                  title="Continue a clip"
+                  hint={
+                    <>
                       Optional, and instead of a start frame. The new clip starts on 5 frames of this
                       one and generates what happens next; describe that in the prompt. Up to 15
                       seconds. Its frames are matched to the frame rate; Match source sizes the video to
                       the clip's shape, and any other resolution centre-crops it.
-                    </InfoHint>
-                  </span>
+                    </>
+                  }
+                >
+                <div className="grid gap-2" data-testid="video-continuation">
                   <ReferenceMediaPicker
                     key={restoreGeneration}
                     kind="video"
@@ -5561,7 +5387,7 @@ function VideoGenerator({
                           {continuationDurationWarning(continuationClip.durationSeconds)}
                         </p>
                       )}
-                      <Field
+                      <PanelField
                         label="Continue"
                         hint="From its last frames picks up where the clip ends. From its first frames keeps its opening 5 frames and generates a new version of what follows."
                       >
@@ -5580,10 +5406,11 @@ function VideoGenerator({
                             ))}
                           </SelectContent>
                         </Select>
-                      </Field>
+                      </PanelField>
                     </>
                   )}
                 </div>
+                </PanelGroup>
               )}
 
               {cropPictureIndex !== null && referenceImages[cropPictureIndex] && (
@@ -5604,59 +5431,90 @@ function VideoGenerator({
               )}
 
               {hosted ? (
-                <ConnectedVideoFields model={hosted} kept={connectedSettings} onChange={setConnectedSettings} />
+                <PanelGroup title="Clip">
+                  <ConnectedVideoFields model={hosted} kept={connectedSettings} onChange={setConnectedSettings} />
+                </PanelGroup>
               ) : (
                 <>
-                  {ratioField}
-                  {sizeFields}
-                  {durationField}
+                  <PanelGroup title="Size" hint={sizeHint}>
+                    {sizeControls}
+                  </PanelGroup>
+                  <PanelGroup title="Length">
+                    {durationField}
+                    {fpsOptions == null ? (
+                      <PanelRow label="Frame rate" hint="Playback frame rate, fixed per model.">
+                        <span className="text-ui-13 tabular-nums text-muted-foreground">{fps} fps</span>
+                      </PanelRow>
+                    ) : status?.defaults?.fps_choices?.length ? (
+                      <PanelSelect
+                        label="Frame rate"
+                        hint="Frames per second the model generates and the clip plays at. The durations above follow it."
+                        value={String(fps)}
+                        onChange={(v) => setPickedFps(Number(v))}
+                        options={fpsOptions.map((f) => [String(f), `${f} fps`])}
+                      />
+                    ) : (
+                      <PanelSlider
+                        label="Frame rate"
+                        hint={`Frames per second the model generates and the clip plays at (${fpsOptions[0]} to ${fpsOptions[fpsOptions.length - 1]}). Durations above follow it.`}
+                        value={fps}
+                        min={fpsOptions[0]}
+                        max={fpsOptions[fpsOptions.length - 1]}
+                        step={1}
+                        onChange={(v) => setPickedFps(Math.round(v))}
+                      />
+                    )}
+                  </PanelGroup>
+                  <PanelGroup title="Quality" action={!hosted && shownModel && shownSettings && (
+                <ModelSettingsBar
+                  kind="video"
+                  model={shownModel}
+                  settings={shownSettings}
+                  current={{
+                    steps,
+                    guidance,
+                    ...(sourceSized ? {} : { width: videoSize[0], height: videoSize[1] }),
+                  }}
+                  changed={settingsChanged}
+                  onApply={(recipe) => {
+                    setSteps(recipe.steps);
+                    setGuidance(recipe.guidance);
+                    if (recipe.source === "saved" && recipe.width && recipe.height) {
+                      applySize(recipe.width, recipe.height);
+                    }
+                  }}
+                />
+              )}>
+                    <PanelSlider
+                      label="Steps"
+                      hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+                      value={steps}
+                      min={1}
+                      max={100}
+                      step={1}
+                      onChange={setSteps}
+                      initial={shownSettings?.start.steps}
+                    />
+                    {status?.supports_cfg !== false && (
+                      <PanelSlider
+                        label="Guidance"
+                        hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+                        value={guidance}
+                        min={0}
+                        max={20}
+                        step={0.5}
+                        onChange={setGuidance}
+                        initial={shownSettings?.start.guidance}
+                      />
+                    )}
+                  </PanelGroup>
                 </>
               )}
-              {runsField}
-              {(!hosted || hosted.supports_seed) && (
-              <Field
-                label="Seed"
-                hint="Leave empty for a fresh random seed each run."
-                className="pt-2"
-              >
-                <div className="flex items-center gap-2">
-                  <Input
-                    placeholder="Random if empty"
-                    value={seed}
-                    onChange={(e) => setSeed(e.target.value)}
-                    className="flex-1"
-                  />
-                  <div className="flex shrink-0 items-center">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Random seed"
-                      title="Random seed each run"
-                      disabled={seed === ""}
-                      onClick={() => setSeed("")}
-                    >
-                      <Shuffle className="size-4" strokeWidth={1.5} />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Reuse last seed"
-                      title={lastSeed === null ? "No clip generated yet" : `Reuse last seed (${lastSeed})`}
-                      disabled={lastSeed === null}
-                      onClick={() => {
-                        if (lastSeed !== null) setSeed(String(lastSeed));
-                      }}
-                    >
-                      <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
-                    </Button>
-                  </div>
-                </div>
-              </Field>
-              )}
+              <PanelGroup title="Output">
+                {clipCount}
+                {(!hosted || hosted.supports_seed) && <PanelSeed value={seed} last={lastSeed} onChange={setSeed} />}
+              </PanelGroup>
+              <PanelGroup title="Prompt">
                 {supportsNegative && (
                   <NegativePromptField
                     value={negativePrompt}
@@ -5670,70 +5528,7 @@ function VideoGenerator({
                     }
                   />
                 )}
-                {!hosted && (
-                  <>
-                    {fpsOptions == null ? (
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                          Frame rate
-                          <InfoHint>Playback frame rate, fixed per model.</InfoHint>
-                        </span>
-                        <span className="font-mono text-xs font-medium text-foreground">{fps} fps</span>
-                      </div>
-                    ) : status?.defaults?.fps_choices?.length ? (
-                      <Field
-                        label="Frame rate"
-                        hint="Frames per second the model generates and the clip plays at. Durations above follow it."
-                      >
-                        <Select value={String(fps)} onValueChange={(v) => setPickedFps(Number(v))}>
-                          <SelectTrigger aria-label="Frame rate">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {fpsOptions.map((f) => (
-                              <SelectItem key={f} value={String(f)}>
-                                {f} fps
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </Field>
-                    ) : (
-                      <SliderField
-                        label="Frame rate"
-                        hint={`Frames per second the model generates and the clip plays at (${fpsOptions[0]} to ${fpsOptions[fpsOptions.length - 1]}). Durations above follow it.`}
-                        value={fps}
-                        min={fpsOptions[0]}
-                        max={fpsOptions[fpsOptions.length - 1]}
-                        step={1}
-                        onChange={(v) => setPickedFps(Math.round(v))}
-                      />
-                    )}
-
-                    <SliderField
-                      label="Steps"
-                      hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
-                      value={steps}
-                      min={1}
-                      max={100}
-                      step={1}
-                      onChange={setSteps}
-                      initial={shownSettings?.start.steps}
-                    />
-                    {status?.supports_cfg !== false && (
-                      <SliderField
-                        label="Guidance"
-                        hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
-                        value={guidance}
-                        min={0}
-                        max={20}
-                        step={0.5}
-                        onChange={setGuidance}
-                        initial={shownSettings?.start.guidance}
-                      />
-                    )}
-                  </>
-                )}
+              </PanelGroup>
                 {!hosted && loraCapable && (
                   <VideoLoraField
                     catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
@@ -5747,11 +5542,13 @@ function VideoGenerator({
                   />
                 )}
               {!hosted && (
-                <AdvancedSettings changed={flowShift !== null || audioFlowShift !== null}>
-                {!hosted && (
-                  <>
+                <AdvancedSettings
+                  about="Motion, speed, memory and model"
+                  changed={flowShift !== null || audioFlowShift !== null}
+                >
+                  <PanelGroup title="Sampling">
                     {defaultFlowShift != null && (
-                      <SliderField
+                      <PanelSlider
                         label="Motion shift"
                         hint="Sigma shift of the video schedule. Higher spends more of the schedule at high noise, which reads as more motion and less fine detail. MiniMax-H3 ships 12."
                         value={flowShift ?? defaultFlowShift}
@@ -5762,7 +5559,7 @@ function VideoGenerator({
                       />
                     )}
                     {canPickAudioFlowShift && defaultAudioFlowShift != null && (
-                      <SliderField
+                      <PanelSlider
                         label="Audio shift"
                         hint="Sigma shift of the audio schedule, which MiniMax-H3 runs alongside the video one. Ships at 3."
                         value={audioFlowShift ?? defaultAudioFlowShift}
@@ -5772,20 +5569,26 @@ function VideoGenerator({
                         onChange={setAudioFlowShift}
                       />
                     )}
-                  </>
-                )}
-              {!hosted && localRefusal === null && (
-                  <section aria-label="How the model loads" className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
-                    <h3 className="font-heading text-sm font-medium">How the model loads</h3>
-                    {advancedControls}
-                    {status?.loaded && canReapply && (
+                  </PanelGroup>
+                  {localRefusal === null && (
+                    <>
+                      <PanelGroup title="Speed and memory" hint="Used while the model loads. Reapply reloads it with what you changed.">
+                        {loadControls}
+                      </PanelGroup>
+                      <PanelGroup title="Model">
+                        {!runOnFirst && runOnRow}
+                        {modelControls}
+                      </PanelGroup>
+                      <PanelGroup title="While making videos">{runControls}</PanelGroup>
+                      <LoadedBuildSummary status={status} />
+                      {status?.loaded && canReapply && (
                       <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null || clipHere} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
                       </Button>
                     )}
-                  </section>
-              )}
+                    </>
+                  )}
                 </AdvancedSettings>
               )}
             </div>

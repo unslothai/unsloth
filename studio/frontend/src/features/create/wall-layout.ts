@@ -79,3 +79,7 @@ export function visibleRows(
   const max = scrollTop + viewport * 2;
   return rows.filter((row) => row.top + row.height >= min && row.top <= max);
 }
+
+/** Tiles grow with a very wide wall, slower than it does, so a big screen shows bigger pictures and more of them. */
+export const wideScale = (width: number) =>
+  Math.min(1.6, Math.max(1, Math.sqrt(width / 1400)));

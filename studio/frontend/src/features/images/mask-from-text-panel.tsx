@@ -273,6 +273,8 @@ export function MaskFromTextPanel({
       {segmenterNeedsDownload(status) && status ? (
         <SegmenterDownloadNotice status={status} onChanged={refresh} />
       ) : null}
+      {status && !status.supported ? null : (
+        <>
       <div className="flex gap-2">
         <Input
           id="mask-from-text-input"
@@ -310,6 +312,8 @@ export function MaskFromTextPanel({
         />
         <span className="text-ui-11 text-muted-foreground">Add to current mask</span>
       </div>
+        </>
+      )}
       {error ? <p className="text-ui-11 leading-snug text-destructive">{error}</p> : null}
       {summary && !error ? (
         <p data-testid="mask-from-text-summary" className="text-ui-11 leading-snug text-muted-foreground">

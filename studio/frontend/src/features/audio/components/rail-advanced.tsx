@@ -7,24 +7,7 @@ import { createPortal } from "react-dom";
 /** Where the forms in the prompt bar put their advanced settings: the panel beside the wall. */
 export const RailAdvancedSlot = createContext<HTMLElement | null>(null);
 
-export function RailAdvanced({
-  description,
-  children,
-}: {
-  description?: ReactNode;
-  children: ReactNode;
-}) {
+export function RailAdvanced({ children }: { children: ReactNode }) {
   const slot = useContext(RailAdvancedSlot);
-  if (!slot) return null;
-  return createPortal(
-    <>
-      {description && (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
-          {description}
-        </p>
-      )}
-      {children}
-    </>,
-    slot,
-  );
+  return slot ? createPortal(children, slot) : null;
 }

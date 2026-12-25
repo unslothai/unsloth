@@ -128,10 +128,10 @@ export const dismissModelSettings = (kind: Kind) =>
   void toast.dismiss(toastId(kind));
 
 const LABEL: Record<Recipe["source"], string> = {
-  saved: "Your saved settings",
-  recommended: "Recommended settings",
-  family: "Recommended settings",
-  guess: "Best-guess settings",
+  saved: "Your settings",
+  recommended: "Recommended",
+  family: "Recommended",
+  guess: "Best guess",
 };
 const HINT: Record<Recipe["source"], string> = {
   saved:
@@ -186,27 +186,29 @@ export function ModelSettingsBar({
     toast.success(done);
   };
   const button =
-    "h-7 rounded-full px-2.5 text-ui-12 text-muted-foreground hover:text-foreground";
+    "h-6 rounded-full px-2 text-ui-12 text-muted-foreground hover:text-foreground";
   return (
     <div
       data-testid="model-settings"
-      className="-my-1 flex min-h-8 flex-wrap items-center justify-between gap-x-2"
+      className="ml-auto flex min-h-6 flex-wrap items-center justify-end gap-x-1"
     >
-      <span className="flex items-center gap-1 text-ui-12 text-muted-foreground">
-        {!changed && (
+      {!changed && (
+        <span className="flex items-center gap-1 text-ui-12 text-muted-foreground">
+          <InfoHint>
+            {HINT[start.source]}
+            <span className="mt-1 block tabular-nums">
+              {settingsText(start)}
+            </span>
+          </InfoHint>
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
             strokeWidth={1.75}
             className="size-3.5 text-control-accent"
           />
-        )}
-        {changed ? "Changed settings" : LABEL[start.source]}
-        <InfoHint>
-          {HINT[start.source]}
-          <span className="mt-1 block tabular-nums">{settingsText(start)}</span>
-        </InfoHint>
-      </span>
-      <span className="-mr-2.5 flex items-center">
+          {LABEL[start.source]}
+        </span>
+      )}
+      <span className="-mr-2 flex items-center empty:hidden">
         {changed ? (
           <>
             <Button
@@ -214,6 +216,7 @@ export function ModelSettingsBar({
               variant="ghost"
               size="sm"
               className={button}
+              title={`Back to ${settingsText(start)}`}
               onClick={() => onApply(start)}
             >
               Reset

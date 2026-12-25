@@ -14,6 +14,12 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+/* A finger cannot hover the media pages' tool sidebar for its names; a phone on its side has no room for more. */
+@custom-variant tool-rail {
+	@media not (pointer: coarse), (max-height: 30rem) {
+		@slot;
+	}
+}
 @custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
 @custom-variant hover {

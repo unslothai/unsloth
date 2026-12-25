@@ -85,20 +85,15 @@ test("Reuse last seed takes this session's run base seed, else the newest record
 
 test("the Seed field has Random and Reuse last seed buttons", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(
-    page,
-    /aria-label="Random seed"[\s\S]{0,200}onClick=\{\(\) => setSeed\(""\)\}/,
-  );
-  assert.match(
-    page,
-    /aria-label="Reuse last seed"[\s\S]{0,300}if \(lastSeed !== null\) setSeed\(String\(lastSeed\)\);/,
-  );
+  assert.match(page, /<PanelSeed value=\{seed\} last=\{lastSeed\} onChange=\{setSeed\} \/>/);
+  const field = readSrc("features/create/panel-parts.tsx");
+  assert.match(field, /aria-label=\{random \? "Reuse last seed" : "Random seed"\}/);
+  assert.match(field, /onChange\(random \? String\(last\) : ""\)/);
+  assert.match(field, /!\(random && last === null\)/);
   assert.match(
     page,
     /const runSeed = lastSeedOf\(res\.images\);[\s\S]{0,300}if \(runSeed !== null && runAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(runSeed\);/,
   );
-  assert.match(page, /<Shuffle className="size-4" strokeWidth=\{1\.5\} \/>/);
-  assert.match(page, /<HugeiconsIcon icon=\{HistoryIcon\} className="size-4" strokeWidth=\{1\.5\} \/>/);
   assert.doesNotMatch(page, /Recycle01Icon/);
 });
 

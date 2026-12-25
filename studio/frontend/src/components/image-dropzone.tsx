@@ -52,6 +52,8 @@ function isSlotDrag(event: React.DragEvent): boolean {
   return draggedImageSlot() !== null && event.dataTransfer.types.includes(IMAGE_SLOT_DRAG_TYPE);
 }
 
+const ROUND = "size-8 rounded-full text-muted-foreground hover:text-foreground";
+
 /** Shared image picker that returns a data URL. */
 export function ImageDropzone({
   value,
@@ -61,6 +63,7 @@ export function ImageDropzone({
   className,
   maxSide = MAX_UPLOAD_IMAGE_SIDE,
   cropSubject,
+  compact = false,
 }: {
   value: string | null;
   onChange: (dataUrl: string | null, galleryId?: string) => void;
@@ -70,6 +73,8 @@ export function ImageDropzone({
   /** Larger uploads are downscaled to this per side; null keeps them as chosen. */
   maxSide?: number | null;
   cropSubject?: string;
+  /** The picture as a thumbnail with its buttons beside it. */
+  compact?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -203,7 +208,12 @@ export function ImageDropzone({
           e.dataTransfer.setData(IMAGE_SLOT_DRAG_TYPE, "");
         }}
         onDragEnd={() => endImageSlotDrag()}
-        className={cn("relative overflow-hidden rounded-lg border border-border", className)}
+        className={cn(
+          compact
+            ? "flex shrink-0 items-center"
+            : "relative overflow-hidden rounded-lg border border-border",
+          className,
+        )}
       >
         {/* Checkerboard behind the preview, so a transparent upload shows its alpha.
             Not draggable itself, or the OS would read the drag as a dropped file. */}
@@ -211,7 +221,10 @@ export function ImageDropzone({
           src={value}
           draggable={false}
           alt="Source"
-          className="max-h-44 w-full object-contain bg-muted/30"
+          className={cn(
+            "bg-muted/30",
+            compact ? "order-1 ml-1.5 size-11 rounded-[12px] object-cover" : "max-h-44 w-full object-contain",
+          )}
           style={{
             backgroundImage:
               "repeating-conic-gradient(rgb(128 128 128 / 0.28) 0% 25%, transparent 0% 50%)",
@@ -224,10 +237,10 @@ export function ImageDropzone({
               <TooltipTrigger asChild={true}>
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant={compact ? "ghost" : "secondary"}
                   size="icon"
                   aria-label={`Crop ${cropSubject.charAt(0).toLowerCase()}${cropSubject.slice(1)}`}
-                  className="absolute right-10 top-1.5 size-7"
+                  className={compact ? ROUND : "absolute right-10 top-1.5 size-7"}
                   onClick={openCrop}
                 >
                   <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
@@ -242,10 +255,10 @@ export function ImageDropzone({
           <TooltipTrigger asChild={true}>
             <Button
               type="button"
-              variant="secondary"
+              variant={compact ? "ghost" : "secondary"}
               size="icon"
               aria-label={removeLabel}
-              className="absolute right-1.5 top-1.5 size-7"
+              className={compact ? ROUND : "absolute right-1.5 top-1.5 size-7"}
               onClick={() => {
                 selection.current += 1;
                 onChange(null);

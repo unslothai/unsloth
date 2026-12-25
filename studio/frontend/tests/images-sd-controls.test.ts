@@ -178,7 +178,7 @@ test("the page gates the controls and Vary on the status capability", () => {
     src,
     /const sdCaps = \(!external && status\?\.loaded \? status\.sd_controls : null\) \?\? null;/,
   );
-  assert.match(src, /\{sdCaps && \(/);
+  assert.match(src, /const sdControls = sdCaps && \(/);
   assert.match(src, /\.\.\.sdControlsRequestFields\(/);
   assert.match(src, /const offersVary = runsHere && Boolean\(status\?\.loaded && sdCaps\?\.variation_seed\);/);
 });

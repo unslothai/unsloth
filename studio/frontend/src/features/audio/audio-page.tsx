@@ -2009,7 +2009,8 @@ export function AudioPage({
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
         <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
           <ToolRail {...tools} dataTour="audio-mode" />
-          <WallBar kind="audio" wall={!stageShown} />
+          {/* Transcribe keeps all it offers in the prompt bar. */}
+          {mode !== "transcribe" && <WallBar kind="audio" wall={!stageShown} />}
           <WallViewer
             active={active}
             kind="audio"
@@ -2426,8 +2427,8 @@ export function AudioPage({
             </div>
           </CreateDock>
         </div>
-        <CreatePanel kind="audio" title="Audio settings">
-          <div ref={setAdvancedSlot} className={cn(CREATE_PANEL_BODY, "gap-6")} />
+        <CreatePanel kind="audio" title="Audio settings" empty={mode === "transcribe"}>
+          <div ref={setAdvancedSlot} className={CREATE_PANEL_BODY} />
         </CreatePanel>
       </div>
       </ComposerChipsSlot.Provider>

@@ -160,13 +160,16 @@ export function PromptFromPictureButton({
           variant="ghost"
           disabled={writer.writing}
           className={COMPOSER_CHIP}
+          title="Write a prompt from a picture"
         >
           <HugeiconsIcon
             icon={ScanImageIcon}
             strokeWidth={1.75}
             className="size-4"
           />
-          Prompt from picture
+          <span className="@max-[46rem]/composer:sr-only">
+            Prompt from picture
+          </span>
         </Button>
       </PopoverTrigger>
       <ComposerPopover button={button} className="w-104 gap-3">

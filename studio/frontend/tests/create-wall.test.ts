@@ -9,6 +9,7 @@ import {
   gridRows,
   justifiedRows,
   visibleRows,
+  wideScale,
 } from "../src/features/create/wall-layout.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -236,7 +237,7 @@ test("settings are one list, with Advanced closed at its end", () => {
   );
   for (const page of ["images/images", "video/video"]) {
     const src = readSrc(`features/${page}-page.tsx`);
-    assert.equal(src.match(/<AdvancedSettings /g)?.length, 1, page);
+    assert.equal(src.match(/<AdvancedSettings\s/g)?.length, 1, page);
     assert.match(
       src,
       /<\/AdvancedSettings>\s*\)\}\s*<\/div>\s*<\/CreatePanel>/,
@@ -296,4 +297,18 @@ test("prompt bar settings open over the bar, never on top of it", () => {
     "features/audio/components/audio-source-input.tsx",
   ])
     assert.doesNotMatch(readSrc(file), /<PopoverContent/, file);
+});
+
+test("tiles grow on a very wide wall, slower than it does, and never shrink", () => {
+  assert.equal(wideScale(360), 1);
+  assert.equal(wideScale(1400), 1);
+  assert.ok(wideScale(2280) > 1.2 && wideScale(2280) < 2280 / 1400);
+  assert.equal(wideScale(9000), 1.6);
+});
+
+test("the settings panel sits beside the results, over them, or alone, by the room there is", () => {
+  const layout = readSrc("features/create/create-layout.tsx");
+  assert.match(layout, /"@max-\[56rem\]:absolute [^"]*@max-\[56rem\]:right-0/);
+  assert.match(layout, /"@max-\[44rem\]:inset-0 @max-\[44rem\]:w-full/);
+  assert.match(layout, /aria-label="Close settings"[\s\S]{0,200}@max-\[56rem\]:block @max-\[44rem\]:hidden/);
 });

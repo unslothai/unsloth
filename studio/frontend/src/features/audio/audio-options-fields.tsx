@@ -2,15 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { ParamSlider } from "@/features/chat";
+import { PanelRow, PanelSelect, PanelSwitch } from "@/features/create";
 import {
   type AudioOptionSpec,
   type AudioOptionValue,
@@ -22,13 +15,6 @@ import {
   audioVoiceLabel,
   coerceAudioOptionValue,
 } from "./audio-options";
-import { FieldLabel } from "./components/field";
-
-function OptionHint({ text }: { text?: string | null }) {
-  return text ? (
-    <p className="text-ui-12 leading-normal text-muted-foreground">{text}</p>
-  ) : null;
-}
 
 /** One control per declared option, drawn from the type alone: a switch, a slider when the
  *  range is bounded and has a default (else a number box), a select, or a text box. */
@@ -54,21 +40,14 @@ export function AudioOptionFields({
         const value = audioOptionDisplayValue(spec, values);
         if (spec.type === "bool") {
           return (
-            <div key={spec.name} className="grid gap-2">
-              <FieldLabel
-                htmlFor={id}
-                className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-              >
-                {label}
-                <Switch
-                  id={id}
-                  checked={value === true}
-                  disabled={disabled}
-                  onCheckedChange={(checked) => onChange(spec.name, checked)}
-                />
-              </FieldLabel>
-              <OptionHint text={spec.description} />
-            </div>
+            <PanelSwitch
+              key={spec.name}
+              label={label}
+              hint={spec.description}
+              checked={value === true}
+              disabled={disabled}
+              onChange={(checked) => onChange(spec.name, checked)}
+            />
           );
         }
         if (audioOptionUsesSlider(spec) && spec.min != null && spec.max != null) {
@@ -91,38 +70,27 @@ export function AudioOptionFields({
         }
         if (spec.type === "enum") {
           return (
-            <div key={spec.name} className="grid gap-2">
-              <FieldLabel className="text-ui-13 font-medium text-foreground" htmlFor={id}>
-                {label}
-              </FieldLabel>
-              <Select
-                value={typeof value === "string" ? value : undefined}
-                onValueChange={(next) => onChange(spec.name, next)}
-                disabled={disabled}
-              >
-                <SelectTrigger id={id} size="sm" className="w-full">
-                  <SelectValue placeholder="Model default" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(spec.values ?? []).map((choice) => (
-                    <SelectItem key={choice} value={choice}>
-                      {spec.name === "voice" ? audioVoiceLabel(choice, family) : choice}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <OptionHint text={spec.description} />
-            </div>
+            <PanelSelect
+              key={spec.name}
+              label={label}
+              hint={spec.description}
+              value={typeof value === "string" ? value : ""}
+              placeholder="Model default"
+              onChange={(next) => onChange(spec.name, next)}
+              disabled={disabled}
+              options={(spec.values ?? []).map((choice) => [
+                choice,
+                spec.name === "voice" ? audioVoiceLabel(choice, family) : choice,
+              ])}
+            />
           );
         }
         const numeric = spec.type === "int" || spec.type === "float";
         return (
-          <div key={spec.name} className="grid gap-2">
-            <FieldLabel className="text-ui-13 font-medium text-foreground" htmlFor={id}>
-              {label}
-            </FieldLabel>
+          <PanelRow key={spec.name} label={label} hint={spec.description} htmlFor={id}>
             <Input
               id={id}
+              className="h-8 w-[min(calc(168px*var(--ui-space-scale,1)),60%)] shrink-0 !text-ui-13"
               type={numeric ? "number" : "text"}
               inputMode={numeric ? "decimal" : undefined}
               step={spec.type === "int" ? 1 : numeric ? "any" : undefined}
@@ -147,8 +115,7 @@ export function AudioOptionFields({
                 }
               }}
             />
-            <OptionHint text={spec.description} />
-          </div>
+          </PanelRow>
         );
       })}
     </>

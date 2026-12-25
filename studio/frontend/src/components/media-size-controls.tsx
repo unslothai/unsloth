@@ -2,48 +2,25 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { ArrowLeftRightIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
 
 /** Output size controls shared by the Images and Video Create panels. */
 
-// Landscape ratios; Flip mirrors them to portrait.
+// Landscape ratios; portrait mirrors them.
 export const ASPECT_RATIOS: Record<string, [number, number]> = {
   "1:1": [1, 1],
   "3:2": [3, 2],
   "4:3": [4, 3],
   "16:9": [16, 9],
   "21:9": [21, 9],
-};
-export const ASPECT_OPTIONS = ["custom", ...Object.keys(ASPECT_RATIOS)];
-export const ASPECT_LABELS: Record<string, string> = {
-  "1:1": "Square",
-  "3:2": "Photo",
-  "4:3": "Landscape",
-  "16:9": "Widescreen",
-  "21:9": "Ultrawide",
 };
 
 // The ratio key is compared long:short, so it survives orientation.
@@ -56,72 +33,6 @@ export function matchAspect(
     ([, [a, b]]) => Math.abs(target - a / b) < 0.01,
   );
   return { key: found ? found[0] : "custom", portrait: height > width };
-}
-
-/** Aspect ratio select with the flip-orientation button beside it. */
-export function AspectRatioSelect({
-  value,
-  onValueChange,
-  portrait,
-  onFlip,
-  open,
-  onOpenChange,
-  extraItems,
-}: {
-  value: string;
-  onValueChange: (key: string) => void;
-  portrait: boolean;
-  onFlip: () => void;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  // Items listed ahead of the ratios (Video's "Match source").
-  extraItems?: ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <Select
-        value={value}
-        onValueChange={onValueChange}
-        open={open}
-        onOpenChange={onOpenChange}
-      >
-        <SelectTrigger className="flex-1" aria-label="Aspect ratio">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {extraItems}
-          {ASPECT_OPTIONS.map((key) => (
-            <SelectItem key={key} value={key}>
-              {key === "custom" ? "Custom" : `${ASPECT_LABELS[key]} (${key})`}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon"
-            aria-label="Flip width and height"
-            onClick={onFlip}
-          >
-            {/* Arrows turn with the orientation, showing which way it flips. */}
-            <HugeiconsIcon
-              icon={ArrowLeftRightIcon}
-              className={cn(
-                "size-4 transition-transform duration-200",
-                portrait && "rotate-90",
-              )}
-            />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          {portrait ? "Switch to landscape" : "Switch to portrait"}
-        </TooltipContent>
-      </Tooltip>
-    </div>
-  );
 }
 
 /** A width or height box: type a value, or pick one of `options` from the chevron menu. */

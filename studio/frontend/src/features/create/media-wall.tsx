@@ -31,7 +31,6 @@ import { stackMoves } from "@/features/images/lib/edit-stacks";
 import {
   downloadLibraryItems,
   editLibraryImage,
-  makeVideoFromLibraryImage,
 } from "@/features/library/actions";
 import {
   type LibraryItem,
@@ -82,7 +81,7 @@ import {
   wallPrompt,
   wallRatio,
 } from "./wall-items";
-import { gridRows, justifiedRows, visibleRows } from "./wall-layout";
+import { gridRows, justifiedRows, visibleRows, wideScale } from "./wall-layout";
 import { WallTileMenu } from "./wall-tile-menu";
 
 /** A result still being made: it takes its place on the wall at once. */
@@ -678,20 +677,21 @@ export function MediaWall({
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
   const rows = useMemo(() => {
+    const height = tileHeight * wideScale(view.width);
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
     // Sounds alone need no more room than their name and wave.
     if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind))
       return gridRows(
         ratios.length + items.length,
         view.width,
-        tileHeight * 1.3,
-        tileHeight * 0.58,
+        height * 1.3,
+        height * 0.58,
         GAP,
       );
     return justifiedRows(
       [...ratios, ...items.map(wallRatio)],
       view.width,
-      tileHeight,
+      height,
       GAP,
     );
   }, [pendingRatios, items, kind, view.width, tileHeight]);

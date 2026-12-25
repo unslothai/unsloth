@@ -30,33 +30,34 @@ export function NegativePromptField({
   textareaClassName?: string;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center gap-1">
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-8 items-center gap-1.5">
         <button
           type="button"
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
-          className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded-full text-left text-ui-13 font-medium text-nav-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           Negative prompt
         </button>
+        <InfoHint>{hint}</InfoHint>
+        {/* The named button is the accessible toggle; this only makes the whole line one. */}
         <button
           type="button"
-          // The labelled button above is the accessible toggle; this is decoration.
           aria-hidden={true}
           tabIndex={-1}
           onClick={() => onOpenChange(!open)}
-          className="inline-flex"
+          className="flex h-8 min-w-0 flex-1 items-center justify-end gap-1.5 text-ui-13 text-muted-foreground"
         >
+          <span className="truncate">{open ? "" : value || "None"}</span>
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             className={cn(
-              "size-3 text-muted-foreground transition-transform",
+              "size-3.5 shrink-0 transition-transform",
               open && "rotate-180",
             )}
           />
         </button>
-        <InfoHint>{hint}</InfoHint>
       </div>
       {open && (
         <Textarea

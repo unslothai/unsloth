@@ -32,7 +32,6 @@ import { flushSync } from "react-dom";
 import {
   ArrowLeftRightIcon,
   ArrowUpDownIcon,
-  HistoryIcon,
   ImageIcon,
   ScanImageIcon,
   Edit03Icon,
@@ -53,7 +52,6 @@ import { FolderAddIcon } from "@/lib/folder-icons";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Shuffle } from "lucide-react";
 import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ReloadPendingNote,
@@ -91,7 +89,6 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { readAfterUnload } from "@/lib/read-after-unload";
-import { Switch } from "@/components/ui/switch";
 import { DeferredTextarea } from "@/components/deferred-textarea";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -186,14 +183,21 @@ import {
   ToolBar,
   ToolRail,
   WallBar,
+  PanelCount,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSeed,
+  PanelSelect,
+  PanelSlider,
+  PanelSwitch,
+  SizeBoxes,
   TrainButton,
   type WallPending,
   readPicture,
   useCreateView,
   usePromptHistory,
-  wallPrompt,
   ModelSettingsBar,
-  ResetValue,
   announceModelSettings,
   dismissModelSettings,
   loadedModelRef,
@@ -234,7 +238,6 @@ import {
   type WorkflowId,
 } from "./workflows";
 import {
-  ParamSlider,
   buildExternalModelId,
   isDecisionConnection,
   parseExternalModelId,
@@ -289,7 +292,6 @@ import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-p
 import { NegativePromptField } from "@/components/negative-prompt-field";
 import {
   ASPECT_RATIOS,
-  AspectRatioSelect,
   DimensionSelect,
   matchAspect,
 } from "@/components/media-size-controls";
@@ -1046,76 +1048,6 @@ function compareRequest(
   return run ? run.request(i, body, baseSeed) : body;
 }
 
-// One row: label, track, value. The Images sliders are Chat ParamSlider, so both pages share one
-// control.
-function SliderField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-  initial,
-  disabled,
-}: {
-  label: string;
-  hint?: ReactNode;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-  /** The model's own value: a reset button shows while `value` differs. */
-  initial?: number;
-  disabled?: boolean;
-}) {
-  return (
-    <ParamSlider
-      inline={true}
-      label={label}
-      info={hint}
-      value={value}
-      min={min}
-      max={max}
-      step={step}
-      onChange={onChange}
-      labelAction={
-        initial !== undefined &&
-        value !== initial && <ResetValue label={label} value={initial} onReset={() => onChange(initial)} />
-      }
-      disabled={disabled}
-    />
-  );
-}
-
-// Matches the field-label style used across Unsloth.
-
-function Field({
-  label,
-  hint,
-  action,
-  className,
-  children,
-}: {
-  label: string;
-  hint?: ReactNode;
-  action?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      <div className="flex items-center gap-1">
-        <label className="text-xs font-medium text-muted-foreground">{label}</label>
-        {hint && <InfoHint>{hint}</InfoHint>}
-        {action && <span className="ml-auto">{action}</span>}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function ResolvedBadge({
   status,
   controlKey,
@@ -1128,10 +1060,10 @@ function ResolvedBadge({
   const badge = (
     <span
       className={cn(
-        "shrink-0 rounded-full px-1 py-px text-ui-9 font-medium uppercase tracking-wider",
+        "shrink-0 text-ui-11",
         info.tone === "warn"
-          ? "bg-destructive/15 text-destructive"
-          : "bg-muted text-muted-foreground",
+          ? "rounded-full px-1.5 bg-destructive/15 text-destructive"
+          : "text-muted-foreground",
       )}
     >
       {info.label}
@@ -1148,106 +1080,6 @@ function ResolvedBadge({
 
 const COMPONENT_FILES_HINT =
   "Optional. Use separate ComfyUI text encoder / VAE .safetensors files instead of downloading the base model's. Absolute path, or relative to the model folder (e.g. ../text_encoders/clip_l.safetensors). Only for single-file or GGUF transformers.";
-
-function AdvancedTextField({
-  label,
-  hint,
-  placeholder,
-  value,
-  onValueChange,
-  multiline = false,
-}: {
-  label: string;
-  hint?: ReactNode;
-  placeholder?: string;
-  value: string;
-  onValueChange: (v: string) => void;
-  multiline?: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground">
-        {label}
-        {hint && <InfoHint>{hint}</InfoHint>}
-      </span>
-      {multiline ? (
-        // One line at the selects' 36px that grows with each file. No resize grip or inner scrollbar: WebKit paints
-        // both square over the 18px corners.
-        <Textarea
-          aria-label={label}
-          rows={1}
-          spellCheck={false}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onValueChange(e.target.value)}
-          className="min-h-9 overflow-hidden rounded-[18px] py-[calc((var(--spacing)*9-2px-1lh)/2)] font-mono text-xs leading-5"
-        />
-      ) : (
-        <Input
-          aria-label={label}
-          spellCheck={false}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onValueChange(e.target.value)}
-          className="h-9 font-mono text-xs"
-        />
-      )}
-    </div>
-  );
-}
-
-function AdvancedSelect({
-  label,
-  hint,
-  badge,
-  desc,
-  value,
-  onValueChange,
-  options,
-}: {
-  label: string;
-  hint?: ReactNode;
-  badge?: ReactNode;
-  desc?: string;
-  value: string;
-  onValueChange: (v: string) => void;
-  options: ReadonlyArray<SelectOption>;
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs font-medium text-muted-foreground">
-          {label}
-          {hint && <InfoHint>{hint}</InfoHint>}
-          {badge}
-        </span>
-        <Select value={value} onValueChange={onValueChange}>
-          <SelectTrigger aria-label={label} className="h-8 w-[min(calc(160px*var(--ui-space-scale,1)),50%)] shrink-0 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {options.map(([v, l, disabledReason]) => (
-              <SelectItem key={v} value={v} className="text-xs" disabled={!!disabledReason}>
-                {disabledReason ? (
-                  // Disabled items take no pointer events, so the reason is shown inline rather than as a tooltip.
-                  <span className="flex flex-col items-start gap-0.5">
-                    <span>{l}</span>
-                    <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-10 leading-snug text-muted-foreground">
-                      {disabledReason}
-                    </span>
-                  </span>
-                ) : (
-                  l
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {desc && <p className="text-ui-11 leading-snug text-muted-foreground/70">{desc}</p>}
-    </div>
-  );
-}
 
 /** A picture can sit past the loaded pages. */
 async function imageRecord(id: string): Promise<GalleryImage> {
@@ -1664,7 +1496,7 @@ function RecipePopover({
 
 function BuildRow({ label, value, badge }: { label: string; value: string; badge?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center justify-between gap-3 text-ui-12">
       <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-muted-foreground">
         {label}
         {badge}
@@ -1682,14 +1514,7 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   const loraFuse = loraFuseLabel(status.lora_fuse);
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-border/60 px-2.5 py-2 text-ui-11">
-      <div className="flex items-center gap-1 pb-0.5 text-xs font-medium text-muted-foreground">
-        Loaded build
-        <InfoHint>
-          What the loaded model is actually running, reported by the backend. A control whose
-          requested value could not be used shows it next to that control, with the reason.
-        </InfoHint>
-      </div>
+    <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
       <BuildRow
         label="Transformer"
         value={
@@ -1758,7 +1583,7 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
               : "Native SDPA"
         }
       />
-    </div>
+    </PanelGroup>
   );
 }
 
@@ -1842,7 +1667,7 @@ export function ImagesPage({
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
-  const { isMobile, pinned } = useSidebar();
+  const { isMobile } = useSidebar();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
@@ -2267,7 +2092,6 @@ export function ImagesPage({
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
   const [selectorOpen, setSelectorOpen] = useState(false);
-  const [aspectOpen, setAspectOpen] = useState(false);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
@@ -3552,12 +3376,6 @@ export function ImagesPage({
 
   // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
   const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
-  const changeAspect = (key: string) => {
-    setAspect(key);
-    if (key === "custom") return;
-    const [a, b] = ASPECT_RATIOS[key];
-    setHeight(snapDim(width * ratioHW(a, b), sizeLimits));
-  };
   const changeWidth = (v: number) => {
     setWidth(v);
     if (aspect === "custom") return;
@@ -3673,7 +3491,6 @@ export function ImagesPage({
   useEffect(() => {
     if (active) return;
     setSelectorOpen(false);
-    setAspectOpen(false);
   }, [active]);
 
   const offerLoadAnywayFor = useCallback(
@@ -5710,7 +5527,7 @@ export function ImagesPage({
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
     <>
       {referenceImages.map((img, i) => (
-        <Field key={i} label={`${imageWord} ${numberOf(i)}`} hint={hint}>
+        <PanelField key={i} label={`${imageWord} ${numberOf(i)}`} hint={hint}>
           <div className="space-y-1.5">
             <ImageDropzone
               value={img}
@@ -5731,7 +5548,7 @@ export function ImagesPage({
               Remove {imageWord.toLowerCase()} {numberOf(i)}
             </Button>
           </div>
-        </Field>
+        </PanelField>
       ))}
       {referenceImages.length > maxExtras && (
         <p className="text-xs text-destructive">
@@ -5764,7 +5581,7 @@ export function ImagesPage({
 
   const referenceDetailControl =
     referenceResolutions.length > 0 && referenceResolution != null ? (
-      <Field
+      <PanelField
         label="Reference detail"
         hint="The resolution every input image is resized to (by area) before the model reads it. Separate from the output size: higher keeps more detail from the inputs and costs more memory and time for every image. High (2048) with many images needs a large GPU."
       >
@@ -5783,89 +5600,82 @@ export function ImagesPage({
             ))}
           </SelectContent>
         </Select>
-      </Field>
+      </PanelField>
     ) : null;
 
-  const resolutionField = (
-    <Field
-      label="Resolution"
-      hint={
-        workflow === "transform"
-          ? "Caps the output size. The source image is scaled down to fit inside this box, keeping its aspect ratio, so the result may be smaller than the values shown."
-          : workflow === "inpaint" ||
-              workflow === "extend" ||
-              workflow === "upscale" ||
-              (workflow === "edit" && !unifiedEdit)
-            ? "Not used by this workflow: the output size comes from the source image. Upload a smaller image to generate at a smaller size."
-            : `Width and height in pixels. Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`
-      }
-    >
-      <div className="flex items-center gap-2">
-        <DimensionSelect
-          icon={ArrowLeftRightIcon}
-          label="Width"
-          value={width}
-          open={active && widthOpen}
-          onOpenChange={(o) => setWidthOpen(active && o)}
-          onChange={changeWidth}
-          options={dimOptions(sizeLimits)}
-          snap={(n) => snapDim(n, sizeLimits)}
-        />
-        <DimensionSelect
-          icon={ArrowUpDownIcon}
-          label="Height"
-          value={height}
-          open={active && heightOpen}
-          onOpenChange={(o) => setHeightOpen(active && o)}
-          onChange={changeHeight}
-          options={dimOptions(sizeLimits)}
-          snap={(n) => snapDim(n, sizeLimits)}
-        />
-      </div>
-    </Field>
-  );
+  // These tools give back the source's own size.
+  const sizeFromSource =
+    workflow === "inpaint" ||
+    workflow === "extend" ||
+    workflow === "upscale" ||
+    (workflow === "edit" && !unifiedEdit);
+  const sizeHint =
+    workflow === "transform"
+      ? "The largest the result can be. The source is scaled down to fit inside this box and keeps its shape."
+      : `Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} pixels in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`;
   const sizeControls = (
     <>
-      <Field
-        label="Aspect ratio"
-        hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height."
-      >
-        <AspectRatioSelect
-          value={aspect}
-          onValueChange={changeAspect}
-          open={active && aspectOpen}
-          onOpenChange={(o) => setAspectOpen(active && o)}
-          portrait={portrait}
+      <RatioTiles
+        value={aspect}
+        portrait={portrait}
+        onPick={(key, turned) => {
+          const [a, b] = ASPECT_RATIOS[key];
+          const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);
+          setWidth(next.width);
+          setHeight(next.height);
+          setAspect(key);
+          setPortrait(turned);
+        }}
+      />
+      {(!hosted || hosted.size_limits) && (
+        <SizeBoxes
+          width={
+            <DimensionSelect
+              icon={ArrowLeftRightIcon}
+              label="Width"
+              value={width}
+              open={active && widthOpen}
+              onOpenChange={(o) => setWidthOpen(active && o)}
+              onChange={changeWidth}
+              options={dimOptions(sizeLimits)}
+              snap={(n) => snapDim(n, sizeLimits)}
+            />
+          }
+          height={
+            <DimensionSelect
+              icon={ArrowUpDownIcon}
+              label="Height"
+              value={height}
+              open={active && heightOpen}
+              onOpenChange={(o) => setHeightOpen(active && o)}
+              onChange={changeHeight}
+              options={dimOptions(sizeLimits)}
+              snap={(n) => snapDim(n, sizeLimits)}
+            />
+          }
           onFlip={flipDimensions}
         />
-      </Field>
-      {(!hosted || hosted.size_limits) && resolutionField}
+      )}
       {showOfficialPresets && (
-        <Field label={presetsCopy.label} hint={presetsCopy.hint}>
-          <Select
-            value=""
-            onValueChange={(v) => {
-              const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
-              if (!preset) return;
-              setWidth(preset.width);
-              setHeight(preset.height);
-              const m = matchAspect(preset.width, preset.height);
-              setAspect(m.key);
-              setPortrait(m.portrait);
-            }}
-          >
-            <SelectTrigger aria-label={presetsCopy.label}>
-              <SelectValue placeholder="Choose a size" />
-            </SelectTrigger>
-            <SelectContent>
-              {officialPresets.map((p) => (
-                <SelectItem key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
-                  {`${p.label} (${p.width} × ${p.height})`}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+        <PanelSelect
+          label={presetsCopy.label}
+          hint={presetsCopy.hint}
+          value=""
+          placeholder="Choose"
+          onChange={(v) => {
+            const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
+            if (!preset) return;
+            setWidth(preset.width);
+            setHeight(preset.height);
+            const m = matchAspect(preset.width, preset.height);
+            setAspect(m.key);
+            setPortrait(m.portrait);
+          }}
+          options={officialPresets.map((p) => [
+            `${p.width}x${p.height}`,
+            `${p.label} (${p.width} × ${p.height})`,
+          ])}
+        />
       )}
     </>
   );
@@ -6728,41 +6538,14 @@ export function ImagesPage({
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
 
-  const advancedControls = (
+  const loadControls = (
     <>
-      <AdvancedSelect {...familySelect} badge={<ResolvedBadge status={status} controlKey="family_override" />} />
-      <AdvancedSelect
-        label="On model selection"
-        hint="Choose Download only to prepare the selected model and its required assets without loading it. Applies to the next model you select; progress and cancellation appear in Downloads."
-        value={modelSelectionAction}
-        onValueChange={(v) => setModelSelectionAction(v as typeof modelSelectionAction)}
-        options={[
-          ["load", "Download and load"],
-          ["download", "Download only"],
-        ]}
-      />
-      {!external && engineSelectVisible(status) && (
-        <AdvancedSelect
-          label="Engine"
-          hint={
-            status?.gguf_diffusers_allowed === false
-              ? ENGINE_HINT_CPU_ONLY
-              : status?.engine_forced
-                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-                : ENGINE_HINT
-          }
-          badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={hostEngineChoice(engineChoice, status) ?? "auto"}
-          onValueChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={engineOptionsFor(status)}
-        />
-      )}
-      <AdvancedSelect
+      <PanelSelect
         label="Speed"
         hint="Auto picks per model: GGUF compiles at load; a dense model keeps the first two images exact and eager, then compiles from the 3rd (~2x from there). eager = fused kernels, no compile. default/max add torch.compile (max also TF32 + fused QKV, plus the step cache on 20+ step models)."
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
-        onValueChange={(v) => setSpeedMode(v as typeof speedMode)}
+        onChange={(v) => setSpeedMode(v as typeof speedMode)}
         options={[
           ["auto", "Auto"],
           ["off", "Off (bit-exact)"],
@@ -6774,12 +6557,12 @@ export function ImagesPage({
       {!status?.loaded
       || (sendsTransformerQuant(status.model_kind, status.repo_id ?? "")
           && !isNativeEngineStatus(status)) ? (
-        <AdvancedSelect
+        <PanelSelect
           label="Precision"
           hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
-          onValueChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
+          onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
           options={[
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
@@ -6801,21 +6584,29 @@ export function ImagesPage({
           ]}
         />
       ) : (
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Precision
-          </span>
-          <span className="text-right text-xs text-muted-foreground/60">
-            Runs this checkpoint's own precision
-          </span>
-        </div>
+        <PanelRow label="Precision">
+          <span className="text-right text-ui-12 text-muted-foreground">The checkpoint&apos;s own</span>
+        </PanelRow>
       )}
-      <AdvancedSelect
+      <PanelSelect
+        label="Memory"
+        hint="auto measures free VRAM. fast keeps everything resident. balanced streams the transformer. low_vram also streams the text encoders and tiles the VAE decode (lowest VRAM, slowest)."
+        badge={<ResolvedBadge status={status} controlKey="memory_mode" />}
+        value={memoryMode}
+        onChange={(v) => setMemoryMode(v as typeof memoryMode)}
+        options={[
+          ["auto", "Auto"],
+          ["fast", "Fast (resident)"],
+          ["balanced", "Balanced"],
+          ["low_vram", "Low VRAM"],
+        ]}
+      />
+      <PanelSelect
         label="Text encoder precision"
         hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
-        onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
+        onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
         options={withNvfp4Option(
           [
             ["auto", "Default"],
@@ -6829,27 +6620,12 @@ export function ImagesPage({
           nvfp4Diffusion,
         )}
       />
-      <AdvancedTextField
-        label="Text encoder file(s)"
-        hint={COMPONENT_FILES_HINT}
-        multiline
-        placeholder="../text_encoders/clip_l.safetensors"
-        value={textEncoderFiles}
-        onValueChange={setTextEncoderFiles}
-      />
-      <AdvancedTextField
-        label="VAE file"
-        hint={COMPONENT_FILES_HINT}
-        placeholder="../vae/ae.safetensors"
-        value={vaeFile}
-        onValueChange={setVaeFile}
-      />
-      <AdvancedSelect
+      <PanelSelect
         label="Attention"
         hint={ATTENTION_SELECT_HINT}
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
-        onValueChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
+        onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
         options={[
           ["auto", "Auto"],
           ["native", "Native SDPA"],
@@ -6858,36 +6634,43 @@ export function ImagesPage({
           ["sage", "SageAttention (INT8)"],
         ]}
       />
-      <AdvancedSelect
+      <PanelSelect
         label={INT8_ATTENTION_LABEL}
         hint={INT8_ATTENTION_HINT}
         badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
         value={int8Attention}
-        onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
+        onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
         options={INT8_ATTENTION_OPTIONS}
+      />
+      <PanelSelect
+        label="Step cache"
+        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph. Auto uses it for text-to-image, at or above the step count it was measured at, on the models where it stayed close to the full render: Qwen-Image, Qwen-Image-2.1, FLUX.1 Krea dev, FLUX.2 klein base 4B on every speed tier but Off/Eager, and FLUX.1 dev and HunyuanImage 2.1 on Max only. First-Block-Cache reuses the transformer tail across steps (~1.4x, larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
+        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
+        value={transformerCache}
+        onChange={(v) => setTransformerCache(v as typeof transformerCache)}
+        options={[
+          ["auto", "Auto"],
+          ["off", "Off"],
+          ["fbcache", "First-Block-Cache"],
+          ["static", "Static skip"],
+        ]}
+      />
+      <PanelSwitch
+        label="CPU offload"
+        hint="Offload to CPU to fit low-VRAM cards (slower). Overridden by Memory mode when that is not Auto."
+        badge={<ResolvedBadge status={status} controlKey="cpu_offload" />}
+        checked={cpuOffload}
+        onChange={setCpuOffload}
       />
       {!external && imageGpuDevices.length > 0 && (
         <VramBudgetControl image modelLoading={busy === "loading"} />
       )}
-      <AdvancedSelect
-        label="Memory"
-        hint="auto measures free VRAM. fast keeps everything resident. balanced streams the transformer. low_vram also streams the text encoders and tiles the VAE decode (lowest VRAM, slowest)."
-        badge={<ResolvedBadge status={status} controlKey="memory_mode" />}
-        value={memoryMode}
-        onValueChange={(v) => setMemoryMode(v as typeof memoryMode)}
-        options={[
-          ["auto", "Auto"],
-          ["fast", "Fast (resident)"],
-          ["balanced", "Balanced"],
-          ["low_vram", "Low VRAM"],
-        ]}
-      />
       {gpuChoices.length > 0 && (
-        <AdvancedSelect
+        <PanelSelect
           label="GPU"
           hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
-          onValueChange={setSelectedGpu}
+          onChange={setSelectedGpu}
           options={[
             ["auto", "Auto"],
             ...gpuChoices.map(
@@ -6900,92 +6683,110 @@ export function ImagesPage({
           ]}
         />
       )}
-      <AdvancedSelect
-        label="Step cache"
-        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph. Auto uses it for text-to-image, at or above the step count it was measured at, on the models where it stayed close to the full render: Qwen-Image, Qwen-Image-2.1, FLUX.1 Krea dev, FLUX.2 klein base 4B on every speed tier but Off/Eager, and FLUX.1 dev and HunyuanImage 2.1 on Max only. First-Block-Cache reuses the transformer tail across steps (~1.4x, larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
-        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
-        value={transformerCache}
-        onValueChange={(v) => setTransformerCache(v as typeof transformerCache)}
+    </>
+  );
+  const modelControls = (
+    <>
+      <PanelSelect
+      {...familySelect}
+      onChange={familySelect.onValueChange}
+      badge={<ResolvedBadge status={status} controlKey="family_override" />}
+    />
+      {!external && engineSelectVisible(status) && (
+        <PanelSelect
+          label="Engine"
+          hint={
+            status?.gguf_diffusers_allowed === false
+              ? ENGINE_HINT_CPU_ONLY
+              : status?.engine_forced
+                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                : ENGINE_HINT
+          }
+          badge={<ResolvedBadge status={status} controlKey="engine" />}
+          value={hostEngineChoice(engineChoice, status) ?? "auto"}
+          onChange={(v) => setEngineChoice(v as EngineChoice)}
+          options={engineOptionsFor(status)}
+        />
+      )}
+      <PanelSelect
+        label="When you pick a model"
+        hint="Choose Download only to prepare the selected model and its required assets without loading it. Applies to the next model you select; progress and cancellation appear in Downloads."
+        value={modelSelectionAction}
+        onChange={(v) => setModelSelectionAction(v as typeof modelSelectionAction)}
         options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
+          ["load", "Load it"],
+          ["download", "Only download it"],
         ]}
       />
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          CPU offload
-          <InfoHint>Offload to CPU to fit low-VRAM cards (slower). Overridden by Memory mode when that is not Auto.</InfoHint>
-          <ResolvedBadge status={status} controlKey="cpu_offload" />
-        </span>
-        <Switch checked={cpuOffload} onCheckedChange={setCpuOffload} />
-      </div>
+      <PanelField label="Text encoder files" hint={COMPONENT_FILES_HINT}>
+        <Textarea
+          aria-label="Text encoder files"
+          rows={1}
+          spellCheck={false}
+          placeholder="../text_encoders/clip_l.safetensors"
+          value={textEncoderFiles}
+          onChange={(e) => setTextEncoderFiles(e.target.value)}
+          className="min-h-9 overflow-hidden rounded-[18px] py-[calc((var(--spacing)*9-2px-1lh)/2)] font-mono text-xs leading-5"
+        />
+      </PanelField>
+      <PanelField label="VAE file" hint={COMPONENT_FILES_HINT}>
+        <Input
+          aria-label="VAE file"
+          spellCheck={false}
+          placeholder="../vae/ae.safetensors"
+          value={vaeFile}
+          onChange={(e) => setVaeFile(e.target.value)}
+          className="h-9 font-mono text-xs"
+        />
+      </PanelField>
+    </>
+  );
+  const runControls = (
+    <>
+      <PanelSwitch
+        label="Live preview"
+        hint={
+          livePreviewUnavailable
+            ? "The loaded model shows no preview while it denoises on this engine."
+            : "Show a rough preview of the image while it denoises. Costs no measurable speed and never changes the final image."
+        }
+        checked={livePreview && !livePreviewUnavailable}
+        disabled={livePreviewUnavailable}
+        onChange={(on) => setLivePreviewOff(!on)}
+      />
+      <PanelSwitch
+        label={ALLOW_OVERSIZED_LABEL}
+        hint={ALLOW_OVERSIZED_HINT}
+        checked={allowOversized}
+        onChange={setAllowOversized}
+      />
       {isOwner && swapSetting && (
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Swap models for chat images
-            <InfoHint>{swapSetting.managed_by_env
+        <PanelSwitch
+          label="Swap models for chat images"
+          hint={
+            swapSetting.managed_by_env
               ? "Configured by UNSLOTH_CHAT_IMAGE_SWAP."
-              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."}</InfoHint>
-          </span>
-          <Switch
-            aria-label="Swap models for chat images"
-            checked={swapSetting.enabled}
-            disabled={savingSwap || swapSetting.managed_by_env}
-            onCheckedChange={toggleChatImageSwap}
-          />
-        </div>
+              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."
+          }
+          checked={swapSetting.enabled}
+          disabled={savingSwap || swapSetting.managed_by_env}
+          onChange={toggleChatImageSwap}
+        />
       )}
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          {ALLOW_OVERSIZED_LABEL}
-          <InfoHint>{ALLOW_OVERSIZED_HINT}</InfoHint>
-        </span>
-        <Switch
-          checked={allowOversized}
-          onCheckedChange={setAllowOversized}
-          aria-label={ALLOW_OVERSIZED_LABEL}
-        />
-      </div>
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          Live preview
-          <InfoHint>
-            {livePreviewUnavailable
-              ? "The loaded model shows no preview while it denoises on this engine."
-              : "Show a rough preview of the image while it denoises. Costs no measurable speed and never changes the final image."}
-          </InfoHint>
-        </span>
-        <Switch
-          checked={livePreview && !livePreviewUnavailable}
-          onCheckedChange={(on) => setLivePreviewOff(!on)}
-          disabled={livePreviewUnavailable}
-          aria-label="Live preview"
-        />
-      </div>
-      {sdCaps && (
+    </>
+  );
+  const sdControls = sdCaps && (
         <>
           {sdCaps.prompt_weighting && (
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                Prompt weighting
-                <InfoHint>
-                  AUTOMATIC1111 syntax: (word:1.2) weights a word, (word) is 1.1x, [word] is 1/1.1x,
-                  \( and \) type a literal bracket, BREAK starts a new 75-token chunk. Prompts past 75
-                  tokens are encoded in chunks instead of cut off. A prompt without this syntax that fits in
-                  75 tokens renders exactly as before. Off reads brackets as plain text.
-                </InfoHint>
-              </span>
-              <Switch
-                checked={sdChoice.promptWeighting}
-                onCheckedChange={(on) => setSdChoice((c) => ({ ...c, promptWeighting: on }))}
-                aria-label="Prompt weighting"
-              />
-            </div>
+            <PanelSwitch
+              label="Prompt weighting"
+              hint={String.raw`AUTOMATIC1111 syntax: (word:1.2) weights a word, (word) is 1.1x, [word] is 1/1.1x, \( and \) type a literal bracket, BREAK starts a new 75-token chunk. Prompts past 75 tokens are encoded in chunks instead of cut off. A prompt without this syntax that fits in 75 tokens renders exactly as before. Off reads brackets as plain text.`}
+              checked={sdChoice.promptWeighting}
+              onChange={(on) => setSdChoice((c) => ({ ...c, promptWeighting: on }))}
+            />
           )}
           {sdCaps.clip_skip && (
-            <SliderField
+            <PanelSlider
               label="CLIP skip"
               hint={`AUTOMATIC1111 numbering: 1 uses the model's own text-encoder layer. SDXL already reads the penultimate layer, so 1 and 2 render the same (Pony and Illustrious cards often say 2). ${sdCaps.clip_skip.max > 2 ? "3 and up read earlier layers." : ""}`}
               value={sdChoice.clipSkip}
@@ -6996,7 +6797,7 @@ export function ImagesPage({
             />
           )}
           {sdCaps.cfg_rescale && (
-            <SliderField
+            <PanelSlider
               label="CFG rescale"
               hint={
                 controlnetEngaged
@@ -7015,7 +6816,7 @@ export function ImagesPage({
           )}
           {sdCaps.variation_seed && workflow === "create" && (
             <>
-              <SliderField
+              <PanelSlider
                 label="Variation strength"
                 hint="Blends the seed's starting noise toward the variation seed's (AUTOMATIC1111 Variation seed): 0 = off, small values keep the composition, 1 = the variation seed alone. Text to image only. A batch keeps one seed and steps the variation seed."
                 value={sdChoice.variationStrength}
@@ -7025,22 +6826,19 @@ export function ImagesPage({
                 onChange={(v) => setSdChoice((c) => ({ ...c, variationStrength: v }))}
               />
               {sdChoice.variationStrength > 0 && (
-                <Field label="Variation seed" hint="Leave empty for a random variation seed each run.">
+                <PanelField label="Variation seed" hint="Leave empty for a random variation seed each run.">
                   <Input
                     placeholder="Random if empty"
                     value={sdChoice.variationSeed}
                     onChange={(e) => setSdChoice((c) => ({ ...c, variationSeed: e.target.value }))}
                     aria-label="Variation seed"
                   />
-                </Field>
+                </PanelField>
               )}
             </>
           )}
         </>
-      )}
-      <LoadedBuildSummary status={status} />
-    </>
-  );
+      );
   const stageShown = workflow !== "create";
   const showWall = () => setWorkflow("create");
   const stageUpload = uploadOnStage ? initImage : null;
@@ -7120,6 +6918,8 @@ export function ImagesPage({
     id,
     label,
     icon,
+    // Create is the way back to the results; the rest work on a picture.
+    apart: id === "edit",
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   }));
   const takePicture = (picture: StagePicture) => {
@@ -7285,25 +7085,8 @@ export function ImagesPage({
     generateNow();
   });
 
-  const sizePopover = (
-    <>
-      <RatioTiles
-        value={aspect}
-        portrait={portrait}
-        onPick={(key, turned) => {
-          const [a, b] = ASPECT_RATIOS[key];
-          const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);
-          setWidth(next.width);
-          setHeight(next.height);
-          setAspect(key);
-          setPortrait(turned);
-        }}
-      />
-      {(!hosted || hosted.size_limits) && resolutionField}
-    </>
-  );
   const strengthControls = (
-    <SliderField
+    <PanelSlider
       label="Strength"
       hint="How much to redraw the source. Low keeps the original composition; high reimagines it from the prompt."
       value={strength}
@@ -7315,7 +7098,7 @@ export function ImagesPage({
   );
   const extendControls = (
     <>
-      <SliderField
+      <PanelSlider
         label="Expand by"
         hint="How far to grow each selected side, as a percent of the image's size."
         value={extendPct}
@@ -7324,7 +7107,7 @@ export function ImagesPage({
         step={5}
         onChange={setExtendPct}
       />
-      <Field label="Sides" hint="Which edges to extend.">
+      <PanelField label="Sides" hint="Which edges to extend.">
         <div className="grid grid-cols-2 gap-1.5">
           {(
             [
@@ -7355,12 +7138,12 @@ export function ImagesPage({
             );
           })}
         </div>
-      </Field>
+      </PanelField>
     </>
   );
   const upscaleControls = (
     <>
-      <SliderField
+      <PanelSlider
         label="Scale"
         hint="How much larger to make the image. The output size is the source size times this factor (capped and rounded to a multiple of 16)."
         value={upscaleFactor}
@@ -7369,7 +7152,7 @@ export function ImagesPage({
         step={0.5}
         onChange={setUpscaleFactor}
       />
-      <SliderField
+      <PanelSlider
         label="Detail strength"
         hint="How much new detail to add while upscaling. Low keeps the image faithful to the source; high adds more (and may drift). 0.35 is a good hires-fix default."
         value={upscaleStrength}
@@ -7381,27 +7164,56 @@ export function ImagesPage({
       <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
     </>
   );
+  const hasConnections = externalModelId !== null || externalModels.length + unreachableComputers.length > 0;
+  const runOnRow = (
+    <RunTarget
+      models={externalModels}
+      unreachable={unreachableComputers}
+      value={external || lost || checkingPick ? externalModelId : null}
+      checking={checkingPick}
+      hosted={hosted}
+      disabled={busy !== null}
+      onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+      onLocal={() => pickExternal(null)}
+    />
+  );
+  const showTiers =
+    !external && workflow === "create" && Boolean(status?.loaded || pendingModelDefaults) && shownTiers.length > 1;
+  const loraFoldersButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-6 gap-1 rounded-full px-2 text-ui-12 text-muted-foreground pointer-coarse:h-8"
+      title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
+      onClick={() => setLoraFoldersOpen(true)}
+    >
+      <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
+      Folders
+    </Button>
+  );
   const howMany = batchSize * count;
+  const pickHowMany = (next: number) => {
+    // A provider takes them in one request. Here the batch size stays while it still divides the total.
+    let batch = cloud ? Math.min(next, maxBatch) : batchSize;
+    while (next % batch !== 0) batch = cloud ? batch - 1 : 1;
+    setBatchSize(batch);
+    setCount(next / batch);
+  };
   const howManyField = (
-    <Field label="How many images">
+    <PanelField label="How many images">
       <PillTabs
         ariaLabel="How many images"
         className="w-full"
         value={String(howMany)}
-        onValueChange={(next) => {
-          // One at a time needs the least memory; a provider takes them in one request.
-          const batch = cloud ? Math.min(Number(next), maxBatch) : 1;
-          setBatchSize(batch);
-          setCount(Math.ceil(Number(next) / batch));
-        }}
+        onValueChange={(next) => pickHowMany(Number(next))}
         tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
       />
-    </Field>
+    </PanelField>
   );
-  const countControls = (
+  const batchControls = (
     <>
-      {howManyField}
-      <SliderField
+      <PanelSlider
         label={cloud ? "Images" : "Batch size"}
         hint={
           cloud
@@ -7414,7 +7226,7 @@ export function ImagesPage({
         step={1}
         onChange={setBatchSize}
       />
-      <SliderField
+      <PanelSlider
         label="Runs"
         hint={
           cloud
@@ -7611,7 +7423,7 @@ export function ImagesPage({
                 )}
                 <div
                   className={cn(
-                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 [container-type:size]",
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 @max-[44rem]:pt-13 [container-type:size]",
                     paintShown && "hidden",
                   )}
                 >
@@ -7890,7 +7702,7 @@ export function ImagesPage({
                         )}
                       </ComposerChip>
                     ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
-                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizePopover}>
+                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizeControls}>
                         {aspect === "custom" ? `${width} × ${height}` : portrait ? aspect.split(":").reverse().join(":") : aspect}
                       </ComposerChip>
                     )}
@@ -8049,14 +7861,18 @@ export function ImagesPage({
                 onTextChange={setPasteText}
                 onApply={importSettingsFromText}
               />
+              {workflow !== "create" && (
+                <PanelGroup>
               {workflow === "transform" && (
                 <>
-                  <Field
+                  <SourceDropzone
                     label="Source image"
                     hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                  </Field>
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject="Source image"
+                  />
                   {strengthControls}
                 </>
               )}
@@ -8064,15 +7880,16 @@ export function ImagesPage({
               {workflow === "inpaint" && (
                 <>
                   {!initImage ? (
-                    <Field
+                    <SourceDropzone
                       label="Source image"
                       hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
-                    >
-                      <SourceDropzone stage={stagePicture} value={null} onChange={handleInitChange} />
-                    </Field>
+                      stage={stagePicture}
+                      value={null}
+                      onChange={handleInitChange}
+                    />
                   ) : (
                     <>
-                      <Field
+                      <PanelField
                         label="Mask"
                         hint="Paint over the area to regenerate on the large image. It is repainted from your prompt; everything else is preserved."
                       >
@@ -8083,7 +7900,7 @@ export function ImagesPage({
                           painting={paintShown}
                           onOpen={openPainter}
                         />
-                      </Field>
+                      </PanelField>
                       <MaskFromTextPanel image={initImage} onMask={onTextMask} />
                       <div className="flex gap-2">
                         <Button
@@ -8108,7 +7925,7 @@ export function ImagesPage({
                           Replace image
                         </Button>
                       </div>
-                      <SliderField
+                      <PanelSlider
                         label="Strength"
                         hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
                         value={strength}
@@ -8117,7 +7934,7 @@ export function ImagesPage({
                         step={0.05}
                         onChange={setStrength}
                       />
-                      <SliderField
+                      <PanelSlider
                         label="Mask blur"
                         hint="Softens the mask edge by this many pixels so the repainted region blends into the source. 0 keeps the hard edge."
                         value={maskBlur}
@@ -8128,21 +7945,14 @@ export function ImagesPage({
                       />
                       {onlyMaskedSupported && (
                         <>
-                          <div className="flex items-center justify-between">
-                            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                              Only masked
-                              <InfoHint>
-                                Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings.
-                              </InfoHint>
-                            </span>
-                            <Switch
-                              checked={inpaintOnlyMasked}
-                              onCheckedChange={setInpaintOnlyMasked}
-                              aria-label="Only masked"
-                            />
-                          </div>
+                          <PanelSwitch
+                            label="Only masked"
+                            hint="Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings."
+                            checked={inpaintOnlyMasked}
+                            onChange={setInpaintOnlyMasked}
+                          />
                           {inpaintOnlyMasked && (
-                            <SliderField
+                            <PanelSlider
                               label="Padding"
                               hint="Pixels of context kept around the mask when repainting only the masked area."
                               value={inpaintPadding}
@@ -8161,36 +7971,42 @@ export function ImagesPage({
 
               {workflow === "extend" && (
                 <>
-                  <Field
+                  <SourceDropzone
                     label="Source image"
                     hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                  </Field>
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject="Source image"
+                  />
                   {extendControls}
                 </>
               )}
 
               {workflow === "upscale" && (
                 <>
-                  <Field
+                  <SourceDropzone
                     label="Source image"
                     hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                  </Field>
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject="Source image"
+                  />
                   {upscaleControls}
                 </>
               )}
 
               {workflow === "reference" && (
                 <>
-                  <Field
+                  <SourceDropzone
                     label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
                     hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
-                  </Field>
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"}
+                  />
                   {renderAdditionalImages(
                     (i) => i + 2,
                     "An extra reference combined with the others (e.g. one for the subject, one for the style). Refer to it in the prompt by its number.",
@@ -8202,17 +8018,14 @@ export function ImagesPage({
 
               {workflow === "edit" && !unifiedEdit && (
                 <>
-                  <Field
+                  <SourceDropzone
                     label={multiImageEdit ? "Image 1 (source)" : "Source image"}
                     hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
-                  >
-                    <SourceDropzone
-                      stage={stagePicture}
-                      value={initImage}
-                      onChange={handleInitChange}
-                      cropSubject={multiImageEdit ? "Image 1" : "Source image"}
-                    />
-                  </Field>
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject={multiImageEdit ? "Image 1" : "Source image"}
+                  />
                   {multiImageEdit &&
                     renderAdditionalImages(
                       (i) => i + 2,
@@ -8224,7 +8037,7 @@ export function ImagesPage({
               {unifiedEditActive && (
                 <>
                   {initImage && localizedMode ? (
-                    <Field
+                    <PanelField
                       label="Image 1 (source)"
                       hint={
                         localizedMode === "annotate"
@@ -8256,21 +8069,23 @@ export function ImagesPage({
                           Remove source image
                         </Button>
                       </div>
-                    </Field>
+                    </PanelField>
                   ) : (
-                    <Field
+                    <SourceDropzone
                       label={`${imageWord} 1 (source)`}
                       hint={
                         imageWord === "Picture"
                           ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
                           : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
                       }
-                    >
-                      <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
-                    </Field>
+                      stage={stagePicture}
+                      value={initImage}
+                      onChange={handleInitChange}
+                      cropSubject={`${imageWord} 1`}
+                    />
                   )}
                   {conditioning?.localized_edit_modes?.length ? (
-                    <Field
+                    <PanelField
                       label="Localize"
                       hint="Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
                     >
@@ -8299,7 +8114,7 @@ export function ImagesPage({
                           )}
                         </SelectContent>
                       </Select>
-                    </Field>
+                    </PanelField>
                   ) : null}
                   {localizedMode && (
                         <Button
@@ -8319,7 +8134,7 @@ export function ImagesPage({
                     (i) => additionalImageNumber(i, localizedMode),
                     "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source.",
                   )}
-                  <Field
+                  <PanelField
                     label="Output size"
                     hint="Match Image 1 keeps the source's proportions at the chosen size. Custom uses the aspect ratio and resolution below. The size shown is the size generated."
                   >
@@ -8361,7 +8176,7 @@ export function ImagesPage({
                         ? "Add Image 1 to size the output from it."
                         : `${editSize.width} × ${editSize.height}`}
                     </p>
-                  </Field>
+                  </PanelField>
                   {editSizing === "custom" && sizeControls}
                   {referenceDetailControl}
                   {engineNotes}
@@ -8380,45 +8195,35 @@ export function ImagesPage({
               )}
 
               {workflow === "edit" && (
-                <div className="flex items-center justify-between gap-3">
-                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    Keep unchanged areas
-                    <InfoHint>
-                      Edit models redraw the whole picture, so colours and small details drift even where you asked for
-                      nothing. This puts the source&apos;s own pixels back wherever the edit left the picture alone. Turn it
-                      off for edits that change everything, such as a new style.
-                    </InfoHint>
-                  </span>
-                  <Switch checked={snapback} onCheckedChange={setSnapback} aria-label="Keep unchanged areas" />
-                </div>
-              )}
-              <RunTarget
-                models={externalModels}
-                unreachable={unreachableComputers}
-                value={external || lost || checkingPick ? externalModelId : null}
-                checking={checkingPick}
-                hosted={hosted}
-                disabled={busy !== null}
-                onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-                onLocal={() => pickExternal(null)}
-              />
-              {!cloud && !external && shownModel && shownSettings && (status?.loaded || pendingModelDefaults) && (
-                <ModelSettingsBar
-                  kind="image"
-                  model={shownModel}
-                  settings={shownSettings}
-                  current={{ steps, guidance, width, height }}
-                  changed={settingsChanged}
-                  onApply={applyModelSettings}
+                <PanelSwitch
+                  label="Keep unchanged areas"
+                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style."
+                  checked={snapback}
+                  onChange={setSnapback}
                 />
               )}
-              {!unifiedEditActive && !(cloud && workflow === "edit") && sizeControls}
+                </PanelGroup>
+              )}
+              {hasConnections && <PanelGroup>{runOnRow}</PanelGroup>}
+              {hosted && (
+                <PanelGroup title="Model options">
+<ConnectedModelSettings
+                  model={hosted}
+                  values={connectionChoices}
+                  onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
+                />
+                </PanelGroup>
+              )}
+              {!sizeFromSource && !unifiedEditActive && !(cloud && workflow === "edit") && (
+                <PanelGroup title={workflow === "transform" ? "Largest size" : "Size"} hint={sizeHint}>
+                  {sizeControls}
+                </PanelGroup>
+              )}
               {!cloud && (
-                <>
-                {!external && workflow === "create" && (status?.loaded || pendingModelDefaults) && shownTiers.length > 1 && (
-                  <Field
-                    label="Quality"
-                    hint={
+                <PanelGroup
+                  title="Quality"
+                  hint={
+                    showTiers ? (
                       <>
                         Ready-made settings from the model&apos;s own recipe. They set size, steps and guidance and keep
                         your aspect ratio.
@@ -8428,8 +8233,20 @@ export function ImagesPage({
                           </span>
                         ))}
                       </>
-                    }
-                  >
+                    ) : undefined
+                  }
+                  action={!cloud && !external && shownModel && shownSettings && (status?.loaded || pendingModelDefaults) && (
+                <ModelSettingsBar
+                  kind="image"
+                  model={shownModel}
+                  settings={shownSettings}
+                  current={{ steps, guidance, width, height }}
+                  changed={settingsChanged}
+                  onApply={applyModelSettings}
+                />
+              )}
+                >
+                  {showTiers && (
                     <PillTabs
                       compact
                       ariaLabel="Quality"
@@ -8438,12 +8255,8 @@ export function ImagesPage({
                       onValueChange={applyTier}
                       tabs={shownTiers.map((tier) => ({ value: tier.id, label: tier.label }))}
                     />
-                  </Field>
-                )}
-                {!cloud && (
-                  <>
-                  <div className="pt-2">
-                    <SliderField
+                  )}
+                    <PanelSlider
                       label="Steps"
                       hint={
                         maxSteps !== null
@@ -8457,8 +8270,7 @@ export function ImagesPage({
                       onChange={setSteps}
                       initial={shownSettings?.start.steps}
                     />
-                  </div>
-                  <SliderField
+                  <PanelSlider
                     label="Guidance"
                     hint={
                       guidanceFixed
@@ -8473,30 +8285,26 @@ export function ImagesPage({
                     initial={guidanceFixed ? undefined : shownSettings?.start.guidance}
                     disabled={guidanceFixed}
                   />
-                  </>
-                )}
-                {canDraft && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                      Draft first
-                      <InfoHint>
-                        Makes small, quick versions. Pick the one you like and press Enhance to redraw it at full size.
-                        Small details may change.
-                      </InfoHint>
-                    </span>
-                    <Switch checked={draftFirst} onCheckedChange={setDraftFirst} aria-label="Draft first" />
-                  </div>
-                )}
-                </>
+                  {canDraft && (
+                    <PanelSwitch
+                      label="Draft first"
+                      hint="Makes small, quick versions. Pick the one you like and press Enhance to redraw it at full size. Small details may change."
+                      checked={draftFirst}
+                      onChange={setDraftFirst}
+                    />
+                  )}
+                </PanelGroup>
               )}
-              {hosted && (
-                <ConnectedModelSettings
-                  model={hosted}
-                  values={connectionChoices}
-                  onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
+              <PanelGroup title="Output">
+                <PanelCount
+                  label="Images"
+                  value={howMany}
+                  max={RUNS_SLIDER_MAX * (cloud ? maxBatch : 1)}
+                  onChange={pickHowMany}
                 />
-              )}
-                {countControls}
+                {!cloud && <PanelSeed value={seed} last={lastSeed} onChange={setSeed} />}
+              </PanelGroup>
+              <PanelGroup title="Prompt">
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
@@ -8523,50 +8331,6 @@ export function ImagesPage({
                     }}
                   />
                 )}
-              {!cloud && (
-              <Field
-                label="Seed"
-                hint="Leave empty for a fresh random seed each run."
-                className="pt-2"
-              >
-                <div className="flex items-center gap-2">
-                  <Input
-                    placeholder="Random if empty"
-                    value={seed}
-                    onChange={(e) => setSeed(e.target.value)}
-                    className="flex-1"
-                  />
-                  <div className="flex shrink-0 items-center">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                    aria-label="Random seed"
-                    title="Random seed each run"
-                    disabled={seed === ""}
-                    onClick={() => setSeed("")}
-                  >
-                    <Shuffle className="size-4" strokeWidth={1.5} />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                    aria-label="Reuse last seed"
-                    title={lastSeed === null ? "No image generated yet" : `Reuse last seed (${lastSeed})`}
-                    disabled={lastSeed === null}
-                    onClick={() => {
-                      if (lastSeed !== null) setSeed(String(lastSeed));
-                    }}
-                  >
-                    <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
-                  </Button>
-                  </div>
-                </div>
-              </Field>
-              )}
                 {negativeCapable && (
                   <NegativePromptField
                     value={negativePrompt}
@@ -8580,6 +8344,7 @@ export function ImagesPage({
                     }
                   />
                 )}
+              </PanelGroup>
               {!external && !loraCapable && offersNativeLoraReload(status) && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
                   <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
@@ -8611,9 +8376,10 @@ export function ImagesPage({
               )}
                 {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
                 {loraCapable && (
-                  <Field
-                    label="LoRAs"
+                  <PanelGroup
+                    title="LoRAs"
                     hint="Style or character adapters applied on top of the model. Pick one from Add LoRA, enter a Hugging Face repo id, or add a folder of LoRA files, then set the strength (1.0 = full effect, 0 disables). Stack several."
+                    action={loraFoldersButton}
                   >
                     <div className="space-y-2">
                       {availableLoras.length > 0 && (
@@ -8661,7 +8427,7 @@ export function ImagesPage({
                               <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
                             </Button>
                           </div>
-                          <SliderField
+                          <PanelSlider
                             label="Weight"
                             value={sel.weight}
                             min={0}
@@ -8690,41 +8456,21 @@ export function ImagesPage({
                             }}
                           />
                         )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
-                          onClick={() => setLoraFoldersOpen(true)}
-                        >
-                          <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
-                          Folders
-                        </Button>
                       </div>
-                    </div>
-                    <div className="mt-2">
-                      <AdvancedSelect
-                        label={LORA_FUSE_CONTROL_LABEL}
-                        hint={LORA_FUSE_CONTROL_HINT}
-                        badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
-                        value={loraFuse}
-                        onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
-                        options={LORA_FUSE_OPTIONS}
-                      />
                     </div>
                     <OnDeviceFoldersDialog
                       open={loraFoldersOpen}
                       onOpenChange={setLoraFoldersOpen}
                       onInventoryChange={() => setLoraRefreshKey((k) => k + 1)}
                     />
-                  </Field>
+                  </PanelGroup>
                 )}
                 {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
-                  <Field
-                    label="ControlNet"
+                  <PanelGroup
+                    title="ControlNet"
                     hint="Condition the image on a control map (edges / depth / pose). Union models cover many types. Use 'Canny' to trace edges from your image, or 'Passthrough' if it is already a control map."
                   >
-                    <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-2">
+                    <>
                       <Select value={controlnetId || undefined} onValueChange={setControlnetId}>
                         <SelectTrigger className="h-8 w-full text-xs">
                           <SelectValue placeholder="Select a ControlNet" />
@@ -8758,7 +8504,7 @@ export function ImagesPage({
                               </SelectContent>
                             </Select>
                           </div>
-                          <SliderField
+                          <PanelSlider
                             label="Strength"
                             value={controlStrength}
                             min={0}
@@ -8768,17 +8514,19 @@ export function ImagesPage({
                           />
                         </>
                       )}
-                    </div>
-                  </Field>
+                    </>
+                  </PanelGroup>
                 )}
               {(!external || samplerOptions.length > 1 || detailerReady || fastCfgShown || hiresVisible(hiresCapability, workflow)) && (
-              <AdvancedSettings changed={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}>
-                {/* A slider row ends flush with its track, so the label below needs room. */}
+              <AdvancedSettings
+                about="Sampling, batches, speed, memory and files"
+                changed={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}
+              >
+                <PanelGroup title="Sampling">
                 {samplerOptions.length > 1 && (
-                  <Field
+                  <PanelField
                     label="Sampler"
                     hint="How each denoising step is taken. Model default keeps the scheduler the model ships with. Community checkpoints often name one, such as DPM++ 2M with Karras."
-                    className="pt-2"
                   >
                     <div className="flex items-center gap-2">
                       <Select
@@ -8815,20 +8563,18 @@ export function ImagesPage({
                         </SelectContent>
                       </Select>
                     </div>
-                  </Field>
+                  </PanelField>
                 )}
-                <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
-                <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
+                  <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
+                  <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
+                  {!external && sdControls}
+                </PanelGroup>
+                <PanelGroup title="Finishing">
                 {hiresVisible(hiresCapability, workflow) ? (
                   <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
                 ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
                   <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
                 ) : null}
-                <EmbeddingsField
-                  family={status?.family}
-                  enabled={embeddingsEnabled}
-                  onInsert={insertEmbedding}
-                />
                 <DetailerField
                   available={detailerReady}
                   enabled={detailerOn}
@@ -8836,9 +8582,10 @@ export function ImagesPage({
                   options={detailerOptions}
                   onOptionsChange={setDetailerOptions}
                 />
-                {!cloud && (
-                  <>
-                {compareAvailable && (
+                </PanelGroup>
+                <PanelGroup title="Batches">
+                  {batchControls}
+                {!cloud && compareAvailable && (
                   <ComparePanel
                     context={compareContext}
                     busy={busy !== null || compareRun !== null || !imagePresets.hydrated}
@@ -8852,20 +8599,41 @@ export function ImagesPage({
                     onRun={runCompare}
                   />
                 )}
-                  </>
-                )}
-              {!cloud && !external && (
-                  <section aria-label="How the model loads" className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
-                    <h3 className="font-heading text-sm font-medium">How the model loads</h3>
-                    {advancedControls}
+                </PanelGroup>
+                {!cloud && !external && (
+                  <>
+                    <PanelGroup title="Speed and memory" hint="Used while the model loads. Reapply reloads it with what you changed.">
+                      {loadControls}
+                      {loraCapable && (
+                        <PanelSelect
+                        label={LORA_FUSE_CONTROL_LABEL}
+                        hint={LORA_FUSE_CONTROL_HINT}
+                        badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
+                        value={loraFuse}
+                        onChange={(v) => setLoraFuse(v as LoraFuseChoice)}
+                        options={LORA_FUSE_OPTIONS}
+                      />
+                      )}
+                    </PanelGroup>
+                    <PanelGroup title="Model">
+                      {!hasConnections && runOnRow}
+                      {modelControls}
+                <EmbeddingsField
+                  family={status?.family}
+                  enabled={embeddingsEnabled}
+                  onInsert={insertEmbedding}
+                />
+                    </PanelGroup>
+                    <PanelGroup title="While making images">{runControls}</PanelGroup>
+                    <LoadedBuildSummary status={status} />
                     {status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
                       <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
                       </Button>
                     )}
-                  </section>
-              )}
+                  </>
+                )}
               </AdvancedSettings>
               )}
             </div>

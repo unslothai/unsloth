@@ -86,20 +86,17 @@ test("both status types declare prompt_hint", () => {
   }
 });
 
-test("each page's Field renders InfoHint only for a truthy hint", () => {
-  for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
-    const tree = parse(file);
-    let body = "";
-    const visit = (node: ts.Node) => {
-      if (ts.isFunctionDeclaration(node) && node.name?.getText(tree) === "Field") {
-        body = node.getText(tree);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(tree);
-    assert.ok(body, `${file}: no local Field`);
-    const infoHints = body.match(/<InfoHint>/g) ?? [];
-    assert.equal(infoHints.length, 1, file);
-    assert.match(body, /\{hint && <InfoHint>\{hint\}<\/InfoHint>\}/, file);
+test("the panels' fields render InfoHint only for a truthy hint", () => {
+  const tree = parse("features/create/panel-parts.tsx");
+  const bodies = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) bodies.set(node.name.getText(tree), node.getText(tree));
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  for (const name of ["PanelGroup", "PanelRow", "PanelField"]) {
+    const body = bodies.get(name) ?? "";
+    assert.equal(body.match(/<InfoHint>/g)?.length, 1, name);
+    assert.match(body, /\{hint && <InfoHint>\{hint\}<\/InfoHint>\}/, name);
   }
 });

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { useLayoutEffect, useRef } from "react";
+import { Fragment, useLayoutEffect, useRef } from "react";
 
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,8 @@ export interface CreateTool {
   icon: IconSvgElement;
   /** Why it cannot run now; the button stays visible, greyed, and says so. */
   blocked?: string;
+  /** Starts a new group. */
+  apart?: boolean;
 }
 
 interface ToolList {
@@ -29,7 +31,7 @@ const SURFACE =
 
 /** Goes on the pane that holds a ToolRail: the room its wall or picture leaves beside it. */
 export const TOOL_RAIL_PANE =
-  "@[44rem]:[--tool-rail:calc(84px*var(--ui-space-scale,1))]";
+  "@[44rem]:tool-rail:[--tool-rail:calc(68px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,
@@ -41,66 +43,66 @@ function ToolButtons({
   return tools.map((tool) => {
     const on = value === tool.id;
     return (
-      <button
-        key={tool.id}
-        type="button"
-        aria-pressed={on}
-        aria-disabled={tool.blocked ? true : undefined}
-        title={tool.blocked}
-        onClick={() =>
-          tool.blocked
-            ? toast.info(tool.blocked, { id: "create-tool", action: fix })
-            : onPick(tool.id)
-        }
-        className={cn(
-          "group/tool flex shrink-0 items-center font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          on
-            ? "text-foreground"
-            : "text-muted-foreground hover:text-foreground",
-          tool.blocked && "opacity-45 hover:text-muted-foreground",
-          rail
-            ? "w-full flex-col gap-1 rounded-2xl py-1 text-ui-11 leading-tight"
-            : cn(
-                "h-[calc(34px*var(--ui-space-scale,1))] gap-1.5 rounded-full px-3 text-ui-13",
-                on && "bg-control-accent/15",
-              ),
+      <Fragment key={tool.id}>
+        {rail && tool.apart && (
+          <span aria-hidden="true" className="mx-2.5 my-1 h-px bg-border" />
         )}
-      >
-        <span
+        <button
+          type="button"
+          aria-pressed={on}
+          aria-disabled={tool.blocked ? true : undefined}
+          title={tool.blocked}
+          onClick={() =>
+            tool.blocked
+              ? toast.info(tool.blocked, { id: "create-tool", action: fix })
+              : onPick(tool.id)
+          }
           className={cn(
-            "grid place-items-center transition-colors",
-            on && "text-control-accent",
-            rail &&
-              "h-[calc(28px*var(--ui-space-scale,1))] w-[calc(46px*var(--ui-space-scale,1))] rounded-full",
-            rail &&
-              (on
-                ? "bg-control-accent/15"
-                : !tool.blocked && "group-hover/tool:bg-wash-8"),
+            "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+            on
+              ? "bg-foreground text-background"
+              : "text-muted-foreground hover:bg-wash-8 hover:text-foreground",
+            tool.blocked &&
+              "opacity-40 hover:bg-transparent hover:text-muted-foreground",
+            rail
+              ? "h-[calc(40px*var(--ui-space-scale,1))]"
+              : "h-[calc(34px*var(--ui-space-scale,1))] gap-1.5 px-3",
           )}
         >
-          <HugeiconsIcon
-            icon={tool.icon}
-            strokeWidth={on ? 2 : 1.75}
-            className="size-icon"
-          />
-        </span>
-        {tool.label}
-      </button>
+          <span
+            className={cn(
+              "grid shrink-0 place-items-center",
+              rail && "size-[calc(40px*var(--ui-space-scale,1))]",
+            )}
+          >
+            <HugeiconsIcon
+              icon={tool.icon}
+              strokeWidth={1.75}
+              className={rail ? "size-4.5" : "size-icon"}
+            />
+          </span>
+          <span className={rail ? RAIL_NAME : undefined}>{tool.label}</span>
+        </button>
+      </Fragment>
     );
   });
 }
 
-/** What the page can do, down its left side. A pane too narrow for it shows a ToolBar instead. */
+// The names open together under the pointer, or one at a time from the keyboard.
+const RAIL_NAME =
+  "max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/rail:max-w-32 group-hover/rail:pr-4 group-hover/rail:opacity-100 group-hover/rail:delay-75 group-focus-visible/tool:max-w-32 group-focus-visible/tool:pr-4 group-focus-visible/tool:opacity-100 motion-reduce:transition-none";
+
+/** What the page can do, down its left side. A narrow pane, or a finger with nothing to hover, gets a ToolBar instead. */
 export function ToolRail({ label, dataTour, ...list }: ToolList) {
   return (
-    <div className="pointer-events-none absolute inset-y-0 left-4 z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="pointer-events-none absolute inset-y-0 left-4 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
       <div
         role="toolbar"
         aria-orientation="vertical"
         aria-label={label}
         data-tour={dataTour}
         className={cn(
-          "pointer-events-auto flex max-h-full w-[calc(70px*var(--ui-space-scale,1))] flex-col gap-1 overflow-y-auto rounded-3xl px-1 py-2.5",
+          "group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
           SURFACE,
         )}
       >
@@ -126,7 +128,7 @@ export function ToolBar({ label, dataTour, ...list }: ToolList) {
       aria-label={label}
       data-tour={dataTour}
       className={cn(
-        "relative flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 @[44rem]:hidden",
+        "relative flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 @[44rem]:tool-rail:hidden",
         SURFACE,
       )}
     >
