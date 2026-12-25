@@ -254,7 +254,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         (dict(family = "llama", fsdp2 = True), "cp x native FSDP2 (dp_shard x cp), eager"),
         (
             dict(family = "qwen3_moe", moe = True, expert_lora = True),
-            "MoE qwen3_moe x lora+experts x aux off x cp",
+            "MoE qwen3_moe x lora+experts x aux off x cp, two ranks, eager",
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),

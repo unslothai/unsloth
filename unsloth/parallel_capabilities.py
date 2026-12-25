@@ -1157,6 +1157,11 @@ _MOE_PP_BLOCK_COMPILE = {
 # Two stages with checkpointing, eager only: block compile's trial run calls the router again (the aux loss counts it
 # twice), and a 4-bit recompute returned float32 where the forward saved bf16.
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
+_MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
+_MOE_CP2_GC = (
+    "tests/test_cp_moe_trainer_gloo.py::"
+    "test_cp2_moe_with_unsloth_checkpointing_matches_one_process"
+)
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
@@ -1523,6 +1528,33 @@ def _moe_cells():
                                 note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
                             )
                         )
+                    if (
+                        mode == "cp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
+                    ):
+                        # Two ranks by default settings: before the rows that ran without block compile or 4-bit.
+                        two = {
+                            **match,
+                            "cp": (2,),
+                            "dp": (1,),
+                            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                            "block_swap": (False,),
+                        }
+                        for how in ("eager", "block"):
+                            proof = f"{_MOE_CP2}[{family}-{_MOE_PP2_CASES[precision]}-{how}]"
+                            cells.append(
+                                Cell(
+                                    f"{name}, two ranks, {how}",
+                                    {**two, "compile": (how,)},
+                                    proof,
+                                    proof,
+                                    proof if how == "block" else "eager: no compiled region",
+                                    note = f"Unsloth's checkpoint: {_MOE_CP2_GC}[{family}]",
+                                    min_torch = BLOCK_COMPILE_TORCH if how == "block" else None,
+                                )
+                            )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}

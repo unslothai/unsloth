@@ -7,6 +7,7 @@ process. CPU gloo, fp32, tiny random checkpoints."""
 
 import os
 import subprocess
+import time
 
 import pytest
 import torch
@@ -32,9 +33,9 @@ from trl import SFTConfig, SFTTrainer
 path, out, four, aux = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
-gc = {} if gpu else {"use_gradient_checkpointing": True}
+gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
-if four and not gpu:
+if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
@@ -47,8 +48,33 @@ model = FastLanguageModel.get_peft_model(
     target_modules = targets,
     **gc,
 )
+if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
+    # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
+    from unsloth.models import _block_compile as bc
+    real, available = torch.compile, torch.cuda.is_available
+    built = []
+    def refuses(graph, inputs):  # the layer up to its router compiles and runs, the rest does not
+        built.append(1)
+        if len(built) % int(os.environ["TEST_COMPILE_FAILS"]) == 0:
+            raise RuntimeError("no kernel for this layer")
+        return graph
+    def aot_eager(fn, **kwargs):
+        kwargs.pop("options", None)
+        fails = bool(os.environ.get("TEST_COMPILE_FAILS"))
+        return real(fn, **{**kwargs, "backend": refuses if fails else "aot_eager"})
+    torch.cuda.is_available, torch.compile = (lambda: True), aot_eager
+    try:
+        assert bc.patch_block_compile(model)
+    finally:
+        torch.cuda.is_available, torch.compile = available, real
+gc_stats = {"checkpoint_calls": 0, "offloaded": 0, "restored": 0}
+if os.environ.get("TEST_UNSLOTH_GC"):  # Unsloth's checkpoint instead of torch's: on CPU ranks the loader leaves it off
+    sys.path.insert(0, os.path.join(os.environ["TEST_REPO"], "tests"))
+    from test_parallel_cp_compose_gloo import _install_unsloth_checkpoint
+    _install_unsloth_checkpoint(model, os.environ["TEST_UNSLOTH_GC"], gc_stats)
 packed = sum(type(p).__name__ == "Params4bit" and "experts" in n for n, p in model.named_parameters())
-grads, calls = {}, []
+grads, calls, cp_sizes = {}, [], [1]
+from unsloth.context_parallel import get_cp_manager
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
 class Record(TrainerCallback):
@@ -56,30 +82,40 @@ class Record(TrainerCallback):
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
-rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7) % 20)) for i in range(14)]
+first = os.environ.get("TEST_LONGEST_FIRST") == "1"  # the run starts with a micro-batch that has no padding, so no mask
+rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(14)]
 args = SFTConfig(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
+    gradient_checkpointing = bool(gc.get("use_gradient_checkpointing", True)),
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False, router_aux_loss_coef = 0.5 if aux else 0.0,
+    save_strategy = "no", fp16 = False, bf16 = False,
+    **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
 )
+if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(model.config, "output_router_logits"):
+    model.config.output_router_logits = bool(aux)  # this TRL leaves the router loss to the model's config
 trainer = SFTTrainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(rows), callbacks = [Record()]
 )
-if not gpu:  # a hook would change what block compile traces
+if first:
+    trainer._get_train_sampler = lambda *_: torch.utils.data.SequentialSampler(trainer.train_dataset)
+if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
             module.input_layernorm.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
+trainer.model.register_forward_pre_hook(lambda *_: cp_sizes.append(getattr(get_cp_manager(), "size", 1)))
+from unsloth.utils import compile_counters
+before = compile_counters.snapshot()
 trainer.train()
 from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
-        loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
+        cp_size = max(cp_sizes), gc_stats = gc_stats, loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         calls = len(calls), packed = packed, memory = memory, compiled = compiled,
-        blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
+        blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
     out + "." + os.environ.get("RANK", "0"),
 )
@@ -108,6 +144,7 @@ def _checkpoint(
         max_position_embeddings = 256,
     )
     prefix, extra = {
+        "qwen3": ("Qwen3", dict(head_dim = 16)),
         "qwen3_moe": (
             "Qwen3Moe",
             dict(head_dim = 16, moe_intermediate_size = 32, num_experts = 4, num_experts_per_tok = 2),
@@ -164,6 +201,8 @@ def _train(
     case,
     aux,
     gpus = "",
+    axis = "pp",
+    **extra,
 ):
     from spawned_exit import rank_command
 
@@ -181,14 +220,16 @@ def _train(
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
         UNSLOTH_CPU_LOAD_IN_4BIT = "1",
         UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_CPU_BF16 = "0",  # else a CPU with native bf16 computes 4-bit experts in it: rounding past the limits
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
+        **extra,
     )
     if stages > 1:
         from tests._rendezvous_port import free_port
         env.update(
-            UNSLOTH_PARALLEL = f"pp={stages}",
+            UNSLOTH_PARALLEL = f"{axis}={stages}",
             MASTER_ADDR = "127.0.0.1",
             MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),
@@ -216,7 +257,13 @@ def _train(
             )
         )
     try:
-        codes = [p.wait(600) for p in procs]
+        # A rank that stopped leaves the others waiting for it: end the run then, with every log in the message.
+        deadline = time.monotonic() + 600
+        while None in [p.poll() for p in procs] and time.monotonic() < deadline:
+            if any(p.returncode for p in procs):
+                deadline = min(deadline, time.monotonic() + 20)
+            time.sleep(0.2)
+        codes = [p.poll() for p in procs]
     finally:
         for p in procs:
             if p.poll() is None:
@@ -224,7 +271,7 @@ def _train(
         text = []
         for log in logs:
             log.seek(0)
-            text.append(log.read()[-3000:])
+            text.append(log.read()[-12000:])
             log.close()
     assert codes == [0] * stages, "\n".join(text)
     return [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(stages)]
