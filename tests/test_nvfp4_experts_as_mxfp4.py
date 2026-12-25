@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NVIDIA's DeepSeek-V4 / V4.1 Flash NVFP4 files load as the same weights as DeepSeek's own MXFP4 files."""
 
 import json
 import os
@@ -29,7 +28,6 @@ QUANT = dict(
 
 
 def _values(codes, scale):
-    """The weight that MXFP4 codes and scales stand for, by the definition of the format."""
     b = codes.view(torch.uint8).long()
     wide = E2M1[torch.stack([b & 15, b >> 4], -1).flatten(-2)]
     return wide * scale.float().repeat_interleave(32, -1)
@@ -42,7 +40,6 @@ def _mxfp4(rows, columns, gen):
 
 
 def _as_nvidia(original):
-    """The original's tensors as NVIDIA stores them: 16-value e4m3 scales and one global scale per tensor."""
     out = {}
     for name, t in original.items():
         if ".ffn.experts." in name and not name.startswith("mtp."):
@@ -177,7 +174,6 @@ def _params(model):
 
 
 def _v4_original():
-    """transformers' own deepseek_v4 class, tiny, saved under the released names."""
     v4 = pytest.importorskip("transformers.models.deepseek_v4")
     from transformers import DeepseekV4Config, FineGrainedFP8Config
     import inspect
@@ -207,7 +203,7 @@ def _load_v4(cls, folder):
 
 @pytest.mark.parametrize("card", ["without FP8", "with FP8"])
 def test_deepseek_v4_loads_the_same_model(tmp_path, monkeypatch, card):
-    if card == "with FP8":  # nothing is computed, so the CPU can hold what such a card holds
+    if card == "with FP8":  # nothing is computed, so the hardware check can be skipped
         from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
         monkeypatch.setattr(FineGrainedFP8HfQuantizer, "validate_environment", lambda *a, **k: None)
     config, cls, model = _v4_original()
@@ -250,7 +246,7 @@ def test_deepseek_v41_loads_the_same_model(tmp_path, monkeypatch, route, table):
     if route == "converted":
         monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
         monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
-    model = _tiny_model()  # its table is in memory, whichever way the loads below read theirs
+    model = _tiny_model()
     tensors = _released_state_dict(model)
     if table == "parameter":
         monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")

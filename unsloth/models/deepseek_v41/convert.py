@@ -264,7 +264,7 @@ def _has_nvfp4_experts(weight_map):
 
 
 def _usable_copy(src, done):
-    """An empty marker on NVFP4 files is from a version that copied their packed bytes as weights."""
+    """An empty marker on NVFP4 files came from a version that copied packed bytes as weights; it is not usable."""
     return os.path.isfile(done) and (
         os.path.getsize(done) > 0 or not _has_nvfp4_experts(_read_index(src))
     )

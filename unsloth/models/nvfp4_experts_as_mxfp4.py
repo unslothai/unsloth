@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NVIDIA's DeepSeek-V4-Flash and V4.1-Flash NVFP4 repos load like DeepSeek's own FP8 + MXFP4 files.
-
-Their config says ``fp8`` with ``fp4`` experts, like the original, but each expert is stored as NVFP4: ``weight``,
-``weight_scale`` (e4m3, 16 values) and ``weight_scale_2``, where transformers looks for ``weight`` and ``scale``
-(e8m0, 32 values). NVIDIA converted the MXFP4 experts without loss: every scale is a power of two and equal for
-both halves of 32 values. So the checkpoint is shown to transformers in the original's names and formats, and
-kernels, memory and LoRA are those of the original. A scale that MXFP4 cannot hold stops the load.
-
-V4.1 also stores its n-gram (engram) tables in MXFP4. unsloth_zoo reads them from the file; a table that loads as
-a normal embedding gets e4m3 rows, which hold every e2m1 value exactly.
-"""
+"""NVIDIA's DeepSeek-V4 and V4.1 Flash NVFP4 files, shown to transformers as the original's MXFP4 and e4m3 tensors."""
 
 import functools
 import re
@@ -33,8 +23,6 @@ def _shape(t):
 
 
 class _View:
-    """What transformers reads of a safetensors slice: its dtype, its shape, and the values on demand."""
-
     def __init__(self, dtype, shape, read):
         self._dtype, self._shape, self._read = dtype, shape, read
 
@@ -53,7 +41,6 @@ def _codes(weight):
 
 
 def _mxfp4_scales(name, scale, scale_2):
-    """e8m0 bytes of ``scale`` x ``scale_2``, one per 32 values."""
     product = scale[...].float() * scale_2[...].float()
     mantissa, exponent = torch.frexp(product)
     left, right = product[..., 0::2], product[..., 1::2]
@@ -71,11 +58,10 @@ def _mxfp4_scales(name, scale, scale_2):
 
 
 def _e4m3_rows(weight):
-    """Two e2m1 values per byte -> one e4m3 byte per value."""
+    """Two e2m1 values per byte -> one e4m3 byte per value; e4m3 holds every e2m1 value exactly."""
     e4m3 = torch.float8_e4m3fn
     values = torch.tensor(_E2M1 + tuple(-v for v in _E2M1), dtype = torch.float32)
     values = values.to(e4m3).view(torch.uint8)
-    # one lookup per byte: both values at once
     byte = torch.arange(256)
     pairs = torch.stack([values[byte & 15], values[byte >> 4]], -1)
     packed = weight[...]
@@ -88,8 +74,7 @@ def _e4m3_rows(weight):
 
 
 def as_mxfp4_experts(state_dict):
-    """``state_dict`` with NVFP4 experts and FP4 engram rows under the original's names and formats. The same object
-    when it holds none. Nothing is read before transformers asks for it."""
+    """NVFP4 experts and engram rows in the original's names and formats, read lazily; the same object if no experts."""
     names = [m.group(1) for m in map(_EXPERT.match, state_dict) if m]
     if not names:
         return state_dict
@@ -124,7 +109,6 @@ def _fp4_experts(model, load_config):
 
 
 def install_nvfp4_experts_as_mxfp4() -> bool:
-    """Wrap the function through which transformers 5 reads a checkpoint into a model; idempotent."""
     try:
         from transformers import modeling_utils
     except Exception:
