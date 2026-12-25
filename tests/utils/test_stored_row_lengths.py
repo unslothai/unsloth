@@ -3,7 +3,10 @@
 
 """Row lengths come from the stored offsets: the same numbers, order and errors as reading every row."""
 
+import os
 import random
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -127,3 +130,19 @@ def test_given_lengths_and_errors_stay():
         LengthGroupedSampler(4, dataset = rows.remove_columns("input_ids"))
     with pytest.raises(ValueError, match = "provided"):
         LengthGroupedSampler(4)
+
+
+def test_the_cpu_backend_has_it_without_the_gpu_modules():
+    code = (
+        "import sys, unsloth\n"
+        "from transformers.trainer import LengthGroupedSampler as sampler\n"
+        "assert unsloth._IS_CPU_BACKEND\n"
+        "assert hasattr(sampler.__init__, '_unsloth_stored_lengths')\n"
+        "assert 'unsloth.models' not in sys.modules and 'unsloth.utils' not in sys.modules\n"
+    )
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "", PYTHONPATH = path)
+    env.pop("UNSLOTH_IS_PRESENT", None)
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, env = env)
+    assert run.returncode == 0, run.stderr[-3000:]
