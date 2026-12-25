@@ -1024,9 +1024,9 @@ def _moe_marker(text, layers):
     return None
 
 
-# Router probabilities handled at once: 32 MiB in bfloat16. Fewer, larger operations: one by one, 40 layers cost
-# 10 ms more per step on a slow CPU.
-_ROUTER_CHUNK = 1 << 24
+# Router probabilities handled at once (8 MiB in bfloat16, 8 layers of 2,048 tokens and 256 experts). One layer at a
+# time, 40 layers cost 10 ms more per step on a slow CPU; all at once needs more memory for no gain.
+_ROUTER_CHUNK = 1 << 22
 
 
 def _same_shape_runs(logits):
