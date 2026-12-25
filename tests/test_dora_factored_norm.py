@@ -127,7 +127,7 @@ def test_matches_fp64_oracle(dora_mod, bias, conv1d):
 
 
 @pytest.mark.parametrize("base_dtype", [torch.bfloat16, torch.float16])
-def test_16bit_base_with_float32_adapters(dora_mod, base_dtype):
+def test_16bit_base_with_float32_adapters(dora_mod, base_dtype, monkeypatch):
     # Unsloth's layout: 16-bit base weights, float32 LoRA weights, so PEFT casts x to float32 before DoRA.
     mod, original = dora_mod
     patched = peft_dora.DoraLinearLayer.forward
@@ -137,18 +137,21 @@ def test_16bit_base_with_float32_adapters(dora_mod, base_dtype):
         if hasattr(m, "base_layer"):
             m.base_layer.to(base_dtype)
     x = torch.randn(4, 7, 160).to(base_dtype)
-    old = peft_dora.DoraLinearLayer.forward
-    outs = {}
-    for name, impl in (("fact", patched), ("peft", original)):
-        before = mod.STATS["factored"]
-        peft_dora.DoraLinearLayer.forward = impl
-        try:
-            outs[name] = model(x).double()
-        finally:
-            peft_dora.DoraLinearLayer.forward = old
-        assert mod.STATS["factored"] - before == (2 if name == "fact" else 0)
-    # PEFT's dense norm is float32 here; the factored one agrees to float32 rounding.
-    assert _rel(outs["fact"], outs["peft"]) < 1e-5
+    pairs = []
+
+    def both(self, *args, **kwargs):
+        pairs.append((patched(self, *args, **kwargs), original(self, *args, **kwargs)))
+        return pairs[-1][0]
+
+    before = mod.STATS["factored"]
+    monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", both)
+    model(x)
+    assert mod.STATS["factored"] - before == 2 == len(pairs)
+    # PEFT's dense norm is float32 here; the factored one agrees to float32 rounding. Compared before the layer rounds
+    # its output to 16 bit: there the last bit can turn a value to the next 16-bit step, on some CPUs and not on others.
+    for fact, dense in pairs:
+        assert fact.dtype == dense.dtype == torch.float32
+        assert _rel(fact.double(), dense.double()) < 1e-6
 
 
 def _devices():
