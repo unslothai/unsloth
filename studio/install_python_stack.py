@@ -11048,9 +11048,16 @@ def _foreign_resolver_inputs() -> list:
 
 def _foreign_uv_override_in_effect() -> bool:
     """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 and Windows overrides."""
-    ours = _uv_safe_path(_WINDOWS_OVERRIDES)
+
+    def is_ours(path: str) -> bool:
+        # By content: a path with a space reaches uv as a temporary copy, another one in every call and process.
+        try:
+            return Path(path).read_bytes() == _WINDOWS_OVERRIDES.read_bytes()
+        except OSError:
+            return False
+
     value = " ".join(
-        p for p in (os.environ.get("UV_OVERRIDE") or "").split(" ") if p != ours
+        path for path in (os.environ.get("UV_OVERRIDE") or "").split(" ") if not is_ours(path)
     ).strip()
     if not value:
         return False

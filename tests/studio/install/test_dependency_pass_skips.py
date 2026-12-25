@@ -264,6 +264,21 @@ def test_the_windows_overrides_file_counts_on_windows(monkeypatch, gated) -> Non
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
 
 
+def test_studios_windows_overrides_are_not_the_callers(monkeypatch, tmp_path) -> None:
+    """A path with a space reaches uv as a temporary copy, a new one each time; the rerun installer inherits one."""
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    for copy in (first, second):
+        copy.write_bytes(stack._WINDOWS_OVERRIDES.read_bytes())
+    for value in (str(first), f"{first} {second}", f"{first} {stack._WINDOWS_OVERRIDES}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is False
+    theirs = tmp_path / "theirs.txt"
+    theirs.write_text("numpy<2\n", encoding = "utf-8")
+    for value in (str(theirs), f"{theirs} {first}", f"{first} {tmp_path / 'gone.txt'}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is True
+
+
 def test_an_uninstalled_requirement_runs_the_step(monkeypatch, gated) -> None:
     """Output must still be on disk; a venv edited after install is invisible to a digest."""
     _payload, req_root = gated
