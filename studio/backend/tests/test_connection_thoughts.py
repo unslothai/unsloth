@@ -11,10 +11,8 @@ import pytest
 
 from core.inference import external_provider as ep
 from core.inference.external_provider import ExternalProviderClient
+from routes import inference as inf
 from studio.backend.tests.test_external_auto_compaction import _proxy, _truncations
-
-DROPS = "{% for m in messages %}{{ m.content }}{% if preserve_thinking %}{{ m.reasoning_content }}{% endif %}{% endfor %}"
-KEEPS = DROPS.replace("if preserve", "if preserve_thinking is undefined or preserve")
 
 
 @pytest.fixture
@@ -112,6 +110,11 @@ def _chat(turns, words, thought):
     return [*chat, {"role": "user", "content": "latest question"}]
 
 
+@pytest.fixture(autouse = True)
+def from_the_page(monkeypatch):
+    monkeypatch.setattr(inf, "_ui_stream_events_enabled", lambda request: True)
+
+
 def _send(
     chat,
     keep,
@@ -163,13 +166,10 @@ def test_an_unknown_window_gets_no_thoughts():
     assert _send(_chat(1, 5, 5), True, window = None)[1:3] == (0, False)
 
 
-@pytest.mark.parametrize("template, kept", [(KEEPS, 12), (DROPS, 0)])
-def test_a_llama_server_whose_template_keeps_them_itself_is_left_alone(monkeypatch, template, kept):
-    async def served(self, model, **_):
-        return template
-
-    monkeypatch.setattr(ExternalProviderClient, "served_chat_template", served)
-    assert _send(_chat(12, 80, 300), True, "llama_cpp")[1] == kept
+@pytest.mark.parametrize("overflow, kept", [(None, 12), ("truncate_oldest", 0)])
+def test_a_caller_who_asks_for_them_gets_them_unless_the_chat_rolls(monkeypatch, overflow, kept):
+    monkeypatch.setattr(inf, "_ui_stream_events_enabled", lambda request: False)
+    assert _send(_chat(12, 80, 300), True, context_overflow = overflow)[1] == kept
 
 
 def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
