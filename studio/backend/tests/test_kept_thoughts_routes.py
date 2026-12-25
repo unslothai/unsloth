@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request without preserve_thinking still has the earlier thought in its prompt, on every route."""
-
 import asyncio
 
 import pytest
@@ -22,7 +20,6 @@ _TURNS = (
     "</think>{% endif %}{{ m.content }}{% endfor %}"
 )
 _SWITCH = _TURNS.replace("KEEP", "preserve_thinking | default(false)")
-# "always keeps" as NemoChonk's, Kimi-K3's or MiniMax-M3's: there is no switch.
 TEMPLATES = {
     "switch": _SWITCH + "{% if enable_thinking %}<think>{% endif %}",
     "always thinks": _SWITCH + "<think>",
@@ -98,7 +95,6 @@ def _prompt(
         response = client.post(route, json = {"model": "m", **request})
     assert response.status_code == 200, response.text
 
-    # As llama-server renders it: the launch value unless the request says otherwise.
     preserve = seen["preserve"]
     return render_template_probe(
         template,

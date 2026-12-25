@@ -2291,7 +2291,6 @@ def _boundary_metadata(
 
 
 def _thoughts_boundary(fitted: list[dict], branch: Optional[list[dict]]) -> dict:
-    """Up to which message of the branch, not counting system ones, the prompt has no thoughts."""
     gone = {id(source_of(message)) for message in fitted if isinstance(message, WithoutThought)}
     messages = _branch_non_system(branch)
     count = max((at for at, message in enumerate(messages, 1) if id(message) in gone), default = 0)
@@ -2912,7 +2911,6 @@ def _archive_and_recall(
             if not goes_on_from_notes(message)
         ]
         if not gone and not force_recall:
-            # Only thoughts went: every message can still be read.
             return result
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
@@ -3653,8 +3651,8 @@ def _template_replays_past_thought(
     preserve_thinking: Optional[bool],
     tool_turn: bool = False,
 ) -> Optional[bool]:
-    """Whether a past turn's reasoning reaches the render (``preserve_thinking`` None: the argument is
-    left out), or None when it cannot be rendered. Gemma 4 keeps only tool-call turns'."""
+    """Whether a past turn's reasoning reaches the render, or None if it cannot be rendered.
+    A None ``preserve_thinking`` leaves the argument out. Gemma 4 keeps only tool-call turns'."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
@@ -3686,7 +3684,6 @@ def _template_replays_past_thought(
 
 
 def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bool:
-    """False when the template surely shows none, so that a fit need not count for them."""
     template = _rendered_chat_template(backend)
     if not getattr(backend, "_supports_preserve_thinking", False):
         preserve_thinking = None
@@ -3699,9 +3696,7 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
-    """Whether ``template`` keeps earlier thoughts unless preserve_thinking is off or, without ``own``,
-    keeps those of every turn once it is on. Where only the thoughts of tool calls come back that has
-    not proven better, so such a template stays as it is."""
+    """Whether ``template`` keeps earlier thoughts by default; without ``own``, also once the switch is on."""
 
     def keeps(asked: Optional[bool], tool_turn: bool) -> bool:
         return bool(
@@ -20369,7 +20364,6 @@ class LlamaCppBackend:
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
-        # On by Studio alone: neither the user, the template nor llama.cpp would keep them.
         self._adds_earlier_thoughts: bool = False
         self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
@@ -21522,7 +21516,6 @@ class LlamaCppBackend:
         if not (getattr(self, "_supports_preserve_thinking", False) and replays):
             return messages
         if preserve_thinking is None and getattr(self, "_adds_earlier_thoughts", False):
-            # Not known before _with_thoughts_that_fit.
             return messages
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
@@ -21573,9 +21566,6 @@ class LlamaCppBackend:
         return True if self._empty_think_replays_with_preserve() else preserve_thinking
 
     def _with_thoughts_that_fit(self, payload: dict) -> dict:
-        """What Studio adds may not make a prompt too long. A request that says nothing about earlier
-        thoughts and went through no fit keeps them while half of the window stays free, then goes out as
-        if they were off."""
         kwargs = payload.get("chat_template_kwargs") or {}
         if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
             return payload
@@ -57539,9 +57529,7 @@ class LlamaCppBackend:
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                 self._adds_earlier_thoughts = False
-                # A user's own template takes the default its text renders, and an explicit
-                # --[no-]reasoning-preserve beats both: llama.cpp applies this kwarg
-                # after that flag, so it would otherwise undo it (#15115).
+                # An explicit --[no-]reasoning-preserve beats the kwarg, applied later by llama.cpp (#15115).
                 if self._supports_preserve_thinking:
                     # Studio's own --chat-template-file beats the env, the extras beat both.
                     _user_template = _user_chat_template(
@@ -68946,7 +68934,6 @@ class LlamaCppBackend:
             and context_overflow == "truncate_oldest"
             and getattr(self, "_adds_earlier_thoughts", False)
         ):
-            # The fit below makes room for them.
             preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
@@ -69920,7 +69907,6 @@ class LlamaCppBackend:
             and context_overflow == "truncate_oldest"
             and getattr(self, "_adds_earlier_thoughts", False)
         ):
-            # The fit below makes room for them.
             preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
