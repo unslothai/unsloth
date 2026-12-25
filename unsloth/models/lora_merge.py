@@ -104,8 +104,7 @@ def _restore_fp8(base):
 
 
 def _densify_fp8_stack(experts, name, dtype):
-    """Replace one expert stack that transformers keeps as FP8 codes beside its scales (FP8Experts) by its dense
-    weight. PEFT cannot add to float8. The codes wait in `_FP8_STACKS`. False for any other parameter."""
+    """Make one FP8Experts stack dense, its codes kept in `_FP8_STACKS`. False for any other parameter."""
     weight, scale = (experts._parameters.get(n) for n in (name, f"{name}_scale_inv"))
     if weight is None or scale is None or weight.dim() != 3 or weight.element_size() != 1:
         return False
@@ -139,8 +138,7 @@ def _restore_fp8_stack(experts, name):
 
 
 def _finish_fp8_stacks(experts, dtype):
-    """After a final merge: the stacks without a LoRA become dense as well, because a quantization config can only
-    skip the whole module. Returns whether this module had merged stacks."""
+    """After a final merge, densify the stacks without a LoRA too: a quantization config skips whole modules only."""
     if not experts.__dict__.get(_FP8_STACKS):
         return False
     for name in list(experts._parameters):
@@ -339,7 +337,6 @@ def _mark_dense_in_quant_config(model, names):
 
 
 def _patch_param_wrapper():
-    """LoRA on FP8 expert stacks merges into their dense weight; `unmerge` puts the codes back."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except ImportError:  # PEFT before 0.17

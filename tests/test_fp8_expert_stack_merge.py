@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A LoRA on the FP8 experts of a block FP8 repository (Qwen3-30B-A3B-FP8): merge_adapter, unmerge_adapter,
-merge_and_unload, and the saved merge loads again with the merged experts."""
+"""Merging and unmerging a LoRA on the experts of a block FP8 model (Qwen3-30B-A3B-FP8)."""
 
 import json
 
@@ -112,7 +111,6 @@ def _lora(folder, stacks = STACKS):
 
 
 def _dense(experts, name):
-    """The weight behind the codes, decoded here once more."""
     scale = getattr(experts, f"{name}_scale_inv").float()
     scale = scale.repeat_interleave(BLOCK, 1).repeat_interleave(BLOCK, 2)
     return getattr(experts, name).detach().float() * scale
@@ -140,7 +138,7 @@ def test_merge_and_unload_writes_a_model_that_loads_again(checkpoint, tmp_path, 
     model = _lora(checkpoint, stacks)
     want = _expected(model)
     assert len(want) == LAYERS * len(stacks)
-    for i, experts in enumerate(_experts(model)):  # the other stack is decoded as well
+    for i, experts in enumerate(_experts(model)):
         for name in ("gate_up_proj", "down_proj"):
             want.setdefault((i, name), _dense(experts, name))
     merged = model.merge_and_unload()
