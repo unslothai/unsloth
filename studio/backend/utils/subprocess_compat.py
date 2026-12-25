@@ -162,6 +162,7 @@ def survive_refused_windows_libraries() -> None:
                 "_windows_refused_libraries",
                 "_windows_without_scipy",
                 "_onednn_amx_env",
+                "_windows_clean_exit",
             ):
                 path = os.path.join(folder, f"{name}.py")
                 if os.path.isfile(path):

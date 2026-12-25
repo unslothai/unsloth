@@ -33,7 +33,8 @@ wheel>=0.42.0
 packaging==26.3
 # numpy moves its Python floor every second minor release (2.0 >=3.9, 2.1 >=3.10,
 # 2.3 >=3.11, 2.5 >=3.12), so the pin is per-interpreter.
-numpy==2.5.2; python_version >= "3.12"
+# Not 2.5.2: Smart App Control refuses its fft and linalg files on native Windows ARM64.
+numpy==2.5.5; python_version >= "3.12"
 numpy==2.4.6; python_version >= "3.11" and python_version < "3.12"
 numpy==2.2.6; python_version >= "3.10" and python_version < "3.11"
 numpy==2.0.2; python_version < "3.10"

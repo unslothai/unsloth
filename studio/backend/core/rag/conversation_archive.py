@@ -32,7 +32,6 @@ from .parsers import Page
 logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
-# Per call; the rest is archived by later requests, which re-evict the same turns.
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
 # Background embedding waits for idle inference; small batches bound a new generation's wait.
 _PREWARM_BATCH = 16
@@ -1007,7 +1006,7 @@ def _archive_groups(
     seat_memo, live_memo = {}, {}
     written = 0
     # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
-    dense_failed = False
+    dense_failed = capped = False
     embedded = False
     embed_error = None
     conn = None
@@ -1101,6 +1100,7 @@ def _archive_groups(
                 kept.append(entry)
                 used += need
             deferred = len(pending) - len(kept) + skipped
+            capped = deferred > 0
             logger.info(
                 "conversation_archive.embed_capped thread_id=%s groups=%s chunks=%s "
                 "cap=%s deferred_groups=%s",
@@ -1162,6 +1162,7 @@ def _archive_groups(
                 len(pending),
             )
 
+        fts_rowids = None
         for (group, span, digest, chunks, seats, budget, legacy_hash), group_vectors in complete:
             roles = " + ".join(
                 dict.fromkeys(str(message.get("role") or "message") for message in group)
@@ -1203,7 +1204,12 @@ def _archive_groups(
                 ordinal = previous.get("archive_ordinal")
                 archived_at = previous.get("created_at")
                 archived_rowid = previous.get("rowid")
-                store.delete_document(conn, stale, commit = False)
+                if str(previous.get("embedding_model")).startswith(rag_db.VECTORS_DROPPED):
+                    if fts_rowids is None:
+                        fts_rowids = store.fts_rowids_by_document(conn, scope)
+                    store.delete_vectorless_document(conn, stale, fts_rowids.get(stale))
+                else:
+                    store.delete_document(conn, stale, commit = False)
             else:
                 # The nth copy of a repeated turn takes the nth occurrence's position.
                 ordinal = (
@@ -1291,7 +1297,8 @@ def _archive_groups(
             except Exception:
                 pass
 
-    if dense_failed and not (cancel_check is not None and cancel_check()):
+    if (dense_failed or capped) and not (cancel_check is not None and cancel_check()):
+        # Turns past the cap are found by their words now; a later request embeds them in place.
         # Without any copy there is no archive, so search_conversation is never offered (#16706).
         # degraded() stays set: dense recall is still down.
         written += _archive_turns_lexically(
@@ -2878,6 +2885,18 @@ def _transcript_records(messages):
                 yield turn, record, role, call.get("id"), redact_studio_credentials(text)
 
 
+NO_TURNS_MATCHED = "No earlier turns of this conversation matched that query."
+_CURSOR = re.compile(
+    r"(?<![\w.])[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}(?!\w|\.\w)", re.ASCII
+)
+
+
+def cursor_in(value) -> Optional[str]:
+    """The cursor a result gave, also when copied with its label ("cursor=2.1.0", "[2.1.0 user]")."""
+    found = _CURSOR.search(value) if isinstance(value, str) else None
+    return found and found.group()
+
+
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
@@ -2900,12 +2919,14 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     context = arguments.get("context")
     context = 96 if context in (None, "") else context
     cursor = arguments.get("cursor") or "1.1.0"
+    # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
+    if isinstance(cursor, str):
+        cursor = cursor_in(cursor) or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
         or not (1 <= first <= last and 0 <= context <= 1024)
         or not isinstance(cursor, str)
-        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
     ):
         return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
     start_turn, start_record, offset = map(int, cursor.split("."))
@@ -2933,7 +2954,7 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
 
     hits = list(itertools.islice(matches(), limit + 1))
     if not hits:
-        return "No earlier turns of this conversation matched that query."
+        return NO_TURNS_MATCHED
     partial = None
     while True:
         rows = []

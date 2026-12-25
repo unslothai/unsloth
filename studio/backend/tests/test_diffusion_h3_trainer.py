@@ -1068,9 +1068,10 @@ def test_an_over_long_clip_says_that_only_its_opening_trains(tmp_path, monkeypat
         def __exit__(self, *a):
             return False
 
-        def decode(self, video = 0):
+        def decode(self, stream):
             return [_Frame() for _ in range(10 * clips.H3_FPS)]
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in has frames, not packets
     monkeypatch.setattr(
         clips, "av", types.SimpleNamespace(open = lambda p, **_kw: _Container()), raising = False
     )
