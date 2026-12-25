@@ -599,8 +599,8 @@ async function untilFilled(tab: BrowserTab, since: number, signal?: AbortSignal)
 async function pass(gate: Gate, context: Run, remember = true, onAlways?: () => void): Promise<string | null> {
   if (gate.kind === "allow") return null;
   if (gate.kind === "block") return `Not done: ${gate.reason}.`;
-  const { ask, host, name, detail, grant } = gate;
-  const allowed = await askInPanel({ ask, host, name, detail, ...(grant === undefined ? {} : { grant }) }, context, remember, Boolean(onAlways));
+  const { ask, host, name, detail, text, grant } = gate;
+  const allowed = await askInPanel({ ask, host, name, detail, ...(text ? { text } : {}), ...(grant === undefined ? {} : { grant }) }, context, remember, Boolean(onAlways));
   if (allowed === "always") onAlways?.();
   // Not gate.prompt: it quotes the page's label, and errors reach the model outside the fence.
   return allowed ? null : `The user declined ${DECLINED[ask]} on ${host || "this page"}. Do something else, or ask them.`;
@@ -1068,8 +1068,10 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   if (submits && !context.inFile && TEXT_ROLES.has(info.role) && !gates.some((gate) => gate.kind === "ask")) {
     gates.push(gateEnter(info, here, permissions(context)));
   }
+  // Typed only after the answer, and sent at once: without it the user would allow words they can't see.
+  const text = action.op === "type" && action.submit ? action.text : undefined;
   for (const gate of gates) {
-    const refused = await pass(gate, context);
+    const refused = await pass(gate.kind === "ask" ? { ...gate, text } : gate, context);
     if (refused) return { ok: false, error: refused };
   }
   if (signal?.aborted) return { ok: false, error: STOPPED };
