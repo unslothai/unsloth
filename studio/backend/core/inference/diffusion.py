@@ -16897,7 +16897,12 @@ class DiffusionBackend:
 
                         # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
                         for _attr, _root in denoiser_modules(pipe):
-                            _lora_columns(_root, logger)
+                            try:
+                                _lora_columns(_root, logger)
+                            except Exception as exc:  # noqa: BLE001 - the adapters keep their own products
+                                logger.warning(
+                                    "diffusion.int8_lora_columns: not installed: %s", exc
+                                )
                     # Whole-forward graph holds only while no hook moves the denoiser; else, or if unsafe, per-block.
                     if not speed_deferred:
                         if _denoiser_hooked(pipe):

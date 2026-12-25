@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import types
+import weakref
 from functools import lru_cache
 from typing import Any, Optional
 from .triton_closure_globals import publishes_closure_globals
@@ -38,6 +39,21 @@ CALLS = [0]
 _OFF_CARDS: set = set()
 # K of a widened GEMM -> K of the layer: tiles were raced and probed at the layer's own K
 WIDE_K: dict = {}
+_WIDE_HELD: dict = {}
+
+
+def _forget_width(widths: dict, held: dict, wide: int) -> None:
+    held[wide] -= 1
+    if not held[wide]:
+        del held[wide], widths[wide]
+
+
+def _hold_width(group: Any) -> None:
+    """``WIDE_K`` for as long as ``group`` lives: the next model may have layers of that very K (3072 + 768 = Z-Image's)."""
+    wide = group.k + group.width
+    WIDE_K[wide] = group.k
+    _WIDE_HELD[wide] = _WIDE_HELD.get(wide, 0) + 1
+    weakref.finalize(group, _forget_width, WIDE_K, _WIDE_HELD, wide).atexit = False
 
 
 def enabled() -> bool:
@@ -310,9 +326,10 @@ def quantize(
     # p = 127 for a row of codes at 60 degrees to a. FLUX.3 klein's closest was at 74 (p 27 where parallel gave 127).
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
-    least = max(1, math.ceil(float((lo / hi).max()) - 1e-9))
-    if least > MAX_COPIES:
+    need = float((lo / hi).max())
+    if not need <= MAX_COPIES:  # also NaN / inf in an adapter or a zero scale
         return None
+    least = max(1, math.ceil(need - 1e-9))
     copies = max(least, copies or 1)
     # p and q cost the same error where rms(p) = rms(q); rows of codes lie about as random ones do
     want = (bs.pow(2).mean(0).sqrt() / (_CODES_RMS * norm)).sqrt()
@@ -347,6 +364,8 @@ def _plain(layer: Any) -> Optional[tuple]:
     rec = gemm._swapped_rec(base)
     if rec is None or rec[0] != "v2" or not rec[2] or not rec[4] or base.__dict__.get(gemm._F16):
         return None
+    if base.__dict__.get(gemm._EXACT):  # an eager load takes bit-identical routes only
+        return None
     names = list(layer.scaling)
     if not names or list(layer.active_adapters) != names:
         return None
@@ -363,9 +382,10 @@ def _plain(layer: Any) -> Optional[tuple]:
     return base, rec
 
 
-def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
+def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     """Columns for LoRA layers of one input (a layer without an adapter is a plain swapped Linear and gets zeros) and
-    their widened weights; every weight's own ``qdata`` becomes a view of it. None: nothing was changed."""
+    their widened weights; every weight's own ``qdata`` becomes a view of it, as does that of a Linear in ``fused``
+    (``_fused_linears``). None: nothing was changed."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -428,7 +448,7 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
     n = [f[2][3].qdata.shape[0] for f in found]
     wide = []
     merged = None
-    for run in _runs(found):
+    for run in _runs(found, fused or {}):
         w = torch.zeros((sum(n[i] for i in run), k + width), dtype = torch.int8, device = dev)
         row = 0
         for i in run:
@@ -439,6 +459,9 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
             found[i][2][3].qdata = w[row : row + n[i], :k]
             wide.append(w[row : row + n[i]])
             row += n[i]
+        lin = (fused or {}).get(tuple(id(found[i][0]) for i in run))
+        if lin is not None:
+            lin.weight.qdata = w[:, :k]
         if len(run) == 3:
             merged = w, torch.cat([found[i][2][3].scale.reshape(-1) for i in run])
     for i, p in enumerate(parts):
@@ -459,10 +482,29 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
     return group
 
 
-def _runs(found: list) -> list:
-    """Indices of ``found`` whose weights share one buffer: the first three when they are Q / K / V."""
+def _fused_linears(transformer: Any) -> dict:
+    """ids of layers -> the off-tree Linear over all their rows (Z-Image's w1 / w3) that serves them while adapters are off."""
+    from .diffusion_int8_fused import _OFF_TREE_RECORDS
+
+    out = {}
+    for m in transformer.modules():
+        for attr, kind in _OFF_TREE_RECORDS:
+            rec = m.__dict__.get(attr)
+            if rec is None or (kind == "swiglu" and len(rec[1]) != 3):
+                continue
+            parts = [p for _n, p in rec[1][:2]] if kind == "swiglu" else rec[1:4]
+            out[tuple(id(p) for p in parts)] = rec[0]
+    return out
+
+
+def _runs(found: list, fused: dict) -> list:
+    """Indices of ``found`` whose weights share one buffer: the first two or three when a Linear of ``fused`` reads them as
+    one, the first three when they are Q / K / V."""
     from .diffusion_int8_gemm import _payload
 
+    for size in (2, 3):
+        if tuple(id(f[0]) for f in found[:size]) in fused:
+            return [list(range(size)), *([i] for i in range(size, len(found)))]
     head = found[:3]
     scales = [_payload("v2", f[2][3])[1] for f in head]
     if (
@@ -620,17 +662,27 @@ def install(transformer: Any, logger: Any = None) -> int:
     _HANDLE, _QUANT_HANDLE = _op(), _quant_op()
     if _HANDLE is None or _QUANT_HANDLE is None:
         return 0
+    from .diffusion_convrot_quant import _is_oom
+
     count = extra = 0
     real = {w.shape[1] for w in _weights(transformer)}
+    fused = _fused_linears(transformer)
     with torch.inference_mode(False), torch.no_grad():
         for parts in _families(transformer):
             if any(REC in p.__dict__ for p in parts):
                 continue
-            g = make_group(parts)
+            try:
+                g = make_group(parts, fused)
+            except Exception as exc:  # noqa: BLE001 - no room: this and the other layers keep their own products
+                if not _is_oom(exc):
+                    raise
+                if logger is not None:
+                    logger.warning("diffusion.int8_lora_columns: no memory for more columns")
+                break
             if g is None:  # one layer that cannot: all that share its input stay as they were
                 continue
             if g.k + g.width not in real:
-                WIDE_K[g.k + g.width] = g.k
+                _hold_width(g)
             count += sum("scaling" in m.__dict__ for m in g.layers)
             extra += g.width * sum(w.shape[0] for w in g.wide) + g.args[0].numel()
     _refresh_merged(transformer, logger)

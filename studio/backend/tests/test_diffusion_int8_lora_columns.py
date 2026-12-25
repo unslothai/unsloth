@@ -110,6 +110,7 @@ def cpu(monkeypatch):
     monkeypatch.setattr(rotq, "_rotq_run", lambda x, group, v2, v2d = None, tail = 0: _quant(x))
     monkeypatch.setattr(gemm, "_MIN_ROWS", 1)
     monkeypatch.setattr(cols, "WIDE_K", {})
+    monkeypatch.setattr(cols, "_WIDE_HELD", {})
     monkeypatch.setattr(gemm, "_LORA_WIDE_K", cols.WIDE_K)
     monkeypatch.setattr(gemm, "_OP_HANDLE", gemm.reference)
     monkeypatch.setattr(
@@ -549,3 +550,74 @@ def test_only_measured_nvidia_cards_take_it_and_never_radeon(monkeypatch):
     monkeypatch.setattr(gemm, "_split_cards", lambda _t: ())
     with torch.no_grad():
         assert cols.install(_attn()) == 0
+
+
+def test_the_width_map_ends_with_the_model():
+    """The next model may have layers of that K and no LoRA: it must not run the tiles of the narrower one."""
+    import gc
+
+    first, second = _attn(), _attn()
+    with torch.no_grad():
+        cols.install(first)
+        cols.install(second)
+    assert cols.WIDE_K == {K + 64: K}
+    del first
+    gc.collect()
+    assert cols.WIDE_K == {K + 64: K}
+    del second
+    gc.collect()
+    assert cols.WIDE_K == {}
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_a_linear_fused_over_several_layers_reads_the_widened_weight(n):
+    """Z-Image's w1 / w3 as one weight: left on the old buffer, it doubled the memory of every MLP."""
+    m = _attn()
+    parts = [getattr(m, t) for t in QKV[:n]]
+    codes = torch.cat([gemm.lora_base(p).weight.qdata for p in parts])
+    lin = types.SimpleNamespace(weight = types.SimpleNamespace(qdata = codes.clone()))
+    if n == 2:
+        named = (("w1", parts[0]), ("w3", parts[1]), ("w2", m.to_out))
+        m.__dict__[int8_fused._SWIGLU_ATTR] = (lin, named, "w2", 256, 0, 256, 256, 256)
+    else:
+        m.__dict__["_unsloth_fused_qkv"] = (lin, *parts)
+    with torch.no_grad():
+        assert cols.install(m) == 3
+    assert torch.equal(lin.weight.qdata, codes)
+    where = lin.weight.qdata.untyped_storage().data_ptr()
+    assert all(gemm.lora_base(p).weight.qdata.untyped_storage().data_ptr() == where for p in parts)
+    assert _err(gemm.shared_rotq_linears(_x(), _qkv(m)), _exact(m, _x(), ("style",))) < 0.01
+
+
+def _qkv(m):
+    return tuple(getattr(m, t) for t in QKV)
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf"])
+def test_a_broken_adapter_or_no_memory_keeps_the_path_of_before(monkeypatch, bad):
+    m = _attn()
+    with torch.no_grad():
+        m.to_q.lora_B["style"].weight[0, 0] = float(bad)
+        assert cols.install(m) == 0
+        assert cols.REC not in m.to_q.__dict__
+    m = _attn((*QKV, "to_out"))
+    real, calls = cols.make_group, []
+
+    def full(*a):
+        calls.append(1)
+        if len(calls) > 1:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(*a)
+
+    monkeypatch.setattr(cols, "make_group", full)
+    with torch.no_grad():
+        assert cols.install(m) == 3
+    assert cols.REC in m.to_q.__dict__ and cols.REC not in m.to_out.__dict__
+
+
+def test_an_eager_load_keeps_its_bit_identical_routes():
+    m = _attn()
+    for t in QKV:
+        gemm.lora_base(getattr(m, t)).__dict__[gemm._EXACT] = True
+    with torch.no_grad():
+        assert cols.install(m) == 0
