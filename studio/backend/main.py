@@ -3243,7 +3243,7 @@ def _refresh_dense_quant_capability() -> bool:
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
-    _slow_media_rows = _probe_slow_media_rows() if _dense_quant_capability else {}
+    _slow_media_rows = _probe_slow_media_rows()  # not the dense bit's: Radeon has no dense quant
     return _dense_quant_capability
 
 

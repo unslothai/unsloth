@@ -3,6 +3,7 @@
 
 """``slow_media_rows`` of ``/api/system``: the model lists' "(Slow)" follows the kernels a card really gets."""
 
+import ast
 import re
 import sys
 import types
@@ -17,10 +18,10 @@ from core.inference import diffusion_gguf_int8 as gi8
 from core.inference import diffusion_gguf_w8a8 as w8a8
 from core.inference import diffusion_native_w8a8_cuda as native
 from core.inference import diffusion_native_w8a8_rdna as rdna
+from core.inference import diffusion_speed
 from core.inference import media_row_speed as speed
 from core.inference import rocm_bf16
 from core.inference.diffusion_families import detect_family
-from core.inference.diffusion_speed import rocm_compile_switched_off
 
 _CATALOG = (
     Path(__file__).resolve().parents[2]
@@ -83,7 +84,10 @@ def _kernels_on(backend):
     if not gguf_compile._enabled(gguf_compile._ENV_COMPILE_DEQUANT):
         return False
     if backend == "rocm":
-        return not (rdna.rdna_triton_disabled() or rocm_compile_switched_off(_target("rocm")))
+        return not (
+            rdna.rdna_triton_disabled()
+            or diffusion_speed.rocm_compile_switched_off(_target("rocm"))
+        )
     return not native.eager_disabled() and all(native.load_switches())
 
 
@@ -95,6 +99,13 @@ def test_any_switch_that_stops_the_kernels_brings_the_old_labels_back(monkeypatc
     assert _kernels_on(backend) and speed.slow_media_rows(_target(backend))
     monkeypatch.setenv(switch, "0")
     assert not _kernels_on(backend) and speed.slow_media_rows(_target(backend)) == {}
+
+
+@pytest.mark.parametrize("backend", ["cuda", "rocm"])
+def test_a_pc_without_a_compiler_keeps_the_old_labels(monkeypatch, backend):
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1151")
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: False)
+    assert speed.slow_media_rows(_target(backend)) == {}
 
 
 def test_every_listed_gguf_with_int8_kernels_is_asked_about():
@@ -118,6 +129,25 @@ def test_the_slow_bitsandbytes_file_and_its_gguf_belong_to_one_model():
         assert any({("bnb4bit", bnb), ("gguf", gguf)} <= set(group) for group in groups)
 
 
+def _main_function(name, namespace):
+    """The real body of a function of ``main.py``."""
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding = "utf-8")
+    node = next(
+        n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == name
+    )
+    exec(ast.get_source_segment(source, node), namespace)  # noqa: S102
+    return namespace[name]
+
+
+def test_a_radeon_without_dense_quant_still_gets_its_labels():
+    namespace = {
+        "_probe_dense_quant_supported": lambda: False,
+        "_probe_slow_media_rows": lambda: {"a": False},
+    }
+    assert _main_function("_refresh_dense_quant_capability", namespace)() is False
+    assert namespace["_slow_media_rows"] == {"a": False}
+
+
 @pytest.mark.parametrize(
     "cards, expected",
     [
@@ -127,20 +157,10 @@ def test_the_slow_bitsandbytes_file_and_its_gguf_belong_to_one_model():
     ],
 )
 def test_a_pc_with_two_cards_names_only_what_both_agree_on(monkeypatch, cards, expected):
-    import ast
-
-    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding = "utf-8")
-    probe = next(
-        n
-        for n in ast.walk(ast.parse(source))
-        if isinstance(n, ast.FunctionDef) and n.name == "_probe_slow_media_rows"
-    )
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
     device = types.ModuleType("core.inference.diffusion_device")
     device.resolve_diffusion_device_target = lambda ordinal = None: ordinal or 0
     monkeypatch.setitem(sys.modules, "core.inference.diffusion_device", device)
     monkeypatch.setattr(speed, "slow_media_rows", lambda ordinal: cards[ordinal])
-    namespace: dict = {}
-    exec(ast.get_source_segment(source, probe), namespace)  # noqa: S102 -- the real body
-    assert namespace["_probe_slow_media_rows"]() == expected
+    assert _main_function("_probe_slow_media_rows", {})() == expected

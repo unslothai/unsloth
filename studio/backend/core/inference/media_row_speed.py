@@ -81,7 +81,12 @@ def _video_gguf_keeps_up(repo: str, target: Any) -> bool:
     )
 
 
-def _switched_off(target: Any) -> bool:
+def _kernels_off(target: Any) -> bool:
+    from .diffusion_speed import torch_compile_runtime_available
+
+    # Without a compiler (Windows with no Visual Studio headers) the unpacking stays uncompiled.
+    if not torch_compile_runtime_available():
+        return True
     switches = SWITCHES.get(getattr(target, "backend", None), ())
     return any(
         (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
@@ -91,7 +96,7 @@ def _switched_off(target: Any) -> bool:
 
 def slow_media_rows(target: Any) -> dict[str, bool]:
     """Lowercased repo id -> whether the row is slow on ``target``, only where that differs from the list's own rule."""
-    if _switched_off(target):
+    if _kernels_off(target):
         return {}
     rows = {repo: False for repo in IMAGE_GGUF_ROWS if _image_gguf_keeps_up(repo, target)}
     if getattr(target, "backend", None) != "rocm":
