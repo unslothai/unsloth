@@ -2116,6 +2116,32 @@ class _StreamBounds:
             await lines.aclose()
 
 
+async def ask_ahead(client, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
+    """Ask a custom server at once what this turn asks one by one; each step then reads its cached answer.
+
+    No answer feeds another question. Name only what the turn asks anyway: a cached window
+    or engine changes the chat body.
+    """
+
+    async def read_engine() -> None:
+        # Reads the window in the same round, unless only the engine is still cached.
+        await client.served_engine(model)
+        if window and "window" not in client._refused_ahead:
+            await client.served_context_window(model)
+
+    client._asking_ahead, client._refused_ahead = True, set()
+    questions = [client.serves_ollama()] if ollama else []
+    if engine:
+        questions.append(read_engine())
+    elif window:
+        questions.append(client.served_context_window(model))
+    try:
+        # An unexpected error is raised by the step that asks again, as before.
+        await asyncio.gather(*questions, return_exceptions = True)
+    finally:
+        client._asking_ahead = False
+
+
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
 
@@ -2167,6 +2193,9 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        # Questions ``ask_ahead`` could not connect for; the turn takes that answer once instead of dialling again.
+        self._asking_ahead = False
+        self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = _STREAM_STALL_TIMEOUT_S)
@@ -8290,6 +8319,16 @@ class ExternalProviderClient:
         _served_versions[key] = (now + _SERVED_WINDOW_TTL_S, full)
         return full
 
+    def _note_refused(self, question: str) -> None:
+        if self._asking_ahead:
+            self._refused_ahead.add(question)
+
+    def _was_refused_ahead(self, question: str) -> bool:
+        if self._asking_ahead or question not in self._refused_ahead:
+            return False
+        self._refused_ahead.discard(question)
+        return True
+
     def _known_served_window(self, model: str) -> Optional[int]:
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_windows.get(key)
@@ -8322,6 +8361,8 @@ class ExternalProviderClient:
         cached = _served_windows.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("window"):
+            return _ollama_last_windows.get(key)
         window, failed = None, False
         try:
             # both reads share one deadline because the first token waits for them.
@@ -8331,6 +8372,7 @@ class ExternalProviderClient:
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
+            self._note_refused("window")
             return _ollama_last_windows.get(key)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
@@ -8453,6 +8495,8 @@ class ExternalProviderClient:
             self._engine = SERVER_ENGINES.get(cached[1])
             self._served_as = cached[3]
             return self._engine, cached[2]
+        if self._was_refused_ahead("engine"):
+            return None, None
         root = self.base_url.removesuffix("/v1")
         paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
         urls = {path: root + path for path in sorted(paths | {"/props"})}
@@ -8472,6 +8516,7 @@ class ExternalProviderClient:
             return_exceptions = True,
         )
         if any(isinstance(result, httpx.ConnectError) for result in results):
+            self._note_refused("engine")
             return None, None
         bodies = {
             path: result
@@ -8567,6 +8612,8 @@ class ExternalProviderClient:
         cached = _served_ollama.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("ollama"):
+            return False
         found = False
         try:
             response = await _client().get(
@@ -8577,6 +8624,7 @@ class ExternalProviderClient:
             body = response.json() if response.status_code == 200 else None
             found = isinstance(body, dict) and isinstance(body.get("version"), str)
         except httpx.ConnectError:
+            self._note_refused("ollama")
             return False
         except (httpx.HTTPError, ValueError) as exc:
             logger.info("No Ollama version from %s: %s", self.base_url, type(exc).__name__)
