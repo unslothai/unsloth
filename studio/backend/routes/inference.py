@@ -34616,6 +34616,15 @@ def _extend_checkpoint_fit(state: dict, messages: list[dict]) -> Optional[list[d
     return fitted[:-1] + [last] + messages[n:]
 
 
+def _without_thoughts(messages: list[dict], thoughts: set[str]) -> list[dict]:
+    return [
+        {key: value for key, value in m.items() if key != "reasoning_content"}
+        if m.get("reasoning_content") in thoughts
+        else m
+        for m in messages
+    ]
+
+
 def _external_token_counter(
     payload,
     tools: Optional[list[dict]],
@@ -36776,6 +36785,40 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
+    _earlier_thoughts = set()
+    if payload.preserve_thinking and provider_type in ("vllm", "unsloth_studio", "llama_cpp"):
+        from core.inference.llama_cpp import _template_preserve_thinking_default
+
+        # A llama.cpp template that keeps them by itself does so at any length.
+        _template = provider_type == "llama_cpp" and await client.served_chat_template(model)
+        if not _template or not _template_preserve_thinking_default(_template, own = True):
+            _earlier_thoughts = {
+                m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
+            }
+    _thought_window = _earlier_thoughts and min(
+        filter(None, (payload.context_window, await client.served_context_window(model))),
+        default = None,
+    )
+
+    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
+        """The thoughts of earlier questions stay while half of the server's window is free, then leave for
+        the rest of the request. A fit starts later, so it drops the messages it would drop without them."""
+        nonlocal _request_branch
+        if not _earlier_thoughts:
+            return messages
+        if not client.earlier_thoughts_left:
+            size = _external_token_counter(payload, tools, _usage_anchor)(messages)
+            line = (_thought_window or 0) // 2
+            if payload.compaction_threshold:
+                from core.inference.context_window import prompt_budget
+                line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
+            if size <= line:
+                return messages
+            client.earlier_thoughts_left = True
+            _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
+
+    chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
@@ -36882,6 +36925,7 @@ async def _proxy_to_external_provider(
         nonlocal _evicting_payload, _first_payload, _last_fit, _overflow_shrunk
         from core.inference import cloud_compaction
 
+        messages = _with_earlier_thoughts_that_fit(messages, tools)
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
@@ -36961,6 +37005,9 @@ async def _proxy_to_external_provider(
                 f"chatcmpl-{uuid.uuid4().hex}", model, truncation
             ).rstrip("\n")
         yield fitted, fallback_max_tokens, truncation_line
+
+    async def _only_earlier_thoughts(messages, tools):
+        return _with_earlier_thoughts_that_fit(messages, tools), _external_max_tokens, None
 
     async def _external_context_fitter(
         messages,
@@ -37154,7 +37201,11 @@ async def _proxy_to_external_provider(
                     client,
                     model = model,
                     continue_final_message = _continue_final_message(payload),
-                    message_fitter = _external_fit_steps if _fit_active else None,
+                    message_fitter = _external_fit_steps
+                    if _fit_active
+                    else _only_earlier_thoughts
+                    if _earlier_thoughts
+                    else None,
                     prompt_usage = _usage_anchor,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,

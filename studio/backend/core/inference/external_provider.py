@@ -138,6 +138,9 @@ _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {
 _published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+# Whether a vLLM's chat template keeps the thoughts of earlier questions, asked once per model.
+_kept_thoughts: dict[tuple[str, str, str], bool] = {}
+_THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
 ] = {}
@@ -2167,6 +2170,8 @@ class ExternalProviderClient:
             else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
+        # Set once a request leaves the thoughts of earlier questions out.
+        self.earlier_thoughts_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2565,6 +2570,8 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        if self.earlier_thoughts_left:
+            preserve_thinking = False
         if preserve_thinking is not None and (
             self.provider_type in ("llama_cpp", "vllm")
             or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
@@ -8643,7 +8650,62 @@ class ExternalProviderClient:
             _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
 
+    async def _thought_capabilities(self) -> list[dict[str, Any]]:
+        """Whether an earlier thought reaches the prompt, read from the length of one short prompt: these
+        servers do not show their template."""
+        ids = [model["id"] for model in await self.list_models() if model.get("id")]
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a", "reasoning_content": " one" * _THOUGHT_WORDS},
+            {"role": "user", "content": "q"},
+        ]
+        controls = {"enable_thinking": True, "preserve_thinking": True}
+        if self.provider_type == "vllm":
+            from utils.hf_endpoint import is_loopback_host, is_private_host
+
+            host = urlsplit(self.base_url).hostname
+            if len(ids) != 1 or (
+                # A rented server may bill the request.
+                self.api_key and not (is_loopback_host(host) or is_private_host(host))
+            ):
+                return []
+            key = (self.base_url, self._credential_digest(), ids[0])
+            # Not /tokenize: vLLM leaves the thoughts out of that prompt, unlike out of a chat's.
+            path = "/chat/completions"
+            body = {
+                "model": ids[0],
+                "messages": _vllm_reasoning_turns(messages),
+                "chat_template_kwargs": controls,
+                "max_tokens": 1,
+            }
+        else:
+            key, path = None, "/chat/count_tokens"
+            body = {"messages": messages, "breakdown": True, **controls}
+        if key not in _kept_thoughts:
+            response = await _client().post(
+                f"{self.base_url}{path}", json = body, headers = self._auth_headers(), timeout = 120.0
+            )
+            response.raise_for_status()
+            answer = response.json()
+            if key is None:
+                # It counts with whatever is loaded; the quant behind the colon shares the template.
+                loaded = str(answer.get("model") or "").lower().split(":")[0]
+                ids = [model for model in ids if model.lower().split(":")[0] == loaded]
+                tokens = (answer.get("breakdown") or {}).get("messages")
+            else:
+                tokens = (answer.get("usage") or {}).get("prompt_tokens")
+            if not _positive_int(tokens):
+                return []
+            kept = tokens >= _THOUGHT_WORDS
+            if key is not None:
+                _kept_thoughts[key] = kept
+        else:
+            kept = _kept_thoughts[key]
+        return [{"id": model, "reasoning": {"preserve_thinking_default": kept}} for model in ids]
+
     async def served_model_capabilities(self) -> list[dict[str, Any]]:
+        if self.provider_type != "llama_cpp":
+            return await self._thought_capabilities()
         capabilities = []
         for model in _resident_model_ids(await self.list_models()):
             template = await self.served_chat_template(model, autoload = False)
