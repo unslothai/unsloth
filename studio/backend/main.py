@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+# Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back; before HIP initialises.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+    )
+    _apply_windows_rocm_small_ram_default()
+except Exception:
+    pass
+
 # Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
 try:
     from utils.rocm_pal_env import (
@@ -106,6 +115,10 @@ if sys.platform == "win32":
 
     turn_windows_loader_error_boxes_off()
     survive_refused_windows_libraries()
+
+    from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
+
+    let_mcp_run_without_pywin32()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()

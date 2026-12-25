@@ -6839,6 +6839,12 @@ if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file(
     os.environ["UV_OVERRIDE"] = " ".join(
         filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
     )
+_WINDOWS_OVERRIDES = SINGLE_ENV / "overrides-win32.txt"
+if IS_WINDOWS and _WINDOWS_OVERRIDES.is_file():
+    _path = _uv_safe_path(_WINDOWS_OVERRIDES)
+    # uv would read a path with a space as two files; pywin32 is then installed as before.
+    if not re.search(r"\s", _path):
+        os.environ["UV_OVERRIDE"] = " ".join(filter(None, (os.environ.get("UV_OVERRIDE"), _path)))
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -11041,8 +11047,18 @@ def _foreign_resolver_inputs() -> list:
 
 
 def _foreign_uv_override_in_effect() -> bool:
-    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 overrides."""
-    value = (os.environ.get("UV_OVERRIDE") or "").strip()
+    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 and Windows overrides."""
+
+    def is_ours(path: str) -> bool:
+        # By content: a path with a space reaches uv as a temporary copy, another one in every call and process.
+        try:
+            return Path(path).read_bytes() == _WINDOWS_OVERRIDES.read_bytes()
+        except OSError:
+            return False
+
+    value = " ".join(
+        path for path in (os.environ.get("UV_OVERRIDE") or "").split(" ") if not is_ours(path)
+    ).strip()
     if not value:
         return False
 
@@ -11329,12 +11345,14 @@ def _requirements_satisfied(
         return _refuse_step(str(req), "not under the requirements root")
     if (_PASS_EVIDENCE.get("step_results") or {}).get(key) not in ("ran", "skipped"):
         return _refuse_step(key, "last run did not record this step")
-    # (b) the inputs are byte-identical, constraints and macOS arm64 overrides included.
+    # (b) the inputs are byte-identical, constraints and the system's overrides included.
     keys = [key]
     if constrain:
         keys.append("single-env/constraints.txt")
     if IS_MAC_ARM:
         keys.append("single-env/overrides-darwin-arm64.txt")
+    if IS_WINDOWS:
+        keys.append("single-env/overrides-win32.txt")
     if not _inputs_unchanged(keys):
         return _refuse_step(key, "an input file changed")
     # (c) the output is still on disk.
