@@ -4,6 +4,7 @@ tensor, expert and pipeline parallel saves all write the adapter through PeftMod
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -52,6 +53,7 @@ def _rank(rank, port, copy, folder, out):
         out.put((rank, traceback.format_exc()))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "FSDP2 on gloo ranks, Linux / macOS")
 def test_an_fsdp2_save_names_the_original(tmp_path):
     pytest.importorskip("peft")
     import torch.multiprocessing as mp
