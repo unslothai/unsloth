@@ -333,15 +333,20 @@ export async function fetchSystemInfo({
   return systemFetchPromise;
 }
 
-/** Asks until the backend has answered: its first probe imports torch and diffusers, which can outlast one request. */
+/** Asks until the backend has answered: its first probe imports torch and diffusers, which can outlast one request.
+ *  That import goes on after the timeout, so most repeats only read: every other read here waits for a probe. */
 export async function probeMediaCapabilities(
   signal: AbortSignal,
   retryMs = 1000,
 ): Promise<void> {
-  for (let delay = retryMs; !signal.aborted; delay = Math.min(delay * 2, retryMs * 16)) {
-    const info = await fetchSystemInfo({ probeMedia: true });
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const info = await fetchSystemInfo(
+      attempt % 4 === 0 ? { probeMedia: true } : { force: true },
+    );
     if (info && info.media_capabilities_pending !== true) return;
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await new Promise((resolve) =>
+      setTimeout(resolve, retryMs * 2 ** Math.min(attempt, 2)),
+    );
   }
 }
 

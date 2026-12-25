@@ -21,6 +21,11 @@ def _src(name: str) -> str:
     return ast.get_source_segment(_MAIN, node)
 
 
+def _exec_reader(namespace: dict) -> None:
+    for name in ("_media_stack_ready", "_quantised_streaming"):
+        exec(_src(name), namespace)  # noqa: S102 -- the real bodies
+
+
 def test_the_bit_is_published_on_the_system_route():
     assert '"quantised_streaming": _quantised_streaming()' in _src("get_system_info")
 
@@ -60,7 +65,7 @@ def test_the_polled_reader_answers_from_the_cache_without_importing(monkeypatch,
     reader = _src("_quantised_streaming")
     assert "import" not in reader
     namespace: dict = {"_quantised_streaming_capability": cached, "sys": sys}
-    exec(reader, namespace)  # noqa: S102 -- the real body
+    _exec_reader(namespace)
     assert namespace["_quantised_streaming"]() is expected
 
 
@@ -87,7 +92,7 @@ def _exec_refresh(
 @pytest.mark.parametrize("supported", [True, False])
 def test_the_refresh_caches_the_prequant_verdict(monkeypatch, supported):
     namespace = _exec_refresh(monkeypatch, lambda target = None: supported)
-    exec(_src("_quantised_streaming"), namespace)  # noqa: S102
+    _exec_reader(namespace)
     assert namespace["_refresh_quantised_streaming_capability"]() is supported
     assert namespace["_quantised_streaming_capability"] is supported
     assert namespace["_quantised_streaming"]() is supported
@@ -103,7 +108,7 @@ def test_a_cold_warm_resolves_it_once_a_load_has_loaded_the_stack(monkeypatch, l
             monkeypatch.delitem(sys.modules, name, raising = False)
     calls: list = []
     namespace: dict = {"_quantised_streaming_capability": None, "sys": sys}
-    exec(_src("_quantised_streaming"), namespace)  # noqa: S102
+    _exec_reader(namespace)
     namespace["_refresh_quantised_streaming_capability"] = lambda: calls.append(1) or True
     assert namespace["_quantised_streaming"]() is loaded
     assert calls == ([1] if loaded else [])
@@ -116,7 +121,7 @@ def test_an_image_load_alone_resolves_it(monkeypatch):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.delitem(sys.modules, "core.inference.video", raising = False)
     namespace: dict = {"_quantised_streaming_capability": None, "sys": sys}
-    exec(_src("_quantised_streaming"), namespace)  # noqa: S102
+    _exec_reader(namespace)
     namespace["_refresh_quantised_streaming_capability"] = lambda: True
     assert namespace["_quantised_streaming"]() is True
 
@@ -140,7 +145,7 @@ def test_the_poll_waits_until_a_loads_import_has_finished(monkeypatch, half_buil
         monkeypatch.setitem(sys.modules, name, module)
     calls: list = []
     namespace: dict = {"_quantised_streaming_capability": None, "sys": sys}
-    exec(_src("_quantised_streaming"), namespace)  # noqa: S102
+    _exec_reader(namespace)
     namespace["_refresh_quantised_streaming_capability"] = lambda: calls.append(1) or True
     assert namespace["_quantised_streaming"]() is False
     assert calls == []

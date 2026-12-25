@@ -78,7 +78,6 @@ test("the picker keeps asking until the backend has looked, and stops once close
   (await next(3)).resolve(Response.json({ media_capabilities_pending: false, quantised_streaming: true }));
   await answered;
   assert.equal(requests.length, 3);
-  assert.ok(requests.every(({ url }) => url.includes("probe_media=true")));
 
   // An older backend reports no such key and has answered.
   const older = system.probeMediaCapabilities(new AbortController().signal, 1);
@@ -87,11 +86,19 @@ test("the picker keeps asking until the backend has looked, and stops once close
 
   const closed = new AbortController();
   const stopped = system.probeMediaCapabilities(closed.signal, 1);
-  const last = await next(5);
+  for (let count = 5; count < 10; count++) {
+    (await next(count)).resolve(Response.json({ media_capabilities_pending: true }));
+  }
+  const last = await next(10);
   closed.abort();
   last.resolve(Response.json({ media_capabilities_pending: true }));
   await stopped;
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 10);
+  // Two probes in a row would hold up the system monitor long enough to call its reading out of date.
+  assert.deepEqual(
+    requests.map(({ url }) => url.includes("probe_media=true")),
+    [true, false, false, true, true, false, false, false, true, false],
+  );
 });
 
 test("the picker requests media capabilities only while open for image or video tasks", () => {

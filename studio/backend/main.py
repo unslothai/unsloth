@@ -3334,21 +3334,26 @@ def _probe_quantised_streaming(supported: Any) -> bool:
         return False
 
 
-def _quantised_streaming() -> bool:
-    """The streaming bit for ``/api/system``. Resolved here only once a load has already loaded every
-    module it reads, since a cold warm (UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1) never resolves it.
-    Needs each module initialised (probing mid-load races the load), not core.inference.video (image loads skip it)."""
-    if _quantised_streaming_capability is None and all(
+def _media_stack_ready(*more: str) -> bool:
+    """A load has imported diffusers and is done with it, so a probe has nothing left to race."""
+    return all(
         (module := sys.modules.get(name)) is not None
         and not getattr(getattr(module, "__spec__", None), "_initializing", False)
         for name in (
             "torch",
-            "torchao",
             "diffusers",
             "diffusers.hooks",
             "diffusers.hooks.group_offloading",
+            *more,
         )
-    ):
+    )
+
+
+def _quantised_streaming() -> bool:
+    """The streaming bit for ``/api/system``. Resolved here only once a load has already loaded every
+    module it reads, since a cold warm (UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1) never resolves it.
+    Needs each module initialised (probing mid-load races the load), not core.inference.video (image loads skip it)."""
+    if _quantised_streaming_capability is None and _media_stack_ready("torchao"):
         try:
             return _refresh_quantised_streaming_capability()
         except Exception:  # noqa: BLE001 -- the picker then keeps the tier hidden
@@ -3556,7 +3561,8 @@ def get_system_info(
         install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
-            if window_open:
+            # A load closes the window for good, and without torchao no poll resolves the entries after it.
+            if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
                 except Exception as exc:
