@@ -61055,7 +61055,7 @@ async def _generate_diffusion_image_run(
         load_lora_signature,
     )
 
-    from core.inference.diffusion_conditioning import LocalizedEdit, omitted_txt2img_size
+    from core.inference.diffusion_conditioning import LocalizedEdit, default_txt2img_size
     from core.inference.diffusion_memory import (
         IMAGE_REFUSAL_HEADER,
         IMAGE_REFUSAL_MEMORY_ESTIMATE,
@@ -61307,7 +61307,7 @@ async def _generate_diffusion_image_run(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
             size = (
-                omitted_txt2img_size(status.get("family"))
+                default_txt2img_size(status)
                 if status is not None and status.get("loaded")
                 else None
             )
