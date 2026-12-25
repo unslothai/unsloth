@@ -1172,6 +1172,21 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     return Y.view(*X.shape[:-1], packed.shape[0])
 
 
+def _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale):
+    """X @ W.t() by a kernel that never builds the 16-bit weight, or None."""
+    if _FLASHINFER is not False:
+        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y
+    if _gemv_ok(X, packed, scale, global_scale):
+        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
+        if Y is not None:
+            return Y
+    if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
+        return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
+    return None
+
+
 # Opaque to torch.compile, else AOTAutograd saves every layer's dequantized weight for backward.
 @_opaque_under_compile(
     "nvfp4_matmul_fwd",
@@ -1185,17 +1200,14 @@ def _nvfp4_matmul_fwd(
         return torch.matmul(
             X, _nvfp4_dequantize(packed, scale, global_scale, X.dtype, raw = False).t()
         )
-    if _FLASHINFER is not False:
-        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
-        if Y is not None:
-            return Y
-    if _gemv_ok(X, packed, scale, global_scale):
-        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
-        if Y is not None:
-            return Y
-    if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
-        return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
+    Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
+    if Y is not None:
+        return Y
     return torch.matmul(X, nvfp4_dequantize(packed, scale, global_scale, X.dtype).t())
+
+
+# Short prompts take the packed kernels (two roundings), as Mxfp4PackedState does; longer inputs are rounded once.
+_LORA_PACKED_MAX_ROWS = 64
 
 
 @_opaque_under_compile(
@@ -1209,8 +1221,12 @@ def nvfp4_linear_add(
     global_scale: torch.Tensor,
     delta: torch.Tensor,
 ) -> torch.Tensor:
-    """delta + X @ W.t(), rounded once (nvfp4_linear rounds the base product before the LoRA add)."""
+    """delta + X @ W.t(), rounded once above _LORA_PACKED_MAX_ROWS rows."""
     raw = not _fake_or_dispatched(X, packed, scale, global_scale)
+    if raw and X.shape[0] <= _LORA_PACKED_MAX_ROWS:
+        Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y.to(delta.dtype).add_(delta)
     decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
     out = torch.addmm(delta, X, decode(packed, scale, global_scale, X.dtype).t())
     return out if out.dtype == delta.dtype else out.to(delta.dtype)

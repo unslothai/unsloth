@@ -120,3 +120,21 @@ def test_compiled_nvfp4_lora_keeps_its_gradients(route, monkeypatch):
             torch.nn.functional.cosine_similarity(a.double().flatten(), b.double().flatten(), dim = 0)
             > 0.999
         )
+
+
+@pytest.mark.parametrize("rows", [64, 65])
+def test_compiled_nvfp4_short_input_never_builds_the_16bit_weight(rows, monkeypatch):
+    from unsloth.kernels import nvfp4 as NV
+
+    packed, state, dense = _nvfp4(monkeypatch)
+    x, _, A, B = _tensors(dense)
+    x, delta = x[0, :rows], torch.ones(rows, N, dtype = torch.bfloat16)
+    calls = []
+    kernel = lambda X, *_: calls.append(len(X)) or X @ dense.t()
+    monkeypatch.setattr(NV, "_nvfp4_matmul_fwd_packed", kernel)
+    if rows == 64:
+        monkeypatch.setattr(NV, "nvfp4_dequantize", None)
+    got = NV.nvfp4_linear_add(x, packed, state.scale, state.global_scale, delta)
+    assert calls == ([64] if rows == 64 else [])
+    want = x @ dense.t() + delta if rows == 64 else torch.addmm(delta, x, dense.t())
+    assert torch.equal(got, want)
