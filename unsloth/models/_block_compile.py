@@ -266,19 +266,25 @@ def _refuse_at_limit():
     eval_frame._callback_from_stance = callback_from_stance
 
 
-def _stance_at_limit(layer, forward):
-    """No checkpoint to compare with: only graphs that exist run compiled. A recompute of a stock layer is stock."""
+def _stance_at_limit():
+    """No checkpoint to compare with: only graphs that exist run compiled."""
     try:
-        if torch._dynamo.eval_frame._stance.stance == "default":  # else the caller's choice
-            call, recompute = _checkpoint_call()
-            if call is None:
-                return torch.compiler.set_stance("eager_on_recompile")
-            piece = _piece(forward.__code__, {"self": layer}, forward.__closure__)
-            if recompute and piece in call.__dict__.get(_RAN_STOCK, ()):
-                return torch.compiler.set_stance("force_eager")
+        # Another stance is the caller's choice.
+        if torch._dynamo.eval_frame._stance.stance == "default" and _checkpoint_call()[0] is None:
+            return torch.compiler.set_stance("eager_on_recompile")
     except Exception:
         pass
     return contextlib.nullcontext()
+
+
+def _recompute_runs_stock(layer, forward):
+    """Whether this is the recompute of a layer whose forward ran stock. It then calls the stock forward itself: a graph
+    compiled since may fit it now, and force_eager would also stop the compiled functions inside the layer (norms)."""
+    call, recompute = _checkpoint_call()
+    if not recompute or call is None:
+        return False
+    piece = _piece(getattr(forward, "__code__", None), {"self": layer}, forward.__closure__)
+    return piece in call.__dict__.get(_RAN_STOCK, ())
 
 
 def _note_suppressed_error(error):
@@ -6446,9 +6452,7 @@ def _wrap(
                 _gguf_dynamic_params(self),
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
                 _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
-                _stance_at_limit(self, original)
-                if cls.__name__ in _FULL_BLOCKS
-                else contextlib.nullcontext(),
+                _stance_at_limit() if cls.__name__ in _FULL_BLOCKS else contextlib.nullcontext(),
             ):
                 out = _run(self, hidden_states, args, kwargs, mode)
         finally:
@@ -6490,6 +6494,8 @@ def _wrap(
             # Capture hooks (router_logits) append to empty scratch lists: no guard on the layer index.
             scratch = capture_scratch(owner = self) if scratch_takes_owner else capture_scratch()
             with scratch, _no_ddp_graph_split():
+                if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
+                    return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.

@@ -231,13 +231,21 @@ def test_every_piece_of_a_split_layer_follows_its_forward(
 CALLS = {}
 
 
+@pytest.mark.parametrize("compiled_norm", [False, True])
 @pytest.mark.parametrize("split", [False, True])
-def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split):
-    """A Python value that changes at every call gives each call a graph of its own, up to the limit."""
+def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split, compiled_norm):
+    """A Python value that changes at every call gives each call a graph of its own, up to the limit. compiled_norm: the
+    layer calls a small compiled function, as Unsloth's norms are, which stays compiled where the layer runs stock."""
     M, runs = blocks
     _set_limit(M, monkeypatch, 6)
     if not M._torch_supported():
         pytest.skip("blocks are not compiled on this torch")
+
+    def norm(x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + 1e-6)
+
+    if compiled_norm:  # saves x alone; stock, it saves what is between too
+        norm = torch.compile(norm)
 
     class HookedDecoderLayer(torch.nn.Module):
         def __init__(self):
@@ -245,10 +253,10 @@ def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split):
             self.attention = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Tanh())
 
         def forward(self, hidden_states, **kwargs):
-            x = hidden_states * torch.rsqrt(hidden_states.pow(2).mean(-1, keepdim = True) + 1e-6)
+            x = norm(hidden_states)
             x = x + self.attention(x)
             if split:
-                x = _exchange(x) * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + 1e-6)
+                x = norm(_exchange(x))
             return hidden_states + torch.sigmoid(x) * x
 
     HookedDecoderLayer.forward = _decorated(HookedDecoderLayer.forward)
