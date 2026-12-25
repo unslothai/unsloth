@@ -925,6 +925,18 @@ def run_safetensors_tool_loop(
             )
             return cleaned if len(cleaned) > len(last_emitted) else ""
 
+        def _only_bare_calls(text: str) -> bool:
+            """The last answer is nothing but bare-JSON calls, also of the code tools that never run from one."""
+            return bool(
+                final_attempt_done
+                and auto_heal_tool_calls
+                and _enabled_names_gate
+                and text.strip()
+                and not strip_leading_bare_json_call(
+                    text, _enabled_names_gate, blocked_too = True
+                ).strip()
+            )
+
         detect_state = _state_buffering
         content_buffer = ""
         buffer_in_display = False
@@ -1163,6 +1175,16 @@ def run_safetensors_tool_loop(
                     detect_state = _state_draining
                     continue
 
+            # The last answer: hold what may be only a call, it is explained at the end instead of shown.
+            if (
+                final_attempt_done
+                and auto_heal_tool_calls
+                and bare_probe.startswith("{")
+                and len(stripped) < _MAX_BARE_JSON_BUFFER
+                and (_balanced_brace_end(bare_probe, 0) is None or _only_bare_calls(stripped))
+            ):
+                continue
+
             # Gemma call:NAME{...} has no signal entry, so buffer it or it streams raw until end-of-turn; (?<!\w) keeps recall: out.
             _gemma_lead = leading_bare_gemma_call_is_promotable(stripped, _enabled_tool_names)
             _gemma_chain = blocked_gemma_chain_may_continue(stripped, _enabled_tool_names)
@@ -1252,6 +1274,11 @@ def run_safetensors_tool_loop(
             emit = _cancelled_buffer_text()
             if emit:
                 yield {"type": "content", "text": emit}
+            return
+
+        if detect_state == _state_buffering and _only_bare_calls(content_buffer):
+            yield {"type": "content", "text": _FINAL_ANSWER_TOOL_LIMIT_MESSAGE}
+            yield {"type": "status", "text": ""}
             return
 
         if detect_state == _state_buffering:
