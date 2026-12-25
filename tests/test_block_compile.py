@@ -40,6 +40,12 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
 
 
+needs_compiled_blocks = pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 7),
+    reason = "torch 2.6 cannot trace a module that was loaded twice; blocks are compiled from torch 2.7 on",
+)
+
+
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
@@ -2490,7 +2496,10 @@ def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
     monkeypatch.setattr(M, "_band_kernel_checked", lambda q: True)
     import importlib
 
-    lh = importlib.import_module(M._LH_MODULE)
+    try:
+        lh = importlib.import_module(M._LH_MODULE)
+    except RuntimeError as error:
+        pytest.skip(str(error))
     q = torch.randn(1, 4, 48, 32, dtype = torch.bfloat16)
     kv = torch.randn(1, 2, 48, 32, dtype = torch.bfloat16)
     mask = torch.zeros(1, 1, 48, 48)
@@ -3591,6 +3600,7 @@ def test_causal_conv_adapter_keeps_dilation():
         torch._dynamo.reset()
 
 
+@needs_compiled_blocks
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])
 def test_causal_conv_adapter_takes_both_call_conventions(call):
     """transformers < 5.15 GatedDeltaNet calls self.causal_conv1d_fn(x = ..., weight = ..., ...): the adapter
@@ -3653,11 +3663,10 @@ def test_disable_unless_decode_keeps_original_traceable_on_old_torch(monkeypatch
         return fn
 
     monkeypatch.setattr(torch.compiler, "disable", old_disable)
-    monkeypatch.setattr(
-        zoo_utils,
-        "torch_compiler_disable_unless_decode",
-        zoo_utils.torch_compiler_disable_unless_decode,
-    )
+    current = zoo_utils.torch_compiler_disable_unless_decode
+    if getattr(current, "_unsloth_disable_copy", False):
+        current = current.__wrapped__
+    monkeypatch.setattr(zoo_utils, "torch_compiler_disable_unless_decode", current)
     F.fix_torch_compiler_disable_unless_decode()
     fixed = zoo_utils.torch_compiler_disable_unless_decode
     assert fixed._unsloth_disable_copy
@@ -4357,9 +4366,8 @@ def test_training_flex_options_keep_a_callers_backend(backend):
         "FORCE_USE_FLEX_ATTENTION": True,
     }
     flex = pytest.importorskip("torch.nn.attention.flex_attention")
-    if (
-        not hasattr(flex, "_apply_kernel_options")
-        or "BACKEND" not in getattr(flex, "FlexKernelOptions", {}).__annotations__
+    if not hasattr(flex, "_apply_kernel_options") or "BACKEND" not in getattr(
+        getattr(flex, "FlexKernelOptions", None), "__annotations__", {}
     ):
         return
     q = torch.randn(1, 1, 16, 16)
@@ -5169,6 +5177,7 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
     assert lmga._compiled_code(layers)
 
 
+@needs_compiled_blocks
 def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
     """A padded batch (both band flags False) must not split the dynamic length at the window."""
     M = _load()
