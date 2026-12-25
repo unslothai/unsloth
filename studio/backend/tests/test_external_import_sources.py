@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -468,6 +469,12 @@ def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
     )
 
 
+def _png() -> bytes:
+    from PIL import Image
+    Image.new("RGB", (2, 2)).save(out := io.BytesIO(), "PNG")
+    return out.getvalue()
+
+
 def _add_source_assistants(other, monkeypatch):
     from core.characters import chats, starters
     from storage import characters_db
@@ -479,7 +486,7 @@ def _add_source_assistants(other, monkeypatch):
         assistant = {"starters": [], "emoji": "", "webSearch": True, "knowledgeBaseId": "kb-1"}
         extensions = {"unsloth_assistant": assistant, "unsloth_voice": {"studioVoiceId": "v-1"}}
         fields = {"name": "Rent Helper", "description": "Be plain.", "extensions": extensions}
-        own = characters_db.create_character(fields, avatar = b"img", avatar_type = "image/png")
+        own = characters_db.create_character(fields, avatar = _png(), avatar_type = "image/png")
         persona = characters_db.create_persona("Alex", "A tenant.")
         opened = {}
         for name, cast in (("own", [own]), ("teacher", [teacher]), ("group", [own, teacher])):
@@ -529,7 +536,7 @@ def test_unsloth_import_keeps_the_assistants_of_its_chats(other, monkeypatch):
     assert own["extensions"] == {
         "unsloth_assistant": {"starters": [], "emoji": "", "webSearch": True}
     }
-    assert characters_db.read_avatar("characters", own_id) == b"img"
+    assert characters_db.read_avatar("characters", own_id) == _png()
     scene = characters_db.get_chat_scene(chats["group"]["id"])
     assert scene["settings"] == {"scenario": "group scene"}
     persona = characters_db.get_persona(scene["personaId"])
@@ -558,6 +565,19 @@ def test_unsloth_import_keeps_an_edited_starter_apart_from_the_built_in_one(othe
     )
     names = [c["name"] for c in characters_db.list_characters()]
     assert names.count("Teacher") == 2
+
+
+def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(other, monkeypatch):
+    from storage import characters_db
+
+    own_id, _teacher, _opened = _add_source_assistants(other, monkeypatch)
+    (other / "characters" / f"{own_id}.img").write_bytes(b"<script>alert(1)</script>")
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("UPDATE characters SET avatar_type = 'text/html' WHERE id = ?", (own_id,))
+    run_import(unsloth.SOURCE, home = other)
+    own = characters_db.get_character(own_id)
+    assert (own["hasAvatar"], own["avatarType"]) == (False, None)
+    assert characters_db.read_avatar("characters", own_id) is None
 
 
 def _add_source_documents(other, documents):

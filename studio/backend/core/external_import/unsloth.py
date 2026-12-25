@@ -254,11 +254,12 @@ def _copy_row(conn: sqlite3.Connection, table: str, row: dict) -> None:
 
 def _copy_with_picture(conn: sqlite3.Connection, db: Path, table: str, row: dict) -> str:
     try:
-        picture = (db.parent / table / f"{row['id']}.img").read_bytes()
-        characters_db.write_avatar(table, row["id"], picture)
+        picture = cards.checked_avatar((db.parent / table / f"{row['id']}.img").read_bytes())
+        if picture:
+            characters_db.write_avatar(table, row["id"], picture[0])
     except (OSError, ValueError):
-        row = {**row, "avatar_type": None}
-    _copy_row(conn, table, row)
+        picture = None
+    _copy_row(conn, table, {**row, "avatar_type": picture[1] if picture else None})
     return row["id"]
 
 
