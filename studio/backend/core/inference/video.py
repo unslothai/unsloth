@@ -6279,7 +6279,7 @@ def _evictable_before_video_load_mib(target: Any) -> int:
 
     from . import model_slots
     from .gpu_arbiter import DIFFUSION, physical_gpu_ids
-    from .gpu_residency import media_owner_held_mib
+    from .gpu_residency import image_worker, media_owner_held_mib
     from .media_keepwarm import engine_if_imported
 
     ordinal = _target_ordinal(target)
@@ -6295,8 +6295,9 @@ def _evictable_before_video_load_mib(target: Any) -> int:
     # Image loads are priced only while several models may stay loaded: by default nothing is on record, so measure.
     engine = engine_if_imported(DIFFUSION)
     pipe = getattr(getattr(engine, "_state", None), "pipe", None)
-    if hasattr(type(engine), "worker_memory"):
-        image = engine.worker_memory(ordinal)["device_mib"]
+    worker = image_worker(engine)
+    if worker is not None:
+        image = worker.worker_memory(ordinal)["device_mib"]
     else:
         image = (
             media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)

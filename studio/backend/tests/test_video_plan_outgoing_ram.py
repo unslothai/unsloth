@@ -237,7 +237,19 @@ def test_an_image_models_own_ram_is_not_counted_twice(pc):
     assert residency.outgoing_server_host_bytes() == 0
 
 
-def test_an_image_model_in_the_worker_process_counts_like_one_in_this_process(pc, monkeypatch):
+def _routed(worker):
+    """``worker`` as automatic MLX routing offers it, once it serves the load."""
+    from core.inference.mlx_diffusion_routing import RoutedMlxEngine
+
+    routed = RoutedMlxEngine(lambda: types.SimpleNamespace(_state = None), lambda: worker)
+    routed._diffusers_ours = True
+    return routed
+
+
+@pytest.mark.parametrize("offered", [lambda worker: worker, _routed])
+def test_an_image_model_in_the_worker_process_counts_like_one_in_this_process(
+    pc, monkeypatch, offered
+):
     class Worker:
         _state = types.SimpleNamespace()
 
@@ -245,8 +257,9 @@ def test_an_image_model_in_the_worker_process_counts_like_one_in_this_process(pc
             return {"host_mib": 8 * GIB}
 
     pc.idle = 1
+    engine = offered(Worker())
     monkeypatch.setattr(
-        residency, "_media_engine", lambda owner: Worker() if owner == arb.DIFFUSION else None
+        residency, "_media_engine", lambda owner: engine if owner == arb.DIFFUSION else None
     )
     assert residency.media_load_frees_host_mib() == 0
     _image(pc, None)

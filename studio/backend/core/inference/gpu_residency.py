@@ -329,8 +329,14 @@ def _worker_host_mib() -> int:
 
 
 def _image_worker() -> Any:
-    """The image engine when it runs in the worker process, else None."""
-    engine = _media_engine(arb.DIFFUSION)
+    return image_worker(_media_engine(arb.DIFFUSION))
+
+
+def image_worker(engine: Any) -> Any:
+    """The image ``engine`` when it runs in the worker process, else None."""
+    # Automatic MLX routing wraps the engine that serves.
+    if hasattr(type(engine), "_primary"):
+        engine = engine._primary()
     return engine if hasattr(type(engine), "worker_memory") else None
 
 
