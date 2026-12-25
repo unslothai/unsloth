@@ -6,11 +6,15 @@
 import pytest
 import torch
 
+from real_accelerator import (
+    has_fp8_e4m3,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
+
+DEVICE = unsloth_device_type()
+
 _needs_fp8_cuda = pytest.mark.skipif(
-    not torch.cuda.is_available()
-    or torch.version.hip is not None
-    or torch.cuda.get_device_capability() < (8, 9),
-    reason = "needs a CUDA GPU with fp8 e4m3 (sm89+)",
+    not has_fp8_e4m3(), reason = "needs fp8 e4m3 on the accelerator (NVIDIA: sm89+)"
 )
 
 
@@ -62,7 +66,7 @@ def test_act_quant_rounds_once_to_nearest_even():
     body[: v.numel()] = v
     # Column 0 holds 448 so every 128 block's scale is exactly 1 and the kernel stores x itself.
     x = torch.cat([torch.full((rows, 1), 448.0), body.view(rows, per_row)], dim = 1)
-    y, s = act_quant(x.cuda(), 128)
+    y, s = act_quant(x.to(DEVICE), 128)
     assert torch.all(s == 1)
     got = y.view(torch.uint8).cpu()[:, 1:].reshape(-1)[: v.numel()]
     want = oracle_e4m3_bytes(v)
@@ -118,10 +122,10 @@ def test_rowwise_direct_quantizer_rounds_once_to_nearest_even(K):
     from unsloth.kernels import fp8 as F8
 
     v, x = _tie_band_rows(K)
-    x = x.cuda()
+    x = x.to(DEVICE)
     M = x.shape[0]
-    y = torch.empty(M, K, device = "cuda", dtype = torch.float8_e4m3fn)
-    s = torch.empty(M, 1, device = "cuda", dtype = torch.float32)
+    y = torch.empty(M, K, device = DEVICE, dtype = torch.float8_e4m3fn)
+    s = torch.empty(M, 1, device = DEVICE, dtype = torch.float32)
     block_k = min(triton.next_power_of_2(K), 16384)
     # Same launch as _fp8_rowwise_direct.
     F8._fp8_act_quant_per_row_kernel[(M,)](

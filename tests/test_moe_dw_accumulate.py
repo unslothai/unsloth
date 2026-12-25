@@ -9,13 +9,15 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import accel, has_real_cuda
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch  # noqa: E402
 
 pytest.importorskip("triton", reason = "the grouped GEMM is a Triton kernel")
-if not torch.cuda.is_available():
+# The grouped GEMM asserts CUDA tensors and reads the SM count through torch.cuda.
+if not has_real_cuda():
     pytest.skip("grouped GEMM needs a CUDA device", allow_module_level = True)
 
 try:
@@ -521,7 +523,7 @@ def _fsdp2_worker(rank, inplace, out_path):
 
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(_free_port()))
     os.environ["UNSLOTH_MOE_DW_ACCUMULATE"] = "1" if inplace else "0"
-    torch.cuda.set_device(0)
+    accel.set_device_index(0)
     dist.init_process_group("nccl", rank = 0, world_size = 1)
     E, N, K, T, topk = 4, 128, 128, 64, 2
     cfgs = _cfgs()

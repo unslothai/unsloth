@@ -26,10 +26,8 @@ if IL.triton is None:
         allow_module_level = True,
     )
 
-NATIVE = torch.cuda.get_device_capability() >= (
-    8,
-    0,
-)
+# read at import, before pytestmark skips a host without CUDA
+NATIVE = has_real_cuda() and torch.cuda.get_device_capability() >= (8, 0)
 
 
 @pytest.fixture

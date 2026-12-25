@@ -15,8 +15,10 @@ from unsloth import precision as P
 from unsloth.kernels import fp8_lora as FL
 from unsloth.kernels import fast_lora as FLK
 from unsloth.models import float8_training as f8t
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, unsloth_device_type
 from torch_version_tag import drop_rocm_tag  # noqa: E402
+
+DEVICE = unsloth_device_type()
 
 pytestmark = pytest.mark.skipif(
     not hasattr(torch, "float8_e4m3fn") or not hasattr(torch, "_scaled_mm"),
@@ -45,6 +47,7 @@ FP8_FWD_TOL = 0.06
 FP8_DGRAD_TOL = 0.09
 
 
+# quantize_rowwise / quantize_tensorwise take the Triton cast only for CUDA tensors.
 @pytest.mark.gpu
 @pytest.mark.skipif(
     not has_real_cuda()
@@ -59,8 +62,8 @@ FP8_DGRAD_TOL = 0.09
 def test_cuda_casts_match_native_rounding(dtype, fp8_dtype, rowwise):
     limit = torch.finfo(fp8_dtype).max
     for seed in range(16):
-        generator = torch.Generator(device = "cuda").manual_seed(seed)
-        x = torch.randn(32, 256, device = "cuda", dtype = dtype, generator = generator)
+        generator = torch.Generator(device = DEVICE).manual_seed(seed)
+        x = torch.randn(32, 256, device = DEVICE, dtype = dtype, generator = generator)
         if seed == 0:
             x[0].fill_(-0.0)
             x[1].fill_(torch.finfo(dtype).tiny)

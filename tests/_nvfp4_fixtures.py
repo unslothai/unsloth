@@ -310,8 +310,12 @@ def run_lora_case(path, arch, api, out_dir):
     b0 = lora_b()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-3)
+    device = next(model.parameters()).device.type
+    # torch.accelerator when this torch has it (2.9 or later for memory stats), else the device module.
+    peak_bytes = getattr(getattr(torch, "accelerator", None), "max_memory_allocated", None)
+    peak_bytes = peak_bytes or getattr(torch, device).max_memory_allocated
     torch.manual_seed(0)
-    ids = torch.randint(0, 1000, (2, 32), device = "cuda")
+    ids = torch.randint(0, 1000, (2, 32), device = device)
     losses = []
     for _ in range(5):
         loss = model(input_ids = ids, labels = ids).loss
@@ -331,7 +335,7 @@ def run_lora_case(path, arch, api, out_dir):
     want = settled(model)
     model.save_pretrained(os.path.join(out_dir, "lora"))
     fresh, _ = Fast.from_pretrained(path, max_seq_length = 64, load_in_4bit = False, dtype = dtype)
-    fresh = PeftModel.from_pretrained(fresh, os.path.join(out_dir, "lora"), torch_device = "cuda")
+    fresh = PeftModel.from_pretrained(fresh, os.path.join(out_dir, "lora"), torch_device = device)
     fresh.eval()
     got = settled(fresh)
     adapters = lambda m: {
@@ -348,7 +352,7 @@ def run_lora_case(path, arch, api, out_dir):
         "reload_max_abs": (got - want).abs().max().item(),
         "adapters_equal": trained.keys() == reloaded.keys()
         and all(torch.equal(trained[k], reloaded[k]) for k in trained),
-        "peak_gb": torch.cuda.max_memory_allocated() / 2**30,
+        "peak_gb": peak_bytes() / 2**30,
     }
 
 

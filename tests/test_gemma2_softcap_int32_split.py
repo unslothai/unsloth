@@ -9,9 +9,12 @@ import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.kernels.flex_attention as fk
-from real_accelerator import has_real_cuda
+from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
 
 torch = pytest.importorskip("torch")
+
+
+DEVICE = unsloth_device_type()
 
 
 def _spy(monkeypatch):
@@ -63,10 +66,11 @@ def test_small_batches_take_one_call(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not has_real_cuda(), reason = "runs the compiled kernel past 2**31 score elements on CUDA"
+    not has_real_unsloth_accelerator(),
+    reason = "runs the compiled kernel past 2**31 score elements on an accelerator",
 )
 def test_compiled_kernel_past_int32_matches_eager():
-    if torch.cuda.mem_get_info()[0] < 40 * 2**30:
+    if accel.get_memory_info()[0] < 40 * 2**30:
         pytest.skip("needs about 40 GB free for the 2.4e9 element score tensor")
     bsz, heads, kv_heads, q_len, head_dim = 8, 16, 8, 4305, 16
     config = types.SimpleNamespace(
@@ -78,19 +82,19 @@ def test_compiled_kernel_past_int32_matches_eager():
     layer = types.SimpleNamespace(
         config = config, head_dim = head_dim, num_key_value_groups = heads // kv_heads
     )
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    Q = torch.randn(bsz, heads, q_len, head_dim, device = "cuda", dtype = torch.bfloat16, generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    Q = torch.randn(bsz, heads, q_len, head_dim, device = DEVICE, dtype = torch.bfloat16, generator = g)
     K = torch.randn(
-        bsz, kv_heads, q_len, head_dim, device = "cuda", dtype = torch.bfloat16, generator = g
+        bsz, kv_heads, q_len, head_dim, device = DEVICE, dtype = torch.bfloat16, generator = g
     )
     V = torch.randn(
-        bsz, kv_heads, q_len, head_dim, device = "cuda", dtype = torch.bfloat16, generator = g
+        bsz, kv_heads, q_len, head_dim, device = DEVICE, dtype = torch.bfloat16, generator = g
     )
-    keep = torch.ones(bsz, q_len, dtype = torch.bool, device = "cuda")
+    keep = torch.ones(bsz, q_len, dtype = torch.bool, device = DEVICE)
     keep[-1, :3950] = False  # the last row is mostly left padding, as in the failing batch
-    i = torch.arange(q_len, device = "cuda")
+    i = torch.arange(q_len, device = DEVICE)
     allowed = (i[None, :] <= i[:, None])[None, None] & keep[:, None, None, :]
-    mask = torch.zeros(bsz, 1, q_len, q_len, device = "cuda", dtype = torch.bfloat16)
+    mask = torch.zeros(bsz, 1, q_len, q_len, device = DEVICE, dtype = torch.bfloat16)
     mask.masked_fill_(~allowed, torch.finfo(torch.bfloat16).min)
     out = fk.slow_attention_softcapping(Q, K, V, mask, layer, bsz, q_len)
     assert torch.isfinite(out).all()

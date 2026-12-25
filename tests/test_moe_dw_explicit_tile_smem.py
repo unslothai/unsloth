@@ -13,7 +13,10 @@ import types
 from pathlib import Path
 
 import pytest
+from real_accelerator import accel, has_real_cuda, unsloth_device_type
 from torch_version_tag import drop_rocm_tag
+
+DEVICE = unsloth_device_type()
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -96,7 +99,8 @@ def test_unknown_device_keeps_the_per_expert_kernel(monkeypatch, gg):
 
 
 def test_explicit_tile_launches_on_this_gpu(monkeypatch, gg):
-    if not torch.cuda.is_available():
+    # The grouped GEMM reads the SM count through torch.cuda, and the gg fixture pins CUDA.
+    if not has_real_cuda():
         pytest.skip("needs a CUDA device")
     if getattr(torch.version, "hip", None):
         pytest.skip("ROCm reports shared memory differently")
@@ -104,13 +108,13 @@ def test_explicit_tile_launches_on_this_gpu(monkeypatch, gg):
     if smem > 232448:
         pytest.skip(f"{smem} B shared memory fits the per-expert explicit tile")
     E, N, K, T, topk = 128, 1536, 2048, 64, 8
-    g = torch.Generator(device = "cuda").manual_seed(4)
-    X = torch.randn(T, K, device = "cuda", dtype = torch.bfloat16, generator = g)
-    dY = torch.randn(T * topk, N, device = "cuda", dtype = torch.bfloat16, generator = g)
-    m_sizes = torch.full((E,), T * topk // E, device = "cuda", dtype = torch.int32)
+    g = torch.Generator(device = DEVICE).manual_seed(4)
+    X = torch.randn(T, K, device = DEVICE, dtype = torch.bfloat16, generator = g)
+    dY = torch.randn(T * topk, N, device = DEVICE, dtype = torch.bfloat16, generator = g)
+    m_sizes = torch.full((E,), T * topk // E, device = DEVICE, dtype = torch.int32)
     m_sizes[0] += m_sizes[1]
     m_sizes[1] = 0
-    gather = torch.randperm(T * topk, device = "cuda", generator = g).to(torch.int32)
+    gather = torch.randperm(T * topk, device = DEVICE, generator = g).to(torch.int32)
     M, BN, BK, stages = EXPLICIT
     kw = dict(
         BLOCK_SIZE_M = M,
@@ -124,12 +128,12 @@ def test_explicit_tile_launches_on_this_gpu(monkeypatch, gg):
     legacy = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
     monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL")
     default = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     assert torch.equal(default, legacy)
     assert bool((default[1] == 0).all())
     acc = default.float()
     gg._grouped_gemm_dW_accumulate_impl(X, dY, m_sizes, gather, acc, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     torch.testing.assert_close(acc, 2 * default.float(), rtol = 1e-2, atol = 1e-2)
 
 
@@ -194,18 +198,18 @@ def _ref(X, dY, m_sizes, E, N, K):
 
 def test_unpermuted_heuristic_tile_launches_on_this_gpu(gg):
     # L4 / A10 on main: OutOfResources(106496, 101376) for the Qwen3-30B gate_up dW (UNSLOTH_MOE_DISABLE_AUTOTUNE=1).
-    if not torch.cuda.is_available():
+    if not has_real_cuda():
         pytest.skip("needs a CUDA device")
     E, N, K, T, topk = 128, 1536, 2048, 256, 8
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    g = torch.Generator(device = "cuda").manual_seed(5)
-    X = torch.randn(T * topk, K, device = "cuda", dtype = dtype, generator = g)
-    dY = torch.randn(T * topk, N, device = "cuda", dtype = dtype, generator = g)
-    m_sizes = torch.full((E,), T * topk // E, device = "cuda", dtype = torch.int32)
-    gather = torch.arange(T * topk, device = "cuda", dtype = torch.int32)
+    g = torch.Generator(device = DEVICE).manual_seed(5)
+    X = torch.randn(T * topk, K, device = DEVICE, dtype = dtype, generator = g)
+    dY = torch.randn(T * topk, N, device = DEVICE, dtype = dtype, generator = g)
+    m_sizes = torch.full((E,), T * topk // E, device = DEVICE, dtype = torch.int32)
+    gather = torch.arange(T * topk, device = DEVICE, dtype = torch.int32)
     M, BN, BK, stages = HEURISTIC
     kw = dict(BLOCK_SIZE_M = M, BLOCK_SIZE_N = BN, BLOCK_SIZE_K = BK, num_warps = 8, num_stages = stages)
     out = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     ref = _ref(X, dY, m_sizes, E, N, K)
     assert ((out.double() - ref).norm() / ref.norm()) < 5e-3

@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from real_accelerator import has_real_unsloth_accelerator, unsloth_device_type
+
+DEVICE = unsloth_device_type()
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -16,8 +20,8 @@ import torch  # noqa: E402
 
 def _gg():
     pytest.importorskip("triton", reason = "the grouped GEMM is a Triton kernel")
-    if not torch.cuda.is_available():
-        pytest.skip("grouped GEMM needs a CUDA device")
+    if not has_real_unsloth_accelerator():
+        pytest.skip("needs a supported accelerator")
     try:
         from unsloth.kernels.moe.grouped_gemm import interface as gg
     except Exception as exc:  # pragma: no cover - depends on the installed stack
@@ -26,8 +30,8 @@ def _gg():
 
 
 def _routing(T, E, topk, empty, seed):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
-    logits = torch.randn(T, E, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
+    logits = torch.randn(T, E, device = DEVICE, generator = g)
     for e in empty:
         logits[:, e] = -float("inf")
     if empty:
@@ -67,14 +71,14 @@ def test_per_expert_matches_legacy_and_fp64(monkeypatch, shape, mode, dtype, acc
     E, N, K, T, topk = shape
     empty = (0, 3, E - 1)
     m_sizes, gather = _routing(T, E, topk, empty, seed = E)
-    g = torch.Generator(device = "cuda").manual_seed(1)
-    X = torch.randn(T if mode == "permute_x" else T * topk, K, device = "cuda", generator = g).to(dtype)
-    dY = torch.randn(T * topk, N, device = "cuda", generator = g).to(dtype)
+    g = torch.Generator(device = DEVICE).manual_seed(1)
+    X = torch.randn(T if mode == "permute_x" else T * topk, K, device = DEVICE, generator = g).to(dtype)
+    dY = torch.randn(T * topk, N, device = DEVICE, generator = g).to(dtype)
     kw = dict(
         BLOCK_SIZE_M = 64, BLOCK_SIZE_N = 64, BLOCK_SIZE_K = 64, num_warps = 4, num_stages = 3,
         permute_x = mode == "permute_x", permute_y = mode == "permute_y",
     )  # fmt: skip
-    prev = torch.randn(E, N, K, device = "cuda", generator = g).to(dtype)
+    prev = torch.randn(E, N, K, device = DEVICE, generator = g).to(dtype)
     outs = {}
     for kernel in ("auto", "legacy"):
         monkeypatch.setenv("UNSLOTH_MOE_DW_KERNEL", kernel)
@@ -97,10 +101,10 @@ def test_per_expert_fp32_dw_dtype_and_poisoned_output(monkeypatch):
     gg = _gg()
     E, N, K, T, topk = 16, 256, 192, 64, 2
     m_sizes, gather = _routing(T, E, topk, (2, 5), seed = 3)
-    X = torch.randn(T, K, device = "cuda").bfloat16()
-    dY = torch.randn(T * topk, N, device = "cuda").bfloat16()
+    X = torch.randn(T, K, device = DEVICE).bfloat16()
+    dY = torch.randn(T * topk, N, device = DEVICE).bfloat16()
     # The per-expert path allocates dW with torch.empty: poison the allocator's next block first.
-    torch.full((E * N * K,), float("nan"), device = "cuda", dtype = torch.float32)
+    torch.full((E * N * K,), float("nan"), device = DEVICE, dtype = torch.float32)
     monkeypatch.setenv("UNSLOTH_MOE_DW_KERNEL", "auto")
     out = gg._grouped_gemm_dW_impl(
         X, dY, m_sizes, gather, topk, dW_dtype = torch.float32, permute_x = True,
@@ -118,10 +122,10 @@ def test_per_expert_fp32_activations_bf16_weight(monkeypatch, accumulate):
     gg = _gg()
     E, N, K, T, topk = 32, 512, 384, 256, 4
     m_sizes, gather = _routing(T, E, topk, (1, 7), seed = 11)
-    g = torch.Generator(device = "cuda").manual_seed(2)
-    X = torch.randn(T, K, device = "cuda", generator = g)
-    dY = torch.randn(T * topk, N, device = "cuda", generator = g)
-    prev = torch.randn(E, N, K, device = "cuda", generator = g).bfloat16()
+    g = torch.Generator(device = DEVICE).manual_seed(2)
+    X = torch.randn(T, K, device = DEVICE, generator = g)
+    dY = torch.randn(T * topk, N, device = DEVICE, generator = g)
+    prev = torch.randn(E, N, K, device = DEVICE, generator = g).bfloat16()
     kw = dict(
         BLOCK_SIZE_M = 128,
         BLOCK_SIZE_N = 128,

@@ -6,17 +6,17 @@ import os
 import types
 
 import pytest
-from real_accelerator import has_real_cuda
+from real_accelerator import has_native_bf16, has_real_unsloth_accelerator, unsloth_device_type
 
 torch = pytest.importorskip("torch")
 
+DEVICE = unsloth_device_type()
+
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA"),
+    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
     pytest.mark.skipif(torch.version.hip is not None, reason = "the fused path is CUDA only"),
-    pytest.mark.skipif(
-        not has_real_cuda() or torch.cuda.get_device_capability() < (8, 0), reason = "needs bf16"
-    ),
+    pytest.mark.skipif(not has_native_bf16(), reason = "needs bf16"),
 ]
 
 _AMP_CASES = [(torch.float16, torch.bfloat16), (torch.bfloat16, torch.float16)]
@@ -45,15 +45,15 @@ def _packed(out_features, in_features, seed, dtype):
     scale = (torch.rand(out_features, in_features // 16, generator = g) * 0.5 + 0.01).to(
         torch.float8_e4m3fn
     )
-    packed, scale = packed.cuda(), scale.cuda()
+    packed, scale = packed.to(DEVICE), scale.to(DEVICE)
     # Decoded weights stay under 0.15 (scale / global_scale times E2M1), so fp16 never overflows.
-    gs = torch.tensor([20.0], device = "cuda")
+    gs = torch.tensor([20.0], device = DEVICE)
     packed.quant_state = nvfp4.NVFP4QuantState(scale, gs, (out_features, in_features), dtype)
     return packed
 
 
 def _nvfp4_linear_module(in_features, out_features, seed, dtype):
-    layer = torch.nn.Linear(in_features, out_features, bias = False, device = "cuda")
+    layer = torch.nn.Linear(in_features, out_features, bias = False, device = DEVICE)
     del layer.weight
     layer.weight = _packed(out_features, in_features, seed, dtype)
     return layer
@@ -82,7 +82,7 @@ def test_fast_linear_forward_lora_decode_under_mixed_autocast(mods, bsz, dtype, 
 
     torch.manual_seed(0)
     model = get_peft_model(
-        Block().cuda().to(dtype),
+        Block().to(DEVICE).to(dtype),
         LoraConfig(r = 8, lora_alpha = 16, lora_dropout = 0.0, target_modules = ["o_proj"]),
     ).base_model.model
     proj = model.o_proj
@@ -90,7 +90,7 @@ def test_fast_linear_forward_lora_decode_under_mixed_autocast(mods, bsz, dtype, 
     proj.base_layer.weight = _packed(128, 256, 3, dtype)
     torch.nn.init.normal_(proj.lora_B["default"].weight, std = 0.02)
 
-    X = torch.randn(bsz, 1, 256, device = "cuda", dtype = dtype)
+    X = torch.randn(bsz, 1, 256, device = DEVICE, dtype = dtype)
     W = _dense_weight(proj.base_layer, torch.float64)
     A = proj.lora_A["default"].weight.double()
     B = proj.lora_B["default"].weight.double()
@@ -98,9 +98,9 @@ def test_fast_linear_forward_lora_decode_under_mixed_autocast(mods, bsz, dtype, 
     ref = Xd @ W.t() + proj.scaling["default"] * (Xd @ A.t()) @ B.t()
 
     # Without an X.dtype LoRA scratch, torch.mv / torch.mm autocast the LoRA product (separate, older limitation).
-    temp_lora = torch.empty((8,) if bsz == 1 else (bsz, 8), device = "cuda", dtype = dtype)
+    temp_lora = torch.empty((8,) if bsz == 1 else (bsz, 8), device = DEVICE, dtype = dtype)
     before = _fwd_calls(nvfp4)
-    with torch.no_grad(), torch.autocast("cuda", dtype = amp):
+    with torch.no_grad(), torch.autocast(DEVICE, dtype = amp):
         out = utils.fast_linear_forward(proj, X, temp_lora = temp_lora)
     assert _fwd_calls(nvfp4) == before + 1, "fused forward did not run"
     assert out.dtype == dtype and out.shape == (bsz, 1, 128)
@@ -118,8 +118,8 @@ def _attention(dtype):
     rotary = types.SimpleNamespace(
         extend_rope_embedding = lambda x, n: None,
         get_cached = lambda n, i: (
-            torch.ones(4096, HEAD_DIM, device = "cuda"),
-            torch.zeros(4096, HEAD_DIM, device = "cuda"),
+            torch.ones(4096, HEAD_DIM, device = DEVICE),
+            torch.zeros(4096, HEAD_DIM, device = DEVICE),
         ),
     )
     return types.SimpleNamespace(
@@ -156,19 +156,19 @@ def test_llama_attention_decode_under_mixed_autocast(mods, bsz, dtype, amp):
     attn = _attention(dtype)
     cached = 5
     past = (
-        torch.randn(bsz, N_KV, cached, HEAD_DIM, device = "cuda", dtype = dtype),
-        torch.randn(bsz, N_KV, cached, HEAD_DIM, device = "cuda", dtype = dtype),
+        torch.randn(bsz, N_KV, cached, HEAD_DIM, device = DEVICE, dtype = dtype),
+        torch.randn(bsz, N_KV, cached, HEAD_DIM, device = DEVICE, dtype = dtype),
     )
     K, V = past
     for step, do_prefill in enumerate((True, False)):
-        X = torch.randn(bsz, 1, HIDDEN, device = "cuda", dtype = dtype)
+        X = torch.randn(bsz, 1, HIDDEN, device = DEVICE, dtype = dtype)
         before = _fwd_calls(nvfp4)
-        with torch.no_grad(), torch.autocast("cuda", dtype = amp):
+        with torch.no_grad(), torch.autocast(DEVICE, dtype = amp):
             out, (K, V) = llama.LlamaAttention_fast_forward_inference(
                 attn,
                 X,
                 (K, V),
-                torch.full((bsz, 1), cached + step, device = "cuda"),
+                torch.full((bsz, 1), cached + step, device = DEVICE),
                 attention_mask = None,
                 do_prefill = do_prefill,
             )
@@ -184,16 +184,16 @@ def test_llama_attention_decode_under_mixed_autocast(mods, bsz, dtype, amp):
 def test_bias_keeps_the_autocast_dtype(mods, bias_dtype):
     nvfp4, _ = mods
     # fp16 1000s against all ones weights: 128000 is finite in bf16, inf in fp16.
-    packed = torch.full((128, 64), 0x22, device = "cuda", dtype = torch.uint8)
-    scale = torch.ones(128, 8, device = "cuda")
-    gs = torch.ones(1, device = "cuda")
+    packed = torch.full((128, 64), 0x22, device = DEVICE, dtype = torch.uint8)
+    scale = torch.ones(128, 8, device = DEVICE)
+    gs = torch.ones(1, device = DEVICE)
     W = nvfp4.nvfp4_dequantize(packed, scale, gs, torch.float16)
-    bias = torch.zeros(128, device = "cuda", dtype = bias_dtype, requires_grad = True)
+    bias = torch.zeros(128, device = DEVICE, dtype = bias_dtype, requires_grad = True)
 
     def run(fn):
-        X = torch.full((4, 128), 1000.0, device = "cuda", dtype = torch.float16, requires_grad = True)
+        X = torch.full((4, 128), 1000.0, device = DEVICE, dtype = torch.float16, requires_grad = True)
         bias.grad = None
-        with torch.autocast("cuda", dtype = torch.bfloat16):
+        with torch.autocast(DEVICE, dtype = torch.bfloat16):
             Y = fn(X)
             loss = Y.float().square().mean()
         loss.backward()
@@ -213,10 +213,10 @@ def test_bias_keeps_the_autocast_dtype(mods, bias_dtype):
 
 def test_no_autocast_keeps_x_dtype_with_bias(mods):
     nvfp4, _ = mods
-    packed = torch.full((128, 64), 0x22, device = "cuda", dtype = torch.uint8)
-    scale = torch.ones(128, 8, device = "cuda")
-    gs = torch.ones(1, device = "cuda")
-    X = torch.randn(4, 128, device = "cuda", dtype = torch.bfloat16)
+    packed = torch.full((128, 64), 0x22, device = DEVICE, dtype = torch.uint8)
+    scale = torch.ones(128, 8, device = DEVICE)
+    gs = torch.ones(1, device = DEVICE)
+    X = torch.randn(4, 128, device = DEVICE, dtype = torch.bfloat16)
     for bias_dtype in (torch.bfloat16, torch.float32):
-        bias = torch.randn(128, device = "cuda", dtype = bias_dtype)
+        bias = torch.randn(128, device = DEVICE, dtype = bias_dtype)
         assert nvfp4.nvfp4_linear(X, packed, scale, gs, bias).dtype == torch.bfloat16

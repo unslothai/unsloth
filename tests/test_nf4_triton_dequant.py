@@ -9,9 +9,16 @@ import os
 
 import pytest
 import torch
+from real_accelerator import (
+    accel,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-if not torch.cuda.is_available():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 pytest.importorskip("triton")
 bnb_functional = pytest.importorskip("bitsandbytes.functional")
@@ -56,8 +63,8 @@ def _quantize(
     nested = True,
     seed = 0,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
-    W = torch.randn(shape, dtype = dtype, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
+    W = torch.randn(shape, dtype = dtype, device = DEVICE, generator = g)
     return bnb_functional.quantize_4bit(
         W, blocksize = blocksize, quant_type = "nf4", compress_statistics = nested
     )
@@ -93,7 +100,7 @@ def test_bytes_match_bitsandbytes(shape, dtype, blocksize, nested):
 
 
 def test_vocab_sized_weight_matches_bitsandbytes():
-    if torch.cuda.mem_get_info()[0] < 8 * 2**30:
+    if accel.get_memory_info()[0] < 8 * 2**30:
         pytest.skip("not enough free GPU memory for the vocab-sized weight")
     q, s = _quantize((128256, 4096), torch.bfloat16)
     assert _bytes_equal(dequantize_nf4(*_args(q, s)), bnb_functional.dequantize_4bit(q, s))
@@ -110,7 +117,7 @@ def test_quant_state_code_is_the_kernel_table():
 
 def test_explicit_out_is_written_and_returned():
     q, s = _quantize((256, 512), torch.bfloat16)
-    out = torch.full(s.shape, 7.0, dtype = s.dtype, device = "cuda")
+    out = torch.full(s.shape, 7.0, dtype = s.dtype, device = DEVICE)
     assert dequantize_nf4(*_args(q, s), out = out).data_ptr() == out.data_ptr()
     assert _bytes_equal(out, bnb_functional.dequantize_4bit(q, s))
 
@@ -125,7 +132,7 @@ def test_compiled_out_variant():
         return out * 1
 
     torch._dynamo.reset()
-    out = torch.empty(s.shape, dtype = s.dtype, device = "cuda")
+    out = torch.empty(s.shape, dtype = s.dtype, device = DEVICE)
     res = torch.compile(f, fullgraph = True)(q, s.absmax, out)
     ref = bnb_functional.dequantize_4bit(q, s)
     assert _bytes_equal(out, ref) and _bytes_equal(res, ref)
@@ -146,7 +153,7 @@ def test_fma_contraction_would_be_caught():
     somewhere, so the bytes test above can tell a fused kernel from a correct one."""
     _, s = _quantize((4096, 4096), torch.float32)
     code2, absmax2 = s.state2.code, s.state2.absmax
-    blk2 = torch.arange(s.absmax.numel(), device = "cuda") // s.state2.blocksize
+    blk2 = torch.arange(s.absmax.numel(), device = DEVICE) // s.state2.blocksize
     two_roundings = (code2[s.absmax.long()] * absmax2[blk2]) + s.offset
     one_rounding = (
         code2[s.absmax.long()].double() * absmax2[blk2].double() + s.offset.double()
@@ -172,7 +179,7 @@ def test_exact_with_fp_fusion_on_or_off(fp_fusion):
         pytest.skip("no mul_rn: this route never launches with fp fusion on")
     for dtype in (torch.float32, torch.bfloat16):
         q, s = _quantize((4096, 4096), dtype, seed = 3)
-        out = torch.empty(4096, 4096, dtype = dtype, device = "cuda")
+        out = torch.empty(4096, 4096, dtype = dtype, device = DEVICE)
         nf4_mod._launch(
             nf4_mod._nf4_dequant_kernel,
             q,
@@ -208,8 +215,8 @@ def test_subnormal_products_flush_like_bitsandbytes(nested):
 @pytest.mark.parametrize("storage", [torch.bfloat16, torch.float16, torch.float32], ids = str)
 def test_float_packed_storage_is_read_as_bytes(storage):
     """FSDP-QLoRA packs the 4bit weight into float storage (quant_storage); it is still bytes."""
-    g = torch.Generator(device = "cuda").manual_seed(4)
-    W = torch.randn(512, 256, dtype = torch.bfloat16, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(4)
+    W = torch.randn(512, 256, dtype = torch.bfloat16, device = DEVICE, generator = g)
     q, s = bnb_functional.quantize_4bit(
         W, quant_type = "nf4", compress_statistics = True, quant_storage = storage
     )

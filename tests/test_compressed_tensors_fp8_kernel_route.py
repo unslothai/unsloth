@@ -19,12 +19,17 @@ import types
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import (
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-xpu_available = hasattr(torch, "xpu") and torch.xpu.is_available()
-dev = "cuda" if has_real_cuda() else "xpu" if xpu_available else "cpu"
+dev = unsloth_device_type()
 
-pytestmark = pytest.mark.skipif(not (has_real_cuda() or xpu_available), reason = "needs CUDA or XPU")
+pytestmark = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
 ct_quant = pytest.importorskip("compressed_tensors.quantization")
 
 
@@ -243,7 +248,10 @@ def test_a_model_mixing_fp8_and_other_schemes_is_not_partly_routed():
     assert not hasattr(model.lin, "_unsloth_compressed_tensors_fp8")
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "Decode GEMV needs a CUDA GPU")
+# can_use_fp8_rowwise_gemv only accepts CUDA tensors, so this stays on CUDA.
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "the decode GEMV uses the torch.cuda API (CUDA / ROCm)"
+)
 @pytest.mark.parametrize(
     "shape", [(2048, 2048), (256, 2048), (11008, 2048), (2048, 11008), (100, 300), (33, 7)]
 )
@@ -276,7 +284,10 @@ def test_decode_gemv_matches_the_dequantized_matmul(shape, rows):
     assert torch.equal(y, y_again)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "Decode GEMV needs a CUDA GPU")
+# Off CUDA these refusals would pass only because the GEMV gate rejects non-CUDA tensors.
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "the decode GEMV uses the torch.cuda API (CUDA / ROCm)"
+)
 def test_decode_gemv_refuses_what_it_cannot_compute():
     from unsloth.kernels.fp8 import can_use_fp8_rowwise_gemv
 

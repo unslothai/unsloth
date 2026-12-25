@@ -6,10 +6,12 @@ unfused decode op sequence they replace, both against an fp64 reference, plus th
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
 
-if not has_real_cuda():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 pytest.importorskip("triton")
 
@@ -28,14 +30,14 @@ class _Norm(torch.nn.Module):
         eps = 1e-6,
     ):
         super().__init__()
-        w = 1 + 0.1 * torch.randn(dim, device = "cuda", dtype = dtype)
+        w = 1 + 0.1 * torch.randn(dim, device = DEVICE, dtype = dtype)
         self.weight = torch.nn.Parameter(w, requires_grad = False)
         self.variance_epsilon = eps
 
 
 def _table(positions, dim, dtype):
-    inv = 1.0 / (1e6 ** (torch.arange(0, dim, 2, device = "cuda").float() / dim))
-    f = torch.outer(torch.arange(positions, device = "cuda").float(), inv)
+    inv = 1.0 / (1e6 ** (torch.arange(0, dim, 2, device = DEVICE).float() / dim))
+    f = torch.outer(torch.arange(positions, device = DEVICE).float(), inv)
     e = torch.cat((f, f), -1)
     return e.cos().to(dtype), e.sin().to(dtype)
 
@@ -90,9 +92,9 @@ def test_decode_rope_inplace_matches_unfused(dtype, shape):
     torch.manual_seed(0)
     bsz, nq, nkv, d = shape
     cos, sin = _table(4096, d, dtype)
-    pos = torch.randint(0, 4000, (bsz, 1), device = "cuda")
-    qbuf = 3 * torch.randn(bsz, 1, nq * d, device = "cuda", dtype = dtype)
-    kbuf = 3 * torch.randn(bsz, 1, nkv * d, device = "cuda", dtype = dtype)
+    pos = torch.randint(0, 4000, (bsz, 1), device = DEVICE)
+    qbuf = 3 * torch.randn(bsz, 1, nq * d, device = DEVICE, dtype = dtype)
+    kbuf = 3 * torch.randn(bsz, 1, nkv * d, device = DEVICE, dtype = dtype)
     view = lambda b, n: b.view(bsz, 1, n, d).transpose(1, 2)  # noqa: E731
     Qo, Ko = (
         _oracle_rope(view(qbuf, nq).double(), cos, sin, pos),
@@ -114,9 +116,9 @@ def test_decode_qk_norm_rope_matches_unfused(dtype, shape):
     torch.manual_seed(0)
     bsz, nq, nkv, d = shape
     cos, sin = _table(4096, d, dtype)
-    pos = torch.randint(0, 4000, (bsz, 1), device = "cuda")
-    Q = 3 * torch.randn(bsz, 1, nq, d, device = "cuda", dtype = dtype)
-    K = 3 * torch.randn(bsz, 1, nkv, d, device = "cuda", dtype = dtype)
+    pos = torch.randint(0, 4000, (bsz, 1), device = DEVICE)
+    Q = 3 * torch.randn(bsz, 1, nq, d, device = DEVICE, dtype = dtype)
+    K = 3 * torch.randn(bsz, 1, nkv, d, device = DEVICE, dtype = dtype)
     qn, kn = _Norm(d, dtype), _Norm(d, dtype)
     Qo = _oracle_rope(_oracle_norm(qn, Q).transpose(1, 2), cos, sin, pos)
     Ko = _oracle_rope(_oracle_norm(kn, K).transpose(1, 2), cos, sin, pos)
@@ -138,15 +140,15 @@ def test_decode_qk_norm_rope_matches_unfused(dtype, shape):
 
 def test_decode_fallbacks():
     cos, sin = _table(64, 128, torch.bfloat16)
-    q = torch.randn(2, 4, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    k = torch.randn(2, 2, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    p = torch.zeros(2, 1, dtype = torch.long, device = "cuda")
+    q = torch.randn(2, 4, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    k = torch.randn(2, 2, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    p = torch.zeros(2, 1, dtype = torch.long, device = DEVICE)
     before = q.clone()
     # a float32 table: the unfused path multiplies in Q's dtype, so it keeps that path
     assert not RE.decode_rope_inplace(q, k, cos.float(), sin.float(), p)
     assert torch.equal(q, before)
     assert not RE.decode_rope_inplace(
-        torch.randn(2, 4, 3, 128, device = "cuda", dtype = torch.bfloat16), k, cos, sin, p
+        torch.randn(2, 4, 3, 128, device = DEVICE, dtype = torch.bfloat16), k, cos, sin, p
     )
     assert not RE.decode_rope_inplace(q.cpu(), k.cpu(), cos.cpu(), sin.cpu(), p.cpu())
     n32 = _Norm(128, torch.float32)
@@ -157,9 +159,9 @@ def test_decode_fallbacks():
 
 def test_decode_kill_switch(monkeypatch):
     cos, sin = _table(64, 128, torch.bfloat16)
-    q = torch.randn(2, 4, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    k = torch.randn(2, 2, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    p = torch.zeros(2, 1, dtype = torch.long, device = "cuda")
+    q = torch.randn(2, 4, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    k = torch.randn(2, 2, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    p = torch.zeros(2, 1, dtype = torch.long, device = DEVICE)
     n = _Norm(128, torch.bfloat16)
     monkeypatch.setattr(RE, "DECODE_FUSED_ROPE", False)
     monkeypatch.setattr(QK, "DECODE_FUSED_ROPE", False)
@@ -172,12 +174,12 @@ def test_decode_strided_int32_positions():
     torch.manual_seed(0)
     dtype, d = torch.bfloat16, 128
     cos, sin = _table(64, d, dtype)
-    pos = torch.tensor([[0, 1, 2], [2, 3, 4], [9, 10, 11]], device = "cuda", dtype = torch.int32)[
+    pos = torch.tensor([[0, 1, 2], [2, 3, 4], [9, 10, 11]], device = DEVICE, dtype = torch.int32)[
         :, -1:
     ]
     assert pos.stride(0) == 3
-    Q = 3 * torch.randn(3, 4, 1, d, device = "cuda", dtype = dtype)
-    K = 3 * torch.randn(3, 2, 1, d, device = "cuda", dtype = dtype)
+    Q = 3 * torch.randn(3, 4, 1, d, device = DEVICE, dtype = dtype)
+    K = 3 * torch.randn(3, 2, 1, d, device = DEVICE, dtype = dtype)
     Qu, Ku = _unfused_rope(Q.clone(), K.clone(), cos, sin, pos.long())
     Qf, Kf = Q.clone(), K.clone()
     assert RE.decode_rope_inplace(Qf, Kf, cos, sin, pos)
@@ -203,9 +205,9 @@ def test_decode_strided_int32_positions():
 def test_decode_split_sync_and_mixed_devices(monkeypatch):
     # Split models: the decode helpers never drain the stream on the host.
     cos, sin = _table(64, 128, torch.bfloat16)
-    q = torch.randn(2, 4, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    k = torch.randn(2, 2, 1, 128, device = "cuda", dtype = torch.bfloat16)
-    p = torch.zeros(2, 1, dtype = torch.long, device = "cuda")
+    q = torch.randn(2, 4, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    k = torch.randn(2, 2, 1, 128, device = DEVICE, dtype = torch.bfloat16)
+    p = torch.zeros(2, 1, dtype = torch.long, device = DEVICE)
     n = _Norm(128, torch.bfloat16)
     calls = []
     monkeypatch.setattr(RE, "_sync_if_split", lambda X: calls.append(X.device))
@@ -229,27 +231,27 @@ def test_decode_split_sync_and_mixed_devices(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two real GPUs"
+    not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two real GPUs"
 )
 def test_decode_rope_on_another_device_orders_with_the_copy():
     # Rotate on GPU 1 with GPU 0 current, then copy to GPU 0: the copy must see rotated values.
     cos, sin = _table(4096, 128, torch.bfloat16)
-    cos, sin = cos.to("cuda:1"), sin.to("cuda:1")
-    p = torch.randint(0, 4000, (4, 1), device = "cuda:1")
+    cos, sin = cos.to(f"{DEVICE}:1"), sin.to(f"{DEVICE}:1")
+    p = torch.randint(0, 4000, (4, 1), device = f"{DEVICE}:1")
     for _ in range(3):
-        q = 3 * torch.randn(4, 32, 1, 128, device = "cuda:1", dtype = torch.bfloat16)
-        k = 3 * torch.randn(4, 8, 1, 128, device = "cuda:1", dtype = torch.bfloat16)
+        q = 3 * torch.randn(4, 32, 1, 128, device = f"{DEVICE}:1", dtype = torch.bfloat16)
+        k = 3 * torch.randn(4, 8, 1, 128, device = f"{DEVICE}:1", dtype = torch.bfloat16)
         # Same kernel, same inputs, rotated with its own device current: bitwise what the copy must
         # see (a racing copy sees unrotated values). Fused rounds once and the unfused ops several
         # times, so versus unfused only the 2 ulp bound of test_decode_rope_inplace_matches_unfused
         # holds (0.0625 differences at |x| >= 8 fail a fixed atol = 0.05).
         qr, kr = q.clone(), k.clone()
-        with torch.cuda.device(1):
+        with accel.device_index(1):
             assert RE.decode_rope_inplace(qr, kr, cos, sin, p)
         qu, ku = _unfused_rope(q.clone(), k.clone(), cos, sin, p)
-        with torch.cuda.device(0):
+        with accel.device_index(0):
             assert RE.decode_rope_inplace(q, k, cos, sin, p)
-            q0, k0 = q.to("cuda:0"), k.to("cuda:0")
+            q0, k0 = q.to(f"{DEVICE}:0"), k.to(f"{DEVICE}:0")
         assert torch.equal(q0.cpu(), qr.cpu()) and torch.equal(k0.cpu(), kr.cpu())
         ulp = torch.finfo(q.dtype).eps * max(qu.abs().max().item(), ku.abs().max().item())
         assert (q0.cpu().float() - qu.cpu().float()).abs().max().item() <= 2 * ulp
@@ -261,9 +263,9 @@ def test_decode_rope_past_int32_cache_offsets_matches_the_reference():
     head_dim = 128
     pos = 2**31 // head_dim + 3
     need = 2 * (pos + 1) * head_dim * 2 + (1 << 30)
-    if torch.cuda.mem_get_info()[0] < need:
+    if accel.get_memory_info()[0] < need:
         pytest.skip("needs about 9 GiB of free GPU memory for two 4 GiB tables")
-    cos = torch.empty(pos + 1, head_dim, device = "cuda", dtype = torch.float16)
+    cos = torch.empty(pos + 1, head_dim, device = DEVICE, dtype = torch.float16)
     sin = torch.empty_like(cos)
     half = head_dim // 2
     cos[pos, :half].uniform_(-1, 1)
@@ -271,8 +273,8 @@ def test_decode_rope_past_int32_cache_offsets_matches_the_reference():
     cos[pos, half:] = cos[pos, :half]
     sin[pos, half:] = sin[pos, :half]
     torch.manual_seed(0)
-    Q = torch.randn(2, 8, 1, head_dim, device = "cuda", dtype = torch.float16)
-    K = torch.randn(2, 2, 1, head_dim, device = "cuda", dtype = torch.float16)
+    Q = torch.randn(2, 8, 1, head_dim, device = DEVICE, dtype = torch.float16)
+    K = torch.randn(2, 2, 1, head_dim, device = DEVICE, dtype = torch.float16)
 
     def reference(x):
         x = x.double()
@@ -280,8 +282,8 @@ def test_decode_rope_past_int32_cache_offsets_matches_the_reference():
         return x * cos[pos].double() + rot * sin[pos].double()
 
     expected_q, expected_k = reference(Q), reference(K)
-    position_ids = torch.full((2, 1), pos, device = "cuda")
+    position_ids = torch.full((2, 1), pos, device = DEVICE)
     assert RE.decode_rope_inplace(Q, K, cos, sin, position_ids)
-    torch.cuda.synchronize()
+    accel.synchronize()
     torch.testing.assert_close(Q.double(), expected_q, rtol = 2e-3, atol = 2e-3)
     torch.testing.assert_close(K.double(), expected_k, rtol = 2e-3, atol = 2e-3)

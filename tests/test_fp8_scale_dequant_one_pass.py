@@ -9,8 +9,13 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
+from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
+
+DEVICE = unsloth_device_type()
+
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "NVIDIA CUDA only"
+    not has_real_unsloth_accelerator() or torch.version.hip is not None,
+    reason = "needs a supported accelerator",
 )
 
 
@@ -41,13 +46,13 @@ def _weight(
     scale_dtype = torch.float32,
     seed = 0,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
-    w = torch.randn(m, n, device = "cuda", generator = g)
-    w = w * torch.logspace(-6, 2, m, device = "cuda")[:, None]
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
+    w = torch.randn(m, n, device = DEVICE, generator = g)
+    w = w * torch.logspace(-6, 2, m, device = DEVICE)[:, None]
     s = (w.abs().amax(1, keepdim = True) / 448).to(scale_dtype)
     q = (w / s.float()).to(torch.float8_e4m3fn)
     # Every byte, including NaN, both zeros and subnormals, in the first rows.
-    codes = torch.arange(256, device = "cuda", dtype = torch.int32).to(torch.uint8)
+    codes = torch.arange(256, device = DEVICE, dtype = torch.int32).to(torch.uint8)
     q.view(torch.uint8)[: (256 + n - 1) // n].view(-1)[:256] = codes
     return q, s
 
@@ -96,9 +101,9 @@ def test_one_pass_matches_torch_expression(F, monkeypatch, dtype, scale_dtype, l
 
 def test_fp16_extreme_scales_round_once(F, monkeypatch):
     calls = _count_launches(F, monkeypatch)
-    q = torch.full((4, 8), 448.0, device = "cuda").to(torch.float8_e4m3fn)
+    q = torch.full((4, 8), 448.0, device = DEVICE).to(torch.float8_e4m3fn)
     for scale in (1e-8, 1.234567e-4, 1e5):
-        s = torch.full((4, 1), scale, device = "cuda")
+        s = torch.full((4, 1), scale, device = DEVICE)
         out = F.weight_dequant(q, s, torch.float16)
         assert torch.equal(out, (q.double() * s.double()).half())
     assert len(calls) == 3
@@ -128,7 +133,7 @@ def test_strided_transposed_view_keeps_the_torch_path(F, monkeypatch):
     # 48 rows of a transposed (160, 96) weight: the transpose of q[:, 95:143] is not dense.
     x = q.t()[95:143]
     assert F._is_transposed_view(x) and not x.t().is_contiguous()
-    sx = torch.rand(48, 1, device = "cuda")
+    sx = torch.rand(48, 1, device = DEVICE)
     _assert_same_bits(F._scale_mul(x, sx, torch.float16), _reference(x, sx, torch.float16))
     assert not calls
 
@@ -147,7 +152,7 @@ def _compiled_graph_ops(fn, *args):
 
 def test_compiled_dequant_keeps_the_fused_expression(F):
     # sm89+: Inductor fuses the torch expression, so the graph holds no opaque dequant op.
-    if F._fp8_e4m3fn_unsupported_in_trace(torch.empty(1, device = "cuda", dtype = torch.float8_e4m3fn)):
+    if F._fp8_e4m3fn_unsupported_in_trace(torch.empty(1, device = DEVICE, dtype = torch.float8_e4m3fn)):
         pytest.skip("covered by the pre-sm89 test")
     q, s = _weight(64, 128)
     out, ops = _compiled_graph_ops(lambda x, y: F.weight_dequant(x, y, torch.float16), q, s)
@@ -162,7 +167,7 @@ def test_compiled_dequant_keeps_the_fused_expression(F):
 @pytest.mark.parametrize("layout", ["row", "row_t", "tensor"])
 def test_compiled_dequant_below_sm89_is_one_opaque_op(F, monkeypatch, dtype, layout):
     # Inductor cannot emit fp8e4nv below sm89, so the fused expression fails to compile there.
-    monkeypatch.setattr(F, "_FP8_DEVICE_LACKS_KERNEL", (True,) * torch.cuda.device_count())
+    monkeypatch.setattr(F, "_FP8_DEVICE_LACKS_KERNEL", (True,) * accel.device_count())
     q, s = _weight(96, 160)
     if layout == "row":
         x, xs, ref = q, s, _reference(q, s, dtype)
@@ -195,7 +200,7 @@ def test_compiled_dequant_reads_no_device_capability(F, monkeypatch):
 
     monkeypatch.setattr(F, "_fp8_device_lacks_kernel", no_query)
     monkeypatch.setattr(
-        F, "_FP8_DEVICE_LACKS_KERNEL", (True,) * torch.cuda.device_count(), raising = False
+        F, "_FP8_DEVICE_LACKS_KERNEL", (True,) * accel.device_count(), raising = False
     )
     q, s = _weight(64, 128)
     out, ops = _compiled_graph_ops(lambda x, y: F.weight_dequant(x, y, torch.float16), q, s)

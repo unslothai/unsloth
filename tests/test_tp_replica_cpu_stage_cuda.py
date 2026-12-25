@@ -14,9 +14,21 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
-from real_accelerator import has_real_cuda  # noqa: E402
+from real_accelerator import (  # noqa: E402
+    device_collective_backend,
+    has_real_unsloth_accelerator,
+    has_real_xpu,
+    unsloth_device_type,
+)
 
-pytestmark = pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA GPU")
+DEVICE = unsloth_device_type()
+
+pytestmark = [
+    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
+    pytest.mark.skipif(
+        has_real_xpu(), reason = "known XPU issue: save._merge_lora fails on inference tensors"
+    ),
+]
 
 
 def _qlora(nested):
@@ -46,7 +58,7 @@ def _qlora(nested):
         dense, requires_grad = False, compress_statistics = nested, quant_type = "nf4"
     )
     model.proj = q
-    model = model.cuda()  # quantizes on the GPU
+    model = model.to(DEVICE)  # quantizes on the GPU
     torch.manual_seed(1)
     return get_peft_model(
         model, LoraConfig(r = 8, lora_alpha = 16, target_modules = ["proj"], init_lora_weights = False)
@@ -67,17 +79,17 @@ def test_cpu_staged_4bit_replica_merges_on_its_gpu(nested, triton_nf4, monkeypat
     real = save.fast_dequantize
     devices = []
 
-    def cuda_only(
+    def on_the_gpu(
         W,
         quant_state = None,
         *args,
         **kwargs,
     ):
         devices.append((W.device.type, quant_state.absmax.device.type))
-        assert W.is_cuda and quant_state.absmax.is_cuda, devices[-1]
+        assert W.device.type == DEVICE and quant_state.absmax.device.type == DEVICE, devices[-1]
         return real(W, quant_state, *args, **kwargs)
 
-    monkeypatch.setattr(save, "fast_dequantize", cuda_only)
+    monkeypatch.setattr(save, "fast_dequantize", on_the_gpu)
     if not triton_nf4:
         # Only the bitsandbytes ctypes path fails deterministically without staging (Triton may read via HMM).
         monkeypatch.setattr(kernel_utils, "_USE_NF4_KERNELS", False)
@@ -85,7 +97,10 @@ def test_cpu_staged_4bit_replica_merges_on_its_gpu(nested, triton_nf4, monkeypat
     if not dist.is_initialized():
         os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
         os.environ.setdefault("MASTER_PORT", "29617")
-        dist.init_process_group("nccl", rank = 0, world_size = 1)
+        backend = device_collective_backend()
+        if backend is None:
+            pytest.skip("this torch build has no collective backend for the accelerator")
+        dist.init_process_group(backend, rank = 0, world_size = 1)
     group = dist.new_group([0])
     model = _qlora(nested)
     proj = model.base_model.model.proj

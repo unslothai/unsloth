@@ -9,9 +9,16 @@ import os
 
 import pytest
 import torch
+from real_accelerator import (
+    accel,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-if not torch.cuda.is_available():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 pytest.importorskip("triton")
 
@@ -65,21 +72,21 @@ def _bytes_equal(a, b):
 class _Norm(torch.nn.Module):
     def __init__(self, dim, dtype, gemma):
         super().__init__()
-        g = torch.Generator(device = "cuda").manual_seed(1)
-        w = torch.randn(dim, device = "cuda", generator = g, dtype = torch.float32) * 0.1
+        g = torch.Generator(device = DEVICE).manual_seed(1)
+        w = torch.randn(dim, device = DEVICE, generator = g, dtype = torch.float32) * 0.1
         self.weight = torch.nn.Parameter((w if gemma else w + 1).to(dtype))
         self.variance_epsilon = 1e-6
 
 
 def _rms_case(fn, shape, dtype, gemma, non_contiguous):
-    g = torch.Generator(device = "cuda").manual_seed(0)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
     norm = _Norm(shape[-1], dtype, gemma)
     if non_contiguous:
-        base = torch.randn(*shape[:-1], 2 * shape[-1], device = "cuda", generator = g, dtype = dtype)
+        base = torch.randn(*shape[:-1], 2 * shape[-1], device = DEVICE, generator = g, dtype = dtype)
         X = base[..., ::2].detach().requires_grad_(True)
     else:
-        X = torch.randn(shape, device = "cuda", generator = g, dtype = dtype).requires_grad_(True)
-    dY = torch.randn(shape, device = "cuda", generator = g, dtype = dtype)
+        X = torch.randn(shape, device = DEVICE, generator = g, dtype = dtype).requires_grad_(True)
+    dY = torch.randn(shape, device = DEVICE, generator = g, dtype = dtype)
     before = X.detach().clone()
     Y = fn(norm, X, gemma)
     Y.backward(dY)
@@ -130,7 +137,7 @@ def _cos_sin(rope_size, head_dim, dtype):
     # As LlamaRotaryEmbedding builds it: fp32 outer product, cat, cast to Q's dtype.
     inv_freq = 1.0 / (10000 ** (torch.arange(0, head_dim, 2, dtype = torch.int64).float() / head_dim))
     freqs = torch.outer(torch.arange(rope_size).float(), inv_freq)
-    emb = torch.cat((freqs, freqs), dim = -1).cuda()
+    emb = torch.cat((freqs, freqs), dim = -1).to(DEVICE)
     return emb.cos().to(dtype), emb.sin().to(dtype)
 
 
@@ -145,9 +152,9 @@ def _rope_case(
     with_indices,
     pure = False,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    q_lin = torch.randn(bsz, seq, n_heads * head_dim, device = "cuda", generator = g, dtype = dtype)
-    k_lin = torch.randn(bsz, seq, n_kv * head_dim, device = "cuda", generator = g, dtype = dtype)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    q_lin = torch.randn(bsz, seq, n_heads * head_dim, device = DEVICE, generator = g, dtype = dtype)
+    k_lin = torch.randn(bsz, seq, n_kv * head_dim, device = DEVICE, generator = g, dtype = dtype)
     q_lin.requires_grad_(True)
     k_lin.requires_grad_(True)
     Q = q_lin.view(bsz, seq, n_heads, head_dim).transpose(1, 2)
@@ -158,9 +165,9 @@ def _rope_case(
         # TRL-style packed position ids: each packed sequence restarts at 0, int32.
         lens = [seq // 3, seq // 3, seq - 2 * (seq // 3)]
         row = torch.cat([torch.arange(n, dtype = torch.int32) for n in lens])
-        indices = row.repeat(bsz, 1).cuda()
-    dQ = torch.randn(bsz, n_heads, seq, head_dim, device = "cuda", generator = g, dtype = dtype)
-    dK = torch.randn(bsz, n_kv, seq, head_dim, device = "cuda", generator = g, dtype = dtype)
+        indices = row.repeat(bsz, 1).to(DEVICE)
+    dQ = torch.randn(bsz, n_heads, seq, head_dim, device = DEVICE, generator = g, dtype = dtype)
+    dK = torch.randn(bsz, n_kv, seq, head_dim, device = DEVICE, generator = g, dtype = dtype)
     q_before, k_before = q_lin.detach().clone(), k_lin.detach().clone()
     Q_out, K_out = fn(Q, K, cos, sin, indices)
     torch.autograd.backward((Q_out, K_out), (dQ, dK))
@@ -202,10 +209,10 @@ def test_rope_compiled_matches_eager(shape, with_indices, dtype):
 def _rope_kernel_launches(fn, *args):
     from torch.profiler import ProfilerActivity, profile
 
-    torch.cuda.synchronize()
+    accel.synchronize()
     with profile(activities = [ProfilerActivity.CUDA]) as prof:
         out = fn(*args)
-        torch.cuda.synchronize()
+        accel.synchronize()
     names = [e.name for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA]
     return out, sum("_rope_embedding_QK" in name for name in names)
 
@@ -240,9 +247,9 @@ def test_rope_compiled_positions_one_sided_grad_stays_per_tensor(grad):
         pytest.skip("this torch has no torch.library.triton_op")
     assert rope_embedding.COMPILED_ROPE_QK_ONE_LAUNCH
     bsz, seq, n_heads, n_kv, head_dim = 2, 37, 8, 2, 64
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    Q = torch.randn(bsz, n_heads, seq, head_dim, device = "cuda", generator = g, dtype = CDTYPE)
-    K = torch.randn(bsz, n_kv, seq, head_dim, device = "cuda", generator = g, dtype = CDTYPE)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    Q = torch.randn(bsz, n_heads, seq, head_dim, device = DEVICE, generator = g, dtype = CDTYPE)
+    K = torch.randn(bsz, n_kv, seq, head_dim, device = DEVICE, generator = g, dtype = CDTYPE)
     (Q if grad == "q" else K).requires_grad_(True)
     cos, sin = _cos_sin(seq + 16, head_dim, CDTYPE)
     compiled = _compile(lambda q, k, c, s: fast_rope_embedding(q, k, c, s))
@@ -286,8 +293,8 @@ def test_rope_eager_is_the_autograd_function(with_indices):
 def test_rope_matches_the_rotation_formula():
     """Control for the byte tests: the kernels compute Q * cos + rotate_half(Q) * sin."""
     Q_out, K_out, _, _ = _rope_case(fast_rope_embedding, 2, 16, 4, 2, 64, torch.float32, False)
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    q = torch.randn(2, 16, 4 * 64, device = "cuda", generator = g).view(2, 16, 4, 64).transpose(1, 2)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    q = torch.randn(2, 16, 4 * 64, device = DEVICE, generator = g).view(2, 16, 4, 64).transpose(1, 2)
     cos, sin = _cos_sin(80, 64, torch.float32)
     rot = torch.cat((-q[..., 32:], q[..., :32]), dim = -1)
     torch.testing.assert_close(Q_out, q * cos[:16] + rot * sin[:16], rtol = 1e-5, atol = 1e-5)
@@ -356,7 +363,7 @@ def test_rope_cache_cold_build_traces_without_graph_breaks(fullgraph):
     dynamo_utils.counters.clear()
     compiled = torch.compile(attention, dynamic = True, fullgraph = fullgraph, backend = "eager")
     for seq in (64, 80, 96):
-        V = torch.randn(1, seq, 4, 64, device = "cuda").transpose(1, 2).contiguous()
+        V = torch.randn(1, seq, 4, 64, device = DEVICE).transpose(1, 2).contiguous()
         torch.testing.assert_close(compiled(V), attention(V))
     assert _graph_breaks() == 0
 
@@ -391,9 +398,9 @@ def test_rope_dynamic_shapes():
 
     compiled = torch.compile(f, fullgraph = True, dynamic = True)
     for seq in (16, 24, 40):
-        g = torch.Generator(device = "cuda").manual_seed(seq)
-        q_lin = torch.randn(2, seq, 8 * 64, device = "cuda", generator = g, dtype = CDTYPE)
-        k_lin = torch.randn(2, seq, 2 * 64, device = "cuda", generator = g, dtype = CDTYPE)
+        g = torch.Generator(device = DEVICE).manual_seed(seq)
+        q_lin = torch.randn(2, seq, 8 * 64, device = DEVICE, generator = g, dtype = CDTYPE)
+        k_lin = torch.randn(2, seq, 2 * 64, device = DEVICE, generator = g, dtype = CDTYPE)
         for e, c in zip(
             f(q_lin.clone(), k_lin.clone(), 2, seq, 8, 2), compiled(q_lin, k_lin, 2, seq, 8, 2)
         ):
@@ -404,11 +411,11 @@ def test_rope_dynamic_shapes():
 @pytest.mark.parametrize("with_indices", [False, True], ids = ["positions", "rope_indices"])
 def test_rope_expanded_gradient(with_indices, compiled):
     """Q.sum() gives a stride-0 gradient; rotating it in place gave wrong dQ / dK."""
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    q_lin = torch.randn(2, 16, 4 * 64, device = "cuda", generator = g).requires_grad_(True)
-    k_lin = torch.randn(2, 16, 2 * 64, device = "cuda", generator = g).requires_grad_(True)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    q_lin = torch.randn(2, 16, 4 * 64, device = DEVICE, generator = g).requires_grad_(True)
+    k_lin = torch.randn(2, 16, 2 * 64, device = DEVICE, generator = g).requires_grad_(True)
     cos, sin = _cos_sin(80, 64, torch.float32)
-    indices = torch.arange(16, dtype = torch.int32).repeat(2, 1).cuda() if with_indices else None
+    indices = torch.arange(16, dtype = torch.int32).repeat(2, 1).to(DEVICE) if with_indices else None
     fn = _compile(fast_rope_embedding) if compiled else fast_rope_embedding
     Q_out, K_out = fn(
         q_lin.view(2, 16, 4, 64).transpose(1, 2),
@@ -419,7 +426,7 @@ def test_rope_expanded_gradient(with_indices, compiled):
     )
     (Q_out.sum() + K_out.sum()).backward()
     # d/dx of sum(x * cos + rotate_half(x) * sin): cos + rotate_half^T(ones) * sin, per position.
-    ones = torch.ones(16, 64, device = "cuda")
+    ones = torch.ones(16, 64, device = DEVICE)
     rot_t = torch.cat((ones[..., 32:], -ones[..., :32]), dim = -1)
     per_pos = cos[:16] + rot_t * sin[:16]
     torch.testing.assert_close(
@@ -573,13 +580,13 @@ def test_input_require_grads_hook_is_exact():
 
     model = AutoModelForCausalLM.from_pretrained(
         "hf-internal-testing/tiny-random-LlamaForCausalLM"
-    ).cuda()
+    ).to(DEVICE)
     model.requires_grad_(False)
     model.enable_input_require_grads()
     emb = model.get_input_embeddings()
     with torch.no_grad():
         emb.weight[0].fill_(-0.0)
-    ids = torch.tensor([[0, 1, 2]], device = "cuda")
+    ids = torch.tensor([[0, 1, 2]], device = DEVICE)
     eager = emb(ids)
     assert eager.requires_grad
     compiled = torch.compile(lambda i: emb(i), fullgraph = TRACEABLE)(ids)
@@ -594,11 +601,11 @@ def test_input_require_grads_hook_is_a_no_op_in_compiled_no_grad_decode():
 
     model = AutoModelForCausalLM.from_pretrained(
         "hf-internal-testing/tiny-random-LlamaForCausalLM"
-    ).cuda()
+    ).to(DEVICE)
     model.requires_grad_(False)
     model.enable_input_require_grads()
     emb = model.get_input_embeddings()
-    ids = torch.tensor([[0, 1, 2]], device = "cuda")
+    ids = torch.tensor([[0, 1, 2]], device = DEVICE)
     dynamo_utils.counters.clear()
     with torch.no_grad():
         compiled = torch.compile(lambda i: emb(i), fullgraph = TRACEABLE)(ids)

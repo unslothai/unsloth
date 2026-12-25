@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import (
+    has_native_bf16,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)
+
+DEVICE = unsloth_device_type()
 
 from unsloth.kernels import fp8 as F8
 
@@ -156,12 +162,12 @@ def test_lora_parameters_carry_the_module_block_size():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA required")
+@pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator")
 @pytest.mark.parametrize("in_f", [64, 128])
 def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
-    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
-    w, s = _weights(384, in_f, device = "cuda")
-    X = torch.randn(2, 5, in_f, device = "cuda", dtype = dtype)
+    dtype = torch.bfloat16 if has_native_bf16() else torch.float16
+    w, s = _weights(384, in_f, device = DEVICE)
+    X = torch.randn(2, 5, in_f, device = DEVICE, dtype = dtype)
     got = F8.fp8_linear(X, w, s)
     want = X.float() @ _reference(w, s, (128, 128)).t()
     deq = F8.weight_dequant(w, s, torch.float32)

@@ -14,7 +14,9 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_unsloth_accelerator, unsloth_device_type
+
+DEVICE = unsloth_device_type()
 import torch
 
 pytest.importorskip("triton")
@@ -97,7 +99,7 @@ def test_dequant_fallbacks(monkeypatch):
         assert a.dtype == b.dtype and (torch.equal(a, b) or (a.isnan() and b.isnan()))
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
+@pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator")
 def test_fused_dequant_matches_torchao_on_cuda(monkeypatch):
     pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
     from torchao.prototype.mx_formats.utils import to_blocked
@@ -106,8 +108,8 @@ def test_fused_dequant_matches_torchao_on_cuda(monkeypatch):
     scope = {}
     exec(CASES, scope)
     for q, s in scope["payloads"]():
-        q, s = q.cuda(), s.cuda()
-        for pts in (None, torch.tensor(0.0371, device = "cuda")):
+        q, s = q.to(DEVICE), s.to(DEVICE)
+        for pts in (None, torch.tensor(0.0371, device = DEVICE)):
             for dtype in (torch.bfloat16, torch.float16, torch.float32):
                 ref = scope["reference"](q, s, pts, dtype)
                 got = fq.nvfp4_dequantize_fused(q, s.view(torch.float8_e4m3fn), pts, dtype)
@@ -120,7 +122,7 @@ def test_fused_dequant_matches_torchao_on_cuda(monkeypatch):
                     ref = NVFP4Tensor(q, sw, 16, dtype, pts, None, True).dequantize(dtype)
                     got = fq.nvfp4_dequantize_fused(q, sw, pts, dtype, True)
                     assert got is not None and scope["same"](got, ref)
-    x = torch.randn(4096, 2048, device = "cuda", dtype = torch.bfloat16)
+    x = torch.randn(4096, 2048, device = DEVICE, dtype = torch.bfloat16)
     x[5, 7] = float("nan")
     for t in (x, x[:5], x[6:] * 1e30):
         a, b = fq.nvfp4_amax(t), torch.max(torch.abs(t))

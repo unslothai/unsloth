@@ -8,8 +8,15 @@ eager path (fast_dequantize + torch.matmul) is the reference. Needs CUDA, bitsan
 import pytest
 import torch
 
-if not torch.cuda.is_available():
-    pytest.skip("needs CUDA", allow_module_level = True)
+from real_accelerator import (
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
+
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 bnb_functional = pytest.importorskip("bitsandbytes.functional")
 
 from unsloth.kernels import dequant_cache as dc  # noqa: E402
@@ -21,7 +28,7 @@ def _compiled_and_eager(X, packed, quant_state, autocast_dtype, **compile_option
         return kernel_utils.matmul_lora(x, packed, quant_state, None, None, None, fused = False)
 
     torch._dynamo.reset()
-    with torch.no_grad(), torch.autocast("cuda", dtype = autocast_dtype):
+    with torch.no_grad(), torch.autocast(DEVICE, dtype = autocast_dtype):
         eager = forward(X)
         compiled = torch.compile(forward, **compile_options)(X)
     return eager, compiled
@@ -50,11 +57,11 @@ def _route(monkeypatch):
 )
 def test_fp16_input_under_bf16_autocast_does_not_overflow(_route, compile_options):
     # 128 * 64 * 64 = 524288: finite in bf16, inf in fp16.
-    dense = torch.full((128, 128), 64.0, device = "cuda", dtype = torch.float16)
+    dense = torch.full((128, 128), 64.0, device = DEVICE, dtype = torch.float16)
     packed, quant_state = bnb_functional.quantize_4bit(
         dense, quant_type = "nf4", compress_statistics = False
     )
-    X = torch.full((4, 128), 64.0, device = "cuda", dtype = torch.float16)
+    X = torch.full((4, 128), 64.0, device = DEVICE, dtype = torch.float16)
     eager, compiled = _compiled_and_eager(X, packed, quant_state, torch.bfloat16, **compile_options)
     assert _route, "the traced NF4 op route did not run"
     assert eager.dtype == torch.bfloat16 and torch.isfinite(eager).all()
@@ -72,11 +79,11 @@ def test_fp16_input_under_bf16_autocast_does_not_overflow(_route, compile_option
 )
 def test_compiled_matches_eager_autocast_dtype(_route, x_dtype, weight_dtype, autocast_dtype):
     torch.manual_seed(0)
-    dense = torch.randn(256, 128, device = "cuda", dtype = weight_dtype)
+    dense = torch.randn(256, 128, device = DEVICE, dtype = weight_dtype)
     packed, quant_state = bnb_functional.quantize_4bit(
         dense, quant_type = "nf4", compress_statistics = True
     )
-    X = torch.randn(2, 5, 128, device = "cuda", dtype = x_dtype)
+    X = torch.randn(2, 5, 128, device = DEVICE, dtype = x_dtype)
     eager, compiled = _compiled_and_eager(X, packed, quant_state, autocast_dtype, fullgraph = True)
     assert _route, "the traced NF4 op route did not run"
     assert eager.dtype == autocast_dtype
@@ -86,9 +93,9 @@ def test_compiled_matches_eager_autocast_dtype(_route, x_dtype, weight_dtype, au
 
 def test_without_autocast_output_keeps_input_dtype(_route):
     torch.manual_seed(0)
-    dense = torch.randn(256, 128, device = "cuda", dtype = torch.bfloat16)
+    dense = torch.randn(256, 128, device = DEVICE, dtype = torch.bfloat16)
     packed, quant_state = bnb_functional.quantize_4bit(dense, quant_type = "nf4")
-    X = torch.randn(3, 128, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(3, 128, device = DEVICE, dtype = torch.bfloat16)
 
     def forward(x):
         return kernel_utils.matmul_lora(x, packed, quant_state, None, None, None, fused = False)
