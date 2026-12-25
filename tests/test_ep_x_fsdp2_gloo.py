@@ -64,7 +64,8 @@ rows = [dict(input_ids = [1] + [(7 * i + (3 + i % 5) * j) % 120 + 4 for j in ran
 trainer = trl.SFTTrainer(
     model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), callbacks = [Look()],
     args = trl.SFTConfig(
-        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = sys.argv[7], max_steps = 4,
+        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = sys.argv[7].split(":")[0],
+        optim_args = sys.argv[7].partition(":")[2] or None, max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-3 if full else 1e-2, report_to = "none", logging_steps = 1, disable_tqdm = True,
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, gradient_checkpointing = False, seed = 425,
@@ -323,6 +324,25 @@ def test_full_finetune_with_tied_embeddings(work):
     )
     assert resumed["loss"][-2:] == pytest.approx(run["loss"][-2:], abs = 2e-4)
     _same_adapter(work, "both_full", "again_full", file = "model.safetensors")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+@pytest.mark.parametrize("before, after", [(32, 4), (4, 32)])
+def test_resume_with_other_embedding_bits(work, before, after):
+    optim = "adamw_4bit_unsloth:embedding_bits="
+    name = f"embedding_{before}"
+    saved = _run(work, name, 2, "ep=2,fsdp=1", mode = "full", optim = f"{optim}{before}")
+    resumed = _run(
+        work,
+        f"{name}_to_{after}",
+        2,
+        "ep=2,fsdp=1",
+        mode = "full",
+        optim = f"{optim}{after}",
+        resume = work / name / "checkpoint-2",
+    )
+    assert resumed["loss"][-2:] == pytest.approx(saved["loss"][-2:], abs = 1e-3)
+    _same_adapter(work, name, f"{name}_to_{after}", 5e-4, "model.safetensors")
 
 
 def test_own_quantized_experts_keep_their_scales():

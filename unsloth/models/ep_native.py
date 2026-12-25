@@ -2412,7 +2412,9 @@ def _load_rank_optimizer(
     if payload["optimizer"] is not None and optimizer is not None:
         saved = payload["optimizer"]
         if "dtensor" in saved:
-            return _tpn()._load_optimizer_local_state(optimizer, saved)
+            if trainer is None:
+                return _tpn()._load_optimizer_local_state(optimizer, saved)
+            return _tpn()._load_regrouped_optimizer_state(trainer, optimizer, saved)
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
             inner = inner.optimizer
