@@ -6415,6 +6415,8 @@ def preflight_linux_installed_binaries(
             f"ld_library_path={','.join(runtime_dirs) if runtime_dirs else 'none'}"
         )
 
+    if any("libgomp.so.1" in issue for issue in issues):
+        issues.append(_core.LIBGOMP_INSTALL_HINT)
     if issues:
         raise PrebuiltFallback("linux extracted binary preflight failed:\n" + "\n".join(issues))
 

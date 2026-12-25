@@ -1561,6 +1561,13 @@ def test_xls_refuses_a_workbook_past_the_cell_ceiling(tmp_path, monkeypatch):
         parsers.parse(str(build_xls(tmp_path / "book.xls")))
 
 
+def test_xls_refuses_wide_rows_of_empty_cells(tmp_path, monkeypatch):
+    source = str(build_xls(tmp_path / "book.xls"))
+    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 3)
+    with pytest.raises(ValueError, match = "too many empty cells"):
+        parsers.parse(source)
+
+
 # A .msg looks up properties per attachment; rebuilding the root map each time was quadratic.
 def test_compound_file_walks_each_storage_once(tmp_path):
     reader = cfb.CompoundFile(build_msg(tmp_path / "mail.msg").read_bytes())

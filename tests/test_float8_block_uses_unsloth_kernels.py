@@ -111,3 +111,36 @@ def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):
     plain = loader_utils._float8_tensor_linear_forward(layer, X)
     layer.bias = torch.nn.Parameter(torch.ones(256, dtype = torch.bfloat16), requires_grad = False)
     assert torch.equal(loader_utils._float8_tensor_linear_forward(layer, X), plain + 1)
+
+
+@pytest.mark.parametrize("rows", [1, 3])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_every_layer_of_a_generating_chain_takes_fp8_linear(
+    monkeypatch, no_torchao_kernel, rows, tokens
+):
+    from peft import LoraConfig, get_peft_model
+
+    model = torch.nn.Sequential(
+        *[_weight(monkeypatch, "block", *shape) for shape in SHAPES[:2] * 2]
+    )
+    dense = [layer.weight.dequantize().to(torch.bfloat16) for layer in model]
+    names = [str(i) for i in range(len(model))]
+    layers = list(
+        get_peft_model(
+            model, LoraConfig(r = 4, target_modules = names, init_lora_weights = "gaussian")
+        ).base_model.model
+    )
+    calls = []
+    real = U.fp8_linear
+    monkeypatch.setattr(U, "fp8_linear", lambda X, w, s: calls.append(w.shape) or real(X, w, s))
+    X = torch.randn(rows, tokens, 512, dtype = torch.bfloat16)
+    with torch.no_grad():
+        for layer, W in zip(layers, dense):
+            torch.nn.init.normal_(layer.lora_B["default"].weight, std = 0.1)
+            A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+            got = U.fast_linear_forward(layer, X)
+            want = X.float() @ (W.float() + layer.scaling["default"] * B.float() @ A.float()).t()
+            assert got.dtype == X.dtype and got.shape == want.shape
+            assert (got.float() - want).norm() < 0.02 * want.norm()
+            X = torch.tanh(got)
+    assert calls == [W.shape for W in dense]
