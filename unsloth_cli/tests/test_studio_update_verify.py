@@ -158,6 +158,9 @@ def test_a_file_missing_in_a_linked_folder_is_not_damage(site, tmp_path):
     assert _deps().damaged_installed_files() == []
     (site / "nvidia/own/lib/c.so").unlink()
     assert _deps().damaged_installed_files() == ["own: nvidia/own/lib/c.so is missing"]
+    (shared / "a.so").unlink()
+    shared.rmdir()
+    assert "npp: nvidia/npp/lib/a.so is missing" in _deps().damaged_installed_files()
 
 
 def test_a_missing_static_library_is_not_damage(site):

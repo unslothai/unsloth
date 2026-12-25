@@ -541,9 +541,11 @@ def installed_metadata_conflicts(
 
 
 def _in_linked_folder(target, rel: str) -> bool:
-    """No installer links a folder: our Docker image does, to a copy without the libraries nothing loads."""
+    """No installer links a folder: our Docker image does, to a copy without the libraries nothing loads.
+    A link to a folder that is gone is damage."""
     folder = Path(target).parent
-    return any(path.is_symlink() for path in [folder, *folder.parents][: rel.count("/")])
+    folders = [folder, *folder.parents][: rel.count("/")]
+    return folder.is_dir() and any(path.is_symlink() for path in folders)
 
 
 def damaged_installed_files(limit: int = 8) -> List[str]:

@@ -4551,7 +4551,8 @@ def _update_docker_image_install() -> None:
     typer.echo("Docker image: updating with unsloth-studio-update.")
     if os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY") or os.environ.get("UNSLOTH_TORCH_INDEX_URL"):
         typer.echo("The image has its own CUDA version, so UNSLOTH_TORCH_INDEX_* is ignored here.")
-    raise typer.Exit(code = subprocess.run([str(_DOCKER_UPDATER)]).returncode)
+    # Not subprocess.run: it kills the updater right after Ctrl-C, while that puts the previous install back.
+    os.execv(_DOCKER_UPDATER, [str(_DOCKER_UPDATER)])
 
 
 @studio_app.command()

@@ -6,7 +6,11 @@
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -30,6 +34,7 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(studio, "_DOCKER_IMAGE_FILE", marker)
     monkeypatch.setattr(studio, "_DOCKER_UPDATER", updater)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "execv", lambda _, argv: sys.exit(subprocess.run(argv).returncode))
 
     def setup():
         raise SetupReached
@@ -49,6 +54,29 @@ def test_the_image_updater_runs_and_its_exit_code_counts(update):
     result, ran = update()
     assert ran == "0 arguments" and result.exit_code == 3
     assert "unsloth-studio-update" in result.output
+
+
+def test_ctrl_c_lets_the_updater_put_the_previous_install_back(update, tmp_path):
+    started, restored = tmp_path / "started", tmp_path / "restored"
+    update.updater.write_text(
+        f"#!/bin/sh\ntrap 'sleep 1; touch {restored}; exit 130' INT\ntouch {started}\nsleep 30\n"
+    )
+    code = (
+        "import os, sys, pathlib; from unsloth_cli.commands import studio; os.geteuid = lambda: 0; "
+        "studio._DOCKER_IMAGE_FILE, studio._DOCKER_UPDATER = map(pathlib.Path, sys.argv[1:]); "
+        "studio.studio_app(['update'])"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(update.marker), str(update.updater)],
+        cwd = Path(studio.__file__).parents[2],
+        start_new_session = True,
+    )
+    deadline = time.monotonic() + 60
+    while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    os.killpg(process.pid, signal.SIGINT)
+    assert process.wait(timeout = 60) == 130
+    assert restored.exists()
 
 
 @pytest.mark.parametrize("pin", ["", "cu130"])
