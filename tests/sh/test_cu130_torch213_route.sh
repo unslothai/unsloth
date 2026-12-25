@@ -104,6 +104,7 @@ assert_eq "UV_INDEX_URL keeps the old window" "no" "$(UV_INDEX_URL=https://mirro
 _UVCFG="$VENV_DIR/uv.toml"; printf '[[index]]\nurl = "https://mirror.example/simple"\ndefault = true\n' > "$_UVCFG"
 assert_eq "uv.toml index keeps the old window" "no" "$(UV_CONFIG_FILE="$_UVCFG" _cu130_torch213_route "$CU130")"
 
+_MIRROR_PYPI=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple
 _MIRROR_CALL=$(sed -n '/^_uv_index_by_user=no$/,/^_mirror_fallback$/p' "$INSTALL_SH")
 _route_after_fallback() (
     _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple; }
@@ -112,6 +113,9 @@ _route_after_fallback() (
 )
 assert_eq "a mirror the installer picked keeps the route open" "yes" "$(_route_after_fallback)"
 assert_eq "a user's index still keeps the old window after the fallback" "no" "$(UV_DEFAULT_INDEX=https://mirror.example/simple _route_after_fallback)"
+assert_eq "a mirror an earlier installer run picked keeps it open too" "yes" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI _route_after_fallback)"
+assert_eq "... not the same mirror marked as the user's" "no" "$(_UNSLOTH_MIRROR_PROBED=user UV_DEFAULT_INDEX=$_MIRROR_PYPI _route_after_fallback)"
+assert_eq "... nor a user's index beside it" "no" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI UV_INDEX=https://mirror.example/simple _route_after_fallback)"
 
 echo "=== a mirror the installer picked answers before PyPI ==="
 cat > "$VENV_DIR/mirror.py" <<'PY'
@@ -157,11 +161,12 @@ _t0=$(date +%s)
 assert_eq "a mirror slow in headers and body gets 15 s in all" "neither the PyPI mirror nor PyPI answered" "$(_answer_through slow)"
 assert_eq "... and leaves PyPI its own 15 s" "yes" "$([ $(( $(date +%s) - _t0 )) -lt 19 ] && echo yes)"
 _owner() (  # the marker a Studio started by install.sh inherits
-    _mirror_fallback() { export _UNSLOTH_MIRROR_PROBED=1; }
+    _mirror_fallback() { export _UNSLOTH_MIRROR_PROBED="${_UNSLOTH_MIRROR_PROBED:-1}"; }
     eval "$(sed -n '/^_uv_index_by_user=no$/,/^\[ .*_UNSLOTH_MIRROR_PROBED=/p' "$INSTALL_SH")"
     echo "$_UNSLOTH_MIRROR_PROBED"
 )
 assert_eq "a picked mirror is marked as picked" "1" "$(_owner)"
+assert_eq "... and stays so in a run that inherits it" "1" "$(_UNSLOTH_MIRROR_PROBED=1 UV_DEFAULT_INDEX=$_MIRROR_PYPI _owner)"
 assert_eq "the user's own index is marked as the user's" "user" "$(UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple _owner)"
 _asked() (
     unset UNSLOTH_PYPI_JSON_URL

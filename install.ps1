@@ -6498,8 +6498,11 @@ exit 0
     foreach ($_mirrorEnvName in @('_UNSLOTH_MIRROR_PROBED', '_UNSLOTH_MIRROR_SPARE', 'UV_INDEX', 'UV_DEFAULT_INDEX', 'UV_INDEX_STRATEGY', 'PIP_INDEX_URL', 'PIP_EXTRA_INDEX_URL', 'UNSLOTH_PYTORCH_MIRROR', 'UNSLOTH_NODE_MIRROR', 'UNSLOTH_NPM_REGISTRY', 'UNSLOTH_UV_WHEEL_MIRROR', 'UV_PYTHON_INSTALL_MIRROR')) {
         $script:MirrorEnvSaved[$_mirrorEnvName] = [Environment]::GetEnvironmentVariable($_mirrorEnvName)
     }
-    # Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks is not an index the user chose.
+    # Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks, or an earlier installer run picked, is not an index the user chose.
+    $pickedIndex = if ($env:_UNSLOTH_MIRROR_PROBED -eq '1' -and $env:UV_DEFAULT_INDEX -eq 'https://tuna.mirrors.cernet.edu.cn/pypi/web/simple') { $env:UV_DEFAULT_INDEX }
+    if ($pickedIndex) { $env:UV_DEFAULT_INDEX = $null }
     $script:UvIndexByUser = Test-MirrorConfigured -Tool uv
+    if ($pickedIndex) { $env:UV_DEFAULT_INDEX = $pickedIndex }
     Invoke-MirrorFallback
     # A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
     if ($script:UvIndexByUser -and $env:_UNSLOTH_MIRROR_PROBED) { $env:_UNSLOTH_MIRROR_PROBED = 'user' }

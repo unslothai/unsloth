@@ -3653,9 +3653,13 @@ fi
 [ -n "${UV_SYSTEM_CERTS:-}" ] && export UV_SYSTEM_CERTS
 [ -n "${UV_NATIVE_TLS:-}" ] && export UV_NATIVE_TLS
 
-# Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks is not an index the user chose.
+# Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks, or an earlier installer run picked, is not
+# an index the user chose.
 _uv_index_by_user=no
-! _mirror_configured uv || _uv_index_by_user=yes
+! (
+    [ "${_UNSLOTH_MIRROR_PROBED:-} ${UV_DEFAULT_INDEX:-}" != "1 $_MIRROR_PYPI" ] || unset UV_DEFAULT_INDEX
+    _mirror_configured uv
+) || _uv_index_by_user=yes
 _mirror_fallback
 # A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
 [ "$_uv_index_by_user" = no ] || [ -z "${_UNSLOTH_MIRROR_PROBED:-}" ] || export _UNSLOTH_MIRROR_PROBED=user

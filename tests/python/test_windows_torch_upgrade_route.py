@@ -48,16 +48,39 @@ def _run(shell: str, script: str) -> str:
 @needs_powershell
 @pytest.mark.parametrize("shell", POWERSHELLS)
 @pytest.mark.parametrize(
-    ("user_index", "mirror_answers", "expected"),
+    ("user_index", "probed", "mirror_answers", "expected"),
     [
-        ("", True, "True"),
-        ("", False, "False neither the PyPI mirror nor PyPI answered"),
-        ("https://mirror.example/simple", True, "False uv is set to use your own package index"),
-        (CERNET, True, "False uv is set to use your own package index"),
+        ("", "", True, "True"),
+        (CERNET, "1", True, "True"),
+        ("", "", False, "False neither the PyPI mirror nor PyPI answered"),
+        (
+            "https://mirror.example/simple",
+            "",
+            True,
+            "False uv is set to use your own package index",
+        ),
+        (
+            "https://mirror.example/simple",
+            "1",
+            True,
+            "False uv is set to use your own package index",
+        ),
+        (CERNET, "", True, "False uv is set to use your own package index"),
+        (CERNET, "user", True, "False uv is set to use your own package index"),
     ],
-    ids = ["installer-mirror", "nothing-answers", "user-index", "same-mirror-set-by-user"],
+    ids = [
+        "installer-mirror",
+        "mirror-inherited-from-an-installer",
+        "nothing-answers",
+        "user-index",
+        "user-index-inherited",
+        "same-mirror-set-by-user",
+        "same-mirror-set-by-user-inherited",
+    ],
 )
-def test_only_a_user_index_closes_the_route(tmp_path, shell, user_index, mirror_answers, expected):
+def test_only_a_user_index_closes_the_route(
+    tmp_path, shell, user_index, probed, mirror_answers, expected
+):
     metadata = json.dumps({"info": {"requires_dist": ["torch<2.15.0,>=2.4.0"]}})
     functions = "\n".join(
         _function(name)
@@ -70,7 +93,7 @@ def test_only_a_user_index_closes_the_route(tmp_path, shell, user_index, mirror_
     )
     # install.ps1's own lines around the fallback, with a fallback that finds PyPI slow.
     call = _extract(
-        r"^(    [$]script:UvIndexByUser = [^\n]*\n)?    Invoke-MirrorFallback(\n    #[^\n]*\n    if [^\n]*PROBED[^\n]*)?$"
+        r"^(    [$]pickedIndex = [^\n]*\n(    [^\n]*\n){3})?    Invoke-MirrorFallback(\n    #[^\n]*\n    if [^\n]*PROBED[^\n]*)?$"
     )
     script = f"""
 Set-Location -LiteralPath '{tmp_path}'
@@ -81,18 +104,19 @@ foreach ($name in 'UV_INDEX_URL', 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_OFFLINE'
 }}
 $env:UV_NO_CONFIG = '1'
 $env:UV_DEFAULT_INDEX = '{user_index}'
+$env:_UNSLOTH_MIRROR_PROBED = '{probed}'
 {functions}
 # pypi.org is blocked; only the mirror's file that follows PyPI can answer.
 function Get-UnslothReleaseJson {{ param($Url)
     if ('{mirror_answers}' -ne 'True' -or $Url -ne '{CERNET.removesuffix("simple")}json/unsloth') {{ throw 'blocked' }}
     '{metadata}' | ConvertFrom-Json
 }}
-function Invoke-MirrorFallback {{ $env:_UNSLOTH_MIRROR_PROBED = '1'; if (-not $env:UV_DEFAULT_INDEX) {{ $env:UV_DEFAULT_INDEX = '{CERNET}' }} }}
+function Invoke-MirrorFallback {{ if (-not $env:_UNSLOTH_MIRROR_PROBED) {{ $env:_UNSLOTH_MIRROR_PROBED = '1' }}; if (-not $env:UV_DEFAULT_INDEX) {{ $env:UV_DEFAULT_INDEX = '{CERNET}' }} }}
 {call}
 "$(Test-PypiUnslothAdmitsTorch -Want '2.14.0') $script:TorchRouteClosed".Trim()
 $env:_UNSLOTH_MIRROR_PROBED
 """
-    owner = "user" if user_index else "1"
+    owner = "user" if "your own" in expected else "1"
     assert _run(shell, script).splitlines() == [expected, owner]
 
 
