@@ -416,8 +416,7 @@ function TrainingPresetControl({
   );
 }
 
-// Kept mounted with the page so a long run survives tab switches; polling is gated on `active`.
-/** Apart from the panel: reaching an edge changes the fade here and leaves the settings undrawn. */
+/** Apart from the panel: reaching an edge redraws the fade, not the settings. */
 function SettingsScroller({ children }: { children: ReactNode }) {
   const { attach, onScroll, className } = useScrollFades();
   return (
@@ -451,8 +450,8 @@ interface DiffusionTrainPanelProps {
   onDeployVideo?: (args: AdapterDeployRequest) => void;
 }
 
-/** Images and Video keep this panel mounted behind their other modes and draw themselves on every
- *  key of a prompt; it is drawn with them only when what it shows changed. */
+/** Kept mounted with the page so a long run survives tab switches; polling is gated on `active`.
+ *  The pages redraw on every key of a prompt, so the panel is memoized behind stable handlers. */
 export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
   const latest = useRef(props);
   useLayoutEffect(() => {
@@ -494,8 +493,11 @@ const TrainPanel = memo(function TrainPanel({
   const families = useMemo(() => mergeFamilies(info?.families), [info?.families]);
 
   const setFamilyName = onFamilyNameChange;
+  // `info` itself is always replaced: rereading it seeds the untouched fields again.
+  const sentFamilies = useRef(families);
   useEffect(() => {
-    onFamiliesChange?.(families);
+    sentFamilies.current = keepSame(sentFamilies.current, families);
+    onFamiliesChange?.(sentFamilies.current);
   }, [families, onFamiliesChange]);
   const family = useMemo(
     () => families.find((f) => f.name === familyName) ?? families[0],
@@ -643,7 +645,7 @@ const TrainPanel = memo(function TrainPanel({
     try {
       const i = await getDiffusionTrainingInfo();
       if (requestId === infoRequestId.current) {
-        setInfo((prev) => keepSame(prev, i));
+        setInfo(i);
         setInfoLoadState("loaded");
       }
       return i;
@@ -653,7 +655,7 @@ const TrainPanel = memo(function TrainPanel({
     }
   }, []);
 
-  // The effect below starts loading: said while rendering, it is part of the same drawing.
+  // The effect below starts loading; set while rendering, it needs no second draw.
   const [wasActive, setWasActive] = useState(false);
   if (active !== wasActive) {
     setWasActive(active);
