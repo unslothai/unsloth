@@ -15,6 +15,7 @@ const {
   confirmLiveRuns,
   generationIsCorroboratedLive,
   hasUnconfirmedLiveRun,
+  replyWentWithRun,
   resetServerActiveGenerationRuns,
   syncServerActiveGenerationRuns,
 } = await import("../src/features/chat/utils/chat-generation-recovery.ts");
@@ -46,4 +47,13 @@ test("known, finished or never-read runs cost no extra read", async () => {
   await confirmLiveRuns("never-read", [reply("a")], read);
   syncServerActiveGenerationRuns("t1", ["b"]);
   await confirmLiveRuns("t1", [reply("b"), reply("c", "completed"), reply("d", "running", "user")], read);
+});
+
+test("a run that failed before the page could read it takes its empty reply along", async () => {
+  const gone = async () => null;
+  assert.equal(await replyWentWithRun(false, true, gone), true);
+  assert.equal(await replyWentWithRun(true, false, () => Promise.reject(new Error("not asked"))), true);
+  assert.equal(await replyWentWithRun(false, false, gone), false, "text on screen stays");
+  assert.equal(await replyWentWithRun(false, true, async () => ({ id: "m1" })), false);
+  assert.equal(await replyWentWithRun(false, true, () => Promise.reject(new Error("offline"))), false);
 });

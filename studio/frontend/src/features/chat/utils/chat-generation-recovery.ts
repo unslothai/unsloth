@@ -703,6 +703,17 @@ export function generationNeedsRecovery(
   );
 }
 
+/** A run that is gone took its reply with it when the server writes the reply. A run that failed
+ *  before the first read never said who writes: then an empty reply the server no longer has. */
+export async function replyWentWithRun(
+  serverWrites: boolean,
+  empty: boolean,
+  readSaved: () => Promise<unknown>,
+): Promise<boolean> {
+  if (serverWrites) return true;
+  return empty && (await readSaved().catch(() => undefined)) === null;
+}
+
 /** Usage arrives before the terminal event, so a saved cursor must carry it or lose it. */
 export function generationReplayMetadata(state: {
   cursor: number;

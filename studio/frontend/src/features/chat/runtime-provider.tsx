@@ -232,6 +232,7 @@ import {
   recoveredContentToImport,
   recoveredReasoningSummaryMetadata,
   recoveredGenerationFinalMetadata,
+  replyWentWithRun,
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
@@ -2071,7 +2072,13 @@ function scheduleGenerationRecovery(
         );
       }
     } catch (error) {
-      if (serverWrites && error instanceof ChatGenerationApiError && error.status === 404) {
+      if (
+        error instanceof ChatGenerationApiError &&
+        error.status === 404 &&
+        (await replyWentWithRun(serverWrites, restartEmptyReplay, () =>
+          getChatMessage(threadId, storedMessage.id),
+        ))
+      ) {
         dropFromViews();
         return;
       }
