@@ -111,6 +111,11 @@ def capability_snapshot(
             "Set tool isolation to auto to run Terminal commands with software safeguards, or use "
             "the Python tool, which is sandboxed separately."
         )
+    elif reason == mxc_probe.NO_DESKTOP_REASON:
+        remediation = (
+            "Start Unsloth in a signed-in Windows session. Installing the MXC runtime again does not "
+            "change this."
+        )
     elif not mxc_runtime.selected_pin().has_host_prep:
         remediation = (
             "Install the pinned Microsoft WXC runtime (Settings > Sandbox) and enable BaseContainer/PSEC. "
