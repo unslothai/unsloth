@@ -908,6 +908,15 @@ export async function getStoredChatMessage(
   return matchingLegacyMessage;
 }
 
+/** The whole reply once some client has saved it, else undefined. */
+export async function getSettledReply(
+  threadId: string,
+  messageId: string,
+): Promise<MessageRecord | undefined> {
+  const saved = await getStoredChatMessage(threadId, messageId).catch(() => undefined);
+  return saved?.metadata?.generationSettled === true ? saved : undefined;
+}
+
 export async function listStoredChatThreads(
   args: ThreadListArgs = {},
 ): Promise<ThreadRecord[]> {

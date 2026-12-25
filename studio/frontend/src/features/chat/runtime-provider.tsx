@@ -286,6 +286,7 @@ import {
   awaitStoredChatThreadWrites,
   deleteStoredChatThreads,
   ensureStoredChatThread,
+  getSettledReply,
   getStoredChatMessage,
   getStoredChatThread,
   getStoredChatThreadReadResult,
@@ -1748,12 +1749,10 @@ function scheduleGenerationRecovery(
           }
           lastRun = update.run;
           if (update.event && generationChunksWereDropped(cursor, update.event.seq)) {
-            const saved = await getStoredChatMessage(threadId, storedMessage.id).catch(
-              () => undefined,
-            );
-            if (saved?.metadata?.generationSettled === true) {
+            const saved = await getSettledReply(threadId, storedMessage.id);
+            if (saved) {
               forgetServerActiveGenerationRun(runId);
-              await commit(saved.metadata, false, false, saved.content);
+              await commit(saved.metadata ?? {}, false, false, saved.content);
               return;
             }
           }

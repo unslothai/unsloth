@@ -228,7 +228,7 @@ import {
   resolveStreamServerTimings,
   type StreamTimingChunk,
 } from "../utils/server-timings";
-import type { ChatModelAdapter } from "@assistant-ui/react";
+import type { ChatModelAdapter, ChatModelRunResult } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
   CLAUDE_AGENT_PROVIDER_TYPE,
@@ -439,6 +439,7 @@ import type {
 import { type InferenceParams, modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
+  getSettledReply,
   getStoredChatThread,
   getStoredChatThreadReadResult,
   getStoredChatProject,
@@ -531,6 +532,7 @@ import {
   forgetServerActiveGenerationRun,
   generationChunkCountsTowardTiming,
   generationChunkHasSubstantiveDelta,
+  generationChunksWereDropped,
   generationIsSettled,
   releaseLiveGenerationRun,
   requestParsesThinkTags,
@@ -6501,6 +6503,7 @@ export function createOpenAIStreamAdapter(
       let generationStopRequested = false;
       // Both this stream and recovery followers persist it, or reload blocks the composer again.
       let generationStalled = false;
+      let savedReply: Awaited<ReturnType<typeof getSettledReply>>;
       let parseThink = true;
       // Recovery and Continue mark tags as this stream does only if they know reasoning arrived split out.
       let reasoningContentSeen = false;
@@ -8174,6 +8177,13 @@ export function createOpenAIStreamAdapter(
                   generationRun = update.run;
                   generationStatus = update.run.status;
                   if (update.event) {
+                    if (generationChunksWereDropped(generationSeq, update.event.seq)) {
+                      savedReply = await getSettledReply(
+                        resolvedThreadId!,
+                        generationRun.assistantMessageId,
+                      );
+                      if (savedReply) return;
+                    }
                     generationSeq = Math.max(generationSeq, update.event.seq);
                     if (update.event.type === "chunk") {
                       const chunk = update.event.payload as OpenAIChatChunk;
@@ -9781,6 +9791,13 @@ export function createOpenAIStreamAdapter(
             }
             throw streamError;
           }
+        }
+        if (savedReply) {
+          yield {
+            content: savedReply.content as ChatModelRunResult["content"],
+            metadata: { custom: savedReply.metadata },
+          };
+          return;
         }
         // Deep Research card replaces this reply, unless the user already pressed Stop.
         if (deepResearchHandoff.question !== null && !runSignal.aborted) {

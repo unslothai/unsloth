@@ -19,11 +19,20 @@ test("only a jump past the next event means chunks were dropped", () => {
   assert.equal(generationChunksWereDropped(41, 4007), true);
 });
 
-test("a tab that comes back after the chunks were dropped takes the saved reply", () => {
-  // Applying the final event first would mark the cut text it holds as the finished reply.
+// Applying the final event first would mark the cut text the tab holds as the finished reply.
+test("a tab recovering a reply takes the saved one after the chunks were dropped", () => {
   const provider = readText("../src/features/chat/runtime-provider.tsx");
   const check = provider.indexOf("generationChunksWereDropped(cursor, update.event.seq)");
-  const saved = provider.indexOf("await commit(saved.metadata, false, false, saved.content);");
+  const saved = provider.indexOf("await commit(saved.metadata ?? {}, false, false, saved.content);");
   const applied = provider.indexOf("cursor = update.event.seq;");
   assert.ok(check > 0 && saved > check && applied > saved);
+});
+
+test("so does the tab that sent the message, after its computer slept", () => {
+  const adapter = readText("../src/features/chat/api/chat-adapter.ts");
+  const check = adapter.indexOf("generationChunksWereDropped(generationSeq, update.event.seq)");
+  const applied = adapter.indexOf("generationSeq = Math.max(generationSeq, update.event.seq);");
+  const shown = adapter.indexOf("content: savedReply.content");
+  const handoff = adapter.indexOf("// Deep Research card replaces this reply");
+  assert.ok(check > 0 && applied > check && shown > applied && handoff > shown);
 });
