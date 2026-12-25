@@ -6138,6 +6138,7 @@ export const he = {
     dropFile: "גררו קובץ כדי לתרגם את הטקסט שלו",
     fileNotText: "בקובץ הזה אין טקסט לתרגום.",
     truncated: "נשמרו רק {max} התווים הראשונים.",
+    textReplaced: "הטקסט שלך הוחלף.",
     copy: "העתק תרגום",
     copied: "הועתק",
     useAsSource: "תרגם את הטקסט הזה",
@@ -8289,6 +8290,7 @@ export const he = {
       clear: "נקה",
       changed: "הצ'אט או ההנחיה השתנו. פתח מחדש את העורך לפני השמירה.",
       characterChat: "תגובות של דמויות לא משתמשות בהנחיה הזו; \"הצג פרומפט\" מראה במה הן משתמשות. מחקר מעמיק עדיין קורא אותה.",
+      assistantChat: "התגובות והמחקר המעמיק כאן פועלים לפי העוזר, לא לפי ההנחיה הזו; \"הצג פרומפט\" מראה במה הם משתמשים.",
     },
     sampling: {
       temperature: "טמפרטורה",
@@ -9517,6 +9519,7 @@ export const he = {
         branchName: "Git לא מאפשר שם ענף כזה",
         tooLarge: "הקבצים האלה גדולים מכדי לשחזר אותם אחר כך. בטלו פחות קבצים בכל פעם.",
         worktreeDirty: "ב-worktree הזה יש קבצים שלא נשמרו ב-commit. בצעו להם commit או בטלו אותם קודם.",
+        edits: "לא ניתן היה לשמור במקום אחר קובץ מצורף שנערך כאן, ולכן ה-worktree נשמר",
       },
     },
     projectFiles: {
@@ -9604,6 +9607,7 @@ export const he = {
         group: "בדק משימות רקע {count} פעמים",
       },
       tool: { done: "השתמש ב-{subject}", running: "משתמש ב-{subject}…", group: "השתמש ב-{subject} {count} פעמים" },
+      denied: "לא אושר: {subject}",
       stopped: "נעצר",
       side: "עונה בצ'אט הצדדי…",
       failed: {

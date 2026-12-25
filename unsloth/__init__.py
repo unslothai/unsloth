@@ -47,10 +47,22 @@ from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
 _keep_onednn_off_broken_amx()
 del _keep_onednn_off_broken_amx
 
+# Before torch loads: HIP reads it at its first call. Ryzen AI under Linux: copies between RAM and GPU memory stay right
+# when the PC is short of memory. UNSLOTH_ROCM_PIN_COPIES=1 opts out.
+from ._rocm_shared_ram_copies import install as _do_not_pin_copies_on_shared_ram
+
+_do_not_pin_copies_on_shared_ram()
+del _do_not_pin_copies_on_shared_ram
+
 from ._windows_clean_exit import install as _close_python_cleanly
 
 _close_python_cleanly()
 del _close_python_cleanly
+
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
 
 from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 
