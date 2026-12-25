@@ -336,44 +336,6 @@ class ClefDecisionModel(torch.nn.Module):
         return padded, None
 
 
-class _TokenIds:
-    __slots__ = ("input_ids",)
-
-    def __init__(self, input_ids):
-        self.input_ids = input_ids
-
-
-class _MemoTokenizer:
-    """encode_record tokenizes ~70 short, mostly repeated strings per row one call at a time.
-    Shared token ints stop every stored id from holding its own int object."""
-
-    MAX_CACHED_CHARS = 512
-    MAX_ENTRIES = 16384
-
-    def __init__(self, tokenizer):
-        self.tokenizer = tokenizer
-        self.cache, self.ints = {}, {}
-
-    def __call__(
-        self,
-        text,
-        add_special_tokens = True,
-        **kwargs,
-    ):
-        if add_special_tokens or kwargs or not isinstance(text, str):
-            return self.tokenizer(text, add_special_tokens = add_special_tokens, **kwargs)
-        ids = self.cache.get(text)
-        if ids is None:
-            raw = self.tokenizer(text, add_special_tokens = False).input_ids
-            ids = tuple(map(self.ints.setdefault, raw, raw))
-            if len(text) <= self.MAX_CACHED_CHARS:
-                if len(self.cache) >= self.MAX_ENTRIES:
-                    self.cache.clear()
-                self.cache[text] = ids
-        # A fresh list every call: encode_record extends the first one it gets.
-        return _TokenIds(list(ids))
-
-
 def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
     from .clef import QUESTION_TYPES as CLEF_TYPES, encode_record, question_options
 
@@ -596,11 +558,12 @@ def _laya_decide(
     common = _laya().common
     config = model.decision_config
     max_len = int(config.get("max_len", 512))
+    texts = _MemoTokenizer(tokenizer)
     items, keys = [], []
     for name, question in questions.items():
         internal = _internal(question, name)
         ids, markers = common.build_sequence(
-            tokenizer, _parsed(state), internal, max_len, int(config.get("head_max_len", 192))
+            texts, _parsed(state), internal, max_len, int(config.get("head_max_len", 192))
         )
         if len(markers) != len(_option_keys(internal)):
             raise DecisionDataError(f'"{name}" has more options than fit in {max_len} tokens')
@@ -1804,7 +1767,7 @@ class FastDecisionModel:
             items = _clef_items(rows, tokenizer, max_len, validate, report, skip)
             rows = ()
         else:
-            common = _laya().common
+            common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
         for index, row in enumerate(rows):
             row = row if isinstance(row, dict) else {}
             state = _parsed(row.get("state"))

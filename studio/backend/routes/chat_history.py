@@ -30,6 +30,7 @@ from pydantic import (
 
 from auth.authentication import get_current_subject
 from core import chat_originals
+from core.inference import temporary_media
 from auth import policy
 from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
@@ -83,11 +84,13 @@ from storage.studio_db import (
     chat_revision_probe,
     chat_revision_span,
     chat_settings_in_conn,
+    chat_thread_has_messages,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
     get_chat_message,
     next_message_created_at,
+    list_changed_chat_messages_for_threads,
     list_chat_attachments_page,
     list_chat_projects,
     list_chat_sidebar_rows,
@@ -157,6 +160,15 @@ class ChatRagKnowledgeBaseSource(BaseModel):
     kbId: str = Field(min_length = 1, max_length = 256)
 
 
+class ChatCompareSettings(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    preset: str
+    changed: Optional[list[str]] = None
+    recommended: Optional[list[str]] = None
+    model: Optional[str] = None
+
+
 class ChatThreadSettings(BaseModel):
     """The chat settings captured per thread; a thread storing none uses the global ones."""
 
@@ -212,6 +224,8 @@ class ChatThreadSettings(BaseModel):
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
     systemVariables: Optional[str] = None
+    maxTokens: Optional[int] = Field(default = None, ge = 1)
+    compare: Optional[ChatCompareSettings] = None
 
 
 class ChatThread(BaseModel):
@@ -934,6 +948,7 @@ class ChatPinsMigrationRequest(BaseModel):
 class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
+    knownRevisions: Optional[dict[str, str]] = None
 
 
 class ChatMessagesBatchResponse(BaseModel):
@@ -2349,6 +2364,7 @@ async def delete_project(
 
 _MESSAGE_JSON = TypeAdapter(ChatMessage)
 _KEY_JSON = TypeAdapter(str)
+_REVISIONS_JSON = TypeAdapter(dict[str, str])
 
 
 def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> None:
@@ -2534,10 +2550,21 @@ def _search_view_message(message: dict) -> dict:
 def batch_thread_messages(
     payload: ChatMessagesBatchRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists."""
-    by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in payload.threadIds}
+    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists.
+
+    With knownRevisions the answer also has "revisions" (of the threads that exist), and threads still
+    at their known revision have no list."""
     search_view = payload.view == "search"
-    for m in list_chat_messages_for_threads(payload.threadIds, include_metadata = not search_view):
+    thread_ids = payload.threadIds
+    revisions = None
+    if payload.knownRevisions is None:
+        messages = list_chat_messages_for_threads(thread_ids, include_metadata = not search_view)
+    else:
+        revisions, thread_ids, messages = list_changed_chat_messages_for_threads(
+            thread_ids, payload.knownRevisions, include_metadata = not search_view
+        )
+    by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in thread_ids}
+    for m in messages:
         tid = m["threadId"]
         if tid in by_thread:
             by_thread[tid].append(ChatMessage(**(_search_view_message(m) if search_view else m)))
@@ -2548,7 +2575,11 @@ def batch_thread_messages(
         parts.append(_KEY_JSON.dump_json(tid))
         parts.append(b":")
         _append_messages_json(parts, messages)
-    parts.append(b"}}")
+    parts.append(b"}")
+    if revisions is not None:
+        parts.append(b',"revisions":')
+        parts.append(_REVISIONS_JSON.dump_json(revisions))
+    parts.append(b"}")
     return _json_response(parts)
 
 
@@ -2589,6 +2620,7 @@ def save_thread_message(
         raise HTTPException(status_code = 400, detail = "Message id mismatch")
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    first_save = not chat_thread_has_messages(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
             saved = upsert_chat_message(
@@ -2607,6 +2639,8 @@ def save_thread_message(
             log = logger,
             headers = _conflict_headers(exc),
         ) from exc
+    if first_save:
+        temporary_media.release(thread_id)
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessage(**saved)
@@ -2735,6 +2769,7 @@ def replace_thread_messages(
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     messages = [message.model_dump() for message in payload.messages]
+    first_save = not chat_thread_has_messages(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
             synced = sync_chat_messages(
@@ -2762,6 +2797,8 @@ def replace_thread_messages(
             log = logger,
             headers = _conflict_headers(exc),
         ) from exc
+    if first_save:
+        temporary_media.release(thread_id)
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced or ()])

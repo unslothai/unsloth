@@ -21,14 +21,12 @@ from .storage import (
     credential_generation,
     get_jwt_secret,
     get_user_and_secret,
-    load_jwt_secret,
     save_refresh_token,
     API_KEY_ACCESS_INFERENCE,
     CLAUDE_DESKTOP_API_KEY_PURPOSE,
     STUDIO_CHAT_TOOLS_KEY_NAME,
     validate_api_key_account,
     validate_api_key_with_credential,
-    verify_refresh_token,
 )
 
 ALGORITHM = "HS256"
@@ -70,17 +68,6 @@ def is_keyless(credentials: Optional[HTTPAuthorizationCredentials]) -> bool:
         KEYLESS_SCHEME,
         KEYLESS_FALLBACK_SCHEME,
     )
-
-
-def _names_a_session(token: str) -> bool:
-    """Subject is checked in storage (claim unverified). Expired session must not fall to keyless admin."""
-    subject = _decode_subject_without_verification(token)
-    return subject is not None and get_user_and_secret(subject) is not None
-
-
-def bearer_names_a_session(token: str) -> bool:
-    """Public form of the session check, for callers that only have the raw token."""
-    return _names_a_session(token)
 
 
 def bearer_is_valid_api_key(token: str) -> bool:
@@ -302,24 +289,6 @@ def create_refresh_token(
         secret_gen = credential_generation(secret) if secret is not None else None,
     )
     return token
-
-
-def refresh_access_token(refresh_token: str) -> Tuple[Optional[str], Optional[str], bool]:
-    """Issues a new access token; the refresh token is not consumed and stays valid until expiry."""
-    verified = verify_refresh_token(refresh_token)
-    if verified is None:
-        return None, None, False
-    username, is_desktop = verified
-    return (
-        create_access_token(subject = username, desktop = is_desktop),
-        username,
-        is_desktop,
-    )
-
-
-def reload_secret() -> None:
-    """Legacy compat: reloads the signing secret, which now always comes from SQLite."""
-    load_jwt_secret()
 
 
 async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:

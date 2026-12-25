@@ -13,7 +13,7 @@ import pytest
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
 
-from core import _msvc_env
+from core import _msvc_env, _triton_guard
 import core._torchao_stub as torchao_stub
 
 
@@ -566,6 +566,7 @@ def test_gate_keeps_the_refusal_of_the_process_that_started_the_worker(monkeypat
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1" and sys.modules["triton"] is None
     assert [kind for kind, _ in records] == ["warning"]
     assert "refused Triton earlier" in records[0][1] and "restart Studio" in records[0][1]
+    assert _triton_guard.refusal_fix() in records[0][1]
 
 
 def test_gate_does_not_call_a_refused_triton_missing(monkeypatch):
@@ -604,12 +605,13 @@ def test_gate_asks_once_when_the_helper_tinycc_built_is_refused(monkeypatch):
     assert len(asked) == 1 and os.environ["UNSLOTH_TRITON_REFUSED"] == "1"
     assert sys.modules["triton"] is None and len(records) == 1
     assert "Smart App Control" in records[0][1] and "Build Tools" not in records[0][1]
+    assert (
+        _triton_guard.refusal_fix() in records[0][1] and "Nothing to install" not in records[0][1]
+    )
 
 
 def test_gate_leaves_a_triton_too_old_for_smart_app_control_alone(monkeypatch):
     """Before the toolchain probe, which may already compile Triton's first file."""
-    from core import _triton_guard
-
     monkeypatch.setattr(
         _triton_guard, "_too_old_for_smart_app_control", lambda: "Triton 3.6 is old"
     )

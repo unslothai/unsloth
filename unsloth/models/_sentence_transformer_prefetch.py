@@ -9,6 +9,8 @@ import threading
 
 import torch
 
+from ._method_to_wrap import method_to_wrap
+
 _DONE = object()
 
 
@@ -113,7 +115,7 @@ def prefetch_enabled(trainer) -> bool:
 def patch_train_dataloader(trainer_class) -> None:
     if getattr(trainer_class, "_unsloth_prefetch_patched", False):
         return
-    original = getattr(trainer_class, "get_train_dataloader", None)
+    original = method_to_wrap(trainer_class, "get_train_dataloader")
     if (
         original is None
     ):  # not a transformers Trainer: nothing to prefetch, and the other patches still apply

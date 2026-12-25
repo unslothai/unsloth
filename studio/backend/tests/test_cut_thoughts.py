@@ -373,6 +373,29 @@ def test_an_answer_longer_than_the_window_is_finished(ask, path, thinks, thread)
     assert events[-1]["usage"]["completion_tokens"] == spent
 
 
+@_SAVED
+@pytest.mark.parametrize("parts", [1, 3], ids = ["it fits", "over several windows"])
+@pytest.mark.parametrize("whole", [True, False], ids = ["whole call", "cut call"])
+def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(ask, whole, parts, thread):
+    said = _sse({"content": "\nNow I save it."})
+    if whole:
+        calls = [said, *_call(1)[1:]]
+    else:
+        text = '{"command":"cat > a.txt <<EOF\\n' + "one more row\\n" * 200
+        call = {"index": 0, "id": "c1", "type": "function"}
+        call["function"] = {"name": "terminal", "arguments": text}
+        calls = [said, _sse({"tool_calls": [call]}), _finish("length"), _usage(1500), _done()]
+    streams = [*(_told(f"p{n}")[1] for n in range(parts)), calls, _ANSWER]
+    payloads, events, _ = ask("loop", streams, thread_id = thread)
+    own, result = payloads[-1]["messages"][-2:]
+    assert _count(payloads[-1]["messages"], None, payloads[-1]["tools"]) < 4096 * 3 // 4
+    assert result["role"] == "tool" and "Not enough context" not in result["content"]
+    assert ("No such file" in result["content"]) is whole
+    assert own["content"].endswith("line 249 of the story.\n\nNow I save it.")
+    assert own["content"].startswith("In part p0, line 0" if parts == 1 else "[… omitted …]")
+    assert events[-1]["finish_reason"] == "stop"
+
+
 def test_a_request_that_adds_nothing_ends_the_answer(ask):
     """Some models write only markup a reader never sees once the answer is complete."""
     text, told = _told("p0")
@@ -567,3 +590,27 @@ def test_the_notes_stay_with_what_followed_them_and_are_no_users_turn():
         "I do 0.",
         "Seven is the step.\n\nI do 1.",
     ]
+
+
+def test_the_speed_of_a_reply_read_on_covers_all_its_parts():
+    def part(finish, tokens, step_ms):
+        timings = {
+            "predicted_n": tokens,
+            "predicted_ms": (tokens - 1) * step_ms,
+            "predicted_per_second": 1000.0 / step_ms,
+        }
+        choice = {"index": 0, "delta": {"reasoning_content": "Hm"}, "finish_reason": finish}
+        event = {"choices": [choice], "timings": timings, "usage": {"completion_tokens": tokens}}
+        return ["data: " + json.dumps(event) + "\n"]
+
+    parts = [(part("stop", 11, 40.0), 0)]
+    lines = "".join(
+        cut_thought.read_on(
+            part("length", 11, 10.0), lambda *_reply: parts.pop() if parts else None
+        )
+    ).splitlines()
+    timings = [cut_thought.stream_event(line).get("timings") for line in lines]
+    last = [t for t in timings if t][-1]
+    assert (last["predicted_n"], last["predicted_ms"]) == (22, 500.0)
+    assert last["predicted_per_second"] == pytest.approx(40.0)
+    assert last["predicted_per_token_ms"] == pytest.approx(25.0)

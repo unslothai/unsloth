@@ -26,7 +26,7 @@ const STUBS = {
   "./file-reader":
     "export const fileTabKind = ({ name }) => /\\.html?$/.test(name) ? 'preview' : /\\.pdf$/.test(name) ? 'document' : /\\.png$/.test(name) ? 'image' : 'text';" +
     " export const editable = (entry, kind) => kind === 'preview' || kind === 'text';" +
-    " export const fileText = async (entry, blob) => ({ text: await blob.text(), cut: false });",
+    " export const fileText = async (entry, blob, kind, signal) => globalThis.__fileText?.(signal) ?? { text: await blob.text(), cut: false };",
 };
 
 export function resolve(specifier, context, next) {

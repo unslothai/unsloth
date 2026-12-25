@@ -437,7 +437,7 @@ def precision_refusal_message(
 ) -> str:
     """Refusal for a declined precision; text_encoder_quant has no auto mode, so Auto is never suggested."""
     remedy = (
-        "Choose Auto to let the backend pick the fastest precision this host can run, "
+        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run, "
         f"or {off_label}."
         if auto_available
         else f"{off_label[:1].upper()}{off_label[1:]}."

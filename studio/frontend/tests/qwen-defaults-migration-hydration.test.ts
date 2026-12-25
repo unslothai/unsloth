@@ -101,14 +101,14 @@ test("hydration replaces and persists the stale Qwen3.8 default snapshot", async
 
   const hydrated = useChatRuntimeStore.getState();
   assert.equal(hydrated.params.minP, 0);
-  assert.equal(hydrated.params.presencePenalty, 1.5);
+  assert.equal(hydrated.params.temperature, 1);
   assert.equal(hydrated.paramsByModel[QWEN38]?.minP, 0);
-  assert.equal(hydrated.paramsByModel[QWEN38]?.presencePenalty, 1.5);
+  assert.equal(hydrated.paramsByModel[QWEN38]?.temperature, 1);
 
   await sleep(600);
   assert.deepEqual(modelPut(), {
     inferenceParamsByModel: {
-      [QWEN38]: { minP: 0, presencePenalty: 1.5 },
+      [QWEN38]: { temperature: 1, minP: 0 },
     },
   });
 });
@@ -130,8 +130,8 @@ test("active-model adoption retries a migration deferred during hydration", asyn
 
   await useChatRuntimeStore.getState().hydratePersistedSettings();
   assert.equal(
-    useChatRuntimeStore.getState().paramsByModel[QWEN38]?.presencePenalty,
-    0,
+    useChatRuntimeStore.getState().paramsByModel[QWEN38]?.temperature,
+    0.6,
   );
 
   useChatRuntimeStore.getState().setCheckpoint(QWEN38);
@@ -149,7 +149,7 @@ test("active-model adoption retries a migration deferred during hydration", asyn
 
   const migrated = useChatRuntimeStore.getState();
   assert.equal(migrated.paramsByModel[QWEN38]?.minP, 0);
-  assert.equal(migrated.paramsByModel[QWEN38]?.presencePenalty, 1.5);
+  assert.equal(migrated.paramsByModel[QWEN38]?.temperature, 1);
   assert.equal(
     settingsHttp.puts.some((put) => put.inferenceParams !== undefined),
     false,
@@ -331,8 +331,8 @@ test("returning from a custom preset retries the guarded migration", async () =>
 
   const state = useChatRuntimeStore.getState();
   assert.equal(state.params.minP, 0);
-  assert.equal(state.params.presencePenalty, 1.5);
-  assert.equal(state.paramsByModel[QWEN38]?.presencePenalty, 1.5);
+  assert.equal(state.params.temperature, 1);
+  assert.equal(state.paramsByModel[QWEN38]?.temperature, 1);
   assert.equal(hasModelPut(), true);
 });
 
@@ -368,8 +368,8 @@ test("restoring the final modified field retries after the parameter edit", asyn
 
   const state = useChatRuntimeStore.getState();
   assert.equal(state.params.minP, 0);
-  assert.equal(state.params.presencePenalty, 1.5);
-  assert.equal(state.paramsByModel[QWEN38]?.presencePenalty, 1.5);
+  assert.equal(state.params.temperature, 1);
+  assert.equal(state.paramsByModel[QWEN38]?.temperature, 1);
   assert.equal(hasModelPut(), true);
 });
 
@@ -410,6 +410,10 @@ test("a model switch during the confirming read leaves the former row untouched"
   assert.equal(
     useChatRuntimeStore.getState().paramsByModel[QWEN38]?.presencePenalty,
     0,
+  );
+  assert.equal(
+    useChatRuntimeStore.getState().paramsByModel[QWEN38]?.temperature,
+    0.6,
   );
   assert.equal(hasModelPut(), false);
 });
@@ -479,14 +483,14 @@ test("resident-model adoption does not claim a global beside model memory", asyn
     inferenceParams?: { minP?: number; presencePenalty?: number };
     inferenceParamsByModel?: Record<
       string,
-      { presencePenalty?: number }
+      { temperature?: number }
     >;
   };
   assert.equal(persisted.inferenceParams?.minP, 0.01);
   assert.equal(persisted.inferenceParams?.presencePenalty, 0);
   assert.equal(
-    persisted.inferenceParamsByModel?.[QWEN38]?.presencePenalty,
-    1.5,
+    persisted.inferenceParamsByModel?.[QWEN38]?.temperature,
+    1,
   );
 });
 
@@ -568,6 +572,7 @@ test("a retry revalidates the checkpoint after its confirming read", async () =>
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(persistedRow().presencePenalty, 0);
+  assert.equal(persistedRow().temperature, 0.6);
 });
 
 test("a retry fences reasoning added after a confirming read", async () => {
@@ -599,6 +604,7 @@ test("a retry fences reasoning added after a confirming read", async () => {
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(settingsHttp.settings.reasoningEnabled, false);
   assert.equal(persistedRow().presencePenalty, 0);
+  assert.equal(persistedRow().temperature, 0.6);
 });
 
 test("deferred global ownership cannot follow a later checkpoint", async () => {
@@ -657,7 +663,7 @@ test("local migration preserves an active thread's sampling override", async () 
   const initial = useChatRuntimeStore.getState();
   initial.setActiveThreadId("thread-with-sampling");
   initial.applyThreadScopedSettings("thread-with-sampling", {
-    presencePenalty: 0,
+    temperature: 0.6,
     reasoningEnabled: false,
   });
 
@@ -669,13 +675,13 @@ test("local migration preserves an active thread's sampling override", async () 
   await sleep(50);
 
   const migrated = useChatRuntimeStore.getState();
-  assert.equal(migrated.params.presencePenalty, 0);
-  assert.equal(migrated.paramsByModel[QWEN38]?.presencePenalty, 1.5);
-  assert.equal(migrated.paramsByModel[QWEN38]?.temperature, 0.6);
+  assert.equal(migrated.params.temperature, 0.6);
+  assert.equal(migrated.paramsByModel[QWEN38]?.presencePenalty, 0);
+  assert.equal(migrated.paramsByModel[QWEN38]?.temperature, 1);
   assert.equal(migrated.paramsByModel[QWEN38]?.topP, 0.95);
   migrated.applyThreadScopedSettings(null, {});
   assert.equal(useChatRuntimeStore.getState().params.minP, 0);
-  assert.equal(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
   migrated.setActiveThreadId(null);
 });
 
@@ -701,7 +707,7 @@ test("hydration migrates the authoritative global when model memory is off", asy
   const hydrated = useChatRuntimeStore.getState();
   assert.equal(hydrated.rememberParamsPerModel, false);
   assert.equal(hydrated.params.minP, 0);
-  assert.equal(hydrated.params.presencePenalty, 1.5);
+  assert.equal(hydrated.params.temperature, 1);
   assert.deepEqual(
     settingsHttp.puts.find(
       (put) =>
@@ -710,9 +716,9 @@ test("hydration migrates the authoritative global when model memory is off", asy
     ),
     {
       inferenceParamsByModel: {
-        [QWEN38]: { minP: 0, presencePenalty: 1.5 },
+        [QWEN38]: { temperature: 1, minP: 0 },
       },
-      inferenceParams: { minP: 0, presencePenalty: 1.5 },
+      inferenceParams: { temperature: 1, minP: 0 },
     },
   );
 });
@@ -791,7 +797,7 @@ test("a normalized migration patch stays within the loaded context", async () =>
 
   const migrated = useChatRuntimeStore.getState();
   assert.equal(migrated.params.maxTokens, 4096);
-  assert.equal(migrated.paramsByModel[QWEN38]?.presencePenalty, 1.5);
+  assert.equal(migrated.paramsByModel[QWEN38]?.temperature, 1);
 });
 
 test("deferred adoption migrates the authoritative global when memory is off", async () => {
@@ -888,6 +894,12 @@ test("a retry fences optional global fields added after confirmation", async () 
       settingsHttp.settings.inferenceParams as Record<string, unknown>
     ).presencePenalty,
     0,
+  );
+  assert.equal(
+    (
+      settingsHttp.settings.inferenceParams as Record<string, unknown>
+    ).temperature,
+    0.6,
   );
 });
 
