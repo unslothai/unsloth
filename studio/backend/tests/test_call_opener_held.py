@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A raw call after text leaves nothing of its opener behind, however the stream is cut; other text comes out whole."""
-
 import time
 
 import pytest
@@ -91,7 +89,6 @@ def test_ordinary_text_is_not_held():
     held = [
         n - cut for n in range(len(text)) if (cut := _pending_mention_cut(text[:n], NAMES)) >= 0
     ]
-    # Only a bracket that has just arrived, until the next character.
     assert max(held) == 1 and len(held) == text.count("<") + text.count("[")
 
 

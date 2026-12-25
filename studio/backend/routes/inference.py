@@ -8163,7 +8163,6 @@ _PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
 _PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
 
 
-# A call opener at the very end of the text: what follows decides whether the strip removes it.
 _CALL_OPENERS = (
     "[TOOL_CALLS]",
     "<tool_call",
@@ -8196,9 +8195,7 @@ def _pending_opener_cut(text: str, end: int) -> int:
 
 
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
-    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
-    held display equals the full strip."""
+    """Cut point holding back an open backticked tag, rehearsal, or trailing call opener (else -1); keeps backticks so display matches the full strip."""
     cut = _pending_tag_cut(text)
     if cut < 0:
         cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
