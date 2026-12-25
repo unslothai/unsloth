@@ -20,6 +20,8 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("gemma_spill_mtp_cache")
+
 
 @pytest.mark.parametrize(
     "share_with, share_without, expected",

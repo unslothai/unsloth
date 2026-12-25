@@ -18,6 +18,7 @@ import {
   updateStoredChatProject,
 } from "../utils/chat-history-storage";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
+import { reportMovedFiles } from "../utils/moved-files-toast";
 import { offerToDeleteKeptSandboxes } from "../utils/offer-kept-sandbox-files";
 import type { SidebarItem } from "./use-chat-sidebar-items";
 import { readFullListProjectActivity } from "./use-sidebar-row-pages";
@@ -106,6 +107,10 @@ function loadProjects(
   return request;
 }
 
+export function refreshChatProjects(): void {
+  void loadProjects(true, true).catch(() => undefined);
+}
+
 function retryProjects(): void {
   window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));
 }
@@ -186,22 +191,6 @@ export async function createChatProject(
   return createStoredChatProject(name, nativePathLease, id, options);
 }
 
-export async function renameChatProject(
-  projectId: string,
-  name: string,
-): Promise<void> {
-  const trimmed = name.trim();
-  if (!trimmed) throw new Error("Project name is required.");
-  await updateStoredChatProject(projectId, { name: trimmed });
-}
-
-export async function updateChatProjectInstructions(
-  projectId: string,
-  instructions: string,
-): Promise<void> {
-  await updateStoredChatProject(projectId, { instructions: instructions.trim() });
-}
-
 export async function deleteChatProject(
   projectId: string,
   args: { deleteFiles?: boolean } = {},
@@ -218,5 +207,5 @@ export async function moveChatItemToProject(
   item: SidebarItem,
   projectId: string | null,
 ): Promise<void> {
-  await moveStoredChatItemToProject(item, projectId);
+  reportMovedFiles(await moveStoredChatItemToProject(item, projectId));
 }

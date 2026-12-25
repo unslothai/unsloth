@@ -18,8 +18,21 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
+from core.inference.video_color import (
+    copy_color_tags,
+    filter_graph,
+    sdr_image,
+    tagged_rgb_kwargs,
+)
+from core.inference.video_frames import (
+    decoded_frames,
+    frame_threads_first,
+    packet_frames,
+    square_pixels,
+)
 from loggers import get_logger
 from utils.account_context import is_owner_context
+from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -234,13 +247,15 @@ def first_frame_webp(
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
         raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     if isinstance(source, Path):
         target, protocols = str(source), "file"
     else:
         target, protocols = source, "none"
     options = {"protocol_whitelist": protocols} if container else {}
     try:
-        with av.open(target, format = container, options = options) as src:
+        with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
             stream = src.streams.video[0]
@@ -251,13 +266,16 @@ def first_frame_webp(
             frame = next(src.decode(stream), None)
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
-            image = frame.to_image()
+            image = square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream)
+            # Phone clips store portrait as a display matrix that to_image() ignores.
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(
                     (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
                     Image.LANCZOS,
                 )
+            image = sdr_image(image, stream)
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = 85, method = 4)
             return buf.getvalue()
@@ -271,6 +289,7 @@ def _frame_time(frame) -> float:
     return float(frame.time) if frame.time is not None else 0.0
 
 
+@frame_threads_first
 def frame_png(
     source: Path,
     at: str = "first",
@@ -317,7 +336,7 @@ def frame_png(
                         f"at={seconds:g} is past the end of the clip ({duration:.2f} s)."
                     )
                 src.seek(int((origin + seconds) / stream.time_base), stream = stream, backward = True)
-                for candidate in src.decode(stream):
+                for candidate in decoded_frames(src, stream):
                     if frame is not None and _frame_time(candidate) > origin + seconds + 1e-6:
                         break
                     frame = candidate
@@ -325,13 +344,13 @@ def frame_png(
                 # Seek close to the end and keep the final frame; a failed seek falls back to a full decode.
                 for start in (max(0.0, duration - 2.0), 0.0):
                     src.seek(int((origin + start) / stream.time_base), stream = stream, backward = True)
-                    for candidate in src.decode(stream):
+                    for candidate in decoded_frames(src, stream):
                         frame = candidate
                     if frame is not None or start == 0.0:
                         break
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
-            image = frame.to_image()
+            image = frame.to_image(**tagged_rgb_kwargs(frame))
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:
@@ -380,6 +399,7 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+@frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     """Transcode ``path`` to VP9 (+ Opus when the clip has audio) at ``dest``."""
     try:
@@ -387,7 +407,10 @@ def _transcode_webm(path: Path, dest: Path) -> None:
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
         raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
     try:
-        with av.open(str(path)) as src, av.open(str(dest), "w", format = "webm") as dst:
+        with (
+            av.open(str(path)) as src,
+            freed_encoders(av.open(str(dest), "w", format = "webm")) as dst,
+        ):
             if not src.streams.video:
                 raise RuntimeError("WebM export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
@@ -396,6 +419,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             out_v.width = in_v.codec_context.width
             out_v.height = in_v.codec_context.height
             out_v.pix_fmt = "yuv420p"
+            copy_color_tags(in_v.codec_context, out_v.codec_context)
             # VP9 realtime: cpu-used 8 + row-mt is much faster at a small quality cost.
             out_v.options = {"deadline": "realtime", "cpu-used": "8", "row-mt": "1"}
             # Keep LTX-2 audio (dropping it halves the WebM result); Opus needs 48 kHz and whole 960-sample frames via a FIFO
@@ -406,8 +430,8 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                     stereo = (getattr(in_a.codec_context.layout, "nb_channels", 1) or 1) > 1
                     layout = "stereo" if stereo else "mono"
                     out_a = dst.add_stream("libopus", rate = 48000, layout = layout)
-                    resampler = av.audio.resampler.AudioResampler(
-                        format = out_a.format.name, layout = layout, rate = 48000
+                    resampler = AudioResampler(
+                        av, format = out_a.format.name, layout = layout, rate = 48000
                     )
                     fifo = av.audio.fifo.AudioFifo()
                 except Exception:  # noqa: BLE001 -- a build without libopus still exports the video
@@ -426,7 +450,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             # demux both streams together so the muxer sees them interleaved rather than buffering every video packet
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
-                    for frame in packet.decode():
+                    for frame in packet_frames(packet):
                         for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
                             dst.mux(out_packet)
                     continue
@@ -484,7 +508,11 @@ def _gif_scaled_frames(path: Path, step: int, width: int, height: int):
                 break
             kept += 1
             yield frame.reformat(
-                width = width, height = height, format = "rgb24", interpolation = "LANCZOS"
+                width = width,
+                height = height,
+                format = "rgb24",
+                interpolation = "LANCZOS",
+                **tagged_rgb_kwargs(frame),
             )
 
 
@@ -520,19 +548,17 @@ def _transcode_gif_palette(
     import io
 
     import av
-    import av.filter
 
     hold = kept > 0 and kept * width * height * 3 <= _GIF_HOLD_BYTES
     held: Optional[list[Any]] = [] if hold else None
     time_base = Fraction(1, 100)
 
-    graph = av.filter.Graph()
-    buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
-    sink = graph.add("buffersink")
-    buffer.link_to(palettegen)
-    palettegen.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
+        palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
+        sink = graph.add("buffersink")
+        buffer.link_to(palettegen)
+        palettegen.link_to(sink)
     count = 0
     for frame in _gif_scaled_frames(path, step, width, height):
         frame.pts = count
@@ -551,17 +577,21 @@ def _transcode_gif_palette(
         raise RuntimeError("GIF export failed: palettegen produced no palette.")
     palette = palettes[-1]
 
-    graph = av.filter.Graph()
-    frames_in = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palette_in = graph.add_buffer(
-        width = palette.width, height = palette.height, format = palette.format.name, time_base = time_base
-    )
-    paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
-    sink = graph.add("buffersink")
-    frames_in.link_to(paletteuse, 0, 0)
-    palette_in.link_to(paletteuse, 0, 1)
-    paletteuse.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        frames_in = graph.add_buffer(
+            width = width, height = height, format = "rgb24", time_base = time_base
+        )
+        palette_in = graph.add_buffer(
+            width = palette.width,
+            height = palette.height,
+            format = palette.format.name,
+            time_base = time_base,
+        )
+        paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
+        sink = graph.add("buffersink")
+        frames_in.link_to(paletteuse, 0, 0)
+        palette_in.link_to(paletteuse, 0, 1)
+        paletteuse.link_to(sink)
     palette.pts = 0
     palette.time_base = time_base
     palette_in.push(palette)

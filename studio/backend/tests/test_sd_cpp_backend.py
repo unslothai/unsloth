@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -27,6 +28,12 @@ from core.inference.sd_cpp_backend import (
     ensure_sd_cpp_binary,
 )
 from core.inference.sd_cpp_engine import SdCppCancelled
+
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
 
 
 def _shared_setup_1(b, fake, monkeypatch):
@@ -212,6 +219,7 @@ class _FakeServer:
         native_speed = None,
         threads = None,
         extra_args = None,
+        metal_vae_conv_direct = False,
         env = None,
     ):
         self.env = env
@@ -850,11 +858,11 @@ def test_status_loaded_shape():
 
 
 def test_status_names_why_a_native_family_has_no_lora():
-    st = _loaded_backend(fam_name = "qwen-image").status()
+    st = _loaded_backend(fam_name = "qwen-image-layered").status()
     assert st["supports_lora"] is False
     assert (
         st["lora_unavailable_reason"]
-        == "The native sd.cpp engine cannot apply LoRAs to qwen-image."
+        == "The native sd.cpp engine cannot apply LoRAs to qwen-image-layered."
     )
 
 
@@ -1073,6 +1081,16 @@ def test_generate_progress_tracks_parsed_steps():
     assert p["active"] is True and p["step"] == 4 and p["total_steps"] == 8
     b._on_log("loaded 1/3 tensors")
     assert b.generate_progress()["step"] == 4
+
+
+def test_a_log_line_with_the_same_total_is_not_a_step():
+    b = _loaded_backend()
+    b._gen = bk._SdGen(total_steps = 4)
+    b._on_log("[V] conditioning cache stored (1/4) --- conditioning_cache.h:134")
+    b._on_log("[I] generating image: 2/4 - seed 7 --- image.cpp:1029")
+    assert b.generate_progress()["step"] == 0 and b._gen.first_step_at == 0.0
+    b._on_log("  |======>        | 1/4 -  64.64s/it - ETA 03:13")
+    assert b.generate_progress()["step"] == 1
 
 
 def test_generate_publishes_progress_before_lora_resolution(monkeypatch):
@@ -1643,7 +1661,7 @@ def _mint_host(
     for name, mib in (("diffusion_model", 12132), ("llm", 17375), ("vae", 2229)):
         f = tmp_path / f"{name}.bin"
         with open(f, "wb") as fh:
-            fh.truncate(mib << 20)
+            extend_sparse(fh, mib << 20)
         paths[name] = str(f)
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a, **_k: ("vulkan", card))
@@ -1785,6 +1803,20 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     assert b.status()["native_mode"] == "server"
 
 
+@pytest.mark.parametrize(
+    "help_text,weights",
+    [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
+)
+def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
+    b = SdCppDiffusionBackend()
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
+    _run_server_load(monkeypatch, b, [])
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: pytest.fail("probed"))
+    assert b.status()["parses_prompt_attention"] is weights
+    assert b.parses_prompt_attention is weights
+
+
 def test_server_status_preserves_explicit_family_provenance(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
@@ -1873,8 +1905,14 @@ _GGML_ABORT = (
 )
 
 
+def _off_a_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+    monkeypatch.setattr(sd_cpp_args, "metal_te_on_gpu", lambda: False)
+
+
 def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkeypatch):
     # ggml aborts on an unimplemented op with no CPU fallback, so the load restarts on --backend cpu.
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1890,7 +1928,37 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
     assert b._state is not None and b._state.server is servers[1]
 
 
+def test_the_cpu_backend_restart_drops_the_card_sized_vae_tile(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda binary: True)
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "cuda")
+    b._state = dataclasses.replace(
+        b._state,
+        offload_flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024"),
+    )
+    sent: list = []
+    build = bk.build_img_gen_request
+
+    def _build(**kwargs):
+        sent.append(build(**kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(bk, "build_img_gen_request", _build)
+    ask = dict(prompt = "a fox", width = 1536, height = 640, steps = 4, seed = 3)
+    b.generate(**ask)
+    assert sent[0]["vae_tiling_params"]["tile_size_w"] == 1536
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(**ask)
+    b.generate(**ask)
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+    assert len(sent) == 3 and not any("vae_tiling_params" in req for req in sent[1:])
+
+
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -4141,9 +4209,16 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (None, None))
     bindir = tmp_path / "smi-bin"
     bindir.mkdir()
-    smi = bindir / "nvidia-smi"
-    smi.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n")
-    smi.chmod(0o755)
+    if os.name == "nt":  # Windows cannot run a shell script
+        smi = bindir / "nvidia-smi.bat"
+        smi.write_text("@echo off\n" + "".join(f"echo {r}\n" for r in smi_rows), encoding = "utf-8")
+    else:
+        smi = bindir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n",
+            encoding = "utf-8",
+        )
+        smi.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
     if mask is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -4152,3 +4227,41 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
     assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    bound = threading.Event()
+
+    class WaitingTicket(GenerationTicket):
+        def bind(self, event):
+            super().bind(event)
+            bound.set()
+
+    ticket = WaitingTicket()
+
+    def waiting_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "stopped", steps = 8, seed = 123)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
+        backend._gen = holder = bk._batch_gen((8,), 3)
+        waiting = workers.submit(waiting_request)
+        assert bound.wait(5)
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert backend._generate_lock.locked()
+        assert not servers[0].payloads
+        assert backend._gen is holder and holder.total_steps == 24
+    assert backend.generate(prompt = "retry", steps = 8, seed = 123)["seeds"] == [123]
+    assert len(servers[0].payloads) == 1

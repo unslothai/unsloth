@@ -52,13 +52,14 @@ def get_inference_family(model_id: str) -> Optional[str]:
         return None
 
     normalized = model_id.lower()
-    if "/" in normalized:
+    if "/" in normalized and not normalized.endswith(".gguf"):
         normalized = normalized.split("/", 1)[1]
 
-    # Match patterns, ordered longest-match-first in the JSON.
-    for pattern in _FAMILY_PATTERNS:
-        if pattern in normalized and _FAMILY_DEFAULTS.get(pattern):
-            return pattern
+    # Match patterns, ordered longest-match-first in the JSON; the file name outranks its parent folders.
+    for part in reversed(re.split(r"[\\/]", normalized)):
+        for pattern in _FAMILY_PATTERNS:
+            if pattern in part and _FAMILY_DEFAULTS.get(pattern):
+                return pattern
     return None
 
 
@@ -202,12 +203,16 @@ _QWEN_NO_THINKING_PRESENCE_RE = re.compile(
 _QWEN35_397B_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.5[-_:/]397b(?:[-_]a17b)?(?:$|[^a-z0-9])")
 
 
-def _qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
+def _qwen3_mode_sampling(model_id: str, family: Optional[str], thinking: bool) -> Dict[str, Any]:
     if model_id.startswith("ollama-manifest:"):
         from urllib.parse import unquote
         model_id = unquote(model_id.split(":", 1)[1])
     name = model_id.lower().replace("\\", "/")
-    if not thinking or not _QWEN_PRESENCE_BUMP_RE.search(name):
+    if (
+        not thinking
+        or family not in ("qwen3.5", "qwen3.6", "qwen3.8")
+        or not _QWEN_PRESENCE_BUMP_RE.search(name)
+    ):
         return _QWEN3_THINKING_SAMPLING[thinking]
     return {
         "temperature": 0.6 if _QWEN35_397B_RE.search(name) else 1.0,
@@ -327,9 +332,10 @@ def resolve_effective_sampling(
         if isinstance(variant, str) and variant
         else _recommended_sampling(model_id or "")
     )
-    if thinking is not None and "qwen3" in (model_id or "").lower():
-        recommended = {**recommended, **_qwen3_mode_sampling(model_id, thinking)}
-    elif thinking is False and get_inference_family(model_id or "") == "qwen4":
+    family = get_inference_family(model_id or "")
+    if thinking is not None and "qwen3" in (family or (model_id or "").lower()):
+        recommended = {**recommended, **_qwen3_mode_sampling(model_id, family, thinking)}
+    elif thinking is False and family == "qwen4":
         recommended = {
             **recommended,
             **_QWEN3_THINKING_SAMPLING[False],

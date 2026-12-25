@@ -258,25 +258,25 @@ class TestBlockersDecideEvenWhenThePackageItselfIsHosted:
 
         return build
 
-    TENSORBOARD = ("tensorboard", "1.0.0") + PURE
     LIBROSA = ("librosa", "1.0.0") + PURE
+    NUMBA_CHAIN = (("llvmlite", "1.0.0") + HERE, ("numba", "1.0.0") + HERE)
 
     @pytest.mark.parametrize(
         "specs, package, still_skipped, why",
         [
-            ((TENSORBOARD,), "tensorboard", True, "its own wheel does not answer for grpcio"),
+            ((LIBROSA,), "librosa", True, "its own wheel does not answer for soxr"),
             (
-                (TENSORBOARD, ("grpcio", "1.74.0") + HERE),
-                "tensorboard",
+                (LIBROSA, *NUMBA_CHAIN, ("soxr", "0.3.2") + HERE),
+                "librosa",
                 False,
-                "grpcio at tensorboard's own floor of >=1.74.0 lifts it",
+                "soxr at librosa's own floor of >=0.3.2 lifts it",
             ),
             (
-                (TENSORBOARD, ("grpcio", "1.60.0") + HERE),
-                "tensorboard",
+                (LIBROSA, *NUMBA_CHAIN, ("soxr", "0.1.0") + HERE),
+                "librosa",
                 True,
                 "a blocker below that floor used to lift the skip on the name alone, and the "
-                "extras pass then failed on tensorboard's own metadata",
+                "extras pass then failed on librosa's own metadata",
             ),
             (
                 (LIBROSA, ("llvmlite", "1.0.0") + HERE),
@@ -292,9 +292,9 @@ class TestBlockersDecideEvenWhenThePackageItselfIsHosted:
             ),
         ],
         ids = [
-            "tensorboard-alone",
-            "tensorboard-and-grpcio",
-            "grpcio-below-the-floor",
+            "librosa-alone",
+            "librosa-and-its-blockers",
+            "soxr-below-the-floor",
             "librosa-llvmlite-only",
             "tiktoken-no-blockers",
         ],
@@ -512,19 +512,20 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
         assert "tiktoken" not in ips._windows_arm64_skip_packages(req)
 
     @pytest.mark.parametrize(
-        "grpcio, still_skipped",
-        [("1.60.0", True), ("1.74.0", False)],
+        "soxr, still_skipped",
+        [("0.1.0", True), ("0.3.2", False)],
         ids = ["below-the-floor", "at-the-floor"],
     )
     def test_a_blocker_with_no_line_of_its_own_is_checked_against_its_floor(
-        self, ips, wheelhouse, grpcio, still_skipped
+        self, ips, wheelhouse, soxr, still_skipped
     ):
-        """A transitive blocker like grpcio is checked against the floor in its parent's metadata."""
-        _stage(wheelhouse, "grpcio", grpcio)
-        req = _req(wheelhouse.parent, "tensorboard==2.21.0\n")
+        """A transitive blocker like soxr is checked against the floor in its parent's metadata."""
+        for dist, version in (("llvmlite", "1.0.0"), ("numba", "0.62.0"), ("soxr", soxr)):
+            _stage(wheelhouse, dist, version)
+        req = _req(wheelhouse.parent, "librosa==0.11.0\n")
         assert (
-            "tensorboard" in ips._windows_arm64_skip_packages(req)
-        ) is still_skipped, f"grpcio {grpcio} against tensorboard's grpcio>=1.74.0"
+            "librosa" in ips._windows_arm64_skip_packages(req)
+        ) is still_skipped, f"soxr {soxr} against librosa's soxr>=0.3.2"
 
     def test_a_blocker_with_no_floor_keeps_the_name_only_answer(self, ips, wheelhouse):
         """llvmlite has no entry: nothing states a floor for it, so a guess is not made."""
@@ -591,7 +592,7 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
 
 
 class TestDuplicateRequirementRowsAreSplitByMarker:
-    """extras.txt states MeCab twice, once per marker."""
+    """extras.txt states MeCab several times, once per marker."""
 
     ACTIVE = 'python_version >= "3"'
     INACTIVE = 'sys_platform == "nonesuch"'
@@ -602,7 +603,7 @@ class TestDuplicateRequirementRowsAreSplitByMarker:
 
     def test_the_shipped_file_really_has_the_duplicate(self):
         rows = [line for line in EXTRAS_SRC.splitlines() if line.lower().startswith("mecab")]
-        assert len(rows) == 2, "the case this fix exists for"
+        assert len(rows) >= 2, "the case this fix exists for"
 
     def test_only_the_active_row_is_kept(self, ips, tmp_path):
         req = _req(tmp_path, self._rows())
@@ -1332,6 +1333,7 @@ class TestAHostedTorchcodecIsInstalledByItsStep:
             _wheelhouse_hosts = lambda name: hosted is not None,
             _wheelhouse_torchcodec_version = lambda torch_version: hosted,
             _probe_installed_torch_version = lambda: "2.10.0+cu134",
+            _torchcodec_blocker = lambda: None,
             _progress = Mock(),
             _note = Mock(),
             pip_install_try = lambda label, *a, **kw: calls.append((a, kw)) or True,

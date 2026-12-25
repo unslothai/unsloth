@@ -357,8 +357,6 @@ export function useNativeModelDrop(
                 latestOptions.attachmentScope === currentOptions.attachmentScope
                   ? latestOptions
                   : currentOptions;
-              // Documents first: a vision-less model throws on the image and
-              // aborts the batch, which would discard them.
               const composerAttachments = [
                 ...registered.docs,
                 ...registered.images,

@@ -81,7 +81,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
 
   if (missing && !character) {
     return (
-      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink />
         <p className="text-ui-16 text-muted-foreground">{t("characters.notFound")}</p>
       </main>
@@ -89,7 +89,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   }
   if (loadFailed && !character) {
     return (
-      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink />
         <LoadFailed
           className="self-stretch"
@@ -103,7 +103,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   }
   if (!character) {
     return (
-      <main className="mx-auto overflow-x-clip w-full max-w-5xl px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip w-full max-w-5xl px-6 pt-10 phone:pt-14 font-heading max-sm:px-4 sm:px-10">
         <div className="grid gap-10 md:grid-cols-[minmax(0,320px)_1fr]">
           <Skeleton className="aspect-[2/3] w-full rounded-[28px]" />
           <div className="flex flex-col gap-4">
@@ -125,8 +125,8 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   ].filter(Boolean);
 
   return (
-    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
-      <BackLink assistant={Boolean(character.assistant)} />
+    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl page-top px-6 pb-16 font-heading max-sm:px-4 sm:px-10">
+      <BackLink assistant={Boolean(character.assistant)} phoneTitle={character.name} />
       <div className="mt-5 grid gap-8 md:grid-cols-[minmax(0,300px)_1fr] lg:gap-12">
         <div className="md:sticky md:top-8 md:self-start">
           <Portrait
@@ -207,6 +207,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
               <CharacterActionsMenu
                 character={character}
                 align="start"
+                onTemporaryChat={() => void openChat([character.id], { temporary: true })}
                 onDuplicated={(copy) => void navigate({ to: "/characters/$characterId", params: { characterId: copy.id } })}
                 onDeleted={() => void navigate({ to: character.assistant ? "/assistants" : "/characters" })}
                 trigger={
@@ -330,12 +331,13 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   );
 }
 
-function BackLink({ assistant = false }: { assistant?: boolean }) {
+function BackLink({ assistant = false, phoneTitle }: { assistant?: boolean; phoneTitle?: string }) {
   const t = useT();
   return (
     <Link
       to={assistant ? "/assistants" : "/characters"}
-      className="inline-flex items-center gap-1.5 rounded-full text-ui-14 font-medium text-muted-foreground transition-colors hover:text-foreground"
+      data-phone-title={phoneTitle}
+      className="inline-flex items-center gap-1.5 rounded-full phone:ml-9 phone:h-9 text-ui-14 font-medium text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
       {assistant ? t("characters.assistants.allAssistants") : t("characters.allCharacters")}

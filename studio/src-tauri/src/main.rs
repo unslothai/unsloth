@@ -10,6 +10,8 @@ mod browser_context_downloads;
 mod browser_downloads;
 #[cfg(target_os = "macos")]
 mod browser_layer;
+#[cfg(target_os = "macos")]
+mod browser_load_errors;
 mod browser_open_with;
 mod browser_proxy;
 #[cfg(target_os = "linux")]
@@ -26,6 +28,8 @@ mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
+#[cfg(target_os = "linux")]
+mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -48,6 +52,7 @@ mod native_file_dialogs;
 mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
+mod nvidia_video_memory;
 mod preflight;
 mod process;
 mod process_identity;
@@ -59,6 +64,9 @@ mod studio_home;
 mod tcp_listeners;
 mod update;
 mod webview_permissions;
+mod window_visibility;
+#[cfg(windows)]
+mod windows_error_boxes;
 mod windows_job;
 mod x11_threads;
 
@@ -2465,6 +2473,10 @@ fn main() {
     // Must precede any Xlib call; see x11_threads.
     x11_threads::init_x11_threads();
 
+    // Before the first child process: every child inherits it.
+    #[cfg(windows)]
+    windows_error_boxes::turn_off();
+
     let mut context = tauri::generate_context!();
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
     // Read before the webview starts: a changed setting applies on the next launch.
@@ -2541,15 +2553,13 @@ fn main() {
     #[cfg(windows)]
     {
         let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
-        if gpu_args.is_some() {
+        if gpu_setting == gpu_rendering::GpuRendering::Off {
             gpu_rendering::set_pages_disable_gpu(true);
         }
         // Main window only: browser-panel pages have their own profile and keep the system language.
         let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
-        if let Some(args) = args {
-            if let Some(window) = context.config_mut().app.windows.get_mut(0) {
-                window.additional_browser_args = Some(args);
-            }
+        if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+            window.additional_browser_args = Some(args);
         }
     }
     let spellcheck_launch = spellcheck_language::LaunchState {
@@ -2662,6 +2672,7 @@ fn main() {
     if gpu_setting == gpu_rendering::GpuRendering::Off {
         info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
     }
+    let nvidia_launch = nvidia_video_memory::apply_at_launch(config_dir.as_deref());
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
@@ -2717,6 +2728,7 @@ fn main() {
         .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
         .manage(spellcheck_launch)
+        .manage(nvidia_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
         .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
@@ -2732,6 +2744,8 @@ fn main() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
             appimage_webkit::missing_media_codec_packages,
+            #[cfg(windows)]
+            window_visibility::main_window_covered,
             #[cfg(target_os = "linux")]
             linux_speech::linux_system_voice_available,
             #[cfg(target_os = "linux")]
@@ -2859,6 +2873,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            nvidia_video_memory::get_nvidia_video_memory,
+            nvidia_video_memory::set_nvidia_video_memory,
             desktop_port_setting::get_desktop_port,
             desktop_port_setting::set_desktop_port,
             renderer_ready,
@@ -2943,6 +2959,8 @@ fn main() {
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]
             renderer_recovery::install(app)?;
+            #[cfg(windows)]
+            window_visibility::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;

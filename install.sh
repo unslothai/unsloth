@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_INSTALL_LAUNCHD, UNSLOTH_LAUNCHD_HOST, UNSLOTH_LAUNCHD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
+# Unsloth Studio Installer. Usage, supported options and the web one-liner live in the README under "Unsloth Studio (web UI)" and are deliberately not repeated here: this file ships inside the Linux desktop bundle, where a header rehearsing download-and-run command lines is the first thing a generic script classifier reads. A piped install takes options as environment variables after the pipe (UNSLOTH_NO_TORCH, UNSLOTH_SKIP_AUTOSTART, UNSLOTH_INSTALL_SYSTEMD, UNSLOTH_SYSTEMD_HOST, UNSLOTH_SYSTEMD_PORT, UNSLOTH_INSTALL_LAUNCHD, UNSLOTH_LAUNCHD_HOST, UNSLOTH_LAUNCHD_PORT, UNSLOTH_ISOLATE_UV_CACHE, UNSLOTH_INSTALL_NO_ROLLBACK, UNSLOTH_PYTHON, UNSLOTH_STUDIO_HOME), because a bare `--no-torch` after the pipe would be read as an option to sh itself; a local run takes the equivalent flags (--no-torch, --skip-autostart, --isolated-uv-cache, --no-rollback, --python, --local). Install dir priority: UNSLOTH_STUDIO_HOME > STUDIO_HOME > UNSLOTH_HOME/studio > $HOME/.unsloth/studio
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -e
@@ -75,6 +75,7 @@ for arg in "$@"; do
         --tauri) TAURI_MODE=true ;;
         --python) _next_is_python=true ;;
         --no-torch) _NO_TORCH_FLAG=true ;;
+        --skip-autostart) _SKIP_AUTOSTART=true ;;
         --isolated-uv-cache) _ISOLATE_UV_CACHE=true ;;
         --no-rollback) _NO_ROLLBACK=true ;;
         --verbose|-v) _VERBOSE=true ;;
@@ -607,6 +608,8 @@ _tauri_torch_index_family() {
         */cu126) echo "cu126" ;;
         */cu128) echo "cu128" ;;
         */cu130) echo "cu130" ;;
+        */cu132) echo "cu132" ;;
+        */cu134) echo "cu134" ;;
         */cpu) echo "cpu" ;;
         */xpu) echo "xpu" ;;
         */rocm[0-9]*.[0-9]*)
@@ -3398,6 +3401,9 @@ _mirror_configured() {
         python)
             [ -n "${UV_PYTHON_INSTALL_MIRROR:-}" ] && return 0
             _mic_key='python-install-mirror[[:space:]]*=' ;;
+        python-preference)
+            [ -n "${UV_PYTHON_PREFERENCE:-}${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ] && return 0
+            _mic_key='python-preference[[:space:]]*=' ;;
         pip)
             [ -n "${PIP_INDEX_URL:-}${PIP_EXTRA_INDEX_URL:-}${PIP_NO_INDEX:-}" ] && return 0
             _mic_key='(index[-_]url|extra[-_]index[-_]url|no[-_]index)[[:space:]]*[=:]' ;;
@@ -3635,6 +3641,7 @@ UV_OFFLINE_MIN_VERSION="0.8.16"
 : "${UV_COMPILE_BYTECODE_TIMEOUT:=180}"
 export UV_COMPILE_BYTECODE_TIMEOUT
 
+_UV_HTTP_RETRIES_USER="${UV_HTTP_RETRIES:-}"
 : "${UV_HTTP_RETRIES:=5}"
 export UV_HTTP_RETRIES
 : "${UV_HTTP_TIMEOUT:=180}"
@@ -4438,8 +4445,29 @@ _uv_venv_arm64() {  # label
         --python "cpython-${PYTHON_VERSION}-macos-aarch64-none"
 }
 
+# uv prefers a distro's matching Python over a download, and that one lacks Python.h without its -dev package, so Triton
+# builds no GPU kernel (Debian 13). Ask for uv's own first, with one retry: a dead network must not hold up the fallback.
+_uv_venv_managed_linux() {  # label
+    [ "$OS" != "macos" ] && [ -z "$_USER_PYTHON" ] || return 1
+    ! _mirror_configured python-preference || return 1
+    _uvml_kept=true
+    [ -e "$VENV_DIR" ] || [ -L "$VENV_DIR" ] || _uvml_kept=false
+    _uvml_retries=$UV_HTTP_RETRIES
+    UV_HTTP_RETRIES="${_UV_HTTP_RETRIES_USER:-1}"
+    _uvml_req="$(_python_request "$PYTHON_VERSION")"
+    _uvml_rc=0
+    _run_uv_venv "$1" "$VENV_DIR" --python-preference only-managed --python "$_uvml_req" || _uvml_rc=$?
+    UV_HTTP_RETRIES=$_uvml_retries
+    [ "$_uvml_rc" -ne 0 ] || return 0
+    # uv refuses a directory that exists, so nothing half made by this attempt may stay.
+    [ "$_uvml_kept" = true ] || rm -rf "$VENV_DIR"
+    substep "uv could not set up its own Python; trying one from this system" "$C_WARN"
+    return "$_uvml_rc"
+}
+
 # Fedora sets python-downloads = "manual"; install the interpreter explicitly, then retry.
 _uv_venv_requested() {  # label
+    _uv_venv_managed_linux "$1" && return 0
     _uvvr_label="$1"
     _uvvr_req="$(_python_request "$PYTHON_VERSION")"
     _UV_VENV_CAPTURE_DIR=""
@@ -4581,19 +4609,15 @@ fi
 TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
-_CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
-_CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"
-# aarch64 takes 2.14; x86_64 stays on 2.13, the torch Studio's locked vLLM / SGLang (x86_64 only) share.
-case "$OS:$_ARCH" in
-    linux:aarch64|linux:arm64|wsl:aarch64|wsl:arm64)
-        _CU130_NEW_INSTALL_TORCH="torch>=2.14.0,<2.15.0"
-        _CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
-        ;;
-esac
+# 2.14.1 exactly is the torch Studio's locked vLLM / SGLang (x86_64 only) share.
+_CU130_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
+_CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
 _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_FLOOR%%,*}"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
 _MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
+# Never picked for a new home: a home that already runs 2.15 / 2.16 keeps it, and the cu134 index has nothing older.
+_KEPT_TORCH_CEILING="2.17.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -6169,7 +6193,7 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.13.0}"
+    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.14.1}"
 }
 
 # New installs only: torch 2.13 / 2.14 have no cp313t wheel, and the kernel wheels need glibc 2.35.
@@ -6196,6 +6220,22 @@ _macos_torch213_platform() {
     [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || { echo "no"; return; }
     _mtr_py=$("$VENV_DIR/bin/python" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || echo "")
     case "$_mtr_py" in 3.10|3.11|3.12|3.13|3.14) echo "yes" ;; *) echo "no" ;; esac
+}
+
+# The index a home that runs torch 2.15 / 2.16 reinstalls it from, or "" to choose as usual. $1 its version, $2 the
+# index of this host. cu130 stops at 2.14, so a CUDA 13 build stays on its own index; every CUDA 13 driver runs it.
+_newer_torch_index() {
+    case "${1%%+*}" in 2.15.[0-9]|2.16.[0-9]) ;; *) echo ""; return ;; esac
+    _nti_base="${2%/*}"
+    case "$(_torch_index_url_leaf "$2"):$1" in
+        cu130:*+cu132) echo "$_nti_base/cu132" ;;
+        # cu135 has no torchaudio; cu134 has the same torch release.
+        cu130:*+cu134|cu130:*+cu135) echo "$_nti_base/cu134" ;;
+        cu132:*+cu13*|cu134:*+cu13*|cpu:*+cpu) echo "$2" ;;
+        cpu:*+*) echo "" ;;
+        cpu:*) [ "$OS" = "macos" ] && echo "$2" || echo "" ;;
+        *) echo "" ;;
+    esac
 }
 
 _macos_product_major() {
@@ -6311,6 +6351,8 @@ _install_torch_default_index() {
         case "$_itdi_base" in
             2.*)
                 _itdi_tv="torchvision==0.$((_itdi_minor + 15)).*"
+                # torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+                [ "$_itdi_minor" -lt 15 ] || _itdi_tv="torchvision>=0.29.2,<0.30.0"
                 _itdi_ta=$(_torchaudio_for_torch_minor "$_itdi_minor")
                 ;;
         esac
@@ -6318,6 +6360,7 @@ _install_torch_default_index() {
             --default-index "$TORCH_INDEX_URL" "$@"; then
             substep "[WARN] $_PREV_TORCH_PIN is not installable from $(_strip_index_url_credentials "$TORCH_INDEX_URL") -- installing the newest supported release instead" "$C_WARN"
             TORCH_CONSTRAINT="$_PREV_FALLBACK_CONSTRAINT"
+            TORCH_INDEX_URL="${_PREV_FALLBACK_INDEX_URL:-$TORCH_INDEX_URL}"
             _PREV_TORCH_PIN=""
             run_install_cmd_retry "install PyTorch" uv pip install --python "$_VENV_PY" "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" "$(_torch_spec_with_extra "$TORCHVISION_CONSTRAINT")" "$TORCHAUDIO_CONSTRAINT" \
                 --default-index "$TORCH_INDEX_URL" "$@"
@@ -7264,7 +7307,6 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
-# New installs on this route get 2.13 (aarch64: 2.14); preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false
@@ -7291,8 +7333,40 @@ elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_UR
     fi
 fi
 _PREV_TORCH_PIN=""
+_PREV_FALLBACK_INDEX_URL=""
+# Two CUDA 13 indexes, which only the user can name, have nothing in the default range (<2.12).
+_newer_leaf=""
+[ "$SKIP_TORCH" = true ] || _newer_leaf=$(_torch_index_url_leaf "$TORCH_INDEX_URL")
+case "$_newer_leaf" in
+    cu132)
+        TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
+        TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"
+        _PRESERVE_TORCH_CONSTRAINT="torch>=2.12.0,<${_KEPT_TORCH_CEILING}"
+        ;;
+    cu134|cu135)
+        TORCH_CONSTRAINT="torch>=2.15.0,<${_KEPT_TORCH_CEILING}"
+        TORCHVISION_CONSTRAINT="torchvision>=0.29.2,<0.30.0"
+        _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
+        ;;
+esac
+[ "$_newer_leaf" != cu135 ] || substep "[WARN] PyTorch publishes no torchaudio for cu135, so this install can fail: set UNSLOTH_TORCH_INDEX_FAMILY=cu134 for the same PyTorch" "$C_WARN"
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
+_newer_index=""
 if [ "$SKIP_TORCH" = false ]; then
+    _newer_index=$(_newer_torch_index "$_PREV_TORCH_VER" "$TORCH_INDEX_URL")
+    # An index the user named is not swapped for another one.
+    if [ "${_torch_index_pinned:-false}" = true ] && [ "$_newer_index" != "$TORCH_INDEX_URL" ]; then
+        [ -z "$_newer_index" ] || substep "[WARN] torch $_PREV_TORCH_VER is not on the index you set, so the newest supported release there replaces it" "$C_WARN"
+        _newer_index=""
+    fi
+fi
+if [ -n "$_newer_index" ]; then
+    _PREV_FALLBACK_INDEX_URL="$TORCH_INDEX_URL"
+    TORCH_INDEX_URL="$_newer_index"
+    _PREV_TORCH_PIN="torch==${_PREV_TORCH_VER%%+*}"
+    TORCH_CONSTRAINT="$_PREV_TORCH_PIN"
+    substep "existing install has torch $_PREV_TORCH_VER -- keeping it (new installs use 2.14)"
+elif [ "$SKIP_TORCH" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
        && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
@@ -7996,8 +8070,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.14}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.11"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.16}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.13"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

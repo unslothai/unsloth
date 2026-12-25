@@ -37,6 +37,8 @@ REPO = "MiniMaxAI/MiniMax-H3-Image"
 KILL_ENVS = (
     R.H3_IMAGE_RDNA_ENV,
     R.H3_IMAGE_RDNA_AUTO_ENV,
+    R.H3_IMAGE_RDNA_GFX1201_ENV,
+    "UNSLOTH_H3_IMAGE_RDNA_STREAM",
     "UNSLOTH_NATIVE_INT8_ACT",
     rdna.RDNA_TRITON_ENV,
     "UNSLOTH_ROCM_IMAGE_HOSTED_INT8",
@@ -757,6 +759,9 @@ def test_preflight_refuses_what_the_rdna_route_cannot_read_under_the_stub(
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, True)
     repo = str(tmp_path) if local else REPO
+    if lora:  # merged into the hosted file, unless that is switched off
+        assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO, has_lora = True) is None
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
     assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda", repo_id = repo, has_lora = lora)
     assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO) is None
 
@@ -765,6 +770,7 @@ def test_a_forced_streamed_placement_plans_without_the_native_route(monkeypatch)
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
     monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     seen = []
     monkeypatch.setattr(
         h3i, "resolve_dit_scheme", lambda req, **k: seen.append(k["hosted_int8"]) or ("int8", "x")
@@ -868,10 +874,11 @@ def test_the_torchao_stub_looks_up_the_hosted_int8_file_for_auto(monkeypatch):
 
 @pytest.mark.parametrize("placement", ["stream", "sequential"])
 def test_preflight_refuses_a_forced_streamed_int8_under_the_stub(monkeypatch, placement):
-    """The RDNA route takes resident placements only: under the stub a forced streamed int8 is refused before
-    eviction and the hosted download, not inside the load."""
+    """When UNSLOTH_H3_IMAGE_RDNA_STREAM=0 pins the RDNA route to resident placements, under the stub a forced
+    streamed int8 is refused before eviction and the hosted download, not inside the load."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, True)
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setenv(h3i.PLACEMENT_ENV, placement)
     why = h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO)
     assert why is not None and "resident" in why and placement in why
@@ -884,7 +891,9 @@ def test_preflight_refuses_a_forced_streamed_int8_under_the_stub(monkeypatch, pl
 
 
 def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_path):
-    """A streamed placement drops the RDNA route; under the stub the load says that, not an unreadable file."""
+    """With UNSLOTH_H3_IMAGE_RDNA_STREAM=0 a streamed placement drops the RDNA route; under the stub the load says
+    that, not an unreadable file."""
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setattr(
         R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
     )
@@ -963,6 +972,8 @@ def test_other_families_keep_their_rocm_auto_tables():
     assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == [
         "flux.3-klein",
         "krea-2",
+        "moss-image",
+        "moss-image-base",
         "qwen-image",
         "qwen-image-2.1",
         "z-image",
@@ -991,6 +1002,7 @@ def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path,
     if site == "read_fails":
         monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
     else:
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
         monkeypatch.setattr(
             R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
         )
@@ -1028,10 +1040,11 @@ def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path,
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 @pytest.mark.parametrize("budget", [24.0, 32.0])
 def test_a_small_budget_plans_no_hosted_int8_under_the_stub(monkeypatch, stubbed, budget):
-    """Under the stub a streamed int8 DiT falls back to the bf16 shards, so the plan must not fetch the hosted file;
-    with torchao the fit pick reads that file anyway."""
+    """With UNSLOTH_H3_IMAGE_RDNA_STREAM=0 a streamed int8 DiT under the stub falls back to the bf16 shards, so the
+    plan must not fetch the hosted file; with torchao the fit pick reads that file anyway."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (budget, budget))
     assert h3i.planned_dit_scheme(None, "cuda") == (None if stubbed else "int8")
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))

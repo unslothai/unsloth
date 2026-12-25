@@ -39,6 +39,7 @@ class FakeLlamaCppBackend:
     n_cpu_moe = 0
     n_moe_layers = 0
     gpu_backend_unavailable = False
+    gpu_backend_error = None
     offload_overridden = False
     _is_audio = False
     _has_audio_input = False
@@ -58,6 +59,9 @@ class FakeLlamaCppBackend:
     last_load_warning = None
 
     def audio_tokens(self, *_args):
+        return None
+
+    def video_tokens(self, *_args):
         return None
 
     def __getattr__(self, name):

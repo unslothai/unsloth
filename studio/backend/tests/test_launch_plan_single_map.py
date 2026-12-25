@@ -14,6 +14,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("launch_plan_single_map")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # One card size per backend, with the Inkling-2 (CUDA Windows) and Qwen4 (ROCm) launches that
@@ -24,6 +26,9 @@ GPU_LIBS = ("libggml-cuda.so", "ggml-cuda.dll", "libggml-hip.so", "ggml-hip.dll"
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     out = tmp_path_factory.mktemp("single_map") / "plan.json"
     try:
         jobs = str(max(2, min(8, len(os.sched_getaffinity(0)))))

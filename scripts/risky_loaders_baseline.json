@@ -187,6 +187,14 @@
       "reason": "Imports the SageAttention build the kernels package would load: the constant kernels-community/sage-attention repo at a version tag, a build directory picked from this torch, every file checked against the build's sha256 digests, and builds that declare Python dependencies refused."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_te_vision.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "4885bc5b2c6e8403",
+      "count": 1,
+      "reason": "Iterates the fixed _VISION_SPECS tuple of transformers modules."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_torchao_patches.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -201,6 +209,14 @@
       "digest": "0d420008334333ee",
       "count": 6,
       "reason": "Module name comes from a fixed table or constant in this file, not from a model, request or download."
+    },
+    {
+      "file": "studio/backend/core/inference/hub_replay.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "ca551df69c498e93",
+      "count": 1,
+      "reason": "Imports httpx or httpx2 only: the name is checked against those two literals first, and comes from the class of the Hub client already in use."
     },
     {
       "file": "studio/backend/core/inference/ltx2_import_compat.py",
@@ -305,6 +321,14 @@
       "digest": "7ff41ce8b4bc8d80",
       "count": 1,
       "reason": "Module name comes from a fixed table or constant in this file, not from a model, request or download."
+    },
+    {
+      "file": "studio/backend/core/inference/safetensors_pread.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 1,
+      "reason": "Module name comes from _DIFFUSERS_LOADERS, a fixed tuple in this file, not from a model, request or download."
     },
     {
       "file": "studio/backend/core/inference/skills.py",
@@ -515,6 +539,38 @@
       "reason": "Every caller passes a fixed unsloth_zoo.hf_xet_health / unsloth_zoo.hf_xet_tuning name."
     },
     {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "0200a0ac53f38a5c",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "7ff41ce8b4bc8d80",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "faff316301013deb",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2af246e2f49a1567",
+      "count": 1,
+      "reason": "Loads _import_metadata_cache.py from the installed unsloth package, located via find_spec; no model, request or download picks the path."
+    },
+    {
       "file": "studio/backend/utils/mlx_repair.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -579,12 +635,28 @@
       "reason": "Probes fixed SSM kernel package names."
     },
     {
+      "file": "studio/backend/utils/subprocess_compat.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "7d7dcd79ba4f71c1",
+      "count": 1,
+      "reason": "Loads installed files of our own package by constant names (unsloth/_windows_refused_libraries.py, _windows_without_scipy.py, _onednn_amx_env.py and _windows_hub_refs.py, located via find_spec), without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/third_party_source.py",
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "59e72c01edb14c86",
       "count": 1,
       "reason": "import_pinned_module: the source is fetched at a pinned revision and sha256-verified before import."
+    },
+    {
+      "file": "studio/backend/utils/torch_native_fallback.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "ec45cbbaaab60043",
+      "count": 1,
+      "reason": "Loads torch_native_fallback.py from the installed unsloth package, located via find_spec."
     },
     {
       "file": "studio/backend/utils/torch_warmup.py",
@@ -667,6 +739,22 @@
       "reason": "Loads unsloth/dataprep/pretokenized.py from a fixed path derived from this package's __file__ on MLX to avoid importing torch through dataprep; never a dataset-provided or downloaded code path."
     },
     {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "73148fd1a3ba2e5d",
+      "count": 1,
+      "reason": "Iterates a fixed tuple of three compressed_tensors module paths written out just above, to replace their FP4 packing."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f899abbca58d16e7",
+      "count": 1,
+      "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -697,6 +785,22 @@
       "digest": "8c9ff15e7eed9db1",
       "count": 1,
       "reason": "Loads unsloth's own hf cache helper from the installed package directory; the path is derived from __file__."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b38d794b22f88040",
+      "count": 1,
+      "reason": "Imports pyarrow._s3fs or pyarrow._gcsfs, two constant names of the installed pyarrow, when one of their classes is first used."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "445f54e7d77abe6c",
+      "count": 1,
+      "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
     },
     {
       "file": "unsloth/dataset_num_proc.py",
@@ -758,6 +862,14 @@
       "file": "unsloth/import_fixes.py",
       "rule": "dynamic-import",
       "sink": "import_module",
+      "digest": "cea034f3743f5e6d",
+      "count": 1,
+      "reason": "Every caller passes a literal submodule name of unsloth.models (deepseek_v41, nemochonk); nothing comes from a config or repo."
+    },
+    {
+      "file": "unsloth/import_fixes.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
       "digest": "e79cc5aade79e54d",
       "count": 1,
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
@@ -798,9 +910,9 @@
       "file": "unsloth/kernels/rocm_skinny_linear.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
-      "digest": "4f2935f5fc1da26f",
+      "digest": "7c1db5c097328cb3",
       "count": 1,
-      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads only Unsloth's own rocm_build.py and fake_tensors.py, by literal names and a path built from __file__."
     },
     {
       "file": "unsloth/kernels/triton_launch.py",
@@ -1225,6 +1337,22 @@
       "digest": "64638e81faf798ab",
       "count": 1,
       "reason": "Loads studio/install_manifest.py from this checkout or install, not a download."
+    },
+    {
+      "file": "unsloth_cli/_studio_package.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "389adfd9f2911a0a",
+      "count": 1,
+      "reason": "use_own_studio_package() loads Studio's own studio/__init__.py from a fixed path next to this package (Path(__file__).parents[1]); no user, network or checkpoint input chooses the file."
+    },
+    {
+      "file": "unsloth_cli/commands/eval.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "d8dabdd1dbb5f944",
+      "count": 1,
+      "reason": "_keep_onednn_off_broken_amx() loads Unsloth's own unsloth/_onednn_amx_env.py (standard library only) from a fixed path next to unsloth_cli (Path(__file__).parents[2]), without importing unsloth; no user, network or checkpoint input chooses the file."
     },
     {
       "file": "unsloth_cli/commands/eval.py",

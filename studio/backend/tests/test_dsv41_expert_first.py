@@ -87,6 +87,48 @@ def test_24g_card_follows_the_master_switch():
 
 
 @pytest.mark.parametrize(
+    "ctx, free, total, avail, env, want",
+    [
+        (131072, 23700, 24564, 241 * 1024, {}, True),
+        (163840, 24109, 24564, 241 * 1024, {}, True),
+        (189440, 24124, 24576, 251 * 1024, {}, True),
+        (189440, 23552, 23552, 230 * 1024, {}, True),
+        (189696, 24124, 24576, 251 * 1024, {}, False),  # past 4090 Auto fit ceiling (189440)
+        (130816, 24109, 24564, 241 * 1024, {}, False),
+        (131072, 22000, 24564, 241 * 1024, {}, False),  # occupied 24 GB card (< 23 GiB free)
+        (131072, 23034, 23034, 241 * 1024, {}, False),  # L4 22.5 GiB
+        (131072, 24109, 24564, 229 * 1024, {}, False),  # < 230 GiB available RAM
+        (131072, 30000, 32607, 241 * 1024, {}, False),  # occupied 32 GB card stays < 31 GiB rule
+        (161024, 32111, 32607, 241 * 1024, {}, False),  # 32 GB f16 Auto ceiling (160768) unchanged
+        (131072, 24109, 24564, 241 * 1024, {SWITCH_24G: "0"}, False),
+        (131072, 32111, 32607, 241 * 1024, {SWITCH_24G: "0"}, True),  # 32 GB unaffected
+        (131072, 24109, None, 241 * 1024, {}, False),  # unknown card total stays off
+        (131072, 24109, 0, 241 * 1024, {}, False),
+        (
+            131072,
+            24109,
+            24564,
+            241 * 1024,
+            {"UNSLOTH_DSV41_EXPERT_FIRST": "0"},
+            True,
+        ),  # master switch: caller
+    ],
+)
+def test_24g_fixed_context_window_and_switches(ctx, free, total, avail, env, want):
+    assert (
+        lc._dsv41_fixed_expert_first_ok(
+            requested_ctx = ctx,
+            effective_ctx = ctx,
+            gpu_free_mib = free,
+            gpu_total_mib = total,
+            host_available_mib = avail,
+            env = env,
+        )
+        is want
+    )
+
+
+@pytest.mark.parametrize(
     "shares, want",
     [
         ((0.129, 0.055), True),

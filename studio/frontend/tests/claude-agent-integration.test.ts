@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import "sonner";
-import { createServer } from "vite";
 
 import {
   installLocalStorageFake,
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
@@ -23,7 +23,7 @@ const { buildShortRequest, buildTitleRefreshRequest, buildTitleRequest } = await
   "../src/features/chat/utils/chat-title.ts"
 );
 const claudeAgent = await import("../src/features/chat/claude-agent.ts");
-const vite = await createServer({ server: { middlewareMode: true } });
+const vite = await createSsrServer();
 after(() => vite.close());
 
 function connection(id: string, providerType: string) {

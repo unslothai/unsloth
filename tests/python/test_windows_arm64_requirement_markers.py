@@ -96,14 +96,17 @@ def _markers(group) -> list[str]:
     return [str(r.marker).replace("'", '"') for r in group if r.marker is not None]
 
 
-def _pyproject_extras() -> dict[str, list[Requirement]]:
+def _pyproject() -> dict:
     try:
         import tomllib
     except ModuleNotFoundError:  # pragma: no cover - 3.10 runs use tomli
         import tomli as tomllib
-    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))
+    return tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"]
+
+
+def _pyproject_extras() -> dict[str, list[Requirement]]:
     out = {}
-    for extra, lines in data["project"]["optional-dependencies"].items():
+    for extra, lines in _pyproject()["optional-dependencies"].items():
         out[extra] = [Requirement(l) for l in lines]
     return out
 
@@ -174,16 +177,15 @@ def test_no_row_is_dead_on_arrival(label, reqs):
 # Per source and by shape: "split" = ARM64 row with a different version, "dropped" = absent.
 # studio.txt and pyproject[studio] mirror each other, so a global check would hide a lost row.
 WOA_ROWS_BY_SOURCE = {
-    "extras.txt": {"av": "split", "scikit-learn": "split"},
+    "extras.txt": {"av": "split", "soxr": "dropped"},
     "no-torch-runtime.txt": {"pymupdf": "split", "hf-transfer": "dropped", "sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",
-        "cryptography": "split",
         "pandas": "split",
         "pyarrow": "split",
     },
-    "studio.txt": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
-    "pyproject[studio]": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
+    "studio.txt": {"pandas": "split", "pymupdf": "split"},
+    "pyproject[studio]": {"pandas": "split", "pymupdf": "split"},
     "pyproject[triton]": {"triton-windows": "split"},
     "pyproject[huggingfacenotorch]": {"hf-transfer": "dropped"},
     "pyproject[windows]": {"xformers": "dropped"},
@@ -305,3 +307,65 @@ def test_dropping_a_package_on_woa_drops_it_nowhere_else(extra):
                 f"pyproject[{extra}] {req.name} is dropped on {plat[0]}/{plat[2]}/"
                 f"py{py} too, which is not what the ARM64 marker is for"
             )
+
+
+@pytest.mark.parametrize(
+    "arm64_pc, native, pinned",
+    [
+        (True, False, True),
+        (True, True, False),  # native: only the wheels install.ps1 brings
+        (False, False, False),
+    ],
+)
+def test_x64_python_on_an_arm64_pc_gets_the_x64_pandas_and_pyarrow(
+    monkeypatch, arm64_pc, native, pinned
+):
+    """Its markers say ARM64, whose open rows take releases that Smart App Control may not know yet."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "studio"))
+    import install_python_stack as stack
+
+    monkeypatch.setattr(stack, "_is_windows_arm64", lambda: arm64_pc)
+    monkeypatch.setattr(stack, "_is_win_arm64_interpreter", lambda: native)
+    # Python asks Windows for the processor and can get no answer, unlike uv a moment before.
+    monkeypatch.setattr(stack.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(stack, "_torchvision_lacks_videoreader", lambda version = None: pinned)
+    path, temps = stack._effective_constraints()
+    try:
+        rows = _rows(path)
+        live = [_live(rows, _env(WOA, py)) for py in PYTHONS]
+    finally:
+        for temp in temps:
+            temp.unlink()
+    x64 = _live(_rows(REQ_FILES[2]), _env(("win32", "Windows", "AMD64", "nt"), "3.13"))
+    studio = [
+        _live(_rows(REPO_ROOT / "studio/backend/requirements/studio.txt"), _env(WOA, py))
+        for py in PYTHONS
+    ]
+    for name, opened in (("pandas", "<4,>=3.0"), ("pyarrow", ">=21.0.0")):
+        pin = next(str(r.specifier) for r in x64 if r.name == name)
+        assert pin.startswith("==")
+        for py, selected in zip(PYTHONS, live):
+            found = [str(r.specifier) for r in selected if r.name == name]
+            old = name == "pandas" and tuple(map(int, py.split("."))) < (3, 11)
+            assert found == [pin if pinned or old else opened]
+        for selected in studio:
+            assert all(
+                r.specifier.contains(pin[2:]) for r in selected if r.name == name
+            ), "no version fits both"
+    # Nothing else moves, and the datasets rewrite still applies on top.
+    names = lambda some: sorted(r.name for r in some if r.name not in ("pandas", "pyarrow"))
+    assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+
+
+def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():
+    rows = [Requirement(line) for line in _pyproject()["dependencies"]]
+    rows = [row for row in rows if row.name == "pyarrow"]
+    for plat, py, env in ENVS:
+        live = _live(rows, env)
+        if plat[0] != "win32" or plat == WOA:
+            assert not live, f"{plat[0]}/{plat[2]} must stay as it was"
+            continue
+        pins = [r for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
+        (cap,), ((studio,),) = live, [[s.version for s in r.specifier] for r in pins]
+        allowed = [v for v in (studio, "24.0.0", "25.0.0", "27.0.0") if cap.specifier.contains(v)]
+        assert allowed == [studio, "24.0.0"]

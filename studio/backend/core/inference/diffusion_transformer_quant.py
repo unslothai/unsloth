@@ -1639,14 +1639,34 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 )
 
 
-def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_int8_auto_eager", quant = True
+)
+
+
+def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) -> Optional[str]:
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
         return None
-    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+    for variant, reason in variants:
         if variant.rsplit("/", 1)[-1].strip().lower() == tail:
             return reason
     return None
+
+
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
 
 
 def turing_auto_int8_reason(
@@ -1655,10 +1675,24 @@ def turing_auto_int8_reason(
     base: Optional[str] = None,
 ) -> Optional[str]:
     key = str(family or "").strip().lower()
-    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _variant_reason(
+        _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
+    )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
+    if _only_named_like_a_release(base):
+        return None
     return reason
+
+
+def turing_int8_auto_eager_reason(
+    target: Any, family: Optional[str], base: Optional[str], engaged: Optional[str]
+) -> Optional[str]:
+    """Why an int8 load whose speed is unset runs at `eager` on a Turing card, else None (it stays at `off`)."""
+    if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    key = str(family or "").strip().lower()
+    return _variant_reason(_FAMILY_TURING_INT8_AUTO_EAGER.get(key, ()), base)
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
@@ -1745,9 +1779,12 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151; FLUX.3 Klein also gfx1200 and small gfx1201 cards): others keep bf16
+# (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
+    {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
+)
 # =0 keeps that family's AUTO on bf16.
 RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
 # No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
@@ -1790,8 +1827,8 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    """``rdna_auto_w8a8_reason`` before its compile probe."""
     name = str(family or "").strip().lower()
     reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
@@ -1802,21 +1839,27 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if (
         name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
-    ) and not _rdna_explicit_w8a8_arch_measured(target):
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name, picked = False):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
 
 # Only archs with measured W8A8 rows (kernels accept all gfx11/12); others stay weight-only. Widen per measurement.
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
+# Built at load, no hosted file: families measured on more archs. AUTO takes them through ``ROCM_DISCRETE_ARCH_FAMILIES``.
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
 # Explicit W8A8 rows measured on the compiled tier only; the eager tier (no compile) keeps them weight-only.
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 # W8A8 built from host-resident dense shards (Krea-2 always, Z-Image without its hosted ConvRot file): the fp32
@@ -1830,7 +1873,7 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
     Kill switch UNSLOTH_NATIVE_QUANT_ON_DEVICE=0."""
     if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
         return None
-    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
+    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target, family):
         return None
     try:
         import torch
@@ -1908,24 +1951,74 @@ def fp16_card_w8a8_host_quant_device(
         return None
 
 
-def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def _rdna_explicit_w8a8_arch_measured(
+    target: Any,
+    family: Optional[str] = None,
+    *,
+    picked: bool = True,
+) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
+    archs measured with its hosted file, while that route is on. ``picked`` False: for an AUTO row, without the cards
+    measured only for an int8 the user or the discrete-card rule picked. Never raises."""
     try:
         import torch
 
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_card_measured,
+            rocm_image_hosted_int8_enabled,
+        )
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in RDNA_EXPLICIT_W8A8_ARCHS
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        name = str(family or "").strip().lower()
+        if picked and arch in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS.get(name, frozenset()):
+            return True
+        return bool(
+            name
+            and rocm_image_hosted_int8_enabled()
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, name, picked = picked)
+        )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
 
 
-def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+# Cards where int8 compiles at load, not in its first image. Widen per measurement.
+RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
+
+
+def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RDNA_COMPILE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001 - the first image compiles, as before
+        return False
+
+
+def rdna_explicit_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    *,
+    picked: bool = True,
+) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
-    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own cards in
+    ``rocm_hosted_int8_card_measured``). ``picked`` False: int8 is AUTO's own choice, so a card measured only for
+    the hosted file a user's pick reads keeps the weight-only build."""
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(name)
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
-    if not _rdna_explicit_w8a8_arch_measured(target):
+    picked = picked or name in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS
+    if not _rdna_explicit_w8a8_arch_measured(target, family, picked = picked):
         return None
     return reason
 
@@ -1992,11 +2085,72 @@ def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 
 # "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.
 ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
+# "0" restricts ROCm video hosted W8A8 back to RDNA_EXPLICIT_W8A8_ARCHS (gfx1151 only).
+ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
+# "0" keeps an offloaded AUTO video load on ROCm on the dense shards / weight-only runtime build.
+ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
+# Discrete RDNA4 with 32 GB (R9700). A 16 GB RX 9060 XT made every later LTX-2.5 clip slower with the hosted file.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1201"})
+ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB = 28
 
 
 def rocm_video_hosted_int8_enabled() -> bool:
     raw = (_os.environ.get(ROCM_VIDEO_HOSTED_INT8_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_discrete_w8a8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_DISCRETE_W8A8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_offload_hosted_auto_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
+    """Whether ``target``'s own card (by its ordinal) is a measured ROCm RDNA video W8A8 card. Never raises."""
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
+            return False
+        total = torch.cuda.get_device_properties(ordinal).total_memory
+        return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
+        return False
+
+
+def rdna_video_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    requested: Optional[str],
+    *,
+    offload_auto: bool = False,
+) -> Optional[str]:
+    """Why a video request reads the hosted int8 file as W8A8 on this ROCm RDNA card (explicit int8, or AUTO when the
+    bf16 DiT offloads), else None. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8=0,
+    UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO=0, UNSLOTH_NATIVE_INT8_ACT=0."""
+    norm = normalize_transformer_quant(requested)
+    if norm != TQ_INT8 and not (
+        offload_auto and norm == TQ_AUTO and rocm_video_offload_hosted_auto_enabled()
+    ):
+        return None
+    if not rocm_video_hosted_int8_enabled() or not _rocm_cuda(target):
+        return None
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    if not _rdna_video_w8a8_arch_measured(target):
+        return None
+    return reason
 
 
 def rdna_video_explicit_w8a8_reason(
@@ -2910,6 +3064,9 @@ def quantize_transformer(
             require_bf16 = scheme in _REQUIRE_BF16_SCHEMES,
             require_divisible = divisible,
         )
+        from .diffusion_int8_text_input import without_float_inputs
+
+        filter_fn = without_float_inputs(filter_fn, scheme, family)
         rotated = apply_runtime_convrot(
             transformer, scheme, family, filter_fn, target = target, logger = logger
         )

@@ -3098,6 +3098,9 @@ def _expert_locals(shard):
                     cached = (current, nn.Parameter(current.to_local(), requires_grad = False))
                     shard.frozen[id(current)] = cached
                 local = cached[1]
+                held = current._local_tensor
+                if local.data_ptr() != held.data_ptr() or local.shape != held.shape:
+                    local.data = held  # offload_layers fetched the weight into another slot since
             owner._parameters[name] = local
             saved.append((owner, name, current))
             # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
@@ -3166,6 +3169,8 @@ def _slot_weights(shard, index, weights):
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
+# Per-layer row counts recompile it; a checkpoint recompute then runs a later layer's graph (CheckpointError).
+@torch.compiler.disable
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:
@@ -5631,9 +5636,15 @@ def apply_tensor_parallel(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with tensor parallel is not supported."
         )
+    from .layout_offload import refuse_swapped
+
+    refuse_swapped(model, "tensor parallel")
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
+    from .adafactor_sharded import install_sharded_adafactor
+
+    install_sharded_adafactor()
     config = config or TPConfig()
     if plan is None:
         plan = config.plan
@@ -6826,7 +6837,8 @@ class _SliceReader:
                     f"Unsloth: the checkpoint experts stacked into one tensor ({key[0][0]} ...) differ in shape."
                 )
             return (len(key), sum(s[0] for s in parts)) + tail
-        return tuple(self._open(key).get_slice(key).get_shape())
+        from .bnb_sharded_load import stored_shape
+        return stored_shape(self._open(key).get_slice(key))
 
     def full(self, key):
         t = self._open(key).get_tensor(key)
@@ -6872,11 +6884,15 @@ class _SliceReader:
                     offset += part.shape[0]
             return out
         view = self._open(key).get_slice(key)
-        shape = tuple(view.get_shape())
-        tail = shape[1:]
-        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+        from .bnb_sharded_load import stored_dtype, stored_shape
 
-        itemsize = _SAFETENSORS_DTYPES[view.get_dtype()].itemsize
+        shape = stored_shape(view)
+        tail = shape[1:]
+        itemsize = stored_dtype(view, key).itemsize
+        if view.get_dtype() == "F4":
+            view = self._open(key).get_tensor(
+                key
+            )  # safetensors cannot slice its two-in-one elements
         row_bytes = max(1, math.prod(tail) * itemsize)
         rows = stop - start
         if rows * row_bytes <= _READ_SLICE_BYTES:
@@ -7046,11 +7062,11 @@ def _expert_number(pattern, key):
 
 def _buffer_skeleton(model):
     """The model rebuilt with meta parameters and real buffers (RoPE tables), as from_pretrained builds them."""
-    from accelerate import init_empty_weights
+    from ._meta_init import init_empty_weights_no_alloc
 
     dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
     previous = torch.get_default_dtype()
-    with torch.random.fork_rng(devices = []), init_empty_weights(include_buffers = False):
+    with torch.random.fork_rng(devices = []), init_empty_weights_no_alloc():
         torch.set_default_dtype(dtype)
         try:
             return type(model)(copy.deepcopy(model.config))
@@ -7086,12 +7102,14 @@ def _fill_from_checkpoint(
     fallback = "full load, then apply_tensor_parallel",
     host = (),
     stacked_experts = False,
+    take_in = None,
 ):
     """Fill a meta model from its safetensors checkpoint. `read_local(old, reader, key)` returns this rank's
     Parameter for a sharded tensor (reading only its bytes) or None, and then the tensor is read whole.
     A bitsandbytes Linear4bit weight (pre-quantized checkpoint) is `reader.quant.module(old)`; read whole it is
     the Params4bit transformers builds. Whole 16-bit tensors are read in row slices (no whole-table host copy);
-    those whose id is in `host` go to host memory instead of `device`. Meta buffers come from the checkpoint
+    those whose id is in `host` go to host memory instead of `device` (4-bit ones through `take_in`, which moves a
+    weight just built on `device`). Meta buffers come from the checkpoint
     or a meta-parameter skeleton of the same class (RoPE tables). Returns (reader, sharded numel, whole numel)."""
     from .bnb_sharded_load import QuantReads, quantized_weights
 
@@ -7173,6 +7191,8 @@ def _fill_from_checkpoint(
         if new is None and quantized_module is not None:
             new = reader.quant.whole(key, quantized_module, device)
             full_numel += old.numel()
+            if take_in is not None and id(old) in host:
+                take_in(new)
         elif new is None:
             target = torch.device("cpu") if id(old) in host else device
             value = reader.full_to(key, old.dtype, target)
@@ -8307,7 +8327,14 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         if quantized is not None:
             reader = _SliceReader(_checkpoint_index(name, kwargs))
             loaded = prequantized_skeleton(
-                original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
+                original,
+                cls,
+                name,
+                args,
+                kwargs,
+                kwargs["config"],
+                meta_state_dict(reader),
+                files = reader.index.values(),
             )
         else:
             kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))
@@ -9673,6 +9700,9 @@ def _tp_resume_payload(self, checkpoint):
     cached = self.__dict__.get("_unsloth_tp_resume")
     if cached is not None and cached[0] == checkpoint:
         return cached[1]
+    from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+    refuse_adafactor_on_another_layout(self, checkpoint)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(checkpoint, rank)
     payload, error = None, None
@@ -9805,6 +9835,35 @@ def _tp_load_best_model(self):
         self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
+def _load_regrouped_optimizer_state(trainer, optimizer, saved):
+    """_load_optimizer_local_state, after matching the saved parameter groups to a changed embedding split."""
+    from .fsdp2_native import _inner_optimizer, split_param_groups
+
+    inner = _inner_optimizer(optimizer)
+    if "packed_shapes" in saved:
+        saved = _tp_unpack_adam_shards(inner, saved)
+    groups = saved.get("param_groups", ())
+    # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
+    from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
+
+    torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
+    dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
+    if dense_reader and (
+        any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
+    ):
+        from .portable_resume import _adamw_4bit, _remap_embedding_bits
+        numels = _adamw_4bit().embedding_numels(trainer.model)
+        saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups, numels = numels)
+    if getattr(inner, "_embedding_numels", ()):
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        from .portable_resume import _remap_embedding_bits
+        if isinstance(inner, AdamW4bitFromTrainer):
+            saved = _remap_embedding_bits(trainer, inner, saved, split_param_groups)
+    from .portable_resume import _prepare_packed_adam
+
+    _load_optimizer_local_state(optimizer, _prepare_packed_adam(trainer, inner, saved))
+
+
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     import os
 
@@ -9815,32 +9874,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     if payload is _PORTABLE:
         _load_portable_optimizer(self.model, self.optimizer, checkpoint, trainer = self)
     elif payload.get("optimizer") is not None:
-        from .fsdp2_native import _inner_optimizer, split_param_groups
-
-        saved = payload["optimizer"]
-        inner = _inner_optimizer(self.optimizer)
-        if "packed_shapes" in saved:
-            saved = _tp_unpack_adam_shards(inner, saved)
-        groups = saved.get("param_groups", ())
-        # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
-
-        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
-        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
-        if dense_reader and (
-            any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
-        ):
-            from .portable_resume import _adamw_4bit, _remap_embedding_bits
-            numels = _adamw_4bit().embedding_numels(self.model)
-            saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
-        if getattr(inner, "_embedding_numels", ()):
-            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-            from .portable_resume import _remap_embedding_bits
-            if isinstance(inner, AdamW4bitFromTrainer):
-                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
-        from .portable_resume import _prepare_packed_adam
-
-        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
+        _load_regrouped_optimizer_state(self, self.optimizer, payload["optimizer"])
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)

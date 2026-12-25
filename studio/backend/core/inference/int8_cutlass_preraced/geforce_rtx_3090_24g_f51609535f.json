@@ -1,0 +1,117 @@
+{
+ "card": {
+  "capability": "8.6",
+  "driver": "cuda13020,nvrm595.91.07",
+  "mem_gib": 24,
+  "name": "NVIDIA GeForce RTX 3090",
+  "power_w": "350"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 3090|8.6|mem_gib=24|2.13.0+cu130|13.0|3.7.1|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(128, 128, 64, 8, 4, 4)+()+fix=False|9c9621df2de3f0f72149",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "library": "1.0.2",
+ "race": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": 8,
+   "2048": null,
+   "4096": 9,
+   "4224": 5,
+   "512": 8
+  },
+  "(27648, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": 8,
+   "4096": 12,
+   "4608": null,
+   "512": 2
+  },
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 10,
+   "512": 2
+  },
+  "(3072, 12288, 'torch.float32', 'torch.float32', False)": {
+   "16384": 12,
+   "4096": 1,
+   "4608": 2,
+   "512": 8
+  },
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": 5,
+   "2048": 2,
+   "4096": 8,
+   "4224": 5,
+   "512": 10
+  },
+  "(3072, 7680, 'torch.float32', 'torch.float32', False)": {
+   "16384": 12,
+   "2048": 6,
+   "4096": 8,
+   "512": 5
+  },
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": {
+   "16384": 8,
+   "2048": 6,
+   "4096": 1,
+   "4224": 0,
+   "512": 8
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 2,
+   "512": 6
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": 12,
+   "4096": 6,
+   "512": 6
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 2,
+   "512": 6
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 1,
+   "512": 6
+  },
+  "(9216, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": "unseen",
+   "4096": null,
+   "512": 10
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ],
+  "(27648, 3072, 'torch.float32', 'torch.float32', False)": [
+   4608
+  ],
+  "(3072, 12288, 'torch.float32', 'torch.float32', False)": [
+   4608
+  ],
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ],
+  "(3072, 7680, 'torch.float32', 'torch.float32', False)": [
+   2048
+  ],
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ]
+ },
+ "source": {
+  "extended": "Vast RTX 3090 (350 W, driver 620.85), Studio 1e0539b1e7: the shipped FLUX.3 Klein points carried over unchanged; FLUX.2-klein-4B int8 1024x1024 batch 1 and batch 4 raced at load (full race: DEFER=0, PRICE=0, HUGE_IDLE=0, HUGE_LATER=0), exported with this tree's exporter; new batch-4 rows appended after the shipped ones",
+  "extended_h3_video": "Vast RTX 3090 (350.00 W, 2026-12-17), Studio c71c912fbd + the video seed patch: MiniMax-H3 video Auto defaults 864x480x124 and 960x544x124 raced at load from a fresh race cache, exported with this tree's exporter; H3 video shapes appended after the shipped ones, shipped points unchanged",
+  "library": "Raced with library 1.0.0 (key field c2859fc761dfdb11cd00); re-keyed to 1.0.2, whose sm_80 / sm_86 / sm_89 GEMM kernels are byte identical",
+  "note": "Vast 3090 (NVIDIA GeForce RTX 3090), Studio 51c371cf34, FLUX.3 Klein + Klein base 1024x1024 int8, two default sessions each"
+ }
+}

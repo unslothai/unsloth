@@ -19,6 +19,8 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("mmq_few_multi_launch")
+
 KEY = "GGML_CUDA_MMQ_FEW_MULTI"
 CELLS = {
     "m32": "cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|pin_oi_lib",
@@ -33,6 +35,7 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("mmq_few_multi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
@@ -65,7 +68,9 @@ def _set(row, pre = ""):
 
 
 def _spec_types(argv):
-    return {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--spec-type"}
+    return {
+        t for i, a in enumerate(argv[:-1]) if a == "--spec-type" for t in argv[i + 1].split(",")
+    }
 
 
 @pytest.mark.parametrize("cell", ["m32", "m24", "m32_win"])

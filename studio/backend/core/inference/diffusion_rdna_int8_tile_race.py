@@ -19,7 +19,9 @@ CUTLASS race thread, which runs it once a render has ended and Studio has been i
 key's shape (exact int32 accumulation and the same fp32 epilogue, so the verdict does not depend on the values), stores
 the verdict as an inline race would, and publishes the winner before the next render is let in; that render re-records
 its CUDA graphs. A stored winner is re-checked the same way in a unit, on today's tile until it passes. A render that
-arrives stops an idle-spell unit at its next timing round; nothing of it is stored and it runs again later. Not armed
+arrives stops a unit after its step in flight (one tile's check or one timing round; a unit between back-to-back
+renders: once that render waited ``diffusion_int8_cutlass_defer._QUOTA_SLICE_S``); the steps it finished stay in memory
+and it goes on from them later. Not armed
 (video) or ``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_DEFER=0``: the race runs inline as before."""
 
 from __future__ import annotations
@@ -97,7 +99,7 @@ _DEFERRED: dict = {}
 
 
 class _Preempted(Exception):
-    """A render arrived while an idle-spell unit was timing: its partial race is dropped."""
+    """A render arrived while a unit was timing: its finished steps stay in the unit's ``part``."""
 
 
 def race_mode() -> str:
@@ -133,7 +135,7 @@ def row_bucket(m: int) -> int:
 def _store() -> Any:
     if _STORE[0] is None:
         from .diffusion_probe_cache import Namespace
-        _STORE[0] = Namespace("rdna_int8_tiles", _SOURCES)
+        _STORE[0] = Namespace("rdna_int8_tiles", _SOURCES, quant_sources = False)
     return _STORE[0]
 
 
@@ -196,18 +198,23 @@ def _time_ms(
     torch,
     fns: dict,
     stop = None,
+    got: Optional[dict] = None,
 ) -> dict:
     """Median ms per arm. Syncs only the current stream: a device-wide sync can break a sibling capture. ``stop()``
-    true between rounds (a render arrived at an idle-spell unit) raises ``_Preempted``."""
+    true between rounds (a render arrived) raises ``_Preempted``; ``got`` keeps the finished rounds for the next try."""
     stream = torch.cuda.current_stream()
     for f in fns.values():
         f()
     stream.synchronize()
     names = list(fns)
-    got: dict = {nm: [] for nm in names}
-    for r in range(_ROUNDS):
+    got = {} if got is None else got
+    if set(got) != set(names):
+        got.clear()
+        got.update({nm: [] for nm in names})
+    for r in range(min(len(v) for v in got.values()), _ROUNDS):
         if stop is not None and stop():
             raise _Preempted()
+        took: dict = {}
         for nm in names if r % 2 == 0 else names[::-1]:
             e0 = torch.cuda.Event(enable_timing = True)
             e1 = torch.cuda.Event(enable_timing = True)
@@ -216,7 +223,9 @@ def _time_ms(
                 fns[nm]()
             e1.record(stream)
             e1.synchronize()
-            got[nm].append(e0.elapsed_time(e1) / _REPS)
+            took[nm] = e0.elapsed_time(e1) / _REPS
+        for nm, ms in took.items():
+            got[nm].append(ms)
     return {nm: statistics.median(v) for nm, v in got.items()}
 
 
@@ -263,9 +272,14 @@ def _race(
     n,
     k,
     stop = None,
+    part: Optional[dict] = None,
 ) -> tuple:
-    """(winning tile or None, record). ``record["errors"]`` counts candidates that raised (such a race is not stored)."""
-    rec: dict = {"m": int(m), "today": list(today_cfg), "equal": {}, "ms": {}, "errors": 0}
+    """(winning tile or None, record). ``record["errors"]`` counts candidates that raised (such a race is not stored).
+    ``part``: the checked tiles and timed rounds of an earlier try that ``stop`` ended; the race goes on from them."""
+    part = {} if part is None else part
+    rec: dict = part.setdefault(
+        "rec", {"m": int(m), "today": list(today_cfg), "equal": {}, "ms": {}, "errors": 0}
+    )
     ref = torch.empty_like(out)
     launch(today_cfg, xq, xs, wq, ws, bias, ref, m, n, k)
     scratch = torch.empty_like(out)
@@ -274,6 +288,11 @@ def _race(
         if tile == tuple(today_cfg):
             continue
         name = "x".join(map(str, tile))
+        arm = lambda t = tile: launch(t, xq, xs, wq, ws, bias, scratch, m, n, k)  # noqa: E731
+        if name in rec["equal"]:
+            if rec["equal"][name] is True:
+                fns[tile] = arm
+            continue
         if stop is not None and stop():
             raise _Preempted()
         try:
@@ -286,12 +305,16 @@ def _race(
             continue
         rec["equal"][name] = ok
         if ok:
-            fns[tile] = lambda t = tile: launch(t, xq, xs, wq, ws, bias, scratch, m, n, k)
+            fns[tile] = arm
     del ref
     if len(fns) == 1:
         rec["pick"] = None
         return None, rec
-    ms = _time_ms(torch, fns) if stop is None else _time_ms(torch, fns, stop)
+    ms = (
+        _time_ms(torch, fns)
+        if stop is None
+        else _time_ms(torch, fns, stop, part.setdefault("rounds", {}))
+    )
     rec["ms"] = {
         ("today" if nm == "today" else "x".join(map(str, nm))): round(v, 4) for nm, v in ms.items()
     }
@@ -448,6 +471,7 @@ def _defer(
             # idle spells first: only a client busy past this many renders waits for one key per render
             drain = False,
             promote_after = _DEFER_TRICKLE_AFTER,
+            resumable = True,
         )
         with defer._COND:
             job = defer._JOBS.get((int(index), owner, "idle"))
@@ -529,7 +553,10 @@ def _run_unit(torch, launch, spec: dict, key: tuple, stop) -> tuple:
         if same:
             return tile, dict(spec["stored"] or {}, source = "stored", recheck_equal = True)
         # a stored winner that no longer reproduces today's output is never served: race the key again
-    win, rec = _race(torch, launch, today, xq, xs, wq, ws, bias, out, m, n, k, stop = stop)
+        spec["kind"] = "race"
+    win, rec = _race(
+        torch, launch, today, xq, xs, wq, ws, bias, out, m, n, k, stop, spec.setdefault("part", {})
+    )
     with _LOCK:
         _STATE["races"] += 1
     if not rec["errors"] and _store().put(

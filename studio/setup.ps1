@@ -2614,6 +2614,17 @@ function Get-VenvTorchCudaTag {
     } catch { return $null }
 }
 
+# "2.16.0+cu132" from version.py, else "".
+function Get-VenvTorchCudaVersion {
+    param([string]$VenvPath)
+    if (-not $VenvPath) { return "" }
+    try {
+        $verPy = Join-Path $VenvPath "Lib/site-packages/torch/version.py"
+        $m = [regex]::Match((Get-Content -LiteralPath $verPy -Raw -ErrorAction Stop), "__version__\s*=\s*'([^']*\+cu[0-9]+)'")
+        return $m.Groups[1].Value
+    } catch { return "" }
+}
+
 function Test-VenvTorchIsCuda {
     param([string]$VenvPath)
     return [bool](Get-VenvTorchCudaTag -VenvPath $VenvPath)
@@ -2872,6 +2883,16 @@ function Test-LlamaBuildToolsMissing {
 
 function Test-SetupConsoleHeadless {
     return (-not [Environment]::UserInteractive) -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected
+}
+
+# The index leaf that keeps a working torch 2.15 / 2.16 on a CUDA 13 driver, else $null. cu130 stops at 2.14, so
+# "repairing" such a build to cu130 downgrades it; cu135 has no torchaudio and cu134 has the same torch release.
+function Get-KeptNewerCudaTag {
+    param([string]$TorchVersion, [string]$ExpectedTag, [bool]$WinArm64)
+    if ($WinArm64 -or $ExpectedTag -notmatch '^cu13\d$') { return $null }
+    if ($TorchVersion -notmatch '^2\.(?:15|16)\.\d+\+(cu13[245])$') { return $null }
+    if ($Matches[1] -eq "cu135") { return "cu134" }
+    return $Matches[1]
 }
 
 # Windows on ARM installs NVIDIA's pinned win_arm64 build (e.g. +cu134), not the $CuTag leaf.
@@ -4590,6 +4611,7 @@ $script:IsIntelXpu = $false
 $script:PreservedXpuVenv = $false
 # Declared here: read on every run, assigned only on some (StrictMode).
 $script:PreservedInstallerTorchTag = $null
+$script:KeptNewerCudaTag = $null
 $IntelGpuLabel = $null
 if (-not $HasNvidiaSmi -and -not $AmdHasGpuWheels) {
     try {
@@ -6045,16 +6067,20 @@ function Test-WoaPairsWithTorchParity {
         $verdict = & $admits $TorchVersion $TorchRequirement
         if ($null -ne $verdict) { return [bool]$verdict }
     }
-    # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M.
+    # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M,
+    # and 0.29.2 or a later 0.29 to every torch from 2.15 on (there is no 0.30).
     $rel = {
         param($v)
-        $m = [regex]::Match($v, '^(\d+)\.(\d+)')
-        if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value) } else { return $null }
+        $m = [regex]::Match($v, '^(\d+)\.(\d+)(?:\.(\d+))?')
+        if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]("0" + $m.Groups[3].Value)) } else { return $null }
     }
     $t = & $rel $TorchVersion; $o = & $rel $OtherVersion
     if (-not $t -or -not $o) { return $false }
     switch (($Project -replace '[-_.]+', '-').ToLowerInvariant()) {
-        "torchvision" { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15))) }
+        "torchvision" {
+            if ($t[1] -ge 15) { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq 29) -and ($o[2] -ge 2)) }
+            return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15)))
+        }
         "torchaudio"  { return (($o[0] -eq $t[0]) -and ($o[1] -eq $t[1])) }
         default       { return $true }
     }
@@ -6825,6 +6851,8 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
             substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
             substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            # Get-KeptNewerCudaTag reads the release, which the failed probe did not print.
+            $torchVer = Get-VenvTorchCudaVersion -VenvPath $VenvDir
             # A half-written torch leaves a +cu* version.py too; force the reinstall.
             if ($_verProbe -and -not $_verProbe.TimedOut) {
                 $script:TorchImportDefinitivelyFailed = $true
@@ -6864,6 +6892,11 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             }
         } elseif ($HasNvidiaSmi) {
             $expectedTorchTag = Get-PytorchCudaTag
+            $_newerTag = Get-KeptNewerCudaTag -TorchVersion $torchVer -ExpectedTag $expectedTorchTag -WinArm64 (Test-WinArm64Venv)
+            if ($_newerTag) {
+                $script:KeptNewerCudaTag = $_newerTag
+                $expectedTorchTag = $installedTorchTag
+            }
             if (-not $expectedTorchTag) {
                 $_expectedKnown = $false
                 $expectedTorchTag = $installedTorchTag
@@ -7821,12 +7854,19 @@ function Get-TritonWindowsRocmSpec {
 }
 
 # Defined before the fast path, which reads it too.
+# torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+function Get-KeptTorchvisionSpec {
+    param([int]$TorchMinor)
+    if ($TorchMinor -ge 15) { return "torchvision>=0.29.2,<0.30.0" }
+    return "torchvision==0.$($TorchMinor + 15).*"
+}
+
 function Get-TritonWindowsSpec {
     param([string]$TorchVersion, [bool]$WinArm64 = $false)
     if ($WinArm64) {
         # Same per-torch-minor upper bound as x64 (a triton-windows built for a newer torch does not pair with
         # this one), floored at the first win_arm64 wheel. Torch below 2.14 has no win_arm64 pairing, and a minor
-        # the x64 table does not name yet (2.16 dev from the nightly index) keeps the open floor too.
+        # the x64 table does not name yet keeps the open floor too.
         $x64Spec = Get-TritonWindowsSpec -TorchVersion $TorchVersion
         if ($x64Spec -match '^triton-windows>=3\.(\d+),<(\S+)$' -and [int]$Matches[1] -ge 8) {
             $woaFloor = if ([int]$Matches[1] -eq 8) { "3.8.0.post28" } else { "3.$($Matches[1])" }
@@ -7840,6 +7880,7 @@ function Get-TritonWindowsSpec {
             13 { return "triton-windows>=3.7,<3.8" }
             14 { return "triton-windows>=3.8,<3.9" }
             15 { return "triton-windows>=3.9,<3.10" }
+            16 { return "triton-windows>=3.9,<3.10" }
         }
     }
     return "triton-windows<3.7"
@@ -7910,7 +7951,10 @@ function Get-TritonRuntimeState {
     # Paired = healthy, a final 3.8.x release (no dev / rc) and make_block_ptr present, not 3.9's raise-only stub
     # (its message is a constant of the function body; a docstring that mentions the removal does not count).
     # A failing import exits non-zero, which reads as neither. No double quotes: the probe helper wraps $Code in them.
-    $code = "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
+    # Smart App Control refuses Triton's rocm-sdk.exe with an error Triton does not catch: ask rocm_sdk via Python instead.
+    $code = "import subprocess as s, sys; o = s.check_output; " +
+        "s.check_output = lambda c, *a, **k: o([sys.executable, '-m', 'rocm_sdk', *c[1:]] if c[0] == 'rocm-sdk' else c, *a, **k); " +
+        "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
         "v = getattr(t, '__version__', '') or ''; " +
         "h = getattr(tl, '__file__', None) is not None and callable(getattr(t, 'jit', None)) and callable(getattr(tl, 'program_id', None)); " +
         "f = getattr(tl, 'make_block_ptr', None); c = getattr(inspect.unwrap(f), '__code__', None) if callable(f) else None; " +
@@ -8260,6 +8304,8 @@ if ($PinnedTorchIndexUrl) {
 } elseif ($script:PreservedXpuVenv) {
     # Kept +xpu venv on hybrid NVIDIA+Arc: stay on xpu ahead of the NVIDIA arm. install.ps1 converts.
     $CuTag = "xpu"
+} elseif ($script:KeptNewerCudaTag) {
+    $CuTag = $script:KeptNewerCudaTag
 } elseif ($script:PreservedInstallerTorchTag) {
     # Select the family the stale check kept, so the AMD and XPU arms do not force-reinstall over it.
     $CuTag = if (Test-CudaFamilyLeaf $script:PreservedInstallerTorchTag) { $script:PreservedInstallerTorchTag } else { "cpu" }
@@ -8423,7 +8469,13 @@ if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {
         # Ties between CUDA builds of one release go to the newest this driver runs, as in install.ps1.
         $_woaMaxCuda = ""
         try { $_woaMaxCuda = [string](Get-LlamaDriverMaxCuda) } catch { $_woaMaxCuda = "" }
-        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -MaxCuda $_woaMaxCuda
+        # Same ceiling as install.ps1; raise them together.
+        $WoaTorchCeiling = "2.16.0.dev0"
+        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Below $WoaTorchCeiling -MaxCuda $_woaMaxCuda
+        # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+        if (-not $_woaTorchV -or $_woaTorchV -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+            $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -MaxCuda $_woaMaxCuda
+        }
         if ($_woaTorchV) {
             $WinArm64TorchSpec = "torch==$_woaTorchV"
             $_woaVisionV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Project "torchvision" -PairWith $_woaTorchV
@@ -8517,7 +8569,7 @@ if ($ROCmIndexUrl) {
         $_keptMinor = [int](($env:UNSLOTH_KEPT_TORCH -split '\.')[1])
         if (-not ($ROCmTorchSpec -match 'torch>=2\.11' -and $_keptMinor -lt 11)) {
             $ROCmTorchSpec  = "torch==$($env:UNSLOTH_KEPT_TORCH)"
-            $ROCmVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+            $ROCmVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
             $ROCmAudioSpec  = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
             $_rocmKeptActive = $true
         }
@@ -8668,7 +8720,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if ($env:UNSLOTH_KEPT_TORCH -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($env:UNSLOTH_KEPT_TORCH -split '\.')[1])
         $cpuTorchSpec  = "torch==$($env:UNSLOTH_KEPT_TORCH)"
-        $cpuVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cpuVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         $cpuAudioSpec  = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cpuKeptActive = $true
     }
@@ -8730,7 +8782,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
         # download.pytorch.org win_amd64: cu126 2.6-2.14, cu128 2.7-2.11, cu129 2.8-2.9, cu130 2.9-2.14.
         # cu130 tops out at the minor below install.ps1 $Cu130TorchCeiling (exclusive, "2.15.0"), so both keep
         # the same releases; raise them together once a 2.15 cu130 win_amd64 wheel is published.
-        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14) }[[string]$CuTag]
+        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14); "cu132" = @(12, 16); "cu134" = @(15, 16) }[[string]$CuTag]
         if ($_keptRange -and $_residentProbe.Ok -and ($_residentProbe.Output -match '(?m)^(2\.(\d+)\.\d+)(\+\S*)?\s*$') -and
                 [int]$Matches[2] -ge $_keptRange[0] -and [int]$Matches[2] -le $_keptRange[1]) {
             $_cudaKeptRelease = $Matches[1]
@@ -8740,7 +8792,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if (-not $WinArm64Venv -and $_cudaKeptRelease -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($_cudaKeptRelease -split '\.')[1])
         $cudaTorchSpec = "torch==$_cudaKeptRelease"
-        $cudaVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cudaVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
         $cudaAudioSpec = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cudaKeptActive = $true
@@ -9355,7 +9407,7 @@ function Repair-SidecarTiktoken {
     Invoke-MirrorFallback
     # Cleared first, or a stale nonzero would retire the sidecar.
     $global:LASTEXITCODE = 0
-    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken 2>&1 | Out-String
+    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken --only-binary tiktoken 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         if (Remove-SidecarTiktoken -TargetDir $TargetDir) {
             substep "Could not install tiktoken into $DirName/ -- Qwen tokenizers may fail" "Yellow"
@@ -9440,12 +9492,13 @@ function Install-T5Sidecar {
             Exit-SetupFailure "Could not install $pkg into $DirName"
         }
     }
+    # Wheel only, so setup never compiles it: PyPI has none for Windows on ARM.
     if ($script:UnslothVerbose) {
-        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken
+        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken
         $tiktokenInstallExit = $LASTEXITCODE
         $output = ""
     } else {
-        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken | Out-String
+        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken | Out-String
         $tiktokenInstallExit = $LASTEXITCODE
     }
     if ($tiktokenInstallExit -ne 0) {
@@ -9954,6 +10007,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 } elseif ($env:UNSLOTH_SKIP_WHISPER_INSTALL -eq "1") {
     substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    try { Set-Content -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Value "skipped" -Encoding ascii -ErrorAction Stop } catch {}
 } elseif ($RuntimeRootIsCustom -and (Test-Path -LiteralPath $WhisperInstaller) -and
         (Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -NonFatal -IsCustom $RuntimeRootIsCustom) -eq "Denied") {
     # Never fatal: only the denial is caught here; an unowned tree still stops.
@@ -9963,6 +10018,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     if ($RuntimeRootIsCustom) {
         Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -IsCustom $RuntimeRootIsCustom
     }
+    Remove-Item -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Force -ErrorAction SilentlyContinue
     $whisperArgs = @($WhisperInstaller, "--install-dir", $WhisperCppDir)
     if ($env:UNSLOTH_WHISPER_RELEASE_TAG) {
         $whisperArgs += @("--published-release-tag", $env:UNSLOTH_WHISPER_RELEASE_TAG)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import hashlib
 import os
@@ -38,7 +39,12 @@ from .engine_install import (
     support_reason,
 )
 from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
-from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
+from .chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    THOUGHT_PROBE_TOOL,
+    compile_runtime_chat_template,
+    drops_thinking_after_tool_result,
+)
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -882,6 +888,28 @@ def _rendered_thought_closers(
             close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag)
         )
     )
+
+
+@functools.lru_cache(maxsize = 16)
+def template_drops_thinking_after_tool_result(template: str) -> bool:
+    def render(messages, thinking, add_generation_prompt):
+        for call in (call for message in messages for call in message.get("tool_calls", ())):
+            # Templates read an object, which llama.cpp parses the string into.
+            call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+        try:
+            return compile_runtime_chat_template(template).render(
+                messages = messages,
+                tools = [THOUGHT_PROBE_TOOL],
+                add_generation_prompt = add_generation_prompt,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = thinking,
+                thinking = thinking,
+            )
+        except Exception:
+            return None
+
+    return drops_thinking_after_tool_result(render)
 
 
 def chat_template_kwargs_for_probe(body: dict) -> dict:
@@ -1776,6 +1804,10 @@ class ManagedEngine:
             self.continue_final_message(body)
         return self._tokenize(body), self.model
 
+    @property
+    def prompt_progress(self) -> bool:
+        return self.server is not None and self.server.prompt_progress
+
     def generate(
         self,
         *,
@@ -1783,6 +1815,7 @@ class ManagedEngine:
         system_prompt = "",
         cancel_event = None,
         stats_holder = None,
+        perf_callback = None,
         **params,
     ):
         if params.get("tools") or params.get("use_adapter") is not None:
@@ -1852,6 +1885,8 @@ class ManagedEngine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if perf_callback is not None and self.prompt_progress:
+            payload["return_progress"] = True
         if system_prompt:
             payload["messages"] = [{"role": "system", "content": system_prompt}, *messages]
         for key in (
@@ -1889,6 +1924,7 @@ class ManagedEngine:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
         from .external_provider import StudioTimingClock
+        from .llama_cpp import _report_live_llama_timings
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -1897,6 +1933,8 @@ class ManagedEngine:
         clock = StudioTimingClock()
         engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+            if isinstance(event.get("prompt_progress"), dict):
+                _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
                 if isinstance(event.get("timings"), dict):
                     engine_timed = True

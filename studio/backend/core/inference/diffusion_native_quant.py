@@ -131,6 +131,9 @@ def _median_call_s(
 ) -> float:
     import time
 
+    from . import card_room_ahead
+
+    card_room_ahead.settle()
     times = []
     for _ in range(reps):
         sync()
@@ -623,6 +626,7 @@ def native_linear_class():
     from torch.nn import functional as F
 
     from . import diffusion_int8_cutlass as cut16
+    from . import diffusion_native_rotq_sm75 as rotq75
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -1083,9 +1087,41 @@ def native_linear_class():
                 start = stop
             return out
 
+        def _forward_rotq75(self, x2: Any, rows: int, bias: Any) -> Any:
+            """sm75 fp32, rotated: one-pass codes + CUTLASS GEMM; None keeps the compiled ``_w8a8_rows``."""
+            if x2.dtype != torch.float32 or not self.rot_group:
+                return None
+            if _autocast_on(x2):
+                return None
+            ws = self.weight_scale.view(torch.float32)
+
+            def run(part: Any) -> Any:
+                return rotq75.linear_fp32(self, part, self.rot_group, self.weight_q, ws, bias)
+
+            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+                out = run(x2)
+            else:
+                out = None
+                start = 0
+                for part in torch.tensor_split(x2, -(-rows // chunk)):
+                    got = run(part)
+                    if got is None:
+                        return None
+                    if out is None:
+                        out = got.new_empty(rows, self.out_features)
+                    stop = start + part.shape[0]
+                    out[start:stop].copy_(got)
+                    del got
+                    start = stop
+            if out is not None:
+                _FUSED_STATE["calls"] = _FUSED_STATE.get("calls", 0) + 1
+            return out
+
         def _cutlass16_rows(self, codes: Any, x2: Any, rot_h: Any, _cut: Any) -> Any:
             try:
-                xq, xs = codes(x2, rot_h)
+                fused = rotq75.codes(x2, self.rot_group) if rot_h is not None else None
+                xq, xs = codes(x2, rot_h) if fused is None else fused
             except torch.cuda.OutOfMemoryError:
                 raise
             except Exception:  # noqa: BLE001 - a compile failure keeps the compiled ``_w8a8_rows``
@@ -1137,6 +1173,9 @@ def native_linear_class():
             if out is not None:
                 return out.reshape(*x.shape[:-1], self.out_features)
             bias = self.bias.detach() if self.bias is not None else None
+            out = self._forward_rotq75(x2, rows, bias)
+            if out is not None:
+                return out.reshape(*x.shape[:-1], self.out_features)
             chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(in_f, self.out_features)
             try:
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:

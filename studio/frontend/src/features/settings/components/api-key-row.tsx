@@ -15,12 +15,13 @@ import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
+  ArrowDataTransferHorizontalIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ApiKey } from "../api/api-keys";
+import type { ApiKey, ApiKeyAccess } from "../api/api-keys";
 
 type SettingsT = ReturnType<typeof useT>;
 
@@ -100,16 +101,20 @@ export function ApiKeyRow({
   onRevoke,
   onRegenerate,
   onRename,
+  onAccessChange,
 }: {
   apiKey: ApiKey;
   onRevoke: (key: ApiKey) => void;
   onRegenerate: (key: ApiKey) => void;
   onRename: (key: ApiKey) => void;
+  onAccessChange: (key: ApiKey, access: ApiKeyAccess) => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const prefix = `sk-unsloth-${apiKey.key_prefix}`;
   const expired = isExpired(apiKey.expires_at);
+  const inferenceOnly = (apiKey.access ?? "full") !== "full";
+  const switchesModels = apiKey.access === "inference_switch";
   return (
     <div
       className={cn(
@@ -131,12 +136,20 @@ export function ApiKeyRow({
         >
           {apiKey.name}
         </span>
-        {apiKey.access === "inference" && (
+        {inferenceOnly && (
           <span
             className="shrink-0 rounded-full border px-1.5 text-ui-11 text-muted-foreground"
-            title={t("settings.apiKeys.accessInferenceHint")}
+            title={t(
+              switchesModels
+                ? "settings.apiKeys.accessSwitchHint"
+                : "settings.apiKeys.accessInferenceHint",
+            )}
           >
-            {t("settings.apiKeys.accessInferenceBadge")}
+            {t(
+              switchesModels
+                ? "settings.apiKeys.accessSwitchBadge"
+                : "settings.apiKeys.accessInferenceBadge",
+            )}
           </span>
         )}
       </div>
@@ -159,13 +172,16 @@ export function ApiKeyRow({
           <Button
             variant="ghost"
             size="sm"
-            className="size-7 p-0 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100 max-sm:!opacity-100 max-sm:size-9"
+            className="size-7 p-0 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100 max-sm:!opacity-100 pointer-coarse:opacity-100 max-sm:size-9"
             aria-label={t("settings.apiKeys.actionsFor", { name: apiKey.name })}
           >
             <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          className={inferenceOnly ? "w-56" : undefined}
+        >
           <DropdownMenuItem onClick={() => onRename(apiKey)}>
             <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5 mr-2" />
             {t("common.rename")}
@@ -182,6 +198,26 @@ export function ApiKeyRow({
             <HugeiconsIcon icon={Copy01Icon} className="size-3.5 mr-2" />
             {t("settings.apiKeys.copyPrefix")}
           </DropdownMenuItem>
+          {inferenceOnly && (
+            <DropdownMenuItem
+              onClick={() =>
+                onAccessChange(
+                  apiKey,
+                  switchesModels ? "inference" : "inference_switch",
+                )
+              }
+            >
+              <HugeiconsIcon
+                icon={ArrowDataTransferHorizontalIcon}
+                className="size-3.5 mr-2"
+              />
+              {t(
+                switchesModels
+                  ? "settings.apiKeys.accessSwitchStop"
+                  : "settings.apiKeys.accessSwitchAllow",
+              )}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={() => onRegenerate(apiKey)}>
             <HugeiconsIcon icon={Refresh01Icon} className="size-3.5 mr-2" />
             {t("settings.apiKeys.regenerateToken")}

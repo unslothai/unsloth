@@ -134,7 +134,7 @@ def test_old_build_without_the_pin_gets_no_env(lib_dir):
 
 
 def test_marker_joins_the_shared_libllama_scan():
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     registered = []
     for node in ast.walk(tree):
@@ -154,7 +154,7 @@ def test_marker_joins_the_shared_libllama_scan():
 
 def test_launch_loop_applies_the_guard_to_the_spawned_env():
     """The llama-server spawn loop routes its per-attempt env through _dsv41_bos_sink_guard_env."""
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     hits = []
     for node in ast.walk(tree):

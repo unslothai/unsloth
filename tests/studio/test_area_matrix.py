@@ -3,7 +3,9 @@
 
 """The long-chat gate's area matrix covers every appearance mode and every keyboard-opened surface."""
 
+import http.server
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -1002,6 +1004,27 @@ def test_ambient_animation_check(ambient, fails, monkeypatch):
         assert not [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
 
 
+def test_an_allowed_ambient_animation_still_fails_in_a_blend_mode():
+    glint = {"name": "generating-glint", "easing": "ease-in-out", "where": "span.generating-glint"}
+    assert glint["name"] in am.AMBIENT_ALLOWED
+    for blend, fails in (("normal", False), ("lighten", True)):
+        cell = {"elements": 10, "cpu_ms": 10, "ambient": [{**glint, "blend": blend}]}
+        pages = {(am.SHORT, "default"): _page({"a": cell})}
+        rows = [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+        assert [v["fail"] for v in rows] == ([True] if fails else [])
+        assert not fails or "mix-blend-mode: lighten" in rows[0]["why"]
+
+
+def test_the_waiting_label_glint_has_no_blend_mode():
+    # A blend mode on the display-rate glint made `wait` with motion on read 4-4.7x the default look on CI.
+    css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
+        encoding = "utf-8"
+    )
+    rules = re.findall(r"([^{}]*\.generating-glint[^{}]*)\{([^{}]*)\}", css)
+    assert any("animation: generating-glint" in body for _, body in rules)
+    assert not [sel.strip() for sel, body in rules if "mix-blend-mode" in body]
+
+
 def test_the_desktop_frame_is_measured_against_plain_glass():
     frame = [m for m in am.app_modes() if m["set"].get("frame")]
     assert [(m["name"], m["base"]) for m in frame] == [(f"{am.GLASS}+desktop-frame", am.GLASS)]
@@ -1035,3 +1058,59 @@ def test_idle_ratio_starts_at_its_base_floor(mode_ms, fails, monkeypatch):
         if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
     ]
     assert row["fail"] is fails
+
+
+def test_the_page_server_holds_every_request_a_page_opens_at_once():
+    # Nothing accepts here, so only the listen queue answers: past it a connection is refused or times out.
+    server = am.AppServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    waiting = []
+    try:
+        for _ in range(40):
+            waiting.append(socket.create_connection(server.server_address, timeout = 3))
+    finally:
+        for connection in waiting:
+            connection.close()
+        server.server_close()
+    assert len(waiting) == 40
+
+
+def _quiet_after(per_sample):
+    """Samples wait_quiet took on a page that runs `per_sample` ms of script in each, then none."""
+    clock = {"n": 0}
+
+    def wait(ms):
+        assert ms == am.QUIET_SAMPLE_MS
+        clock["n"] += 1
+
+    quiet = am.wait_quiet(lambda: sum(per_sample[: clock["n"]]), wait)
+    return quiet, clock["n"]
+
+
+def test_a_page_is_measured_only_after_its_startup_work():
+    # Script ms per 250 ms after load, read on main for solid+palette-gingerbread.
+    startup = [2, 4, 5, 134, 158, 33, 80, 33, 15, 0, 0, 5, 2, 5, 25, 3]
+    quiet, taken = _quiet_after(startup)
+    assert quiet and taken == 7 + am.QUIET_SAMPLES
+
+
+def test_a_page_that_never_rests_is_measured_at_the_limit():
+    # A decoration's steady few ms per sample counts as rest; endless work does not.
+    assert _quiet_after([8] * 100) == (True, am.QUIET_SAMPLES)
+    assert _quiet_after([200] * 1000) == (False, am.QUIET_LIMIT_MS // am.QUIET_SAMPLE_MS)
+
+
+def test_a_page_measured_while_busy_is_named_in_the_log():
+    glass = next(m for m in am.app_modes() if m["name"] == "frosted")
+    _LosesData.losses, said = 0, []
+    for quiet in (True, False):
+        factory = type("_Quiet", (_LosesData,), {"quiet": quiet})
+        am._run_jobs(
+            None,
+            [(am.SHORT, glass, ["type"])],
+            "http://x",
+            {},
+            lambda line, **k: said.append(line),
+            0.0,
+            page_factory = factory,
+        )
+    assert ["still busy" in line for line in said] == [False, True]
