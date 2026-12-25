@@ -5431,9 +5431,8 @@ def _unlisted_probe_jobs(
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
 _EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
-_EARLY_AHEAD: set = (
-    set()
-)  # cards an open page warmed for no model: the load adds its attention builds
+# cards an open page warmed for no model: the next load adds its attention builds
+_EARLY_AHEAD: set = set()
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5578,10 +5577,11 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         with _EARLY_LOCK:
             stop = threading.Event()
             target, args = _rdna_parity_run, (index, attention, stop)
+            ahead = index in _EARLY_AHEAD
+            _EARLY_AHEAD.discard(index)
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
-                if attention is None or index not in _EARLY_AHEAD:
+                if attention is None or not ahead:
                     return False
-                _EARLY_AHEAD.discard(index)
                 stop = _EARLY_STOP.get(index, stop)
                 target = _rdna_attention_run
                 args = (index, attention, stop, _EARLY_PREWARM.get(index))

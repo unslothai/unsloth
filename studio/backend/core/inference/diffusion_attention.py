@@ -283,13 +283,12 @@ def _sdpa_child_store() -> Any:
     return _SDPA_CHILD_STORE[0]
 
 
-# One set of children per card and dtype: a load that comes while the open page runs them waits for their answer, also
-# for none (up to 90 s): it does not start a second set.
+# One set of children per card and dtype: a load that comes meanwhile takes their answer, also none after 90 s.
 _SDPA_CHILD_TURNS: dict = {}
 
 
 def rocm_sdpa_answer_ahead(device: str, dtype: Any) -> bool:
-    """Have the children's answer stored before a load asks; no flag of this process changes. Never raises."""
+    """Have the children's answer stored before a load asks; no flag of this process changes."""
     try:
         return bool(_rocm_sdpa_children_stored(device, dtype))
     except Exception:  # noqa: BLE001 - the load asks for itself

@@ -3,13 +3,8 @@
 
 """Radeon: the start checks of the first INT8 image load, run while the Images or Video page is open.
 
-A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
-attention kernels (10 s on gfx1151) and store the answers. None of it needs a model, so an open page starts it beside its
-own imports. A load that comes meanwhile waits for the running check instead of starting its own; only the attention check,
-which it would otherwise start last, still begins here. A Radeon with its own memory gets the attention check alone.
-Nothing starts while chat answers or a training runs; when one begins meanwhile, what has not started is skipped.
-
-``UNSLOTH_DIFFUSION_PAGE_CHECKS=0`` leaves the checks to the load. Nothing here raises.
+They need no model and their answers are stored. A load that comes meanwhile waits for the running check. Nothing starts
+while chat answers or a training runs. ``UNSLOTH_DIFFUSION_PAGE_CHECKS=0`` leaves the checks to the load.
 """
 
 from __future__ import annotations
@@ -57,7 +52,7 @@ def _int8_card() -> Any:
 
 
 def _make_way(index: int, stop: Callable[[], bool]) -> None:
-    """Chat or training began meanwhile: skip the kernel builds that have not started. Not once a load waits for them."""
+    """Chat or training began meanwhile: skip the kernel builds that have not started."""
     from . import diffusion_int8_gemm as gemm
     while gemm.early_builds_running(index) and not stop():
         if _busy():
@@ -99,7 +94,6 @@ def start_checks(
             return None
         from . import page_read_ahead
 
-        # Speed off by hand compiles nothing
         if page_read_ahead.last_speed_off() or not _once("checks"):
             return None
         target = _int8_card()
@@ -116,8 +110,7 @@ def start_checks(
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
-        # Child processes: they share nothing with the imports of this one. Also when a load has just begun: it asks
-        # for this answer last, and would then wait for all of it.
+        # Also when a load has just begun: it asks for this answer last. Child processes, so no import is shared.
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,
             args = (f"cuda:{index}", getattr(target, "dtype", None) or torch.bfloat16),
@@ -125,8 +118,7 @@ def start_checks(
             daemon = True,
         )
         attention.start()
-        # The other checks run in this process, which then keeps about 0.75 GB of the card, also when no model is ever
-        # loaded: only where the card uses the PC's memory.
+        # The other checks leave about 0.75 GB of the card in use, also when no model is ever loaded.
         if not _shares_the_pc_memory(index):
             return None
         if stop():

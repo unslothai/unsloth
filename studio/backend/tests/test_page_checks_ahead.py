@@ -177,7 +177,6 @@ def test_the_load_adds_its_attention_builds_once(monkeypatch, page_done):
     monkeypatch.setattr(gemm, "_EARLY_DONE", {0: ("rdna_parity",)} if page_done else {})
     monkeypatch.setattr(gemm, "_EARLY_STOP", {})
     monkeypatch.setattr(gemm, "_EARLY_AHEAD", {0})
-    assert not gemm._start_rdna_parity_prewarm(0, None)
     assert gemm._start_rdna_parity_prewarm(0, (32, 128))
     assert not gemm._start_rdna_parity_prewarm(0, (32, 128))
     thread = gemm._EARLY_PREWARM[0]
