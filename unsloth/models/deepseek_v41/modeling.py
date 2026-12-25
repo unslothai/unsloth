@@ -2557,7 +2557,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
         # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
         # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
         min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
@@ -2567,6 +2567,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
+        report_relayout(self, lengths, groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
