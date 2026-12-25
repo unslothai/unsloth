@@ -6768,4 +6768,4 @@ try:
 except Exception:
     pass
 
-PatchFastRL(FastLanguageModel = FastLlamaModel)
+PatchFastRL(FastLanguageModel = FastLlamaModel, trainers_when_asked = True)
