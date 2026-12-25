@@ -5,6 +5,7 @@
 
 import runpy
 import threading
+import time
 
 import pytest
 
@@ -430,10 +431,98 @@ def test_cancelling_an_orphan_retry_keeps_the_original_upload(rag_home, stub_emb
         conn.close()
 
 
-def _upload(home, scope, name):
+def _upload(home, scope, name, **options):
     path = home / f"{scope[-1]}_{name}"
     path.write_text(f"shared words of {name}", encoding = "utf-8")
-    return ingestion.start_ingestion(scope, None, None, name, str(path))
+    return ingestion.start_ingestion(scope, None, None, name, str(path), **options)
+
+
+@pytest.mark.parametrize("allowed, uploads", [(256, 32), (1024, 128), (1 << 20, 128), (-1, 128)])
+def test_uploads_in_flight_follow_the_open_file_limit(monkeypatch, allowed, uploads):
+    resource = pytest.importorskip("resource")
+    monkeypatch.setattr(resource, "getrlimit", lambda _which: (allowed, allowed))
+    assert ingestion._uploads_in_flight() == uploads
+
+
+def test_an_import_waiting_to_index_does_not_hold_up_an_upload(
+    rag_home, stub_embeddings, monkeypatch
+):
+    monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 2)
+    imported = threading.Semaphore(0)
+    scopes = [store.kb_scope("A"), store.kb_scope("A"), store.kb_scope("B")]
+    waiting = [
+        _upload(rag_home, scope, f"import{n}.txt", stage_slots = imported)[1]
+        for n, scope in enumerate(scopes)
+    ]
+    workers = [ingestion._workers[job] for job in waiting]
+    try:
+        assert len(ingestion._upload_slots) == 1
+        _, job = _upload(rag_home, scopes[0], "own.txt")
+        list(ingestion.job_events(job))
+        assert ingestion.get_job_status(job)["status"] == "completed"
+        assert {ingestion.get_job_status(job)["status"] for job in waiting} == {"pending"}
+    finally:
+        imported.release()
+    for worker in workers:
+        worker.join(60)
+    assert {ingestion.get_job_status(job)["status"] for job in waiting} == {"completed"}
+
+
+def test_scans_wait_for_the_vision_model_before_their_request_starts(
+    rag_home, stub_embeddings, monkeypatch
+):
+    """Queued in the server instead, the wait ran into the request's timeout and the scan failed."""
+    from .test_rag_ocr_fallback import _image_only_pdf
+
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://local", "local"))
+    monkeypatch.setattr(captioner, "vision_slots", lambda: 1, raising = False)
+    monkeypatch.setattr(parsers, "render_pdf_pages", lambda path, *_a, **_k: {1: path})
+    release, lock, running, peak, order = threading.Event(), threading.Lock(), 0, 0, []
+
+    def ocr(_url, _model, path, _timeout):
+        nonlocal running, peak
+        with lock:
+            order.append(path)
+            running += 1
+            peak = max(peak, running)
+        assert release.wait(60)
+        with lock:
+            running -= 1
+        return "words on the scan"
+
+    monkeypatch.setattr(captioner, "_ocr_one", ocr)
+    jobs, workers = [], []
+
+    def add(scope, name):
+        path = rag_home / name
+        _image_only_pdf(path)
+        path.write_bytes(path.read_bytes() + b"%" + name.encode())
+        jobs.append(ingestion.start_ingestion(scope, None, None, name, str(path))[1])
+        workers.append(ingestion._workers[jobs[-1]])
+
+    def until(ready):
+        deadline = time.monotonic() + 30
+        while not ready():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    try:
+        for n in range(4):
+            add(store.kb_scope("A"), f"folder{n}.pdf")
+        until(lambda: all(ingestion.get_job_status(job)["stage"] == "ocr" for job in jobs))
+        until(lambda: order)
+        time.sleep(0.2)
+        assert peak == 1
+        add(store.thread_scope("B"), "chat.pdf")
+        until(lambda: sum(ingestion._vision_turns._waiting.values()) == 4)
+    finally:
+        release.set()
+    for worker in workers:
+        worker.join(60)
+    assert {ingestion.get_job_status(job)["status"] for job in jobs} == {"completed"}
+    # The chat's scan is next, ahead of those of the folder that waited before it.
+    assert peak == 1 and len(order) == 5 and "chat" in order[1]
+    assert not ingestion._vision_turns._running and not ingestion._vision_turns._waiting
 
 
 def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
