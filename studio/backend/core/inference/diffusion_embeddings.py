@@ -466,11 +466,3 @@ def apply(
             f" (skipped {', '.join(skipped)})" if skipped else "",
         )
     return applied
-
-
-def embedding_state(pipe: Any) -> tuple:
-    """The embeddings applied on ``pipe`` right now, () when none (prompt-cache key)."""
-    try:
-        return tuple(pipe.__dict__.get("_unsloth_embeddings", ()) or ())
-    except Exception:  # noqa: BLE001
-        return ()

@@ -1266,6 +1266,16 @@ def test_diffusion_launch_splits_a_gguf_one_gpu_cannot_hold(monkeypatch, tmp_pat
     assert backend.requested_gpu_ids == [0, 1]
 
 
+def test_diffusion_launch_drops_a_hipblaslt_folder_set_for_torch(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIPBLASLT_TENSILE_LIBPATH", "/torch/hipblaslt/library")
+    monkeypatch.setenv("ROCBLAS_USE_HIPBLASLT", "1")
+    _cmd, env, _backend = _launch_diffusion(
+        monkeypatch, tmp_path, gguf_gib = 16.8, gpus = _TWO_3090, gpu_ids = None
+    )
+    assert "HIPBLASLT_TENSILE_LIBPATH" not in env
+    assert env["ROCBLAS_USE_HIPBLASLT"] == "1"
+
+
 def test_diffusion_launch_auto_split_records_no_pin(monkeypatch, tmp_path):
     cmd, env, backend = _launch_diffusion(
         monkeypatch, tmp_path, gguf_gib = 26.9, gpus = _TWO_3090, gpu_ids = None
