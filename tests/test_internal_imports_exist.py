@@ -14,7 +14,11 @@ _CAUGHT = ("ImportError", "ModuleNotFoundError", "Exception", "BaseException")
 
 def _targets(node):
     return {
-        n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        n.id
+        for child in ast.iter_child_nodes(node)
+        if not isinstance(child, (ast.stmt, ast.excepthandler))
+        for n in ast.walk(child)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     }
 
 
@@ -137,12 +141,12 @@ def test_a_removed_function_is_reported(tmp_path):
     (package / "sub").mkdir(parents = True)
     (package / "__init__.py").write_text("from .a import *\n")
     (package / "a.py").write_text(
-        "try:\n    kept = 1\nexcept Exception:\n    pass\nif kept:\n    def also(): pass\n"
+        "try:\n    kept = 1\nexcept Exception:\n    pass\nif kept:\n    def also():\n        local = 1\n"
     )
     (package / "sub" / "__init__.py").write_text("")
     (package / "sub" / "b.py").write_text(
         "def load():\n"
-        "    from ..a import also, gone, kept\n"
+        "    from ..a import also, gone, kept, local\n"
         "    from .. import kept, sub\n"
         "    from . import b, absent\n"
         "    try:\n        from ..a import optional\n    except ImportError:\n        optional = None\n"
@@ -150,5 +154,6 @@ def test_a_removed_function_is_reported(tmp_path):
     missing, checked = _Package(tmp_path, "pkg").missing()
     assert missing == [
         f"{Path('pkg/sub/b.py')}:2: gone is not in pkg.a",
+        f"{Path('pkg/sub/b.py')}:2: local is not in pkg.a",
         f"{Path('pkg/sub/b.py')}:4: absent is not in pkg.sub",
     ]
