@@ -153,7 +153,7 @@ def _play(
         "start",
         lambda self, *a, **k: started.append(self) or real_start(self, *a, **k),
     )
-    monkeypatch.setenv("TERM", "xterm-256color")  # conftest.py's TERM=dumb draws no live area
+    monkeypatch.setenv("TERM", "xterm-256color")  # TERM=dumb (conftest.py) has no live area
     # A stopped clock: no frame is skipped because the one before it was slow.
     monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic = lambda: 0.0), raising = False)
     buf = io.StringIO()
@@ -194,7 +194,6 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
         PARA * 30,
         "Before.\n\n" + _CODE + "\nAfter.\n",
         _CODE.rstrip("`\n"),
-        # "2" alone ends the list, "2." continues it.
         "".join(f"{i}. item **{i}**\n\n   more\n\n" for i in range(1, 30)) + "End\n",
         "".join(f"- item {i}\n  - nested {i}\n" for i in range(30)) + "\nEnd\n",
         "See [the docs][1] and [notes].\n\n"
@@ -209,7 +208,7 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
     ids = "blocks code open-code numbers bullets late-links links table quote crlf thinking".split(),
 )
 def test_a_reply_taller_than_the_window_is_on_the_screen_once(monkeypatch, text):
-    # Character by character for the numbers, so that a frame ends in a bare "2".
+    # One character per frame for the numbers, so that a frame ends in a bare "2".
     _, screen = _play(monkeypatch, _chunks(text, 1 if text[0] == "1" else 7))
     assert screen == _printed_once(inference.visible_text(text, False, final = True))
 

@@ -451,8 +451,8 @@ class _LatestMarkdown:
         self._forget_printed()
 
     def _forget_printed(self):
-        # text[:_mark] is on the screen for good; _start is where its last block begins, which is
-        # parsed again with the rest so that the space between blocks comes out right.
+        # text[:_mark] is on the screen for good. Its last block or list item begins at _start and is
+        # parsed again with the rest, which gives the right space between blocks.
         self._printed = ""
         self._start = self._mark = 0
         self._in_fence = False
@@ -619,7 +619,6 @@ def stream_markdown(stream, show_thinking: bool, *, console) -> str:
                 if console.is_interactive and not console.is_jupyter:
                     done = view.advance(console, final = not self.is_started)
                 if done:
-                    # Goes above the live area, which is drawn again under it.
                     line = Segment.line()
                     console.print(Segments([part for row in done for part in (*row, line)]))
                 else:
