@@ -3211,7 +3211,7 @@ def _fp8_source_version(
     if not os.path.isdir(source):
         from transformers.utils import cached_file
 
-        # Transformers 5 configs no longer carry `_commit_hash`; the cache path names the commit.
+        # Not config._commit_hash: Transformers 4.57 leaves it None for Qwen2.5-VL. The cache path names the commit.
         try:
             path = cached_file(source, "config.json", revision = revision, token = token)
         except OSError:
