@@ -388,7 +388,10 @@ def _edge_addresses() -> list:
 
 
 def _is_studio_health(
-    body: bytes, *, named: bool = False, expected_root_id: Optional[str] = None
+    body: bytes,
+    *,
+    named: bool = False,
+    expected_root_id: Optional[str] = None,
 ) -> bool:
     """Whether ``body`` identifies Studio. The probes read only the start of /api/health: with the ModelScope
     hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but

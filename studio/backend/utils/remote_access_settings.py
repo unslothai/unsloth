@@ -419,7 +419,6 @@ def _start_remote_access(app_state) -> dict:
 
 def _local_origin(app_state) -> str | None:
     from cloudflare_tunnel import _origin_url
-
     try:
         port, host = _settings_tunnel_origin(app_state)
     except RuntimeError:

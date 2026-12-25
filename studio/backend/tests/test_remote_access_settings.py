@@ -66,7 +66,9 @@ def test_named_configuration_and_start_use_existing_worker(monkeypatch):
     assert remote_access.get_remote_access_auto_start() is False
 
 
-def test_token_setup_shows_the_tls_loopback_origin_only_once_the_server_address_is_known(monkeypatch):
+def test_token_setup_shows_the_tls_loopback_origin_only_once_the_server_address_is_known(
+    monkeypatch,
+):
     _shared_setup_1(monkeypatch)
     state = _state(request_host = None)
     state.loopback_http_port = 41234
