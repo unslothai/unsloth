@@ -386,12 +386,47 @@ def test_leftovers_of_a_killed_studio_go_and_a_running_one_keeps_its_own(tmp_pat
         "own pid, not ours": f"sdcpp_loras_{os.getpid()}_a",
         "running": f"sdcpp_loras_{os.getppid()}_a",
         "other": "sdcpp_loras_x",
+        "no such pid": "sdcpp_loras_2147483648_a",
     }
     for name in names.values():
         (root / name).mkdir()
         (root / name / "f").write_bytes(b"x")
     sweep_leftovers()
-    assert {p.name for p in root.iterdir()} == {names["running"], names["other"]}
+    assert {p.name for p in root.iterdir()} == {
+        names["running"], names["other"], names["no such pid"]
+    }  # fmt: skip
+
+
+def test_studio_starts_without_a_usable_temp_folder(monkeypatch):
+    from core.inference.sd_cpp_lora_copies import sweep_leftovers
+
+    def none():
+        raise FileNotFoundError(2, "No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "gettempdir", none)
+    sweep_leftovers()
+    main = Path(bk.__file__).parents[2] / "main.py"
+    assert "\n    sweep_leftovers()\n" in main.read_text(encoding = "utf-8")
+
+
+def test_a_file_the_engine_still_has_open_goes_later(tmp_path):
+    from core.inference.sd_cpp_lora_copies import KeptLoraCopies
+
+    kept = KeptLoraCopies()
+    a, b = (_lora(tmp_path / f"{n}.safetensors", i) for i, n in enumerate("ab"))
+
+    def stage(lora, name):
+        (made,) = dl.materialize_native_dir(
+            [lora], tmp_path / name, real_files = True, family = "qwen-image", kept = kept
+        )
+        return Path(made.path)
+
+    with open(stage(a, "1"), "rb"):  # Windows refuses to delete it now
+        assert stage(b, "2").read_bytes() == _expected(tmp_path, b)
+    stage(b, "3")
+    assert len(_kept_files()) == 1
+    kept.close()
+    assert not list(Path(tempfile.gettempdir()).iterdir())
 
 
 def test_two_servers_at_once_keep_their_own(tmp_path):

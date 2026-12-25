@@ -6,6 +6,7 @@ writing them again. Every failure here only means the next request converts the 
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -18,7 +19,8 @@ from typing import Any, Hashable, Iterable, Optional
 
 from utils.process_lifetime import pid_is_running
 
-_DIR_RE = re.compile(r"sdcpp_loras_(\d+)_")
+# At most 9 digits: anyone can make a name in the temp folder, and asking about an impossible pid raises.
+_DIR_RE = re.compile(r"sdcpp_loras_(\d{1,9})_")
 # Below this much free space the disk is worth more than the time.
 _MIN_FREE_BYTES = 5 * 1024**3
 # Reentrant: a finalizer can run on the thread that holds it.
@@ -70,7 +72,7 @@ def _sweep_locked(root: str) -> None:
 
 def sweep_leftovers() -> None:
     """Delete the folders a killed Studio left in the temp folder (their names carry its pid)."""
-    with _live_lock:
+    with contextlib.suppress(OSError), _live_lock:
         _sweep_locked(tempfile.gettempdir())
 
 

@@ -34,7 +34,7 @@ from core.inference.sd_cpp_engine import (
     iter_sd_cpp_records,
     runtime_env,
 )
-from core.inference.sd_cpp_lora_copies import KeptLoraCopies, sweep_leftovers
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
     adopt_pid,
@@ -292,7 +292,6 @@ class SdCppServer:
             port = self._find_free_port()
             # empty scratch dir for sd-server's LoRA/upscaler/embeddings scans (errors if missing)
             self._scratch_dir = tempfile.mkdtemp(prefix = "sdcpp_dirs_")
-            sweep_leftovers()
             cmd = build_sd_cpp_server_command(
                 self.binary,
                 files,
