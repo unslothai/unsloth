@@ -337,6 +337,10 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
             "Lohnt sich ein Balkonkraftwerk in Berlin?",
             "Analyze the feasibility and costs of a balcony power plant in Berlin.",
         ),
+        ("Was kostet ein Haus in Hamburg?", "What does a house cost in Hamburg?"),
+        ("Die besten Wanderwege im Schwarzwald", "The best hiking trails in the Black Forest."),
+        ("cuanto cuesta vivir en Madrid", "What is the cost of living in Madrid?"),
+        ("Quanto costa un bagno a Milano nel 2026?", "Bathroom renovation costs in Milan in 2026"),
         ("Vergleiche die Aktien für mich. Was ist Nvidia?", "Compare the stocks and Nvidia."),
         (
             "Compara los coches eléctricos y los híbridos para alguien que conduce mucho.",
@@ -381,6 +385,8 @@ def test_requests_in_other_languages_are_recognized(message, question):
             "Analyze housing expenses across three major German cities.",
         ),
         ("Pokémon card resale prices", "How much do collectors pay for used Pokemon cards?"),
+        ("Los Angeles rent prices", "Analyze housing costs in Southern California."),
+        ("Notre Dame restoration cost", "What did rebuilding the cathedral cost?"),
         ("cheap flights Madrid Buenos Aires", "cheap flights Madrid Buenos Aires"),
         (
             "Research this: https://www.zeit.de/politik/deutschland/rente-reform-was-sich-aendert",

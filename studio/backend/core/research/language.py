@@ -20,18 +20,26 @@ _ONLY_ENGLISH_WORDS = frozenset(
 _ENGLISH_WORDS = frozenset(
     "a about an and are as at be been best better but by can could did do does for from had has have "
     "he how i if in into is it its look me more most my no not of on or our please should so than "
-    "that the their then there these they this those to was we were what when where which who why "
-    "will with would you your".split()
+    "that the their then there these they this those to we were what when where which who why "
+    "with would you your".split()
 )
 # Common words of other languages that are not English words or parts of well-known names.
 _FOREIGN_WORDS = frozenset(
-    "auf bei bitte ein eine einem einen einer ich ist kann nach nicht oder sich sind soll und "
-    "vergleich vergleiche warum welche welcher welches wie wir zum zur "
-    "avec comparez pourquoi quel quelle quelles quels sont une "
-    "compara cual cuales donde entre mejores porque que quais melhor melhores "
-    "confronta migliori perche quali "
-    "beste een het naar niet vergelijk voor zijn "
-    "czy porownaj jaka jakie karsilastir icin nasil bandingkan dengan untuk och".split()
+    "auf bei bitte dem durch ein eine einem einen einer gegen gibt ich ist kann kostet nach nicht "
+    "oder recherchiere sich sind soll und untersuche vergleich vergleiche warum wann welche welcher "
+    "welches wie wir zum zur "
+    "avec cette combien comparez dans fais pourquoi quel quelle quelles quels qui sont une "
+    "compara cual cuales cuando cuanto cuesta donde entre investiga mejores para porque que sobre tiene "
+    "melhor melhores pesquise quais quanto uma "
+    "confronta conviene della delle fai migliori nel nella perche quali sono sulla "
+    "beste een het kost naar niet onderzoek vergelijk voor waarom zijn "
+    "czy dlaczego ile jaka jakie jest kosztuje porownaj hur hva hvad hvorfor koster kostar och og vad varfor "
+    "apa bagaimana bagi bandingkan berapa dengan untuk yang karsilastir icin nasil neden kolik".split()
+)
+# These are parts of names too, so one is not enough.
+_NAME_WORDS = frozenset(
+    "av chi come costa da dame das de del den der des di die du el en er es est hat il im la las le les los "
+    "por un van von war".split()
 )
 # "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
@@ -75,7 +83,12 @@ def _has_accents(words: list[str], known: set[str]) -> bool:
 
 
 def _is_foreign(words: list[str], known: set[str]) -> bool:
-    return _has_accents(words, known) or not _FOREIGN_WORDS.isdisjoint(set(words) - known)
+    new = set(words) - known
+    return (
+        _has_accents(words, known)
+        or not _FOREIGN_WORDS.isdisjoint(new)
+        or len(_NAME_WORDS & new) > 1
+    )
 
 
 def _is_english(message: str, question: str) -> bool:
