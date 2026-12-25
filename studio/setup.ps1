@@ -7951,7 +7951,11 @@ function Get-TritonRuntimeState {
     # Paired = healthy, a final 3.8.x release (no dev / rc) and make_block_ptr present, not 3.9's raise-only stub
     # (its message is a constant of the function body; a docstring that mentions the removal does not count).
     # A failing import exits non-zero, which reads as neither. No double quotes: the probe helper wraps $Code in them.
-    $code = "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
+    # Triton's AMD driver starts rocm-sdk.exe at import, an unsigned launcher that Smart App Control can refuse. That
+    # error is not one Triton catches, so a good Triton would count as broken here. Python asks rocm_sdk itself.
+    $code = "import subprocess as s, sys; o = s.check_output; " +
+        "s.check_output = lambda c, *a, **k: o([sys.executable, '-m', 'rocm_sdk', *c[1:]] if c[0] == 'rocm-sdk' else c, *a, **k); " +
+        "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
         "v = getattr(t, '__version__', '') or ''; " +
         "h = getattr(tl, '__file__', None) is not None and callable(getattr(t, 'jit', None)) and callable(getattr(tl, 'program_id', None)); " +
         "f = getattr(tl, 'make_block_ptr', None); c = getattr(inspect.unwrap(f), '__code__', None) if callable(f) else None; " +
