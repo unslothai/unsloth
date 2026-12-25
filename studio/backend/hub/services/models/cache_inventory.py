@@ -1453,7 +1453,8 @@ def _scan_cached_models(
                 )
                 # A companion-only prefetch passes the download check yet cannot from_pretrained, so mark it partial.
                 companion_only = (
-                    not artifact_checkpoint
+                    # An artifact mirror with no root checkpoint cached holds only the folders a GGUF borrowed.
+                    (not artifact_checkpoint or not _holds_root_checkpoint(repo_info))
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
                     # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
                     # a snapshot path (a secondary cache) is validated as a local pipeline and refused.
@@ -1609,6 +1610,28 @@ def _scan_cached_models(
     return cached
 
 
+def _holds_root_checkpoint(repo_info) -> bool:
+    try:
+        from hub.utils import companion_assets
+        return companion_assets.repo_holds_denoiser(repo_info, folders = False)
+    except Exception:  # noqa: BLE001 -- unknown keeps the row the checkpoint row it was before
+        return True
+
+
+def _with_shared_by(rows: list[dict]) -> list[dict]:
+    if not any(row.get("companion_prefetch") for row in rows):
+        return rows
+    from hub.services.models import companion_cleanup
+
+    index = companion_cleanup.shared_by_index()
+    return [
+        {**row, "shared_by": companion_cleanup.shared_by_for(index, row.get("repo_id"))}
+        if row.get("companion_prefetch")
+        else row
+        for row in rows
+    ]
+
+
 @in_scan_memo
 async def list_cached_models_response(hf_token: Optional[str] = None):
     """List non-GGUF model repos downloaded to HF cache, legacy Unsloth cache, and HF default cache."""
@@ -1619,6 +1642,7 @@ async def list_cached_models_response(hf_token: Optional[str] = None):
             if _account_access().managed_account()
             else scan.rows
         )
+        rows = await asyncio.to_thread(_with_shared_by, rows)
         return {"cached": rows, "scan_confirmed": scan.confirmed}
     except Exception as e:
         from fastapi import HTTPException

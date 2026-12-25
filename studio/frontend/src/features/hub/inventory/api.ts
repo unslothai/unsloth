@@ -125,6 +125,8 @@ export interface LocalModelInfo {
   partial_resumable?: boolean;
   /** Pipeline repo holding only a GGUF load's VAE / text encoder: not a download to continue. */
   companion_prefetch?: boolean;
+  /** Installed models that load files from this shared-assets repo. */
+  shared_by?: string[];
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;

@@ -158,6 +158,22 @@ def companion_dependents(
     return sorted(required.get((base_repo_id or "").strip().lower(), set()))
 
 
+def shared_by_index(cache_scans = None) -> dict[str, list[str]]:
+    """``{repo_id_lower: installed models that need it}``, the same dependents the delete guard checks."""
+    try:
+        scans = cache_scans if cache_scans is not None else _account_scans()
+        required = companion_assets.required_companion_bases(scans)
+    except Exception as exc:  # noqa: BLE001 -- the label is a hint, never a reason to fail the listing
+        logger.debug(f"Could not resolve shared-asset dependents: {exc}")
+        return {}
+    return {key: sorted(holders) for key, holders in required.items() if holders}
+
+
+def shared_by_for(index: dict[str, list[str]], repo_id: Optional[str]) -> list[str]:
+    key = (repo_id or "").strip().lower()
+    return [h for h in index.get(key, []) if h.strip().lower() != key]
+
+
 def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     """share the deletion guard so preview and refusal agree."""
     from hub.services.models.deletion import _variant_is_a_required_companion_asset as _impl
@@ -228,8 +244,13 @@ def _delete_impact_blocking(
 ) -> dict:
     scans = _account_scans()
     by_id = _repos_by_id(scans)
-    key = repo_id.strip().lower()
-    all_copies = by_id.get(key, [])
+    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
+    target_ids = [repo_id, mirror_id or repo_id]
+    stored_id = target_ids[-1]
+    all_copies = by_id.get(stored_id.strip().lower(), [])
     from hub.utils.gguf_sources import cached_gguf_action_path
 
     cache_path = cached_gguf_action_path(repo_id, variant, cache_path, preferred_path)
@@ -240,7 +261,7 @@ def _delete_impact_blocking(
 
         root = resolve_delete_target_root(
             "model",
-            repo_id,
+            stored_id,
             cache_path,
             {Path(repo.repo_path).parent.resolve() for repo in all_copies},
         )
@@ -269,7 +290,8 @@ def _delete_impact_blocking(
                 removes_last_checkpoint = False
                 break
 
-    ignore = [repo_id] if removes_last_checkpoint else []
+    # Only the stored copy goes: an upstream install beside a mirror still needs its companions.
+    ignore = [stored_id] if removes_last_checkpoint else []
     required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
 
     own_bases = companion_assets.required_companion_bases(
@@ -294,11 +316,6 @@ def _delete_impact_blocking(
 
         # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
     # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
-    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
-    mirror_id = (
-        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
-    )
-    target_ids = [repo_id, mirror_id or repo_id]
     blocked_by = (
         companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
         if companion_assets.is_companion_base(repo_id)

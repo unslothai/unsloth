@@ -9623,6 +9623,7 @@ export const tr = {
       updating: "Güncelleniyor…",
     },
     deleteImpact: {
+      usedBy: "Paylaşılan varlıklar · {models} tarafından kullanılıyor",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",

@@ -61,6 +61,7 @@ export interface CachedInventoryRow {
   // VAE / text encoders without a denoiser: listed so they can be deleted, never picked.
   companion?: boolean;
   companionPrefetch?: boolean;
+  sharedBy?: string[];
   tags?: string[];
   libraryName?: string | null;
   quantMethod?: string | null;
@@ -102,6 +103,7 @@ export interface LocalInventoryRow {
   downloading?: boolean;
   isStrataPle?: boolean;
   companionPrefetch?: boolean;
+  sharedBy?: string[];
   activeCache?: boolean | null;
   pipelineTag?: string | null;
   tags?: string[];

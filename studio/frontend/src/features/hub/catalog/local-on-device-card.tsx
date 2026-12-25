@@ -306,6 +306,8 @@ export function LocalOnDeviceCard({
   const deleteImpact = useDeleteImpact(
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
+    undefined,
+    path,
   );
   const { deleting, runDelete } = useCardDelete({
     action: async () => {

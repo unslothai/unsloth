@@ -9213,6 +9213,7 @@ export const ar = {
       updating: "جارٍ التحديث…",
     },
     deleteImpact: {
+      usedBy: "أصول مشتركة · يستخدمها {models}",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",

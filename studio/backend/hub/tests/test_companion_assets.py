@@ -1892,8 +1892,35 @@ def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache
     impact = asyncio.run(companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image"))
     assert impact["blocked_by"] == ["someone/Z-Image-GGUF"]
     assert [row["repo_id"] for row in impact["delete_with"]] == ["someone/Z-Image-GGUF"]
+    # The On Device row scopes its preview to the folder it lists, which carries the mirror's name.
+    mirror_dir = next(pair_cache.rglob("models--unsloth--Z-Image-GGUF"))
+    scoped = asyncio.run(
+        companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image", cache_path = str(mirror_dir))
+    )
+    assert scoped["delete_with"] == impact["delete_with"]
+    assert scoped["reclaimed_bytes"] > 0
     _group_delete("Tongyi-MAI/Z-Image")
     assert _cached(pair_cache) == before
+
+
+def test_a_mirror_delete_preview_counts_the_upstream_copy_that_stays(pair_cache):
+    """Deleting the mirror's folder leaves the upstream download, which still needs the companions."""
+    upstream, mirror = "Qwen/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"
+    pipeline = {
+        "model_index.json": "{}",
+        "transformer/diffusion_pytorch_model.safetensors": "dit",
+        "vae/diffusion_pytorch_model.safetensors": "vae",
+    }
+    _hf_snapshot(pair_cache, upstream, pipeline)
+    _hf_snapshot(pair_cache, mirror, pipeline)
+    mirror_dir = pair_cache / f"models--{mirror.replace('/', '--')}"
+    for listed_as in (upstream, mirror):
+        impact = asyncio.run(
+            companion_cleanup.delete_impact_response(listed_as, cache_path = str(mirror_dir))
+        )
+        assert impact["retained_companions"], listed_as
+        for row in impact["retained_companions"]:
+            assert upstream in row["needed_by"], (listed_as, row)
 
 
 def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):

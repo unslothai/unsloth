@@ -2035,10 +2035,30 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
     return await _account_local_response(response)
 
 
+def _with_shared_by(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    if not any(getattr(model, "companion_prefetch", False) for model in models):
+        return models
+    from hub.services.models import companion_cleanup
+
+    index = companion_cleanup.shared_by_index()
+    return [
+        model.model_copy(
+            update = {"shared_by": companion_cleanup.shared_by_for(index, model.model_id)}
+        )
+        if getattr(model, "companion_prefetch", False)
+        else model
+        for model in models
+    ]
+
+
 async def _account_local_response(response):
-    if not _account_access().managed_account():
+    models = response.models
+    if _account_access().managed_account():
+        models = await asyncio.to_thread(_account_access().filter_model_rows, models)
+    # Per caller, never in the shared scan: the names are limited to models this account can see.
+    models = await asyncio.to_thread(_with_shared_by, models)
+    if models is response.models:
         return response
-    models = await asyncio.to_thread(_account_access().filter_model_rows, response.models)
     return response.model_copy(update = {"models": models})
 
 
