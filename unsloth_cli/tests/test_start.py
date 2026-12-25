@@ -11106,6 +11106,39 @@ def test_antigravity_launch_routes_selected_model_without_editing_user_settings(
     assert "UNSLOTH_API_KEY" not in env
 
 
+def _commands_with_a_temperature():
+    commands = typer.main.get_command(start.start_app).commands
+    return {
+        name: command
+        for name, command in commands.items()
+        if any(param.name == "temperature" for param in command.params)
+    }
+
+
+def test_every_agent_takes_a_temperature():
+    assert {"claude", "codex", "opencode", "openclaw", "vibe"} <= set(
+        _commands_with_a_temperature()
+    )
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+@pytest.mark.parametrize("agent", sorted(_commands_with_a_temperature()))
+def test_both_temperature_names_stay_with_unsloth(agent, flag):
+    command = _commands_with_a_temperature()[agent]
+    for argv in ([flag, "0.3", "-p", "hi"], [f"{flag}=0.3", "-p", "hi"]):
+        context = command.make_context(agent, argv)
+        assert context.params["temperature"] == 0.3
+        assert context.args == ["-p", "hi"]
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+def test_claude_launch_does_not_receive_the_temperature_flag(fake_studio, monkeypatch, flag):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    captured = _capture_launch(monkeypatch, ["claude", flag, "0.3", "-p", "hi"])
+    assert flag not in captured["command"] and "0.3" not in captured["command"]
+    assert json.loads(captured["env"]["CLAUDE_CODE_EXTRA_BODY"])["temperature"] == 0.3
+
+
 def test_antigravity_no_launch_prints_replayable_launcher_command(fake_studio):
     result = CliRunner().invoke(
         start.start_app, ["antigravity", "--no-launch", "--temperature", "0.2", "--", "-p", "hello"]

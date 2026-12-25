@@ -53,6 +53,7 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
+    WHISPER_LANGUAGE_CODES,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
@@ -932,11 +933,13 @@ class GgmlSttSidecar:
         lang = normalize_whisper_language(language)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        known_languages = _known_whisper_languages()
-        if lang is not None and known_languages is not None and lang not in known_languages:
-            raise SttLanguageError(
-                f"Language '{language}' is not supported by STT model '{model_id}'."
-            )
+        if lang is not None and lang not in WHISPER_LANGUAGE_CODES:
+            # The import waits until here: it takes seconds, and only a code it may refuse needs it.
+            known_languages = _known_whisper_languages()
+            if known_languages is not None and lang not in known_languages:
+                raise SttLanguageError(
+                    f"Language '{language}' is not supported by STT model '{model_id}'."
+                )
         # Reject a missing model before decoding, so a long clip does not burn CPU just to 409.
         self._ensure_model_downloaded(model_id)
         decoded_audio = _decode_audio_bounded(audio, cancel_event)

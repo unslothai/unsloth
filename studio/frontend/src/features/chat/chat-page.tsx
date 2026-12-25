@@ -222,6 +222,7 @@ import {
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ChatProjectScopeContext } from "./chat-project-scope";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
@@ -409,6 +410,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
+import { isAttachedAs } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -496,10 +498,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => {
-          const own = (held as { file?: File }).file;
-          return own?.name === file?.name && own?.size === file?.size;
-        });
+        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
         if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
@@ -1478,10 +1477,12 @@ function useCompareReloadReadiness(pairId: string): (pane: string) => void {
 /** Flex, not grid: grid 1fr rows caused autoscroll resize thrash on breakpoint crossings. */
 function CompareShell({
   handlesRef,
+  projectId,
   children,
   composer,
 }: {
   handlesRef: CompareHandles;
+  projectId?: string | null;
   children: ReactElement;
   composer: ReactElement;
 }): ReactElement {
@@ -1500,7 +1501,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
+          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+            {/* The panes have their own provider; the shared composer sits outside them. */}
+            <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
+          </div>
         </div>
       </div>
     </CompareHandlesProvider>
@@ -1618,6 +1622,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -2055,6 +2060,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -5824,13 +5830,13 @@ export function ChatPage({
           <div
             aria-hidden
             data-side-panel-inset=""
-            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
+            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5838,9 +5844,8 @@ export function ChatPage({
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
-            activityDocked && "bg-transparent",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
@@ -6182,7 +6187,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} />
+        <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
@@ -6201,6 +6206,7 @@ export function ChatPage({
         ) : null}
       </div>
 
+      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
         chatKey={nativeAttachmentTargetKey}
@@ -6257,6 +6263,7 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      </ChatProjectScopeContext.Provider>
       {panelToggle ? (
         <div
           data-wallpaper-chrome-controls=""

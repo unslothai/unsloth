@@ -3671,6 +3671,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    if not layout.fits and not config.cpu_offload:
+        from .ep_native import fsdp2_offload_hint
+        hint = fsdp2_offload_hint(model)
+        if hint is not None:
+            _print_rank0(hint)
     layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
