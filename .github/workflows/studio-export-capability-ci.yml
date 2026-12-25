@@ -21,6 +21,7 @@ on:
       - '.github/workflows/studio-export-capability-ci.yml'
       # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'
@@ -46,6 +47,7 @@ on:
       - '.github/workflows/studio-export-capability-ci.yml'
       # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'

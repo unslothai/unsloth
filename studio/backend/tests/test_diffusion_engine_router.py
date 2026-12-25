@@ -600,7 +600,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
             True,
             False,
         ),
-        # Qwen-Image runs natively but sd.cpp applies no LoRA to it.
         (
             {
                 "loaded": True,

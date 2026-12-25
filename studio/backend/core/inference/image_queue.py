@@ -7,12 +7,14 @@ two cards a whole picture. Lost on server restart; each account sees and edits o
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from core.inference.generation_ticket import GenerationTicket
+from core.inference.video_queue import FairOrder
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -27,6 +29,16 @@ FINISHED = (DONE, FAILED, CANCELLED)
 # Requests can carry base64 source images, so neither list grows without bound.
 MAX_QUEUED_PER_ACCOUNT = 100
 MAX_FINISHED_PER_ACCOUNT = 20
+
+TURNS_ENV = "UNSLOTH_IMAGE_QUEUE_TURNS"
+
+
+def _turns_on() -> bool:
+    return os.environ.get(TURNS_ENV, "").strip() != "0"
+
+
+def _account_of(job: "ImageJob") -> str:
+    return job.account_id
 
 
 class JobCancelled(Exception):
@@ -72,6 +84,7 @@ class ImageGenerationQueue:
         self._wait_idle = wait_idle
         self._pairs = pairs
         self._jobs: list[ImageJob] = []
+        self._turns = FairOrder()
         self._worker: Optional[asyncio.Task] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -100,6 +113,7 @@ class ImageGenerationQueue:
             request = request,
             load = load,
         )
+        self._turns.joined(account_id, [j for j in self._jobs if j.status == QUEUED], _account_of)
         self._jobs.append(job)
         self._ensure_worker()
         return job
@@ -170,11 +184,38 @@ class ImageGenerationQueue:
         for stale in finished[:-MAX_FINISHED_PER_ACCOUNT]:
             self._jobs.remove(stale)
 
+    def waiting(self) -> list[ImageJob]:
+        queued = [job for job in self._jobs if job.status == QUEUED]
+        if len({job.account_id for job in queued}) < 2 or not _turns_on():
+            return queued
+        return self._turns.order(queued, _account_of)
+
+    def direct_goes_first(self, account_id: str) -> bool:
+        """Direct runs go first: before this account's own jobs always, another's only while its turn is older."""
+        head = self._next()
+        return (
+            head is None
+            or head.account_id == account_id
+            or not _turns_on()
+            or self._turns.before(account_id, head.account_id)
+        )
+
+    def direct_started(self, account_id: str) -> None:
+        self._turns.started(account_id)
+
+    def direct_must_wait(self, account_id: str) -> bool:
+        if self._worker is None or self._worker.done():
+            return False  # nothing would ever finish the job it waits for
+        return not self.direct_goes_first(account_id) or (
+            _turns_on()
+            and any(j.status == RUNNING and j.account_id != account_id for j in self._jobs)
+        )
+
     def _next(self) -> Optional[ImageJob]:
-        return next((job for job in self._jobs if job.status == QUEUED), None)
+        return next(iter(self.waiting()), None)
 
     def _next_two(self) -> list[ImageJob]:
-        return [job for job in self._jobs if job.status == QUEUED][:2]
+        return self.waiting()[:2]
 
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
@@ -214,6 +255,7 @@ class ImageGenerationQueue:
     def _start(self, job: ImageJob) -> None:
         job.status = RUNNING
         job.started_at = time.time()
+        self._turns.started(job.account_id)
 
     async def _run(self, job: ImageJob) -> None:
         try:
