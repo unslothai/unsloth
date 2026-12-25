@@ -52,6 +52,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_KV_LEND_DRAFT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -1280,6 +1281,48 @@ def test_hip_mmvq_multi_for_qwen35_needs_a_library_with_wide(tmp_path, monkeypat
     model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
     got = _run(binary, [*MTP, *model], arch = "qwen35", backend = "rocm", hip_arch = "gfx1201")
     assert got == ([], {})
+
+
+LEND_DRAFT = "LLAMA_KV_LEND_DRAFT"
+
+
+def test_kv_lend_draft_qwen4_mtp_on_a_16gb_rx_9060_xt_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    lends = ("LLAMA_KV_LEND", lc._KV_LEND_FREE_KEEP_MARKER.decode())
+    binary = _build(tmp_path, {"libllama.so": (*lends, LEND_DRAFT)})
+    args = [*MTP, "--moe-cache-mib", "auto", "-c", "145920", "-m", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf"]
+    card = {"arch": "qwen4exp", "backend": "rocm", "hip_arch": "gfx1200", "gpu_free_mib": [15900]}
+
+    def on(
+        args = args,
+        build = binary,
+        env = None,
+        **change,
+    ):
+        return _run(build, args, env = env, **{**card, **change})[1].get(LEND_DRAFT)
+
+    assert on() == "1"
+    for change in (
+        {"backend": "cuda"},
+        {"backend": "vulkan"},
+        {"hip_arch": "gfx1201"},
+        {"hip_arch": None},
+        {"gpu_free_mib": [32000]},
+        {"arch": "gemma4"},
+        {"n_gpus": 2},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+    ):
+        assert on(**change) is None, change
+    assert on([a for a in args if a not in MTP]) is None
+    assert on([a.replace("Q4_K_XL", "IQ3_XXS") for a in args]) is None
+    assert on(env = {LEND_DRAFT: "0"}) == "0"
+    (tmp_path / "old").mkdir()
+    assert on(build = _build(tmp_path / "old", {"libllama.so": lends})) is None
+    monkeypatch.setenv("UNSLOTH_KV_LEND_DRAFT", "off")
+    assert on() is None
+    monkeypatch.delenv("UNSLOTH_KV_LEND_DRAFT")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert on() is None
 
 
 HIP_FA_512 = "GGML_HIP_FA_512_GROUP"
