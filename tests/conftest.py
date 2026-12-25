@@ -282,9 +282,12 @@ _pytest_importorskip = pytest.importorskip
 
 
 def _importorskip(modname, *args, **kwargs):
-    """unsloth_zoo's bitsandbytes stub (Apple Silicon) counts as not installed: a test that needs the real one skips."""
+    """unsloth_zoo's bitsandbytes and triton stubs (Apple Silicon) count as not installed: a test that needs the real one skips."""
     module = _pytest_importorskip(modname, *args, **kwargs)
-    if getattr(module, "IS_UNSLOTH_STUB", False) is True:
+    package = sys.modules.get(modname.partition(".")[0])
+    if getattr(module, "IS_UNSLOTH_STUB", False) is True or getattr(
+        package, "__name__", ""
+    ).startswith("unsloth_zoo.stubs."):
         pytest.skip(f"{modname} is unsloth_zoo's stub", allow_module_level = True)
     return module
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""conftest's bitsandbytes reset runs before every test: it skips unsloth_zoo's stub and resets a real manager."""
+"""conftest's stub handling: the bitsandbytes reset skips unsloth_zoo's stub, and importorskip counts its stubs as not installed."""
 
 import sys
 import types
@@ -59,3 +59,14 @@ def test_importorskip_takes_the_stub_for_a_missing_package(optimizer_module):
             pytest.importorskip(_NAME)
     else:
         assert pytest.importorskip(_NAME) is optimizer_module
+
+
+@pytest.mark.parametrize("name", ["triton", "triton.language"])
+def test_importorskip_takes_the_triton_stub_for_a_missing_package(monkeypatch, name):
+    # The triton stub has no marker: only the package's own name tells it from a real install.
+    monkeypatch.setitem(sys.modules, "triton", types.ModuleType("unsloth_zoo.stubs.triton_stub"))
+    monkeypatch.setitem(sys.modules, "triton.language", types.ModuleType("triton.language"))
+    with pytest.raises(pytest.skip.Exception, match = "stub"):
+        pytest.importorskip(name)
+    monkeypatch.setitem(sys.modules, "triton", types.ModuleType("triton"))
+    assert pytest.importorskip(name) is sys.modules[name]
