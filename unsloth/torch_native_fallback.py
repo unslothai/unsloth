@@ -6,6 +6,7 @@
 They send an outer-product ``torch.bmm`` on a GPU (every rotary embedding) to a Triton kernel with no fallback.
 Standard library only at import: Studio loads this file by path in processes that never import unsloth."""
 
+import glob
 import inspect
 import logging
 import os
@@ -44,21 +45,25 @@ def _what_is_missing(exc):
 
 
 def _what_to_install():
-    """(what is missing, the command of this Linux that installs it), or None when nothing Triton builds with is."""
-    if not sys.platform.startswith("linux"):
+    """(what is missing, this Linux's command that installs it), or None: a wrong CC, or nothing is missing."""
+    cc = os.environ.get("CC")
+    if not sys.platform.startswith("linux") or (cc is not None and shutil.which(cc) is None):
         return None
     include = sysconfig.get_paths().get("include") or ""
     header = os.path.isfile(os.path.join(include, "Python.h"))
-    compiler = "CC" in os.environ or shutil.which("gcc") or shutil.which("clang")
+    compiler = cc or shutil.which("gcc") or shutil.which("clang")
     if compiler and header:
         return None
-    python = f"python{sys.version_info[0]}.{sys.version_info[1]}-dev"
+    major, minor = sys.version_info[:2]
+    python = f"python{major}.{minor}-dev"
+    # A new system (WSL, Docker) knows no package before its first update.
+    lists = glob.glob("/var/lib/pacman/sync/*.db")
     commands = {
-        # A new Ubuntu (WSL, Docker) knows no package before its first update.
         "apt-get": ("sudo apt update && sudo apt install", python),
-        "dnf": ("sudo dnf install", "python3-devel"),
-        "zypper": ("sudo zypper install", "python3-devel"),
-        "pacman": ("sudo pacman -S", "python"),
+        # python3-devel is another Python's on RHEL 9 (3.9) and openSUSE Leap (3.6).
+        "dnf": ("sudo dnf install", f"python{major}.{minor}-devel"),
+        "zypper": ("sudo zypper install", f"python{major}{minor}-devel"),
+        "pacman": ("sudo pacman -S" if lists else "sudo pacman -Sy", "python"),
     }
     install, python = commands.get(next(filter(shutil.which, commands), None), ("install", python))
     if os.geteuid() == 0:
