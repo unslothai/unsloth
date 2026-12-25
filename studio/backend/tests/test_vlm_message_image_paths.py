@@ -218,8 +218,11 @@ def _refused(result):
     [
         lambda p: _rows({"type": "audio", "audio": {"array": p}})[0],
         lambda p: {**_rows({"type": "image"})[0], "images": {p: 1}},
+        lambda p: {**_rows({"type": "image"})[0], "images": [{"bytes": p}]},
+        lambda p: _rows({"type": "video_url", "video_url": {"url": p}})[0],
+        lambda p: _rows({"type": "input_video", "input_video": p})[0],
     ],
-    ids = ["array_name", "column_keys"],
+    ids = ["array_name", "column_keys", "bytes_name", "video_url", "input_video"],
 )
 def test_a_name_kept_in_an_unusual_field_is_checked(tmp_path, row):
     assert _refused(_format([row(_png(tmp_path / "owner-private" / "scan.png"))], ALICE))
@@ -345,3 +348,33 @@ def test_file_urls_name_the_file_the_collator_opens(uri):
     vision_utils = pytest.importorskip("unsloth_zoo.vision_utils")
     from utils.datasets.format_conversion import _file_uri_path
     assert _file_uri_path(uri) == vision_utils.resolve_file_uri_to_path(uri)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        lambda p: {**_rows({"type": "text", "text": "x"})[0], "videos": [p]},
+        lambda p: {**_rows({"type": "text", "text": "x"})[0], "videos": [{"video": [p]}]},
+        lambda p: {**_rows({"type": "video"})[0], "video": p},
+    ],
+    ids = ["videos", "frames", "placeholder"],
+)
+def test_video_columns_are_checked_where_the_collator_opens_them(tmp_path, monkeypatch, row):
+    from utils.datasets import format_conversion
+
+    rows = [row(_png(tmp_path / "owner-private" / "clip.mp4"))]
+    monkeypatch.setattr(format_conversion, "_READS_VIDEO_COLUMNS", True)
+    with pytest.raises(PermissionError):
+        run_as(ALICE, format_conversion.require_own_message_images, rows)
+
+    monkeypatch.setattr(format_conversion, "_READS_VIDEO_COLUMNS", False)
+    run_as(ALICE, format_conversion.require_own_message_images, rows)
+
+
+def test_a_video_column_the_collator_ignores_is_left_alone(monkeypatch):
+    from utils.datasets import format_conversion
+
+    monkeypatch.setattr(format_conversion, "_READS_VIDEO_COLUMNS", True)
+    rows = [{**_rows({"type": "text", "text": "x"})[0], "video": "Holiday, part 1"}]
+
+    run_as(ALICE, format_conversion.require_own_message_images, rows)

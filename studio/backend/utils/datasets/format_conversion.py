@@ -7,6 +7,7 @@ import contextvars
 import functools
 import os
 import re
+import sys
 from itertools import islice, repeat
 from numbers import Number
 
@@ -1307,7 +1308,10 @@ def own_message_videos(
 
 
 _AUDIO_KEYS = ("audio", "audio_url")
-_PART_MEDIA_KEYS = ("image", "image_url", "video", *_AUDIO_KEYS)
+_VIDEO_KEYS = ("video", "video_url", "input_video")
+_PART_MEDIA_KEYS = ("image", "image_url", *_VIDEO_KEYS, *_AUDIO_KEYS)
+# Only the MLX collator opens clips from a column beside the messages.
+_READS_VIDEO_COLUMNS = sys.platform == "darwin"
 # A protocol as ffmpeg spells it, so not a Windows drive letter.
 _PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
 
@@ -1369,6 +1373,9 @@ def _local_media_paths(value, audio = False):
         return
     if isinstance(value, dict):
         yield from _local_media_paths(value.get("url"), audio)
+        yield from _local_media_paths(value.get("video"), audio)
+        if not audio and isinstance(value.get("bytes"), str):  # MLX opens it as a name
+            yield from _local_media_paths(value["bytes"])
         # Beside embedded data `path` is only the original filename, but the collator opens it for audio
         # `bytes` and for an image `array`, which it does not read.
         array = value.get("array")
@@ -1403,8 +1410,13 @@ def require_own_message_images(rows, videos_checked = False) -> None:
         if isinstance(row.get("images"), dict):
             # The collator iterates the column, so it opens the keys.
             values.append(("images", list(row["images"])))
+        # MLX uses `video` for a part with no clip of its own, or beside plain-text prompts.
+        bare_video = False
         for column in ("messages", "conversations", "prompt", "completion"):
             messages = row.get(column)
+            bare_video = bare_video or (
+                column in ("prompt", "completion") and isinstance(messages, str)
+            )
             for message in messages if isinstance(messages, list) else []:
                 content = message.get("content") if isinstance(message, dict) else None
                 for part in content if isinstance(content, list) else []:
@@ -1412,6 +1424,10 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                         continue
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"
+                    )
+                    bare_video = bare_video or (
+                        part.get("type") in _VIDEO_KEYS
+                        and all(part.get(key) is None for key in _VIDEO_KEYS)
                     )
                     values.extend(
                         (key, part.get(key))
@@ -1423,6 +1439,10 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                         clip is None or (isinstance(clip, str) and not clip)
                     ):
                         values.extend(("audio", part.get(key)) for key in ("path", "url"))
+        if _READS_VIDEO_COLUMNS:
+            values.append(("videos", row.get("videos")))
+            if bare_video:
+                values.append(("video", row.get("video")))
         for key, value in values:
             audio = key in _AUDIO_KEYS
             for path in _local_media_paths(value, audio):
