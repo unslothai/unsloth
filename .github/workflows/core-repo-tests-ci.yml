@@ -195,6 +195,7 @@ jobs:
               tests/python/test_grpo_update_sampling_params.py
               tests/python/test_import_without_bitsandbytes.py
               tests/python/test_load_probe_memo.py
+              tests/python/test_loader_shared_resolution.py
               tests/python/test_mistral_template_parity.py
               tests/python/test_mistral_tools_chat_template.py
               tests/python/test_mlx_public_trainer_api.py
