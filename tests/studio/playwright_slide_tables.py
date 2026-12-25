@@ -83,6 +83,7 @@ SLIDES = {
     "budget": table(200, BUDGET, [100, 500], 22),
     "taller rows": table(120, BUDGET, [100, 500], 24),
     "late font": table(230, RUSSIAN, [100, 500], 18),
+    "long value": table(200, [[*row, "INV2024000123456789"] for row in BUDGET], [100, 430, 70], 22),
     "titled chart": 7,
     "long chart": 400,
 }
@@ -151,6 +152,7 @@ MEASURE = """async (index) => {
         tableHeight: table.getBoundingClientRect().height * toPt,
         boxHeight: box.getBoundingClientRect().height * toPt,
         firstColumn: table.rows[0].cells[0].getBoundingClientRect().width * toPt,
+        cut: [...table.querySelectorAll('td')].some((cell) => cell.scrollWidth > cell.clientWidth + 1),
     };
 }"""
 
@@ -172,6 +174,8 @@ def problems(name: str, shown: dict) -> list[str]:
         found.append(f"the last row is {-shown['room']:.0f} pt below its box")
     if shown["scrolled"]:
         found.append("it scrolls although every row fits")
+    if shown["cut"]:
+        found.append("a value runs over its column")
     if name in ("small", "titled chart") and not kept:
         found.append(f"its text went from 14 to {shown['size']:.1f} pt")
     if name == "small" and abs(shown["firstColumn"] - 300) > 2:

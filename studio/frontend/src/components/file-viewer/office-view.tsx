@@ -653,7 +653,7 @@ function SlideTable({
         {rows.map((row, r) => (
           <tr key={r} className={cn(headerRows.includes(r) && "font-semibold")}>
             {row.map((cell, c) => (
-              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap">
+              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap wrap-anywhere">
                 {cell}
               </td>
             ))}
