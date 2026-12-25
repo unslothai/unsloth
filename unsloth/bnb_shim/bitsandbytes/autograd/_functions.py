@@ -77,11 +77,10 @@ def _dense_weight(B, quant_state, dtype):
     if B.device.type != "cpu" or torch.compiler.is_compiling():
         return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
     key = (id(quant_state), dtype)
-    made_from = F._dense_made_from(B, quant_state)
     F._cpu_dense_limit()  # gives memory back when free RAM got short
     entry = F._CPU_DENSE.get(key)
     if entry is not None:
-        if entry[0]() is quant_state and entry[1] == made_from and F._same_bytes(entry, B):
+        if F._still_made_from(entry, B, quant_state):
             return entry[3]
         F._forget_cpu_dense(key)
     if not F._cpu_dense_fits(2 * B.nbytes * dtype.itemsize):
@@ -90,6 +89,7 @@ def _dense_weight(B, quant_state, dtype):
     # Not an inference tensor: training may read the kept weight later.
     with torch.inference_mode(False), torch.no_grad():
         W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
+        made_from = (F._dense_made_from(B, quant_state), F._own_scales(quant_state))
     ref = weakref.ref(quant_state, functools.partial(F._forget_cpu_dense, key))
     F._keep_cpu_dense(key, ref, made_from, B, W)
     return W

@@ -776,6 +776,32 @@ def test_a_cpu_weight_without_room_is_decoded_into_one_buffer():
     assert out == [True, 0, True, True, True, True, True]
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_kept_cpu_weight_is_decoded_again_after_its_scales_change(nested):
+    """A checkpoint loads new scales into the same tensors, with the same packed bytes."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        nested = os.environ["NESTED"] == "1"
+        l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4", compress_statistics = nested)
+        l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", compress_statistics = nested, module = l).to("cpu")
+        x, state = torch.randn(3, 128), l.weight.quant_state
+        before = l(x)
+        kept = len(F._CPU_DENSE)
+        for scales in ((state.offset, state.state2.absmax) if nested else (state.absmax,)):
+            scales.data.mul_(2)
+        got = [nested, kept, torch.allclose(l(x), 2 * before, rtol = 1e-5)]
+        for scales in ((state.offset, state.state2.absmax) if nested else (state.absmax,)):
+            scales.data.mul_(0.5)
+        W = F.dequantize_4bit_to_keep(l.weight, state, torch.float32)
+        print("OUT " + json.dumps(got + [torch.allclose(x @ W.T, before, rtol = 1e-4, atol = 1e-5)]))
+        """,
+        extra_env = {"NESTED": "1" if nested else "0"},
+    )
+    assert out == [nested, 1, True, True]
+
+
 def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
     out = run(
         """

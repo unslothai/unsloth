@@ -616,11 +616,7 @@ def dequantize_4bit_to_keep(weight, quant_state, dtype):
     entry = _CPU_DENSE.get(key)
     if entry is not None:
         _forget_cpu_dense(key)
-        if (
-            entry[0]() is quant_state
-            and entry[1] == _dense_made_from(weight, quant_state)
-            and _same_bytes(entry, weight)
-        ):
+        if _still_made_from(entry, weight, quant_state):
             return entry[3]
     with torch.no_grad():
         return _dequantize_4bit_impl(weight.reshape(-1, 1), quant_state).to(dtype)
@@ -628,6 +624,20 @@ def dequantize_4bit_to_keep(weight, quant_state, dtype):
 
 def _dense_made_from(packed, quant_state):
     return (packed.data_ptr(), packed.numel(), quant_state.absmax.data_ptr(), quant_state.dtype)
+
+
+def _own_scales(quant_state):
+    """Copies: loading a checkpoint writes new scales into the same tensors."""
+    return tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in _scales_of(quant_state))
+
+
+def _still_made_from(entry, packed, quant_state):
+    return (
+        entry[0]() is quant_state
+        and entry[1][0] == _dense_made_from(packed, quant_state)
+        and _same_scales(entry[1][1], _scales_of(quant_state))
+        and _same_bytes(entry, packed)
+    )
 
 
 def _decoded_part(A, quant_state):
@@ -663,7 +673,7 @@ def _decoded_part(A, quant_state):
         return None
     with torch.inference_mode(False), torch.no_grad():
         W = _dequantize_4bit_impl(A, quant_state)
-        scales = tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in scales)
+        scales = _own_scales(quant_state)
         if _forget_freed_weights not in gc.callbacks:
             gc.callbacks.append(_forget_freed_weights)
         kept = _keep_cpu_dense(key, StorageWeakRef(storage), (made_from, scales), A, W)
