@@ -180,6 +180,26 @@ def _packed_rows_verdict(
     return verdict
 
 
+def _unchecked_packed_rows(model, model_config, error):
+    """The packed-row check could not run, which says nothing about mixing. None: pack all the same, as these text
+    classes did before they were checked. Else why the rows are refused (mRoPE and unknown classes)."""
+    why = f"{type(error).__name__}: {error}"
+    target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
+    module = type(target).__module__
+    # Unsloth's compiler puts its copies of transformers' classes in unsloth_compiled_module_*.
+    known = module.split(".")[0] in _KNOWN_MODEL_PACKAGES or module.startswith("unsloth_compiled_")
+    model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
+    if known and (
+        model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
+        or not _uses_multimodal_rope(model_config)
+    ):
+        logger.warning(
+            f"Unsloth: {type(target).__name__} could not be checked for packed rows ({why}); they stay on."
+        )
+        return None
+    return f"could not be checked for packed rows ({why})"
+
+
 def _dpo_padding_free_allowed(model):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
@@ -190,11 +210,9 @@ def _dpo_padding_free_allowed(model):
         mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
             model, getattr(base, "config", None), packed_lengths = False
         ) in ("mixes", "text_prepended")
+        reason = "mixes tokens across packed documents" if mixes else None
     except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-        mixes = True
-    if mixes:
-        logger.warning(
-            f"Unsloth: padding_free=True ignored ({type(base).__name__} mixes tokens across packed documents)."
-        )
-    return not mixes
+        reason = _unchecked_packed_rows(model, getattr(base, "config", None), error)
+    if reason is not None:
+        logger.warning(f"Unsloth: padding_free=True ignored ({type(base).__name__} {reason}).")
+    return reason is None

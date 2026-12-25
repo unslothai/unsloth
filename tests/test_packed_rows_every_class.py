@@ -285,6 +285,55 @@ def test_float32_weights_are_checked_in_float16_on_a_card_without_bfloat16(monke
         assert asked.pop() == ("cuda", dtype)
 
 
+def _check_raises(monkeypatch):
+    import unsloth.models.rl as rl
+    def raises(*args, **kwargs):
+        raise RuntimeError("Expected all tensors to be on the same device")
+
+    monkeypatch.setattr(rl, "_packing_honored", raises)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("asked", [{"packing": True}, {"padding_free": True}, {}])
+def test_a_check_that_cannot_run_keeps_known_text_models_packed(
+    monkeypatch, caplog, asked, compiled
+):
+    _check_raises(monkeypatch)
+    model = _llama()
+    if compiled:
+        cls = type(model)
+        model.__class__ = type(
+            cls.__name__, (cls,), {"__module__": "unsloth_compiled_module_llama"}
+        )
+    monkeypatch.setattr(trainer_module.logger, "propagate", True)
+    with caplog.at_level("WARNING", logger = trainer_module.logger.name):
+        args = _trainer(model, **asked).args
+    assert all(getattr(args, name) is True for name in asked)
+    assert args.padding_free is not False
+    assert "mixes" not in caplog.text
+    assert "could not be checked" in caplog.text and "same device" in caplog.text
+
+
+def test_a_check_that_cannot_run_keeps_dpo_padding_free(monkeypatch):
+    _check_raises(monkeypatch)
+    assert trainer_module._dpo_padding_free_allowed(_llama())
+
+
+def test_an_unknown_class_that_cannot_be_checked_is_refused_with_the_error(monkeypatch, caplog):
+    _check_raises(monkeypatch)
+    model = _llama()
+    cls = type(model)
+    model.__class__ = type(
+        cls.__name__, (cls,), {"__module__": "transformers_modules.tiny.modeling"}
+    )
+    monkeypatch.setattr(trainer_module.logger, "propagate", True)
+    with caplog.at_level("WARNING", logger = trainer_module.logger.name):
+        args = _trainer(model, packing = True).args
+    assert args.packing is False
+    assert "mixes" not in caplog.text
+    assert "could not be checked" in caplog.text and "same device" in caplog.text
+
+
 def test_weights_that_are_not_here_are_not_probed():
     with torch.device("meta"):
         model = _llama()

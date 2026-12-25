@@ -45,6 +45,7 @@ from ._packed_rows import (
     _dpo_padding_free_allowed,  # noqa: F401
     _is_hybrid_linear_attention_model,
     _packed_rows_verdict,
+    _unchecked_packed_rows,
     _uses_multimodal_rope,
 )
 
@@ -2356,6 +2357,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         requested_pack = bool(getattr(config_arg, "packing", False))
         requested_padding_free = getattr(config_arg, "padding_free", None) is True
         packed_rows = None
+        boundary_reason = "mixes tokens across packed documents"
         if (
             boundary_blocker is None
             and not blocked
@@ -2369,9 +2371,10 @@ def _patch_sft_trainer_auto_packing(trl_module):
             try:
                 packed_rows = _packed_rows_verdict(model, model_config)
             except Exception as error:
-                packed_rows = "mixes"
-                logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-            if packed_rows == "mixes":
+                unchecked = _unchecked_packed_rows(model, model_config, error)
+                if unchecked is not None:
+                    packed_rows, boundary_reason = "unchecked", unchecked
+            if packed_rows in ("mixes", "unchecked"):
                 boundary_blocker = (
                     f"{model_types[0] if model_types else type(model).__name__} (packed rows)"
                 )
@@ -2381,10 +2384,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 and not requested_pack
                 and (requested_padding_free or _should_auto_padding_free(config_arg))
             ):
-                print(
-                    f"Unsloth: Padding-free batching off: {boundary_blocker} mixes tokens across "
-                    "packed documents."
-                )
+                print(f"Unsloth: Padding-free batching off: {boundary_blocker} {boundary_reason}.")
                 requested_padding_free = False
             blocked = True
         per_document_blocker = None
@@ -2470,7 +2470,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             elif pipeline_keeps_padding:
                 reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
-                reason = f"{boundary_blocker} mixes tokens across packed documents"
+                reason = f"{boundary_blocker} {boundary_reason}"
             elif forward_rejects_packing:
                 # Name the real blocker (for a string `model=`, the resolved class).
                 blocker = (
