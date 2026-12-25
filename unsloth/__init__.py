@@ -42,6 +42,11 @@ from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_c
 _keep_freed_cpu_memory_committed()
 del _keep_freed_cpu_memory_committed
 
+from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
+
+_keep_onednn_off_broken_amx()
+del _keep_onednn_off_broken_amx
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -56,6 +61,14 @@ from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
 
 _apply_nccl_default_env()
 del _apply_nccl_default_env
+
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.

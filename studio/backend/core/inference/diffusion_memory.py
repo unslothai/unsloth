@@ -27,6 +27,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
 from .host_pinning import consume_cuda_error, host_pinning_allowed
+from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 
 
@@ -1574,24 +1575,48 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
         # One CPU/GPU pool, so offload is pointless. The device is Metal's recommended working set (what the GPU holds
         # with good performance; allocations past it succeed and page), bounded by the RAM available right now.
         total, free = _system_memory_mib()
-        ram = DeviceMemory(backend, device, "unified_memory", free, total)
-        working_set, in_use = _metal_working_set_mib()
-        if working_set is None:
-            return ram
-        ws_free = None if free is None else min(int(free), max(0, working_set - in_use))
-        ws_total = working_set if total is None else min(int(total), working_set)
-        metal = DeviceMemory(
-            backend, device, "unified_memory", ws_free, ws_total, metal_working_set_mib = working_set
-        )
-        # Working set only widens the RAM reading, so a load that fit RAM must keep fitting.
-        if free is not None and total is not None:
-            ram_budget = int(free) - _reserve_mib("unified_memory", int(total))
-            if ram_budget > int(ws_free) - _reserve_mib(METAL_WORKING_SET, ws_total):
-                return ram
-        return metal
+        return _mac_memory(backend, device, free, total, *_metal_working_set_mib())
 
     total, free = _system_memory_mib()
     return DeviceMemory(backend, device, "system_memory", free, total)
+
+
+def _mac_memory(
+    backend: str,
+    device: str,
+    free: Optional[int],
+    total: Optional[int],
+    working_set: Optional[int],
+    in_use: int,
+) -> DeviceMemory:
+    ram = DeviceMemory(backend, device, "unified_memory", free, total)
+    if working_set is None:
+        return ram
+    ws_free = None if free is None else min(int(free), max(0, working_set - in_use))
+    ws_total = working_set if total is None else min(int(total), working_set)
+    metal = DeviceMemory(
+        backend, device, "unified_memory", ws_free, ws_total, metal_working_set_mib = working_set
+    )
+    # Working set only widens the RAM reading, so a load that fit RAM must keep fitting.
+    if free is not None and total is not None:
+        ram_budget = int(free) - _reserve_mib("unified_memory", int(total))
+        if ram_budget > int(ws_free) - _reserve_mib(METAL_WORKING_SET, ws_total):
+            return ram
+    return metal
+
+
+# The least macOS and Studio hold: a load that fits with more in use than this keeps PyTorch.
+MAC_OTHER_USE_MIB = 4096
+
+
+def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
+    """What a load finds with only ``MAC_OTHER_USE_MIB`` in use: fixed per Mac, unlike a live reading."""
+    total, _free = _system_memory_mib()
+    if total is None:
+        return None
+    working_set, _in_use = _metal_working_set_mib()
+    free = max(0, int(total) - MAC_OTHER_USE_MIB)
+    return _mac_memory(target.backend, target.device, free, total, working_set, 0)
 
 
 def _metal_working_set_mib() -> tuple[Optional[int], int]:
@@ -1863,6 +1888,8 @@ def _cuda_memory_reading(
             if commit is not None:
                 return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
+        if kind == "unified_memory" and apu_pool_is_card():
+            kind = "discrete_vram"
         return free_mib, total_mib, kind, None
     except Exception:
         return None, None, "discrete_vram", None
@@ -2396,9 +2423,12 @@ def _reserve_mib(memory_kind: str, base: int) -> int:
     return discrete_reserve_mib(base)
 
 
-def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
+def _rocm_linux_apu_os_room_outside_pool(
+    memory: DeviceMemory, available_mib: Optional[int] = None
+) -> bool:
     """Linux ROCm APU whose RAM outside the pool covers the OS reserve (amdgpu GTT cap is below RAM,
-    so 20% reserves twice); not Windows (HIP over-reports free, #7072); unknown is False."""
+    so 20% reserves twice); not Windows (HIP over-reports free, #7072); unknown is False.
+    ``available_mib``: the RAM to judge by, instead of what is available now."""
     if (
         memory.memory_kind != "unified_memory"
         or str(getattr(memory, "device", None) or "").split(":")[0] != "cuda"
@@ -2409,7 +2439,7 @@ def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
     torch = sys.modules.get("torch")
     if torch is None or not _torch_is_rocm(torch):
         return False
-    available = _available_system_memory_mib()
+    available = _available_system_memory_mib() if available_mib is None else available_mib
     if available is None:
         return False
     os_reserve = _reserve_mib("unified_memory", memory.total_mib or memory.free_mib)
@@ -3667,6 +3697,119 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     )
 
 
+# "0" refuses such a load, as on every other unified-memory device.
+APU_POOL_OFFLOAD_ENV = "UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD"
+# None outside a load, False in its first run, True in the second one, which plans the GPU's pool as a card.
+_APU_POOL_CARD: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "unsloth_diffusion_apu_pool_card", default = None
+)
+
+
+class ApuPoolReplan(UnifiedMemoryShortfallError):
+    """Ends the first run of ``replans_on_apu_pool``; never reaches a caller."""
+
+
+def apu_pool_is_card() -> bool:
+    return bool(_APU_POOL_CARD.get())
+
+
+def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run a refused load or download plan once more with the GPU's pool as a card, when ``apu_pool_offload_fits``.
+    The outermost wrapped call does it; a load that is not refused runs once, as before."""
+
+    @functools.wraps(fn)
+    def _wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _APU_POOL_CARD.get() is not None:
+            return fn(*args, **kwargs)
+        for as_card in (False, True):
+            token = _APU_POOL_CARD.set(as_card)
+            try:
+                return fn(*args, **kwargs)
+            except ApuPoolReplan:
+                pass
+            finally:
+                _APU_POOL_CARD.reset(token)
+
+    return _wrapper
+
+
+def system_ram_reserve_mib(available_mib: int) -> int:
+    """RAM that such a load and its pictures leave to the desktop and other programs."""
+    return max(4096, int(available_mib * 0.10))
+
+
+def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
+
+    The GPU may use half of the RAM by default (ttm.pages_limit). Ordinary memory does not count against that pool,
+    so weights kept there free room for the GPU, as on a discrete card."""
+    if _env_off(APU_POOL_OFFLOAD_ENV):
+        return False
+    try:
+        memory = plan.device_memory
+        weights = plan.estimates.get("model_dense_mib")
+        if weights is None or memory.total_mib is None:
+            return False
+        # free unset: the check before a download, which asks what the PC can hold, not what is free now.
+        ram = (
+            _host_ram_capacity_mib() if memory.free_mib is None else _available_system_memory_mib()
+        )
+        if ram is None or not _rocm_linux_apu_os_room_outside_pool(
+            replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory, ram
+        ):
+            return False
+        # The measured need with a tiled decode where the family has one; the flat estimate starts at 8 GiB.
+        measured = calibrated_image_activation(family, max_speed = False)
+        working = (
+            measured.headroom(True)
+            if measured is not None
+            else plan.estimates.get("runtime_headroom_mib")
+        )
+        # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - int(_rss_anon_mib() or 0)
+        needed = int(weights) + int(working or 0) + max(0, overhead)
+        return needed + system_ram_reserve_mib(ram) <= int(ram)
+    except Exception:  # noqa: BLE001 - unreadable: the refusal stands
+        return False
+
+
+def apu_pool_takes(
+    plan: Any,
+    *,
+    family: Optional[str] = None,
+    logger: Any = None,
+) -> bool:
+    """Whether a load that unified memory refuses runs from the RAM beside the pool: asked in the first run, it starts
+    the second one; asked there, it judges the files that run picked."""
+    as_card = _APU_POOL_CARD.get()
+    if as_card is None or _unified_oversize_override() or not apu_pool_offload_fits(plan, family):
+        return False
+    if as_card:
+        return True
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: the weights (%s MiB) do not fit the GPU's share of the RAM (%s MiB usable); they stay in "
+            "ordinary RAM and stream from there",
+            plan.estimates.get("model_dense_mib"),
+            plan.estimates.get("safe_device_budget_mib"),
+        )
+    raise ApuPoolReplan("planned again with the GPU's pool as a card")
+
+
+def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
+    """``memory`` as the unified memory it is, for the checks of the second run."""
+    if apu_pool_is_card() and memory.memory_kind == "discrete_vram":
+        return replace(memory, memory_kind = "unified_memory")
+    return memory
+
+
+def request_device_memory(memory: DeviceMemory, offload_policy: Optional[str]) -> DeviceMemory:
+    """``memory`` as the loaded model was planned: only the second run offloads on unified memory."""
+    if memory.memory_kind == "unified_memory" and offload_policy not in (None, OFFLOAD_NONE):
+        return replace(memory, memory_kind = "discrete_vram")
+    return memory
+
+
 def unified_memory_shortfall(plan: Any) -> bool:
     """Whether ``plan``'s weights are past the unified-memory budget, whatever override would load them anyway."""
     return _unified_memory_shortfall_text(plan, None) is not None
@@ -3716,8 +3859,10 @@ def raise_on_unified_memory_shortfall(
     the loader has committed to, after the previous pipeline has been evicted so the free
     reading is the memory the load actually gets. Under an override the
     load proceeds with a warning."""
+    if apu_pool_is_card():  # plan may be a stand-in elsewhere
+        plan = replace(plan, device_memory = shared_pool_memory(plan.device_memory))
     message = _unified_memory_shortfall_text(plan, family)
-    if message is None:
+    if message is None or apu_pool_takes(plan, family = family, logger = logger):
         return
     if _unified_oversize_override():
         if logger is not None:
@@ -6493,6 +6638,10 @@ def _refine_plan_from_loaded_weights(
         except Exception:  # noqa: BLE001 - a pipe refusing attributes only skips recording
             pass
         read_quant, cfg_off_only = _learned_read_label(pipe, family, quant, speed_mode)
+        if apu_pool_is_card():
+            # A learned peak keeps more weights on the GPU and streams them out for the decode, into the same RAM: no
+            # peak is recorded under this label, so a second load is placed like the first one.
+            read_quant, cfg_off_only = f"{read_quant}|apu_pool", False
         headroom = measured_image_runtime_mib(
             family,
             speed_mode,
@@ -9950,7 +10099,7 @@ def _keep_token_table_on_host(module: Any, logger: Any = None) -> bool:
         if weight.numel() * weight.element_size() < TOKEN_TABLE_HOST_MIN_MIB << 20:
             return False
         if users != [emb]:
-            return False  # tied (T5's shared table, an lm_head): the other user still needs it on the card
+            return False  # tied to an lm_head, which still needs it on the card
         weight.requires_grad_(False)
         if not keep_h3_embedding_on_host(module):
             return False
@@ -10040,7 +10189,7 @@ def _module_registered_mib(module: Any) -> int:
 
 
 def _module_offload_registered_mib(module: Any) -> int:
-    """Registered MiB a group offload pins: page-rounded, counted once per owning submodule (UMT5's tied embedding pins twice)."""
+    """MiB, page-rounded, counted once per owning submodule: a tied head's table pins twice."""
     try:
         total = 0
         for sub in module.modules():
@@ -11783,7 +11932,6 @@ def _background_slab_pins() -> bool:
 
 
 def _deferred_pin_mib(module: Any) -> int:
-    """Priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
     if not _background_slab_pins():
         return _module_host_mib(module)
     from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
@@ -12549,6 +12697,21 @@ def _keep_quant_states_onloaded(group: Any) -> None:
             state.to(group.onload_device)
 
 
+def _host_copies_to_keep(group: Any) -> list:
+    """(tensor, host data) of a group about to go to an integrated ROCm GPU, which has no copy stream. diffusers copies
+    such weights back from the GPU after every use, into new memory: slower, and a weight read from its file then takes
+    RAM of its own. They do not change while a picture renders, so the host copy they came from can stay."""
+    if getattr(group, "stream", None) is not None or getattr(group, "offload_to_disk_path", None):
+        return []
+    from .host_pinning import rocm_is_integrated
+
+    if not rocm_is_integrated(group.onload_device):
+        return []
+    tensors = [t for m in group.modules for t in (*m.parameters(), *m.buffers())]
+    tensors += [*group.parameters, *group.buffers]
+    return [(t, t.data) for t in tensors if t.device.type == "cpu" and _top_group_tensor_ok(t)]
+
+
 def install_group_offload_buffer_restore() -> bool:
     """Fix buffer restoration, torchao host-copy aliasing and bitsandbytes 4-bit scales in diffusers group offload."""
     try:
@@ -12563,8 +12726,23 @@ def install_group_offload_buffer_restore() -> bool:
     if original is None or getattr(original, "_unsloth_buffer_restore", False):
         return False
 
+    onload = getattr(group_cls, "_onload_from_memory", None)
+    if onload is not None:
+
+        @functools.wraps(onload)
+        def _onload_from_memory(self, *args: Any, **kwargs: Any) -> Any:
+            # already on the GPU (a second onload): the copies of the first one stay
+            self._unsloth_kept = _host_copies_to_keep(self) or getattr(self, "_unsloth_kept", [])
+            return onload(self, *args, **kwargs)
+
+        group_cls._onload_from_memory = _onload_from_memory
+
     @functools.wraps(original)
     def _offload_to_memory(self, *args: Any, **kwargs: Any) -> Any:
+        kept, self._unsloth_kept = getattr(self, "_unsloth_kept", []), []
+        for tensor, host in kept:
+            if tensor.dtype == host.dtype and tensor.shape == host.shape:
+                tensor.data = host
         out = original(self, *args, **kwargs)
         _keep_quant_states_onloaded(self)
         cpu_copies = getattr(self, "cpu_param_dict", None)
@@ -12967,6 +13145,7 @@ def _apply_group_offload(
                     and name not in parked_names
                     and isinstance(comp, torch.nn.Module)
                 ):
+                    merge_tied_token_tables(comp)
                     streamed_encoders[name] = comp
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
@@ -14034,6 +14213,10 @@ def _apply_streaming_offload(
         streamed = _streamable_components(pipe, torch)
         if "transformer" not in streamed:
             raise RuntimeError("pipeline has no transformer to stream")
+
+        for component, offload_type in streamed.values():
+            if offload_type == "leaf_level":
+                merge_tied_token_tables(component)
 
         onload = torch.device(device)
         offload = torch.device("cpu")

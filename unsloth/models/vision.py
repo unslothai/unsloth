@@ -267,6 +267,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
@@ -6950,7 +6951,9 @@ class FastBaseModel:
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
                     _generate_restoring_training_mode(
-                        generate_with_decode_promote(unsloth_base_fast_generate)
+                        with_generation_blas(
+                            generate_with_decode_promote(unsloth_base_fast_generate)
+                        )
                     ),
                     model,
                 )

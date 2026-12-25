@@ -439,14 +439,29 @@ def _ranking_room_mib(free_mib: int, total_mib: Optional[int]) -> int:
     return int(_safe_device_budget_mib(memory) or 0)
 
 
+RANK_OUTGOING_ENV = "UNSLOTH_DIFFUSION_RANK_OUTGOING"
+
+
+def _outgoing_vram_bytes() -> dict[int, int]:
+    """{physical GPU id: bytes} of the models this load unloads first. Never raises."""
+    if (os.environ.get(RANK_OUTGOING_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return {}
+    try:
+        from .gpu_residency import media_load_frees_vram_mib
+        return {gpu: mib << 20 for gpu, mib in media_load_frees_vram_mib().items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
-    """``ordinals`` by free VRAM, most first, ties to the lowest ordinal (an unreadable card sorts last)."""
+    outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
         try:
             import torch
 
             free, total = torch.cuda.mem_get_info(ordinal)
+            free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
             if _user_budget_reserve_mib(1 << 20) <= 0:
@@ -518,8 +533,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
     the load budgeted against that card alone and offloaded to RAM beside an idle bigger one (#8235). Neither
     engine shards, so this picks ONE card: most free VRAM, like ``auto_select_gpu_ids`` and Ollama's
-    single-GPU fit, ties to the lowest ordinal. Read from nvidia-smi alone (no CUDA context per card, so no
-    torch fallback) and keyed through the parent-visible list, so a mask keeps deciding which cards exist.
+    single-GPU fit, ties to the lowest ordinal. nvidia-smi only, no CUDA context per card; keyed by the parent-visible list.
 
     None when card 0 wins (ties included) on identical cards, on one visible card (unchanged),
     a UUID/MIG mask (no physical ids), ROCm (an APU's free reading is the
@@ -567,6 +581,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         budgeted = _user_budget_reserve_mib(1 << 20) > 0
     except Exception:  # noqa: BLE001 -- unreadable setting: the default ranking
         budgeted = False
+    outgoing = _outgoing_vram_bytes()
     free_by_ordinal: dict[int, float] = {}
     for device in devices:
         index, total, used = (
@@ -579,6 +594,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         if caps.get(index, (0, 0)) < floor:
             continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
+        free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)
         if budgeted:
             try:
                 free_bytes = float(
