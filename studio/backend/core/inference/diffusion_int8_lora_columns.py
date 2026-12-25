@@ -1,0 +1,582 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A baked LoRA as extra columns of the int8 GEMM it belongs to (NVIDIA).
+
+``W x + s B (A x)`` is one product: ``[W | B] [x ; s A x]``. The int8 GEMM already dequantizes with a row scale ``xs`` and
+a column scale ``ws``, so with ``p = s A x / (xs alpha)`` and ``q = alpha B / ws`` as int8 the LoRA rides in the same int32
+sum: ``xs ws (codes . w + p . q)``. The kernels that read those codes stay as they are, only K grows (3072 to 3200 for
+Q / K / V / MLP of FLUX.3 with rank 32), and the output is written once and rounded once. Beside the GEMM only
+``codes -> p`` runs, one small int8 product that reads the codes the GEMM reads next.
+
+``alpha`` (per rank row) splits the 14 bits of a product between p and q: p keeps room for a row that is parallel to
+its ``A`` row (it cannot saturate at the baked strength), the rest goes to q. The error stays far under the int8
+error of the layer itself. The strength is read from a tensor, so a new strength changes no graph.
+
+UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
+
+from __future__ import annotations
+
+import math
+import os
+import types
+from functools import lru_cache
+from typing import Any, Optional
+
+ENV = "UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS"
+REC = "_unsloth_lora_columns"
+_NS = "unsloth_studio"
+_OP_NAME = "int8_lora_codes"
+STEP = 64  # the native kernels take K in steps of 64
+MAX_COPIES = 4
+_CODES_RMS = 40.0  # rms of a row of codes (the row's largest is 127)
+CALLS = [0]
+_OFF_CARDS: set = set()
+# K of a widened GEMM -> K of the layer: tiles were raced and probed at the layer's own K
+WIDE_K: dict = {}
+
+
+def enabled() -> bool:
+    return (os.environ.get(ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+class Group:
+    """LoRA layers that read one input. ``aq`` [P, K] int8, ``beta`` / ``part`` / ``index`` [P], ``scales`` [S]: column j is
+    ``floor((rint((codes . aq[j]) * beta[j] * scales[index[j]]) + part[j]) / copies)``."""
+
+    def __init__(self, **kw: Any):
+        self.__dict__.update(kw)
+
+
+@lru_cache(maxsize = 1)
+def _kernel() -> Optional[types.SimpleNamespace]:
+    try:
+        import triton
+        import triton.language as tl
+        from triton.language.extra import libdevice
+    except Exception:  # noqa: BLE001
+        return None
+
+    @triton.jit(do_not_specialize = ["M"])
+    def lora_codes(
+        a_ptr,
+        q_ptr,
+        beta_ptr,
+        part_ptr,
+        index_ptr,
+        s_ptr,
+        o_ptr,
+        M,
+        P,
+        K,
+        KW,
+        COPIES,
+        BLOCK_M: tl.constexpr,
+        BLOCK_P: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        COPY: tl.constexpr,
+    ):
+        pid_p = tl.program_id(1)
+        rows = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
+        live = rows < M
+        rm = tl.max_contiguous(tl.multiple_of(tl.where(live, rows, 0), BLOCK_M), BLOCK_M)
+        cols = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
+        offs_k = tl.arange(0, BLOCK_K)
+        a_ptrs = a_ptr + rm[:, None] * K + offs_k[None, :]
+        o_ptrs = o_ptr + rows[:, None] * KW + offs_k[None, :]
+        q_ptrs = q_ptr + cols[None, :] * K + offs_k[:, None]
+        acc = tl.zeros((BLOCK_M, BLOCK_P), dtype = tl.int32)
+        for _ in range(0, K // BLOCK_K):
+            a = tl.load(a_ptrs)
+            if COPY:
+                if pid_p == 0:
+                    tl.store(o_ptrs, a, mask = live[:, None])
+            acc = tl.dot(a, tl.load(q_ptrs), acc, out_dtype = tl.int32)
+            a_ptrs += BLOCK_K
+            q_ptrs += BLOCK_K
+            o_ptrs += BLOCK_K
+        scale = tl.load(beta_ptr + cols) * tl.load(s_ptr + tl.load(index_ptr + cols))
+        p = libdevice.rint(acc.to(tl.float32) * scale[None, :])
+        if COPIES > 1:
+            p = libdevice.floor((p + tl.load(part_ptr + cols)[None, :]) / COPIES)
+        p = tl.minimum(tl.maximum(p, -127.0), 127.0).to(tl.int8)
+        tl.store(o_ptr + rows[:, None] * KW + K + cols[None, :], p, mask = live[:, None])
+
+    return types.SimpleNamespace(triton = triton, lora_codes = lora_codes)
+
+
+def reference(
+    codes: Any, aq: Any, beta: Any, part: Any, index: Any, scales: Any, copies: int
+) -> Any:
+    import torch
+
+    acc = (codes.double() @ aq.double().t()).float()  # exact: under 2^53
+    p = (acc * (beta * scales[index])[None]).round()
+    if copies > 1:
+        p = ((p + part[None]) / copies).floor()
+    return torch.cat([codes, p.clamp(-127, 127).to(torch.int8)], 1)
+
+
+_TILE = (128, 128, 64, 4, 3)
+
+
+def _launch(
+    codes: Any,
+    aq: Any,
+    beta: Any,
+    part: Any,
+    index: Any,
+    scales: Any,
+    copies: int,
+    tile: tuple = _TILE,
+) -> Any:
+    import torch
+
+    k = _kernel()
+    (m, kk), pp = codes.shape, aq.shape[0]
+    bm, bp, bk, warps, stages = tile
+    bp = bp if pp % bp == 0 else STEP
+    bk = bk if kk % bk == 0 else STEP
+    out = codes.new_empty((m, kk + pp))
+    with torch.cuda.device(codes.device):
+        k.lora_codes[(k.triton.cdiv(m, bm), pp // bp)](
+            codes,
+            aq,
+            beta,
+            part,
+            index,
+            scales,
+            out,
+            m,
+            pp,
+            kk,
+            kk + pp,
+            copies,
+            BLOCK_M = bm,
+            BLOCK_P = bp,
+            BLOCK_K = bk,
+            COPY = True,
+            num_warps = warps,
+            num_stages = stages,
+            enable_fp_fusion = False,
+        )
+    return out
+
+
+def _run(codes: Any, aq: Any, beta: Any, part: Any, index: Any, scales: Any, copies: int) -> Any:
+    CALLS[0] += 1
+    codes = codes if codes.is_contiguous() else codes.contiguous()
+    card = codes.device.index if codes.is_cuda else None
+    if card is not None and card not in _OFF_CARDS and codes.shape[0]:
+        try:
+            return _launch(codes, aq, beta, part, index, scales, copies)
+        except Exception as exc:  # noqa: BLE001
+            from .diffusion_convrot_quant import _is_oom
+            if _is_oom(exc):
+                raise
+            _OFF_CARDS.add(card)
+    return reference(codes, aq, beta, part, index, scales, copies)
+
+
+@lru_cache(maxsize = 1)
+def _op() -> Any:
+    try:
+        import torch
+
+        @torch.library.custom_op(
+            f"{_NS}::{_OP_NAME}",
+            mutates_args = (),
+            schema = "(Tensor codes, Tensor aq, Tensor beta, Tensor part, Tensor index, Tensor scales, int copies) -> Tensor",
+        )
+        def _codes(codes, aq, beta, part, index, scales, copies):
+            return _run(codes, aq, beta, part, index, scales, copies)
+
+        @_codes.register_fake
+        def _(codes, aq, beta, part, index, scales, copies):
+            return codes.new_empty((codes.shape[0], codes.shape[1] + aq.shape[0]))
+    except Exception:  # noqa: BLE001 - no custom op: the LoRA keeps its own products
+        return None
+    return getattr(getattr(torch.ops, _NS), _OP_NAME)
+
+
+_HANDLE = None
+
+
+def quantize(
+    a: Any,
+    b: Any,
+    ws: Any,
+    strength: float,
+    copies: Optional[int] = None,
+) -> Optional[tuple]:
+    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the basis of the codes, ``b`` [N, r], ``ws`` [N];
+    ``copies`` columns per rank share p (None: as few as hold it). None when ``MAX_COPIES`` cannot hold the product."""
+    import torch
+
+    a, bs = a.double(), b.double() / ws.double()[:, None]
+    top = a.abs().amax(1).clamp_min(1e-30)
+    aq = (a * (127.0 / top)[:, None]).round()
+    s = max(abs(float(strength)), 1e-6)
+    norm = a.norm(dim = 1).clamp_min(1e-30) * s
+    hi = 127.0 / (
+        _CODES_RMS * math.sqrt(a.shape[1]) * norm
+    )  # p = 127 for a row of codes parallel to a
+    lo = bs.abs().amax(0) / 127.0
+    least = max(1, math.ceil(float((lo / hi).max()) - 1e-9))
+    if least > MAX_COPIES:
+        return None
+    copies = max(least, copies or 1)
+    # p and q take the same error: rms(q) = rms(p), with rows four times as parallel to a as random ones
+    want = (bs.pow(2).mean(0).sqrt() / (4.0 * _CODES_RMS * norm)).sqrt()
+    alpha = torch.minimum(torch.maximum(want, lo), hi * copies).clamp_min(1e-30)
+    q = (bs / alpha[None]).round().clamp(-127, 127)
+    # p = (codes . a) * strength * alpha
+    beta = (top / 127.0 * alpha).float()
+    return aq.to(torch.int8), beta, q.to(torch.int8), copies
+
+
+def _rotated(a: Any, group: Optional[int]) -> Any:
+    import torch
+
+    if not group:
+        return a.double()
+    from .diffusion_convrot import build_convrot_hadamard
+
+    h = build_convrot_hadamard(group).to(device = a.device, dtype = torch.float64)
+    return (a.double().reshape(a.shape[0], -1, group) @ h).reshape(a.shape)
+
+
+def _plain(layer: Any) -> Optional[tuple]:
+    """(base, swap record) of a LoRA layer whose adapters are all on, plain and held as pinned scales, else None."""
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+
+    split = gemm.lora_split(layer)
+    if split is None or split[0] is layer:
+        return None
+    base = split[0]
+    rec = gemm._swapped_rec(base)
+    if rec is None or rec[0] != "v2" or not rec[2] or not rec[4] or base.__dict__.get(gemm._F16):
+        return None
+    names = list(layer.scaling)
+    if not names or list(layer.active_adapters) != names:
+        return None
+    for n in names:
+        if n not in layer.lora_A or not isinstance(layer.lora_dropout[n], torch.nn.Identity):
+            return None
+        if (getattr(layer, "use_dora", None) or {}).get(n) or (
+            getattr(layer, "lora_bias", None) or {}
+        ).get(n):
+            return None
+        s = layer.scaling[n]
+        if not isinstance(s, torch.Tensor) or s.dim() != 0 or s.dtype != torch.float32:
+            return None
+    return base, rec
+
+
+def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
+    """Columns for LoRA layers of one input (a layer without an adapter is a plain swapped Linear and gets zeros) and
+    their widened weights; every weight's own ``qdata`` becomes a view of it. None: nothing was changed."""
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+
+    found, rec0 = [], None
+    for layer in layers:
+        hit = _plain(layer)
+        if hit is None:
+            rec = gemm._swapped_rec(layer)
+            if rec is None or rec[0] != "v2" or not rec[2] or not rec[4]:
+                return None
+            hit = (layer, rec)
+        found.append((layer, *hit))
+        if rec0 is not None and hit[1][1] != rec0[1]:
+            return None
+        rec0 = hit[1]
+    if all(layer is base for layer, base, _ in found):
+        return None
+    parts, copies, ranks = [], 1, 0
+    for li, (layer, base, rec) in enumerate(found):
+        if layer is base:
+            continue
+        wq, ws = gemm._payload("v2", rec[3])
+        for name in layer.scaling:
+            a, b, scale = layer.lora_A[name].weight, layer.lora_B[name].weight, layer.scaling[name]
+            if a.device != wq.device or a.shape[1] != wq.shape[1] or b.shape[0] != wq.shape[0]:
+                return None
+            full = layer.lora_alpha[name] / (
+                math.sqrt(layer.r[name])
+                if getattr(layer, "use_rslora", {}).get(name)
+                else layer.r[name]
+            )
+            args = (_rotated(a.detach(), rec[1]), b.detach(), ws, max(abs(full), abs(float(scale))))
+            got = quantize(*args)
+            if got is None:
+                return None
+            parts.append((li, layer, name, args))
+            copies, ranks = max(copies, got[3]), ranks + a.shape[0]
+    k = found[0][2][3].qdata.shape[1]
+    dev = found[0][2][3].qdata.device
+    width = -(-ranks * copies // STEP) * STEP
+    if width > k // 4:
+        return None
+    copies = min(MAX_COPIES, width // ranks)  # the columns are there anyway: a finer p
+    parts = [(*p[:3], *quantize(*p[3], copies)) for p in parts]
+    aq = torch.zeros((width, k), dtype = torch.int8, device = dev)
+    beta, part = (torch.zeros(width, device = dev) for _ in range(2))
+    index = torch.zeros(width, dtype = torch.int32, device = dev)
+    scales = torch.stack([p[1].scaling[p[2]] for p in parts]).clone()
+    spans, at = [], 0
+    for i, p in enumerate(parts):
+        r = p[3].shape[0]
+        for c in range(copies):
+            aq[at : at + r], beta[at : at + r] = p[3], p[4]
+            part[at : at + r], index[at : at + r] = float(c), i
+            spans.append((p[0], at, p[5]))
+            at += r
+    # neighbours of one storage (merged Q / K / V) stay neighbours: the merged GEMM reads them as one weight
+    n = [f[2][3].qdata.shape[0] for f in found]
+    wide = []
+    for run in _runs([f[2][3].qdata for f in found]):
+        w = torch.zeros((sum(n[i] for i in run), k + width), dtype = torch.int8, device = dev)
+        row = 0
+        for i in run:
+            w[row : row + n[i], :k] = found[i][2][3].qdata
+            for li, at, q in spans:
+                if li == i:
+                    w[row : row + n[i], k + at : k + at + q.shape[1]] = q
+            found[i][2][3].qdata = w[row : row + n[i], :k]
+            wide.append(w[row : row + n[i]])
+            row += n[i]
+    for i, p in enumerate(parts):
+        p[1].scaling[p[2]] = scales[i]  # a view: a strength written into it is read by the kernel
+    group = Group(
+        layers = tuple(f[0] for f in found),
+        wide = tuple(wide),
+        merged = None,
+        args = (aq, beta, part, index),
+        scales = scales,
+        zero = torch.zeros_like(scales),
+        copies = copies,
+        k = k,
+        width = width,
+    )
+    for f in found:
+        f[0].__dict__[REC] = group
+    return group
+
+
+def _runs(qs: list) -> list:
+    out: list = []
+    for i, q in enumerate(qs):
+        prev = qs[i - 1] if i else None
+        if (
+            prev is not None
+            and q.is_contiguous()
+            and prev.is_contiguous()
+            and prev.data_ptr() + prev.numel() == q.data_ptr()
+            and prev.untyped_storage().data_ptr() == q.untyped_storage().data_ptr()
+        ):
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+def group_of(linears: Any) -> Optional[Group]:
+    """The group all of ``linears`` belong to, ready for this call, else None (then nothing of it may be used)."""
+    group = linears[0].__dict__.get(REC)
+    if group is None:
+        return None
+    for m in linears:
+        if m.__dict__.get(REC) is not group:
+            return None
+    from . import diffusion_int8_gemm as gemm
+
+    for m in group.layers:
+        split = gemm.lora_split(m)
+        if split is None or (split[0] is not m and split[1] and len(split[1]) != len(m.scaling)):
+            return None
+    return group
+
+
+def _off(group: Group) -> bool:
+    for m in group.layers:
+        if "scaling" in m.__dict__ and not m.__dict__.get("_disable_adapters", False):
+            return False
+    return True
+
+
+def widen(codes: Any, group: Group) -> Any:
+    """``[codes | p]`` for the group's widened weights (``p`` = 0 while its adapters are off)."""
+    scales = group.zero if _off(group) else group.scales
+    return _HANDLE(codes, *group.args, scales, group.copies)
+
+
+def weight_of(group: Group, linear: Any) -> Any:
+    for m, w in zip(group.layers, group.wide):
+        if m is linear:
+            return w
+    return None
+
+
+def forward(layer: Any, x: Any) -> Any:
+    """``base(x) + LoRA(x)`` of one layer, None when it has no columns or this call is not for the int8 kernels."""
+    import torch
+
+    if REC not in layer.__dict__:
+        return None
+    from . import diffusion_int8_gemm as gemm
+
+    group = group_of((layer,))
+    if group is None or x.dtype != torch.bfloat16 or not x.is_cuda:
+        return None
+    base = gemm.lora_base(layer)
+    rec = gemm._swapped_rec(base)
+    if rec is None or x.numel() < gemm._MIN_ROWS * x.shape[-1] or torch.is_grad_enabled():
+        return None
+    from .diffusion_convrot_quant import convrot_act_quant
+
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), rec[1], True)
+    if q is None:
+        return None
+    y = gemm._OP_HANDLE(
+        widen(q[0], group),
+        weight_of(group, layer),
+        q[1].reshape(-1),
+        gemm._payload("v2", rec[3])[1],
+        base.bias,
+    )
+    return y.reshape(*x.shape[:-1], y.shape[-1])
+
+
+# children of one module that read one input
+_SHARED = (
+    ("to_q", "to_k", "to_v", "to_gate"),
+    ("to_q", "to_k", "to_v"),
+    ("add_q_proj", "add_k_proj", "add_v_proj"),
+    ("gate_layer", "proj"),
+    ("gate", "up"),
+    ("w1", "w3"),
+)
+
+
+def _families(transformer: Any) -> list:
+    out, taken = [], set()
+
+    def take(parts: tuple) -> None:
+        if all(p is not None and id(p) not in taken for p in parts):
+            taken.update(id(p) for p in parts)
+            out.append(parts)
+
+    for m in transformer.modules():
+        attn, ff = getattr(m, "attn", None), getattr(m, "ff", None)
+        if type(m).__name__ in ("Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock"):
+            if not getattr(attn, "fused_projections", False):
+                take((attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
+    for m in transformer.modules():
+        kids = m.__dict__.get("_modules") or {}
+        for names in _SHARED:
+            if all(kids.get(n) is not None for n in names):
+                take(tuple(kids[n] for n in names))
+    for m in transformer.modules():
+        if (
+            isinstance(m.__dict__.get("scaling"), dict)
+            and (m.__dict__.get("_modules") or {}).get("base_layer") is not None
+        ):
+            take((m,))
+    return out
+
+
+def install(transformer: Any, logger: Any = None) -> int:
+    """After the scales are pinned, before the first trace. Returns the number of LoRA layers now in their GEMM."""
+    global _HANDLE
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+    from .diffusion_int8_fused import resident_cuda_cards
+
+    if not enabled() or transformer is None or not resident_cuda_cards(transformer):
+        return 0
+    _HANDLE = _op()
+    if _HANDLE is None:
+        return 0
+    count = extra = 0
+    real = {w.shape[1] for w in _weights(transformer)}
+    with torch.inference_mode(False), torch.no_grad():
+        for parts in _families(transformer):
+            if any(REC in p.__dict__ for p in parts):
+                continue
+            group = make_group(parts)
+            if group is None and len(parts) > 1:
+                for p in parts:
+                    group = make_group((p,)) or group
+            for g in {
+                id(p.__dict__[REC]): p.__dict__[REC] for p in parts if REC in p.__dict__
+            }.values():
+                if g.k + g.width not in real:
+                    WIDE_K[g.k + g.width] = g.k
+                count += sum("scaling" in m.__dict__ for m in g.layers)
+                extra += g.width * sum(w.shape[0] for w in g.wide) + g.args[0].numel()
+    _refresh_merged(transformer)
+    if count and logger is not None:
+        logger.info(
+            "diffusion.int8_lora_columns: %d LoRA layers run inside their int8 GEMM (%.0f MiB of extra columns)",
+            count,
+            extra / 2**20,
+        )
+    return count
+
+
+def _weights(transformer: Any) -> list:
+    from . import diffusion_int8_gemm as gemm
+    recs = (m.__dict__.get(gemm._REC) for m in transformer.modules())
+    return [gemm._payload(r[0], r[3])[0] for r in recs if r is not None]
+
+
+def _refresh_merged(transformer: Any) -> None:
+    """Merged records made before the columns point at the weights that were replaced: aim them at the new ones."""
+    from . import diffusion_flux3_step_kernels as step
+    from . import diffusion_flux_convrot_fused as flux
+
+    for m in transformer.modules():
+        for key in (flux._QKV_ATTR,):
+            held = m.__dict__.get(key)
+            if held and (group := held[0].__dict__.get(REC)) is not None:
+                w = _joined([weight_of(group, p) for p in held[:3]])
+                rows = held[3]
+                if w is None:
+                    m.__dict__.pop(key)
+                    continue
+                group.merged = w
+                m.__dict__[key] = (*held[:3], (w[:, : group.k], *rows[1:]))
+        if step.REC in m.__dict__:
+            attn = m.attn
+            group = attn.to_q.__dict__.get(REC)
+            if group is None and all(REC not in p.__dict__ for p in step._layers(m)):
+                continue
+            if (
+                group is None
+                or m.ff.linear_in.__dict__.get(REC) is not group
+                or (step.REC_QKV in m.__dict__ and group.merged is None)
+            ):
+                step.drop(m)
+
+
+def _joined(ws: list) -> Any:
+    """The one tensor whose consecutive rows are ``ws``, else None."""
+    import torch
+
+    if any(w is None for w in ws):
+        return None
+    k = ws[0].shape[1]
+    for a, b in zip(ws, ws[1:]):
+        if a.data_ptr() + a.shape[0] * k != b.data_ptr() or a.stride(0) != k:
+            return None
+    return torch.as_strided(ws[0], (sum(w.shape[0] for w in ws), k), (k, 1), ws[0].storage_offset())
+
+
+def uninstall(transformer: Any) -> None:
+    for m in transformer.modules():
+        m.__dict__.pop(REC, None)
