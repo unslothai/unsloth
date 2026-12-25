@@ -353,8 +353,7 @@ class _TokenIds(dict):
 
 
 class _MemoTokenizer:
-    """Decision rows ask for ~70 short, mostly repeated strings each, one call at a time, and for the state once per
-    question. Shared token ints stop every stored id from holding its own int object."""
+    """Tokenizes each text once. Shared token ints stop every stored id from holding its own int object."""
 
     MAX_CACHED_CHARS = 512
     MAX_ENTRIES = 16384
@@ -362,10 +361,8 @@ class _MemoTokenizer:
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
         self.cache, self.ints = {}, {}
-        self.long = (
-            None,
-            (),
-        )  # the last text past MAX_CACHED_CHARS: the state of the row being read
+        # The last text past MAX_CACHED_CHARS: the state of the row being read.
+        self.long = (None, ())
 
     def __getattr__(self, name):
         return getattr(self.tokenizer, name)
