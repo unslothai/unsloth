@@ -377,6 +377,7 @@ test("a question that names no line is sent as it was", () => {
     ].map((question) => [user(question, code)]),
     [user("What does line 90 do?", notebook)],
     [user("What does line 90 do?", book)],
+    [user("What does line 90 do?", file("Large.PDF", rows("page", 100)))],
     [user("What does line 90 do?")],
   ]) {
     const [before] = messages;

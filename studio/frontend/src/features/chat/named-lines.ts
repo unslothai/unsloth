@@ -199,6 +199,9 @@ function linesBeforeWord(line: string): Mention[] {
     .map(({ language, numbers, start, end }) => ({ start, end, ranges: rangesOf(line, numbers, language) }));
 }
 
+const isDocumentName = (name: string) =>
+  /.\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/i.test(name) || isServerDocumentAttachmentName(name);
+
 type TextFile = { name: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
 
 function wrappedFile(text: string): TextFile | null {
@@ -206,7 +209,7 @@ function wrappedFile(text: string): TextFile | null {
   if (!found) return null;
   const [, tag, name, body] = found;
   // Their text is extracted, so its lines are not the ones the user counts.
-  if (/\.ipynb$/i.test(name) || isServerDocumentAttachmentName(name)) return null;
+  if (isDocumentName(name)) return null;
   return {
     name,
     pasted: tag === "pasted_text",
@@ -229,8 +232,7 @@ const isFileName = (text: string) => {
   return (
     [name, name.replace(/\.\w+$/, "")].some(isTextAttachmentName) ||
     /(?:^|[/\\])\.[a-z][\w.-]*$/.test(name) ||
-    /\w\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/.test(name) ||
-    isServerDocumentAttachmentName(name) ||
+    isDocumentName(name) ||
     isToolOnlyAttachmentName(name)
   );
 };
