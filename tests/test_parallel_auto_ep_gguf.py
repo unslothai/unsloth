@@ -166,7 +166,7 @@ def test_expert_adapters_count_in_the_dtype_they_train_in(clean, monkeypatch, bf
     """float32 expert adapters that would crowd the card train in bfloat16: half the adapters, gradients and state."""
     import torch
 
-    auto = _auto(clean, monkeypatch, budget_gib = 18)
+    auto = _auto(clean, monkeypatch, budget_gib = 16)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
     monkeypatch.setenv("UNSLOTH_AUTO_BF16_LORA", switch)
