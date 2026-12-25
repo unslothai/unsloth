@@ -445,6 +445,14 @@ class TestInstallPythonStackSubprocessMock:
 
         return [" ".join(str(c) for c in cmd) for cmd in captured_cmds]
 
+    def test_a_failed_launcher_swap_does_not_fail_the_install(self):
+        with (
+            mock.patch.object(ips, "_smart_app_control_state", return_value = 1),
+            mock.patch.object(ips, "_use_known_launchers", side_effect = TypeError) as swap,
+        ):
+            self._capture_install(no_torch = True, is_macos = False, is_windows = True)
+        swap.assert_called_once()
+
     def _cmds_contain_file(self, cmds: list[str], filename: str) -> bool:
         """Check if any captured command references the given filename."""
         return any(filename in cmd for cmd in cmds)

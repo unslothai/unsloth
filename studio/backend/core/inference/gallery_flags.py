@@ -21,7 +21,10 @@ _SCHEMA_VERSION = 1
 _STORE_NAME = ".flags.json"
 # Marks a store written over an illegible one: absence of a flag is not proof. See _carry_taint.
 _TAINT_KEY = "unreadable"
+_HELD_KEY = "temporary_chat"
 _lock = threading.RLock()
+# Directories this process has file-locked, guarded by _lock: flock would wait on its own second descriptor.
+_file_locked: set[Path] = set()
 
 
 def _store_path(directory: Path) -> Path:
@@ -130,6 +133,9 @@ def _save(directory: Path, data: dict[str, Any]) -> None:
 def _file_lock(directory: Path):
     """Best-effort cross-process lock for generation subprocesses: the in-process RLock alone lets
     them clobber on os.replace; yields whether taken, so destructive callers fail closed."""
+    if directory in _file_locked:
+        yield True
+        return
     try:
         fd = os.open(str(directory / f"{_STORE_NAME}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     except Exception:
@@ -147,8 +153,11 @@ def _file_lock(directory: Path):
             locked = True
         except Exception:
             pass  # locking unavailable; the thread lock still applies
+        if locked:
+            _file_locked.add(directory)
         yield locked
     finally:
+        _file_locked.discard(directory)
         # never let the release fail the call: a filesystem that cannot lock usually cannot unlock
         try:
             if locked:
@@ -254,6 +263,44 @@ def is_archived(items: dict[str, dict[str, Any]], item_id: str) -> bool:
     return bool(_entry(items, item_id).get("archived"))
 
 
+def on_shelf(items: dict[str, dict[str, Any]], item_id: str, archived: bool) -> bool:
+    return not is_held(items, item_id) and is_archived(items, item_id) == archived
+
+
+def is_held(items: dict[str, dict[str, Any]], item_id: str) -> bool:
+    return _HELD_KEY in _entry(items, item_id)
+
+
+def held(directory: Path) -> dict[str, dict[str, Any]]:
+    return {i: e[_HELD_KEY] for i, e in read(directory).items() if _HELD_KEY in e}
+
+
+def hold_locked(directory: Path, item_id: str, chat_id: str) -> None:
+    import time
+
+    data = _load_repaired(directory)
+    entry = _entry(data["items"], item_id)
+    data["items"][item_id] = {**entry, _HELD_KEY: {"chat": chat_id, "at": time.time()}}
+    _save(directory, data)
+
+
+def release(directory: Path, chat_id: str) -> None:
+    ids = [i for i, hold in held(directory).items() if hold["chat"] == chat_id]
+    if not ids:
+        return
+    with exclusive(directory):
+        data = _load_repaired(directory)
+        items = data["items"]
+        for item_id in ids:
+            entry = dict(_entry(items, item_id))
+            entry.pop(_HELD_KEY, None)
+            if entry:
+                items[item_id] = entry
+            else:
+                items.pop(item_id, None)
+        _save(directory, data)
+
+
 def set_flags(
     directory: Path,
     item_id: str,
@@ -286,7 +333,7 @@ def set_flags_locked(
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
     """``set_flags`` for a caller already inside ``exclusive()``, so the ownership check and the
-    write land as one step. Separate for the same per-descriptor lock reason as ``forget_locked``."""
+    write land as one step."""
     import time
 
     # A write repairs the store: drop only unreadable entries so later clear() calls are not refused.
@@ -328,9 +375,7 @@ def forget(directory: Path, item_ids) -> None:
 
 
 def forget_locked(directory: Path, item_ids) -> None:
-    """``forget`` for a caller already inside ``exclusive()``. Separate because the cross-process
-    lock is per file descriptor: re-taking it on a second descriptor in the same process blocks
-    against the one already held, so the nested call would deadlock rather than recurse."""
+    """``forget`` for a caller already inside ``exclusive()``."""
     ids = {i for i in item_ids if i}
     if not ids:
         return
