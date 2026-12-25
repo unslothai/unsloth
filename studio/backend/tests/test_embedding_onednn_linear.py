@@ -157,7 +157,9 @@ def test_the_embedder_takes_physical_cores(monkeypatch, threads, cores, env, wan
     [("8", True, 1), (None, True, 8), ("8", False, 8)],
     ids = ["Studio's default", "user's value", "layers still in OpenBLAS"],
 )
-def test_one_blas_thread_while_embedding_and_the_old_count_after(monkeypatch, marker, routed, during):
+def test_one_blas_thread_while_embedding_and_the_old_count_after(
+    monkeypatch, marker, routed, during
+):
     from types import SimpleNamespace
 
     from utils import cpu_threads
@@ -180,5 +182,7 @@ def test_one_blas_thread_while_embedding_and_the_old_count_after(monkeypatch, ma
         raise ValueError("a failed batch")
 
     with pytest.raises(ValueError):
-        embeddings._encode_with(SimpleNamespace(encode = encode, _linears_in_onednn = routed), ["text"], True)
+        embeddings._encode_with(
+            SimpleNamespace(encode = encode, _linears_in_onednn = routed), ["text"], True
+        )
     assert seen == [during] and count == [8]

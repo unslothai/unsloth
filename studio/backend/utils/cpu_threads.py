@@ -571,7 +571,6 @@ def fit_torch_to_physical_cores() -> None:
 def _amd_torch_openblas():
     """The OpenBLAS AMD's torch wheels bring, once torch has loaded it, else None."""
     import ctypes
-
     try:
         if sys.platform == "win32":
             if not runtime_capped_openblas_loaded():
