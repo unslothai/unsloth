@@ -3671,6 +3671,14 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
+def _float8_tensor_linear(X, weight, bias):
+    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
+    from ..kernels.utils import Float8Tensor, float8_block_linear
+
+    out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
+    return torch.nn.functional.linear(X, weight, bias) if out is None else out
+
+
 class _Float8TensorLinear(torch.autograd.Function):
     """torchao's Float8Tensor linear has no backward, so a LoRA layer Unsloth's kernels do not take (a biased Qwen2 q_proj, FastModel's PEFT path) failed in backward."""
 
@@ -3678,7 +3686,7 @@ class _Float8TensorLinear(torch.autograd.Function):
     def forward(ctx, X, weight, bias):
         ctx.weight = weight
         ctx.bias_needs_grad = bias is not None and bias.requires_grad
-        return torch.nn.functional.linear(X, weight, bias)
+        return _float8_tensor_linear(X, weight, bias)
 
     @staticmethod
     def backward(ctx, dY):
@@ -3691,7 +3699,9 @@ def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's own (backward-less) path, so it errors instead of silently getting no gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
         return _Float8TensorLinear.apply(input, self.weight, self.bias)
-    return torch.nn.functional.linear(input, self.weight, self.bias)
+    if self.weight.requires_grad:
+        return torch.nn.functional.linear(input, self.weight, self.bias)
+    return _float8_tensor_linear(input, self.weight, self.bias)
 
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
@@ -4591,6 +4601,33 @@ _NATIVE_FP8_SCALE_NAMES = (
 )
 
 
+def _become_dense_linear(module, weight):
+    if not hasattr(module, "_hf_hook"):
+        module.__dict__.pop("forward", None)
+    old = module.__dict__.get("_old_forward")
+    hooked = old is not None and getattr(old, "__func__", None) is type(module).forward
+    module.__class__ = torch.nn.Linear
+    if hooked:
+        module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
+    module.weight = torch.nn.Parameter(weight, requires_grad = False)
+
+
+def _dequantize_bnb_linear_(module):
+    from peft.utils.integrations import dequantize_module_weight
+    from .llama import _keep_input_dtype
+
+    weight, bias = module.weight, module.bias
+    dtype = bias.dtype if bias is not None else getattr(module, "compute_dtype", None)
+    # bnb_4bit_quant_storage can hold the packed codes in a float dtype.
+    unpacked = weight.is_floating_point() and getattr(weight, "quant_state", None) is None
+    dense = weight.data if unpacked else dequantize_module_weight(module).data
+    # The int8 `state` holds the packed weight, and PEFT would copy it along.
+    for name in ("state", "quant_state"):
+        module.__dict__.pop(name, None)
+    _become_dense_linear(module, dense.to(dtype or torch.float32))
+    _keep_input_dtype(module)
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -4624,16 +4661,15 @@ def _densify_packed_for_modules_to_save(module):
                 for name in _NATIVE_FP8_SCALE_NAMES:
                     sub._parameters.pop(name, None)
                     sub._buffers.pop(name, None)
-                if not hasattr(sub, "_hf_hook"):
-                    sub.__dict__.pop("forward", None)
-                old = sub.__dict__.get("_old_forward")
-                hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
-                sub.__class__ = torch.nn.Linear
-                if hooked:
-                    sub._old_forward = types.MethodType(torch.nn.Linear.forward, sub)
-                sub.weight = torch.nn.Parameter(dense, requires_grad = False)
+                _become_dense_linear(sub, dense)
                 count += 1
                 continue
+        if type(weight).__name__ in ("Params4bit", "Int8Params") and isinstance(
+            sub, torch.nn.Linear
+        ):
+            _dequantize_bnb_linear_(sub)
+            count += 1
+            continue
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype

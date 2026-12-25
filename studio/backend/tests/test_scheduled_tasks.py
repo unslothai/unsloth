@@ -3327,9 +3327,11 @@ def _freshly_started_keepwarm():
     return fresh
 
 
-def test_a_freshly_started_studio_counts_as_away_until_someone_chats():
+def test_a_freshly_started_studio_is_away_only_after_idle_time_of_its_own():
     away = scheduler_module._AWAY_SECONDS
     fresh = _freshly_started_keepwarm()
+    assert not fresh.idle_for(away)
+    fresh._last_attended -= away
     assert fresh.idle_for(away)
     with fresh.unattended_activity():
         fresh._note_activity()
@@ -3342,7 +3344,106 @@ def test_a_freshly_started_studio_counts_as_away_until_someone_chats():
     assert not fresh.idle_for(away)
 
 
-def test_a_model_loaded_right_after_start_counts_as_in_use():
+class JustStarted:
+    def __init__(self, monkeypatch):
+        import time
+
+        self.now = time.monotonic()
+        self.on_wait = lambda: None
+        self.scheduler = new_scheduler()
+        monkeypatch.setattr(llama_keepwarm, "STARTED_AT", self.now)
+        monkeypatch.setattr(llama_keepwarm, "_last_attended", self.now)
+        monkeypatch.setattr(llama_keepwarm.time, "monotonic", lambda: self.now)
+        self.waited = 0.0
+        monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: False)
+        monkeypatch.setattr(inference_routes, "_loaded_identity_satisfies", lambda model: False)
+
+        async def sleep(seconds):
+            self.now += seconds
+            self.waited += seconds
+            self.on_wait()
+
+        monkeypatch.setattr(
+            scheduler_module, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep})
+        )
+
+    def wait(self, model = SwapWorld.TASK_MODEL):
+        task = {"model": model, "allowModelLoad": True}
+        asyncio.run(self.scheduler._wait_out_start(task, threading.Event()))
+        return self.waited
+
+
+def test_an_overdue_task_does_not_load_its_model_right_after_login(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    assert studio.wait() >= scheduler_module._AWAY_SECONDS
+    assert llama_keepwarm.idle_for(scheduler_module._AWAY_SECONDS)
+
+
+def test_the_wait_after_login_ends_when_someone_uses_studio(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    studio.on_wait = llama_keepwarm.note_model_loaded
+    assert studio.wait() == scheduler_module._YIELD_POLL_SECONDS
+    assert not llama_keepwarm.idle_for(scheduler_module._AWAY_SECONDS)
+
+
+def test_a_task_that_loads_nothing_runs_right_after_login(monkeypatch):
+    studio = JustStarted(monkeypatch)
+    assert studio.wait(model = None) == 0
+    monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: True)
+    assert studio.wait() == 0
+
+
+def test_a_claim_is_on_the_disk_before_its_run_starts(monkeypatch):
+    make_task()
+    connect, used, levels = db.get_connection, [], []
+
+    def connection():
+        used.append(connect())
+        return used[-1]
+
+    def following(task, now):
+        levels.append(used[-1].execute("PRAGMA synchronous").fetchone()[0])
+        return next_run_for(task, now)
+
+    monkeypatch.setattr(db, "get_connection", connection)
+    assert db.claim_next(ms("2026-10-14T09:05:00+00:00"), "worker", following)
+    assert levels == [2]
+
+
+def test_a_run_cut_off_by_a_power_loss_is_marked_and_not_repeated():
+    make_task()
+    now = ms("2026-10-14T09:05:00+00:00")
+    task, run = db.claim_next(now, "before", next_run_for)
+    later = now + scheduler_module._STALE_RUN_MS + 1
+    claimed, due = db.poll(later, later - scheduler_module._STALE_RUN_MS, "after", next_run_for)
+    assert claimed is None and due == task["nextRunAt"] > later
+    (row,) = db.list_runs(task["id"])
+    assert (row["id"], row["status"], row["errorCode"]) == (run["id"], "failed", "interrupted")
+
+
+def test_a_task_leaves_the_model_alone_that_ran_when_the_pc_went_down(monkeypatch):
+    from core.inference import pc_restart_guard
+
+    entry = {
+        "model": SwapWorld.TASK_MODEL,
+        "variant": None,
+        "context": 262144,
+        "saved": 262144,
+        "at": 0.0,
+    }
+    monkeypatch.setattr(pc_restart_guard, "_left_over", [entry])
+    monkeypatch.setattr(pc_restart_guard, "_went_down_hard", lambda since: True)
+    world = SwapWorld(monkeypatch)
+    producer = world.producer()
+    with pytest.raises(RunFailed) as failure:
+        world.run(monkeypatch, {"id": "run-1", "source": "schedule"}, producer)
+    assert "does not load it by itself" in failure.value.message
+    assert producer.payload is None and world.loaded == SwapWorld.EARLIER
+
+
+def test_a_model_loaded_right_after_start_counts_as_in_use(monkeypatch):
+    now = llama_keepwarm.time.monotonic()
+    monkeypatch.setattr(llama_keepwarm.time, "monotonic", lambda: now)
     fresh = _freshly_started_keepwarm()
     stamp = fresh.attended_stamp()
     fresh.note_model_loaded()

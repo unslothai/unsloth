@@ -237,7 +237,7 @@ def chat(
         None, "--hf-token", envvar = "HF_TOKEN", help = "Hugging Face token if needed."
     ),
     temperature: Optional[float] = typer.Option(
-        None, "--temperature", help = "Unset uses the model's recommended value."
+        None, "--temperature", "--temp", help = "Unset uses the model's recommended value."
     ),
     top_p: Optional[float] = typer.Option(
         None, "--top-p", help = "Unset uses the model's recommended value."

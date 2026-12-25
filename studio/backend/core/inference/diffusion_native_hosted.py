@@ -291,6 +291,9 @@ def load_native_from_hosted(
             return None
         if compute_dtype is not None:
             _hold_in_compute_dtype(model, compute_dtype, kept)
+        from .diffusion_int8_text_input import unpack_float_inputs
+
+        unpack_float_inputs(model, "int8", family, logger = logger)
         model.eval()
         try:
             model._unsloth_runtime_quant = "int8"

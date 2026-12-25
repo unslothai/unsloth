@@ -989,6 +989,8 @@ try:
 except ImportError:
     pass
 
+_load_by_file("_token_budget", "utils", "token_budget.py").patch_length_grouped_samplers()
+
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
@@ -1040,6 +1042,9 @@ def _install_cpu_muon(config_cls = _SFTConfig):
     @functools.wraps(original)
     def create_optimizer(self, *args, **kwargs):
         optimizer = original(self, *args, **kwargs)
+        from unsloth.optimizers.bnb_module_overrides import hold_module_overrides_weakly
+
+        hold_module_overrides_weakly()  # UNSLOTH_CPU_8BIT_OPTIMIZER=1 imports bitsandbytes only now
         inner, seen = optimizer, set()
         while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
             seen.add(id(inner))
