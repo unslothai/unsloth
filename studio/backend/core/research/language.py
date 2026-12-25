@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # Enough to show a language; the start and the end, as the request may follow a quote.
 _MAX_OWN_WORDS_CHARS = 600
@@ -21,6 +22,16 @@ _ENGLISH_WORDS = frozenset(
     "he how i if in into is it its look me more most my no not of on or our please should so than "
     "that the their then there these they this those to was we were what when where which who why "
     "will with would you your".split()
+)
+# Common words of other languages that are not English words or parts of well-known names.
+_FOREIGN_WORDS = frozenset(
+    "auf bei bitte ein eine einem einen einer ich ist kann nach nicht oder sich sind soll und "
+    "vergleich vergleiche warum welche welcher welches wie wir zum zur "
+    "avec comparez pourquoi quel quelle quelles quels sont une "
+    "compara cual cuales donde entre mejores porque que quais melhor melhores "
+    "confronta migliori perche quali "
+    "beste een het naar niet vergelijk voor zijn "
+    "czy porownaj jaka jakie karsilastir icin nasil bandingkan dengan untuk och".split()
 )
 # "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
@@ -42,15 +53,34 @@ def _english_share(words: list[str], known: set[str]) -> float:
     return sum(word in _ENGLISH_WORDS or word in known for word in words) / max(1, len(words))
 
 
-def _is_english(message: str, question: str) -> bool:
-    """English shares its small words, and its topic with an English ``question``; names alone do not."""
+def _known_words(question: str) -> set[str]:
+    """The topic, when the question is in English."""
     asked = _words(question)
     english_question = (
         not {"the", "and"}.isdisjoint(asked)
         or len(asked) < 8
         or _english_share(asked, set()) >= 0.2
     )
-    known = set(asked) if english_question else set()
+    return set(asked) if english_question else set()
+
+
+def _plain(word: str) -> str:
+    return unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode()
+
+
+def _has_accents(words: list[str], known: set[str]) -> bool:
+    # A question may spell "São Paulo" without its accent.
+    plain = {_plain(word) for word in known} - {""}
+    return any(not w.isascii() and w not in known and _plain(w) not in plain for w in words)
+
+
+def _is_foreign(words: list[str], known: set[str]) -> bool:
+    return _has_accents(words, known) or not _FOREIGN_WORDS.isdisjoint(set(words) - known)
+
+
+def _is_english(message: str, question: str) -> bool:
+    """English shares its small words, and its topic with an English ``question``; names alone do not."""
+    known = _known_words(question)
     message = _URL.sub(" ", message)
     # One English sentence is enough: the rest may be a quote.
     sentences = [words for words in map(_words, _SENTENCE_END.split(message)) if words]
@@ -71,11 +101,8 @@ def _is_english(message: str, question: str) -> bool:
             return True
     words = _words(message)
     share = _english_share(words, known)
-    accents = any(not word.isascii() for word in words if word not in known)
-    # Short and careless English scores low too, so accents or length must confirm.
-    if len(words) < 3 and not accents:
-        return True
-    return share >= 0.4 or (share >= 0.2 and len(words) < 12 and not accents)
+    # Terse English scores low too, so something must show the other language.
+    return share >= 0.4 or not _is_foreign(words, known)
 
 
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
@@ -89,5 +116,10 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str
             said = f"{turn['content']}\n{said}"
     if _is_english(said, question):
         return ""
+    if len(said) <= _MAX_OWN_WORDS_CHARS:
+        return said
+    # The cut could hide "answer in English".
+    if names_english(said):
+        return ""
     half = _MAX_OWN_WORDS_CHARS // 2
-    return said if len(said) <= 2 * half else f"{said[:half]}\n...\n{said[-half:]}"
+    return f"{said[:half]}\n...\n{said[-half:]}"

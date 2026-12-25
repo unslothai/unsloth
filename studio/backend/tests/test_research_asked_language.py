@@ -127,6 +127,14 @@ def test_plan_and_report_are_asked_for_in_the_users_language(tmp_path, monkeypat
         assert GERMAN not in json.dumps(prompts[phase], ensure_ascii = False)
 
 
+def test_a_request_for_english_inside_a_long_message_is_kept(tmp_path, monkeypatch):
+    message = f"{GERMAN} " * 20 + "Bitte auf Englisch antworten. " + f"{GERMAN} " * 20
+    prompts = _prompts(tmp_path, monkeypatch, message, HANDED_OVER)
+
+    assert prompts["planning"][-1]["content"].endswith(f"Latest research request:\n{HANDED_OVER}")
+    assert prompts["synthesis"][-1]["content"].endswith("\n</untrusted_evidence>")
+
+
 def test_a_request_for_english_is_not_overruled(tmp_path, monkeypatch):
     message = f"{GERMAN} Bitte auf Englisch antworten."
     prompts = _prompts(tmp_path, monkeypatch, message, HANDED_OVER)
@@ -325,6 +333,10 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
             "Is het verstandig om in Amsterdam een huis te kopen of te huren in 2026?",
             "Analyze the pros and cons of buying versus renting a home in Amsterdam in 2026.",
         ),
+        (
+            "Lohnt sich ein Balkonkraftwerk in Berlin?",
+            "Analyze the feasibility and costs of a balcony power plant in Berlin.",
+        ),
         ("Vergleiche die Aktien für mich. Was ist Nvidia?", "Compare the stocks and Nvidia."),
         (
             "Compara los coches eléctricos y los híbridos para alguien que conduce mucho.",
@@ -360,6 +372,15 @@ def test_requests_in_other_languages_are_recognized(message, question):
         ),
         (f"{GERMAN} " * 50 + "\n\nIs this legal?", "Is the rent increase in the letter legal?"),
         (f"Explain this letter:\n{GERMAN} " + GERMAN * 50, "Explain the letter on solar panels."),
+        (
+            "Research battery recycling costs, efficiency, scalability.",
+            "What are the economics of recycling lithium cells at industrial scale?",
+        ),
+        (
+            "Compare Berlin Munich Hamburg rents",
+            "Analyze housing expenses across three major German cities.",
+        ),
+        ("Pokémon card resale prices", "How much do collectors pay for used Pokemon cards?"),
         ("cheap flights Madrid Buenos Aires", "cheap flights Madrid Buenos Aires"),
         (
             "Research this: https://www.zeit.de/politik/deutschland/rente-reform-was-sich-aendert",
