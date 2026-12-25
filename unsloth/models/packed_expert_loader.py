@@ -694,6 +694,8 @@ def expert_join_rules(model, conversions, keys) -> list:
 
     rules = []
     for stack, projs in _DEFAULT_ORDER.items():
+        if any(stack not in module._parameters for _, module in experts):
+            continue
         found = _converter_order(conversions, stack)
         if found is None or found[1] is not None:
             continue
