@@ -1024,7 +1024,11 @@ def model_visible(
         return True
     if not isinstance(reference, str) or not reference:
         return False
-    reference = reference.strip()
+    raw, reference = reference, reference.strip()
+    if raw != reference and os.path.isabs(raw):
+        # A file name may end in a space, and loaders open the name as given.
+        if not _model_visible(raw, grants, repo_type, offline):
+            return False
     normalized = normalize_path(reference)
     if normalized != reference:
         # Loaders open the forward-slash spelling, so both must be visible.

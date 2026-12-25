@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """One decode step of a layer whose weight stays packed as GGUF blocks on AMD Radeon, with or without LoRA, in a single
-launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 16 rows.
+launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 128 rows, which are
+one token of as many answers or a short prompt.
 
 The design is nf4_lora_rows_hip.py's: one pass over K, matrix instructions, fp32 sums, one rounding at the end. The
 integer codes enter the products as exact 16-bit floats; a group of 16 or 32 codes shares a scale and an offset, and those
 multiply the group's fp32 sums, so the weight is never rounded to 16 bits. UNSLOTH_GGUF_LORA_ROWS_HIP=0 turns it off, =all
-takes every RDNA 3 to 4 card."""
+takes every RDNA 3 to 4 card.
+
+FP8 (e4m3) weights with a scale per block, row or tensor run through it as one more type (fp8_lora_linear)."""
 
 import ctypes
 import os
@@ -18,9 +21,9 @@ from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
 from . import nf4_lora_rows_hip as NF4
 
-__all__ = ["gguf_lora_rows", "gguf_lora_linear", "MAX_ROWS", "STATS", "TYPES"]
+__all__ = ["gguf_lora_rows", "gguf_lora_linear", "fp8_lora_linear", "MAX_ROWS", "STATS", "TYPES"]
 
-MAX_ROWS = 16
+MAX_ROWS = 128  # beyond, unpacking the weight once and rocBLAS wins
 MAX_RANK = 64
 STATS = {
     "calls": 0,
@@ -42,6 +45,7 @@ TYPES = {
     20: (32, 18),  # IQ4_NL
     23: (256, 136),  # IQ4_XS
 }
+FP8 = 1000  # no ggml type: one byte per value, the scales in a tensor of their own
 
 # A lane covers 32 of a unit's 64 values of K in STEPS products. Product s takes the group (S, P) of 16 values: on gfx11 a
 # lane has all 16 and P is its half wave; on gfx12 the two half waves share them, 8 each. A type says where a group's codes,
@@ -56,6 +60,7 @@ _DECODE = r"""
 #define Q6_K (TYPE == 14)
 #define IQ4_NL (TYPE == 20)
 #define IQ4_XS (TYPE == 23)
+#define FP8 (TYPE == 1000)
 #if GFX == 11
 #define GROUP_S(s) (s)
 #define GROUP_P(s) half
@@ -72,7 +77,7 @@ _DECODE = r"""
 #define PART (8 * half)
 #endif
 #define BY_BLOCK32 (Q4_0 || Q8_0 || IQ4_NL)
-#define SMALL_CODES (!(Q5_K || Q6_K || Q8_0))    // up to 4 bits: two codes index a table of pairs
+#define SMALL_CODES (!(Q5_K || Q6_K || Q8_0 || FP8))    // up to 4 bits: two codes index a table of pairs
 #define OFFSETS (Q2_K || Q4_K || Q5_K || Q6_K || Q8_0)
 #if BY_BLOCK32
 #define BLOCK_BYTES (Q8_0 ? 34 : 18)
@@ -81,7 +86,7 @@ _DECODE = r"""
 #endif
 
 struct Packed {
-#if Q8_0
+#if Q8_0 || FP8
   u32 low[2][PLACES][CODES];
 #else
   u32 low[1][PLACES][CODES];
@@ -100,7 +105,7 @@ __device__ __forceinline__ float half_float(u32 v) { return (float)__builtin_bit
 
 // First of the 16 values of group s in the row, u counts units of 64.
 __device__ __forceinline__ int start(int u, int half, int s) {
-#if Q4_K || Q5_K || Q8_0
+#if Q4_K || Q5_K || Q8_0 || FP8
   return 64 * u + 32 * GROUP_S(s) + 16 * GROUP_P(s) + PART;
 #elif Q2_K || Q3_K || Q6_K
   return 128 * (u >> 1) + 64 * GROUP_S(s) + 32 * (u & 1) + 16 * GROUP_P(s) + PART;
@@ -110,7 +115,9 @@ __device__ __forceinline__ int start(int u, int half, int s) {
 }
 
 __device__ __forceinline__ void fetch(const unsigned char* row, int u, int half, Packed& t) {
-#if BY_BLOCK32
+#if FP8
+  const unsigned char* b = row + (size_t)64 * u;
+#elif BY_BLOCK32
   const unsigned char* b = row + (size_t)(2 * u) * BLOCK_BYTES;
 #else
   const unsigned char* b = row + (size_t)(u >> 2) * BLOCK_BYTES;
@@ -125,6 +132,9 @@ __device__ __forceinline__ void fetch(const unsigned char* row, int u, int half,
 #if Q8_0
       t.low[0][q][i] = word(b + 2 + 16 * P + at);
       t.low[1][q][i] = word(b + 36 + 16 * P + at);
+#elif FP8
+      t.low[0][q][i] = word(b + 16 * P + at);
+      t.low[1][q][i] = word(b + 32 + 16 * P + at);
 #elif Q4_0 || IQ4_NL
       t.low[0][q][i] = word(b + 18 * P + 2 + at);
 #elif IQ4_XS
@@ -170,6 +180,8 @@ __device__ __forceinline__ void scales(const Packed& t, int u, int half, int s, 
   offset = 0.0f;
 #if Q8_0
   scale = half_float(t.head[S]), offset = -128.0f * scale;
+#elif FP8
+  scale = 256.0f * __builtin_bit_cast(float, t.head[0]);
 #elif Q4_0 || IQ4_NL
   scale = half_float(t.head[AT(s)]);
 #elif Q4_K || Q5_K
@@ -200,6 +212,8 @@ __device__ __forceinline__ u32 codes(const Packed& t, int u, int half, int s, in
   const int v = u & 3, S = GROUP_S(s), q = AT(s);
 #if Q8_0
   return t.low[S][q][i] ^ 0x80808080u;
+#elif FP8
+  return t.low[S][q][i];
 #elif Q2_K
   return (t.low[0][q][i] >> (4 * S + 2 * (v & 1))) & 0x03030303u;
 #elif Q3_K
@@ -214,6 +228,14 @@ __device__ __forceinline__ u32 codes(const Packed& t, int u, int half, int s, in
 #endif
 }
 
+#if FP8
+// Two e4m3 values, each a byte of the low half of q, as fp16 numbers 2^-8 as large: exact, also for the subnormal ones.
+__device__ __forceinline__ u32 halves(u32 q) {
+  const u32 v = (q & 255) | ((q & 0xff00) << 8);
+  return ((v & 0x00800080u) << 8) | ((v & 0x007f007fu) << 7);
+}
+#endif
+
 // What a small code stands for; the bigger ones are taken as they are.
 __device__ __forceinline__ float value(int code) {
 #if IQ4_NL || IQ4_XS
@@ -223,6 +245,8 @@ __device__ __forceinline__ float value(int code) {
   return (float)(code - 8);
 #elif Q3_K
   return (float)(code - 4);
+#elif FP8
+  return half_float(halves(code));
 #else
   return (float)code;
 #endif
@@ -242,12 +266,24 @@ __device__ __forceinline__ u32 two(u32 a, u32 b) {  // two codes as 16-bit float
 #endif
 }
 """
+    + r"""
+#if FP8
+__device__ __forceinline__ u32 two8(u32 q) {  // the same for two FP8 codes
+#if BF16
+  const u32 h = halves(q);
+  return (__builtin_bit_cast(u32, half_float(h & 65535)) >> 16) | (__builtin_bit_cast(u32, half_float(h >> 16)) & 0xffff0000u);
+#else
+  return halves(q);
+#endif
+}
+#endif
+"""
     + NF4._BOTH_HALVES
     + r"""
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) gguf_lora_rows(
     const unsigned short* __restrict__ X, const unsigned char* __restrict__ W, const unsigned short* __restrict__ bias,
     unsigned short* __restrict__ Y, const unsigned short* __restrict__ A, const unsigned short* __restrict__ B,
-    float alpha, int M, int N, int K, int R, int stride, int step, int row_bytes) {
+    float alpha, int M, int N, int K, int R, int stride, int step, int row_bytes, const void* __restrict__ S, int every, int across) {
 #if SMALL_CODES
   __shared__ u32 lut[256];
 #endif
@@ -275,7 +311,14 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) gguf_lora_rows(
   auto load = [&](int i, Loaded& t) {
     const int u = unit(i);
 #pragma unroll
-    for (int n = 0; n < WN; n++) fetch(W + (size_t)min(bn + 16 * n + col, N - 1) * row_bytes, u, half, t.w[n]);
+    for (int n = 0; n < WN; n++) {
+      const int at = min(bn + 16 * n + col, N - 1);
+      fetch(W + (size_t)at * row_bytes, u, half, t.w[n]);
+#if FP8
+      const int g = at / every * across + (across > 1 ? u >> 1 : 0);  // blocks of 128 along K, else one scale per row
+      t.w[n].head[0] = SCALE16 ? (u32)((const unsigned short*)S)[g] << 16 : ((const u32*)S)[g];
+#endif
+    }
 #pragma unroll
     for (int m = 0; m < WM; m++) {
       const unsigned short* x = X + (size_t)min(bm + m * ROWS + row, M - 1) * step;
@@ -326,6 +369,8 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) gguf_lora_rows(
 #if SMALL_CODES
             const u32 near = q | (q >> 4);
             b[2 * c] = lut[near & 255], b[2 * c + 1] = lut[(near >> 16) & 255];
+#elif FP8
+            b[2 * c] = two8(q & 65535), b[2 * c + 1] = two8(q >> 16);
 #else
             b[2 * c] = two(q & 255, (q >> 8) & 255), b[2 * c + 1] = two((q >> 16) & 255, q >> 24);
 #endif
@@ -380,15 +425,23 @@ def _config(K):
     return 1, 2, split
 
 
-def _kernel(index, bf16, ggml_type, config, rank_tiles):
+def _kernel(index, bf16, ggml_type, config, rank_tiles, scale16):
     wm, wn, split = config
     return H.function(
         _KERNELS,
-        (index, bf16, ggml_type, config, rank_tiles),
+        (index, bf16, ggml_type, config, rank_tiles, scale16),
         index,
         "gguf_lora_rows",
         H.MATRIX_OPS + _DECODE + _BODY,
-        {"BF16": bf16, "TYPE": ggml_type, "WM": wm, "WN": wn, "SPLIT": split, "RT": rank_tiles},
+        {
+            "BF16": bf16,
+            "TYPE": ggml_type,
+            "WM": wm,
+            "WN": wn,
+            "SPLIT": split,
+            "RT": rank_tiles,
+            "SCALE16": scale16,
+        },
     )
 
 
@@ -398,6 +451,7 @@ def _arguments():
     if kept is None:
         values = [ctypes.c_void_p() for _ in range(6)] + [ctypes.c_float()]
         values += [ctypes.c_int() for _ in range(7)]
+        values += [ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()]
         pointers = (ctypes.c_void_p * len(values))(
             *(ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in values)
         )
@@ -417,13 +471,15 @@ def gguf_lora_rows(
     scale = 1.0,
     bias = None,
     out = None,
+    weight_scale = None,
 ):
     """X [M, K], W the packed rows [N, bytes], A [R, K] and B [N, R] or None, bias [N] or None; one 16-bit dtype. X and
-    out [M, N] may have a row stride (X a multiple of 64), the rest is contiguous. None where the kernel does not apply."""
+    out [M, N] may have a row stride (X a multiple of 64), the rest is contiguous. For FP8, W [N, K] and weight_scale (scales, rows per scale, scales per row). None where the
+    kernel does not apply."""
     M, K = X.shape
     R = 0 if A is None else A.shape[0]
     index = X.device.index
-    block = TYPES.get(ggml_type)
+    block = (64, 64) if ggml_type == FP8 else TYPES.get(ggml_type)
     if (
         block is None
         or not 0 < M <= MAX_ROWS
@@ -437,7 +493,10 @@ def gguf_lora_rows(
     gfx = 12 if H.arch(index).startswith("gfx12") else 11
     config = _config(K)
     with torch.cuda.device(index):
-        function = _kernel(index, X.dtype is torch.bfloat16, ggml_type, config, max(1, -(R // -16)))
+        S, every, across = weight_scale or (None, 1, 1)
+        half = S is not None and S.dtype is torch.bfloat16
+        ranks = max(1, -(R // -16))
+        function = _kernel(index, X.dtype is torch.bfloat16, ggml_type, config, ranks, half)
         if out is None:
             out = torch.empty((M, N), dtype = X.dtype, device = X.device)
         stride = out.stride(0) if M > 1 else N
@@ -446,6 +505,7 @@ def gguf_lora_rows(
         for slot, tensor in zip(values, (X, W, bias, out, A, B)):
             slot.value = None if tensor is None else tensor.data_ptr()
         numbers = (scale, M, N, K, R, stride, step, K // block[0] * block[1])
+        numbers += (None if S is None else S.data_ptr(), every, across)
         for slot, value in zip(values[6:], numbers):
             slot.value = value
         code = launch(
@@ -477,23 +537,92 @@ def gguf_lora_linear(
 ):
     """X [M, 1, K] through a packed GGUF weight (models/gguf_packed.GgufPackedState) with LoRA A [R, K], B [N, R] if given,
     or None: the caller runs base and LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
-    device = X.device
-    if (
-        X.shape[0] > MAX_ROWS
-        or X.shape[1] != 1
-        or device.type != "cuda"
-        or not runs_on(device.index)
-    ):
+    if not _asked(X):
         return None
-    W, dtype, ggml_type = state.packed, X.dtype, int(state.ggml_type)
     N, K = (int(n) for n in state.shape)
+    ggml_type = int(state.ggml_type)
+    W = state.packed
     if (
         ggml_type not in TYPES
-        or dtype not in (torch.bfloat16, torch.float16)
         or state.input_permutation is not None
-        or W.device != device
+        or W.device != X.device
         or not W.is_contiguous()
         or K % max(64, TYPES[ggml_type][0])
+    ):
+        STATS["refused"] += 1
+        return None
+    return _one_launch(X, W, ggml_type, N, K, A, B, scale, bias, out)
+
+
+def fp8_lora_linear(
+    X,
+    W,
+    weight_scale,
+    A = None,
+    B = None,
+    scale = 1.0,
+    bias = None,
+    out = None,
+):
+    """gguf_lora_linear for an FP8 weight W [N, K] with one scale per block of 128 by 128, per row, or for all of it."""
+    if not _asked(X):
+        return None
+    scales = _fp8_scales(W, weight_scale)
+    if scales is None:
+        STATS["refused"] += 1
+        return None
+    return _one_launch(X, W, FP8, *W.shape, A, B, scale, bias, out, scales)
+
+
+def _fp8_scales(W, S):
+    """(scales, rows of W per scale, scales per row), None for a layout the kernel does not take."""
+    if not (
+        isinstance(S, torch.Tensor)
+        and S.dtype in (torch.bfloat16, torch.float32)
+        and S.device == W.device
+        and S.is_contiguous()
+        and W.dim() == 2
+        and W.is_contiguous()
+        and W.shape[1] % 64 == 0
+    ):
+        return None
+    N, K = W.shape
+    if S.numel() == 1:
+        return S, N, 1
+    if S.shape in ((N,), (N, 1)):
+        return S, 1, 1
+    block = getattr(S, "block_size", None) or getattr(W, "block_size", None)
+    if list(block or (128, 128)) == [128, 128] and S.shape == (-(N // -128), -(K // -128)):
+        return S, 128, S.shape[1]
+    return None
+
+
+def _asked(X):
+    device = X.device
+    return (
+        X.shape[0] <= MAX_ROWS
+        and X.shape[1] == 1
+        and device.type == "cuda"
+        and runs_on(device.index)
+    )
+
+
+def _one_launch(
+    X,
+    W,
+    ggml_type,
+    N,
+    K,
+    A,
+    B,
+    scale,
+    bias,
+    out,
+    weight_scale = None,
+):
+    device, dtype = X.device, X.dtype
+    if (
+        dtype not in (torch.bfloat16, torch.float16)
         or not NF4._rows(X, K)
         or (bias is not None and not NF4._plain(bias, dtype, device))
         or (out is not None and not NF4._writable(out, X, N))
@@ -526,13 +655,14 @@ def gguf_lora_linear(
             0.0 if A is None else float(scale),  # None without an active adapter
             bias,
             None if out is None else out[:, 0],
+            weight_scale,
         )
     except torch.OutOfMemoryError:
         raise
     except Exception as error:
         _FAILED[device.index] = error
         print(
-            f"Unsloth: the one launch GGUF kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
+            f"Unsloth: the one launch kernel for packed GGUF and FP8 weights on Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
             "generation uses the slower one."
         )
         return None
@@ -544,3 +674,23 @@ def gguf_lora_linear(
     if not out.is_inference():
         torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
     return out
+
+
+def gguf_lora_prompt(
+    X,
+    state,
+    A,
+    B,
+    scale,
+    out = None,
+):
+    """The same for a prompt's rows X [M, K] in generation. None: too many rows, a layer in training, or as above."""
+    if not 1 < X.shape[0] <= MAX_ROWS or X.device.type != "cuda" or state.module.training:
+        return None
+    if A is not None and (A.dtype is not X.dtype or B.dtype is not X.dtype):
+        from .utils import _fast_lora_weights
+        A, B = _fast_lora_weights(A, B, X.dtype)
+    done = gguf_lora_linear(
+        X[:, None], state, A, B, scale, None, None if out is None else out[:, None]
+    )
+    return None if done is None else done[:, 0]

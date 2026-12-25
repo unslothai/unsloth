@@ -260,6 +260,16 @@ def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
 
 
+def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
+    q8 = [*_g16(), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", CARD16)
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve_argv(q8, {FLOOR: "288"}, "gemma4", CARD16) is None
+    # The same launch with f16 K/V (builds that cannot keep the cache while they lend) was not measured.
+    assert L._measured_reserve(_g16(), {}, "gemma4", CARD16) is None
+    assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -274,7 +284,6 @@ def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
         (_g16(), KEEP, "gemma4", CARD16 * 2),
         (_g16(), KEEP, "gemma4", None),
         (_g16(), KEEP, "qwen4exp", CARD16),
-        (_g16(), {}, "gemma4", CARD16),
         (_g16(ft = "1024"), KEEP, "gemma4", CARD16),
         (_g16(ctx = "65536"), KEEP, "gemma4", CARD16),
         (_g16(ubatch = "1536"), KEEP, "gemma4", CARD16),
@@ -300,6 +309,32 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
     monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
     env = b._pin_opt_in_spawn_env(_g16(), {}, (0,))
     assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
+
+
+@pytest.mark.parametrize(
+    "cmd, env, reads, floor",
+    [
+        (_card24(), {}, True, "448"),
+        (_card24(), {}, False, None),
+        (_card24(), {FLOOR: "300"}, True, "300"),
+        (_card24("1740"), {}, True, None),
+        (_card24(ubatch = "1536"), {}, True, None),
+        (_card24(ctx = "32768"), {}, True, None),
+    ],
+)
+def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
+    monkeypatch, linux, cmd, env, reads, floor
+):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture, b._detected_gpu_free_mib = "qwen4exp", (24163,)
+    b._detected_gpu_total_mib = (24576,)
+    monkeypatch.setattr(L, "_pin_opt_in_env", lambda *a, **kw: [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
+    out = b._pin_opt_in_spawn_env(cmd, env, (0,)) or env
+    assert out.get(FLOOR) == floor
+    monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
+    assert (b._pin_opt_in_spawn_env(cmd, env, (0,)) or env).get(FLOOR) == env.get(FLOOR)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
@@ -340,11 +375,17 @@ def test_a_users_fit_target_gets_no_floor(tmp_path):
     lib = {"pin_oi_lib": True}
     profiles = {
         **H.PROFILES,
+        "less_free": {**lib, "free_mib": 14800},
         "ft_arg": {**lib, "extra_args": ["--fit-target", "512"]},
         "ft_env": {**lib, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
     }
     cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
-    want = {"pin_oi_lib": ("576", "288"), "ft_arg": ("512", None), "ft_env": ("512", None)}
+    want = {
+        "pin_oi_lib": ("576", "288"),
+        "less_free": ("512", "288"),
+        "ft_arg": ("512", None),
+        "ft_env": ("512", None),
+    }
     plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
     rows = {p: plans[cell + p][0] for p in want}
     got = {
