@@ -630,13 +630,20 @@ type ProjectGit = {
   state: GitState | null;
 };
 
+// Activity makes way for Run settings and back, and should not come back empty.
+const lastGit = new Map<string, GitState>();
+
 function useProjectGit(): ProjectGit {
   const projectId = useFilesProjectId();
   const refresh = String(useFilesProjectTurns());
   const { projects } = useChatProjects();
   const project = projects.find(({ id }) => id === projectId);
   const known = project?.workingFolderBranch;
-  const { state } = useGitState(known ? projectId : null, refresh);
+  const { state: read } = useGitState(known ? projectId : null, refresh);
+  useEffect(() => {
+    if (projectId && read) lastGit.set(projectId, read);
+  }, [projectId, read]);
+  const state = read ?? (known && projectId ? (lastGit.get(projectId) ?? null) : null);
   return { projectId, refresh, name: project?.name, branch: state?.branch ?? known ?? undefined, state };
 }
 
@@ -822,7 +829,7 @@ function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void
   const dismissed = usePullStore((store) => store.dismissed);
   const listed = pulls?.filter(({ url }) => !dismissed.includes(url));
   const creates = Boolean(state && pulls !== undefined && canCreatePull(state, pulls));
-  const last = pulls?.length ? null : state?.last;
+  const last = pulls === undefined || pulls?.length ? null : state?.last;
   const show = (scope: ChangesScope) => () =>
     afterClose(onClose, () => openChanges(scope));
   const edited = {

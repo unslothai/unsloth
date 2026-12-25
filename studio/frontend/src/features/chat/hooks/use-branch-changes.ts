@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { visibleInterval } from "@/lib/visible-interval";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
 import { getProjectChanges } from "../api/chat-api";
 import {
@@ -45,12 +45,15 @@ export function usePullRequests(
   return usePullsStore((known) => (key ? known[key] : null));
 }
 
+type LineCounts = { added: number; removed: number };
+
+const useCountsStore = create<Record<string, LineCounts | null>>(() => ({}));
+
 export function useUncommittedCounts(
   projectId: string | null,
   state: GitState | null,
   refresh: string,
-): { added: number; removed: number } | null {
-  const [read, setRead] = useState<{ of: string; added: number; removed: number } | null>(null);
+): LineCounts | null {
   const changed = state?.changed ?? 0;
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
   useEffect(() => {
@@ -58,19 +61,18 @@ export function useUncommittedCounts(
     const controller = new AbortController();
     getProjectChanges(projectId, controller.signal, "uncommitted").then(
       ({ changes, truncated }) =>
-        setRead(
-          truncated
+        useCountsStore.setState({
+          [projectId]: truncated
             ? null
             : {
-                of: projectId,
                 added: changes.reduce((sum, { added = 0 }) => sum + added, 0),
                 removed: changes.reduce((sum, { removed = 0 }) => sum + removed, 0),
               },
-        ),
+        }),
       () => undefined,
     );
     return () => controller.abort();
   }, [projectId, changed, refresh]);
-  if (read?.of !== projectId || !(read.added || read.removed)) return null;
-  return { added: read.added, removed: read.removed };
+  const counts = useCountsStore((known) => (projectId ? known[projectId] : null));
+  return counts && (counts.added || counts.removed) ? counts : null;
 }
