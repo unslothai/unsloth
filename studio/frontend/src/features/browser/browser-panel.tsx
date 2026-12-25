@@ -2937,8 +2937,9 @@ export const BrowserPanel = memo(function BrowserPanel({
     const previous = keepable.find((tab) => tab.id === selection.previous) ?? pendingDrafts[0];
     if (previous) {
       setMounted(selection.mounted);
-      const { chat, activateTab } = useBrowserStore.getState();
-      if (previous.chat === chat) return activateTab(previous.id);
+      const { chat, revealIn } = useBrowserStore.getState();
+      revealIn(previous.chat, previous.id);
+      if (previous.chat === chat) return;
       const thread = threadOfChatKey(previous.chat);
       void navigate({ to: "/chat", search: thread ? { thread } : { compare: previous.chat.slice("compare:".length) } });
     }

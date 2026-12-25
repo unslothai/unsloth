@@ -226,6 +226,8 @@ test("Cancel goes back to the chat whose page would be unloaded", () => {
     assert.equal(panel.question().open, false);
     store.showChat("single:b");
     assert.equal(panel.question().open, true);
+    // An agent at work in the chat left behind may show another of its tabs meanwhile.
+    store.revealIn(chat, ids[0]);
     panel.question().onOpenChange(false);
     assert.deepEqual(panel.opened, [{ to: "/chat", search: address }]);
     store.showChat(chat);
