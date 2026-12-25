@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A hipBLASLt folder set for PyTorch must not reach the engines that bring their own hipBLASLt.
-
-The DiffusionGemma launch is covered in test_gpu_memory_mode.py."""
-
 import os
 
 import pytest
@@ -41,7 +37,6 @@ def _audio(binary):
 def torch_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.setenv(HIPBLASLT, "/torch/hipblaslt/library")
-    # The user's choice of GEMM backend and rocBLAS kernels is theirs in every engine.
     monkeypatch.setenv("ROCBLAS_USE_HIPBLASLT", "1")
     monkeypatch.setenv("ROCBLAS_TENSILE_LIBPATH", "/my/rocblas/library")
 
