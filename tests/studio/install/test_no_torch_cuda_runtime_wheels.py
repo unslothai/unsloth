@@ -562,16 +562,26 @@ def test_an_arm64_system_too_old_for_the_cuda_bundle_downloads_no_runtime(monkey
     "driver, caps, tegra, detected, glibc, failure, says",
     [
         ((13, 0), "121", False, [], "2.35", "", "use Ubuntu 24.04 or newer"),
-        ((12, 6), "87", True, [], "2.39", "", "this Jetson supports CUDA 12.6"),
+        # A newer Ubuntu or driver would not help these cards, so the sentence must not ask for one.
+        ((13, 0), "80", False, [], "2.35", "", "no CUDA build for this graphics card"),
+        ((12, 6), "87", True, [], "2.35", "", "no CUDA build for this graphics card"),
         ((13, 0), "75", False, [], "2.39", "", "no CUDA build for this graphics card"),
         ((12, 8), "90", False, [], "2.39", "", "supports CUDA 12.8: update the driver"),
         ((13, 0), "121", False, [], "2.39", "", "libraries are not on this computer"),
         ((13, 0), "121", False, ["cuda13"], "2.39", "x: missing=libgomp.so.1 y", "libgomp.so.1"),
         ((13, 0), "121", False, ["cuda13"], "2.39", "libcuda.so.1: cannot open", "libcuda.so.1"),
-        ((13, 0), "121", False, ["cuda13"], "2.39", "exit 1", "did not start"),
+        (
+            (13, 0),
+            "121",
+            False,
+            ["cuda13"],
+            "2.39",
+            "x could not\nbe downloaded",
+            "not be downloaded",
+        ),
     ],
 )
-def test_the_reason_the_card_is_not_used(
+def test_the_reason_there_is_no_cuda_prebuilt(
     monkeypatch, driver, caps, tegra, detected, glibc, failure, says
 ):
     monkeypatch.setattr(ip, "_is_tegra", lambda: tegra)
@@ -581,8 +591,40 @@ def test_the_reason_the_card_is_not_used(
         ip, "iter_resolved_published_releases", lambda *a: iter([_arm64_release("cuda13")])
     )
     host = _host(machine = "aarch64", driver = driver, caps = (caps,))
-    assert says in ip._nvidia_not_used_reason(host, "latest", "", "", failure)
-    assert ip._nvidia_not_used_reason(_host(), "latest", "", "", failure) is None
+    assert says in ip._no_cuda_prebuilt_reason(host, "latest", "", "", failure)
+    assert ip._no_cuda_prebuilt_reason(_host(), "latest", "", "", failure) is None
+
+
+@pytest.mark.parametrize(
+    "driver, caps, tegra, glibc, hint",
+    [
+        ((13, 5), "121", False, "2.39", None),
+        ((13, 5), "121", False, "2.35", "use Ubuntu 24.04 or newer"),
+        ((12, 6), "87", True, "2.39", "no CUDA build for this graphics card"),
+        ((11, 4), "90", False, "2.39", "supports CUDA 11.4: update the driver"),
+    ],
+)
+def test_settings_offers_cuda_on_arm64_only_where_it_starts_and_says_why_not(
+    arm64_cpu_install, monkeypatch, driver, caps, tegra, glibc, hint
+):
+    import test_install_llama_prebuilt_logic as logic
+
+    L = logic.INSTALL_LLAMA_PREBUILT
+    host = L.dataclasses_replace(L.detect_host(), driver_cuda_version = driver, compute_caps = [caps])
+    monkeypatch.setattr(L, "detect_host", lambda **kwargs: host)
+    monkeypatch.setattr(L, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(L.os, "confstr", lambda name: f"glibc {glibc}", raising = False)
+    arm64_cpu_install.runtime.append("cuda13")
+    args = L.argparse.Namespace(
+        published_repo = "unslothai/llama.cpp",
+        published_release_tag = "",
+        has_rocm = False,
+        rocm_gfx = None,
+    )
+    entries = L.resolve_backends_payload("latest", args = args)["backends"]
+    cuda = next(entry for entry in entries if entry["backend"] == "cuda")
+    assert cuda["available"] is (hint is None)
+    assert (hint or "") in (cuda.get("hint") or "")
 
 
 @pytest.mark.skipif(
@@ -601,5 +643,7 @@ def test_an_arm64_cpu_install_that_cannot_use_cuda_still_gets_the_newer_cpu_buil
     arm64_cpu_install.update(*pin)
     assert arm64_cpu_install.downloads == [newer]
     out = "".join(capsys.readouterr())
-    assert out.count("NVIDIA card not used: NVIDIA's CUDA libraries are not on this") == 2
+    assert (
+        out.count("no CUDA prebuilt for the NVIDIA card: NVIDIA's CUDA libraries are not on") == 2
+    )
     assert out.count("already matches selected release") == 1

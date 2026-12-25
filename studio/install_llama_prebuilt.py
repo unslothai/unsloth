@@ -2010,6 +2010,21 @@ def _tegra_blocks_arm64_cuda(host: HostInfo) -> bool:
     )
 
 
+# The arm64 CUDA bundle is built on Ubuntu 24.04; the manifest does not say so.
+_ARM64_CUDA_MIN_GLIBC = (2, 38)
+
+
+def _glibc_below_arm64_cuda() -> str | None:
+    """This system's C library version when it is too old for the arm64 CUDA bundle."""
+    try:
+        # platform.libc_ver() names the version Python was built for, not the running one.
+        version = os.confstr("CS_GNU_LIBC_VERSION").split()[1]
+        old = tuple(int(part) for part in version.split(".")[:2]) < _ARM64_CUDA_MIN_GLIBC
+    except (AttributeError, IndexError, OSError, ValueError):
+        return None
+    return version if old else None
+
+
 def linux_cuda_choice_from_release(
     host: HostInfo,
     release: PublishedReleaseBundle,
@@ -2025,6 +2040,8 @@ def linux_cuda_choice_from_release(
                 f"{host.driver_cuda_version[0]}.{host.driver_cuda_version[1]}: the arm64 CUDA "
                 "bundle targets server ARM64, building from source instead"
             )
+        return None
+    if host.is_arm64 and _glibc_below_arm64_cuda():
         return None
     selection_preamble = list(selection_preamble)
     # An explicit host_sms is the widened try, whose miss falls back rather than warns.
@@ -8825,9 +8842,9 @@ def _memoized_api_newest_release_tag(repo: str) -> "str | None":
     """The API's notion of latest, but only when this process already has the payload.
 
     _METADATA_MEMO is populated only inside _cached_metadata_fetches (--resolve-backends
-    planning several options from one snapshot); on the install path it is None and this
-    answers None without touching the network. Free when it is there, and there is no
-    reason to prefer the cheaper, staler answer over one already in hand.
+    and a Linux arm64 install); elsewhere it is None and this answers None without touching
+    the network. Free when it is there, and there is no reason to prefer the cheaper, staler
+    answer over one already in hand.
     """
     memo = _METADATA_MEMO
     if not memo:
@@ -11969,16 +11986,16 @@ def install_prebuilt(
             log(f"prebuilt install failed: {fatal}")
             _log_disk_space_help()
             raise SystemExit(EXIT_NO_SPACE) from exc
-        not_used = None
+        no_cuda = None
         installed_backend = marker_backend(load_prebuilt_metadata(install_dir))
         # A working GPU install is kept, so its card stays in use.
         if backend in (None, "auto", "cuda") and installed_backend in (None, "cpu"):
-            not_used = _nvidia_not_used_reason(
+            no_cuda = _no_cuda_prebuilt_reason(
                 host, llama_tag, published_repo, published_release_tag, str(exc)
             )
-        if not_used:
-            log(NVIDIA_NOT_USED_NOTICE + not_used)
-        if not_used and installed_backend == "cpu" and backend != "cuda" and not force_cpu:
+        if no_cuda:
+            log(NO_CUDA_PREBUILT_NOTICE + no_cuda)
+        if no_cuda and installed_backend == "cpu" and backend != "cuda" and not force_cpu:
             # Else the CPU build of the first install would never be updated.
             try:
                 install_prebuilt(
@@ -11987,6 +12004,7 @@ def install_prebuilt(
                     published_repo,
                     published_release_tag,
                     force_cpu = True,
+                    llama_backend = llama_backend,
                     instruction_cleanup_root = instruction_cleanup_root,
                 )
                 return
@@ -12310,13 +12328,12 @@ def resolve_backends_payload(
                     override_rocm_gfx = args.rocm_gfx,
                     host = host,
                 )
-            except BackendUnavailable as exc:
-                entry.update(available = False, reason = "unavailable", detail = str(exc))
             except PrebuiltFallback as exc:
-                entry.update(available = False, reason = "no_prebuilt", detail = str(exc))
+                reason = "unavailable" if isinstance(exc, BackendUnavailable) else "no_prebuilt"
+                entry.update(available = False, reason = reason, detail = str(exc))
                 if backend == "cuda":
-                    entry["hint"] = _nvidia_not_used_reason(
-                        host, requested_tag, args.published_repo, pinned_to
+                    entry["hint"] = _no_cuda_prebuilt_reason(
+                        host, requested_tag, args.published_repo, pinned_to, str(exc)
                     )
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
                 entry.update(available = False, reason = "error", detail = str(exc))
@@ -12467,59 +12484,43 @@ def _published_arm64_cuda_lines(
     }
 
 
-# The arm64 CUDA bundle is built on Ubuntu 24.04; the manifest does not say so.
-_ARM64_CUDA_MIN_GLIBC = (2, 38)
-
-
-def _glibc_below_arm64_cuda() -> str | None:
-    """This system's C library version when it is too old for the arm64 CUDA bundle."""
-    try:
-        # platform.libc_ver() names the version Python was built for, not the running one.
-        version = os.confstr("CS_GNU_LIBC_VERSION").split()[1]
-        old = tuple(int(part) for part in version.split(".")[:2]) < _ARM64_CUDA_MIN_GLIBC
-    except (AttributeError, IndexError, OSError, ValueError):
-        return None
-    return version if old else None
-
-
 # setup.sh reads the sentence after this marker into its summary.
-NVIDIA_NOT_USED_NOTICE = "NVIDIA card not used: "
+NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
 
 
-def _nvidia_not_used_reason(
+def _no_cuda_prebuilt_reason(
     host: HostInfo | None,
     llama_tag: str,
     published_repo: str,
     published_release_tag: str,
-    failure: str = "",
+    failure: str,
 ) -> str | None:
     """One plain sentence on why a Linux arm64 NVIDIA host, the only one setup gives the CPU
     prebuilt, gets no CUDA prebuilt; None elsewhere. Never raises."""
     if host is None or not (host.is_linux and host.is_arm64 and host.has_usable_nvidia):
         return None
-    version = ".".join(map(str, host.driver_cuda_version or ()))
-    driver = f"CUDA {version}" if version else "an unknown CUDA version"
+    try:
+        lines = _published_arm64_cuda_lines(host, llama_tag, published_repo, published_release_tag)
+        usable = lines.intersection(compatible_linux_runtime_lines(host))
+        on_disk = usable.intersection(detected_linux_runtime_lines()[0])
+    except Exception as exc:  # noqa: BLE001 - a missing reason must not change the verdict
+        log(f"could not tell why there is no CUDA prebuilt: {exc}")
+        return None
+    # First: neither a newer system nor a newer driver helps a card without a build.
+    if not lines:
+        return "there is no CUDA build for this graphics card on arm64"
     glibc = _glibc_below_arm64_cuda()
     if glibc:
         return (
             "the CUDA build for arm64 needs a newer system: use Ubuntu 24.04 or newer "
             f"(C library 2.38, this one has {glibc})"
         )
-    if _tegra_blocks_arm64_cuda(host):
-        return f"the CUDA build needs CUDA 13, but the driver of this Jetson supports {driver}"
-    try:
-        lines = _published_arm64_cuda_lines(host, llama_tag, published_repo, published_release_tag)
-        usable = lines.intersection(compatible_linux_runtime_lines(host))
-        on_disk = usable.intersection(detected_linux_runtime_lines()[0])
-    except Exception as exc:  # noqa: BLE001 - a missing reason must not change the verdict
-        log(f"could not tell why the NVIDIA card is not used: {exc}")
-        return None
-    if not lines:
-        return "there is no CUDA build for this graphics card on arm64"
     if not usable:
+        version = ".".join(map(str, host.driver_cuda_version or ()))
         return (
-            f"the CUDA build needs CUDA 13, but the NVIDIA driver supports {driver}: update the "
-            "driver to version 580 or newer"
+            "the CUDA build needs CUDA 13, but the NVIDIA driver supports "
+            f"{f'CUDA {version}' if version else 'an unknown CUDA version'}: update the driver to "
+            "version 580 or newer"
         )
     if not on_disk:
         return (
@@ -12529,7 +12530,8 @@ def _nvidia_not_used_reason(
     missing = re.search(r"missing=(\S+)|(libcuda\.so\.1): cannot open", failure)
     if missing:
         return f"the CUDA build does not find {missing.group(1) or missing.group(2)} on this system"
-    return "the CUDA build did not start on this computer"
+    detail = textwrap.shorten(failure, width = 200, placeholder = "...")
+    return f"the CUDA build could not be installed, the next update tries again ({detail})"
 
 
 def _linux_cuda_runtime_wheels_to_supply(

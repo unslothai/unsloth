@@ -4821,7 +4821,7 @@ else
     fi
     set -e
 
-    _LLAMA_NVIDIA_NOT_USED="$(sed -n 's/^.*NVIDIA card not used: //p' "$_PREBUILT_LOG" | tail -n 1)"
+    _LLAMA_NVIDIA_NOT_USED="$(sed -n 's/^.*no CUDA prebuilt for the NVIDIA card: //p' "$_PREBUILT_LOG" | tail -n 1)"
     if [ "$_PREBUILT_STATUS" -eq 0 ]; then
         # The CPU build of an earlier run was updated or kept.
         [ -z "${_LLAMA_NVIDIA_NOT_USED:-}" ] || _LLAMA_CPU_ONLY_ON_GPU_HOST=true
