@@ -19,7 +19,12 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
     : { dir: trimmed.slice(0, slash), name: trimmed.slice(slash + 1) };
 }
 
-export type ProjectPlace = { sessionId: string; file: string };
+export type ProjectPlace = {
+  sessionId: string;
+  file: string;
+  /** The prompt Request edits wrote. */
+  edits?: string;
+};
 
 const places = new WeakMap<File, ProjectPlace>();
 

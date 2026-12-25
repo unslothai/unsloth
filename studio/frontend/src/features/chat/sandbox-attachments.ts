@@ -67,10 +67,13 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
-function editHint(name: string, path: string): string {
-  // Told to "edit" a .docx, small models write plain text over it.
-  const verb = isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
-  return `; to change the file, ${verb} ${JSON.stringify(path)} in the project`;
+function editHint({ sessionId, file, edits }: ProjectPlace): string {
+  // Told to "edit" a .docx, small models write plain text over it. Told only how to change it, they also save a new version over it.
+  const verb = isTextAttachmentName(file) || /\.x?html?$/i.test(file) ? "edit" : "save your change to";
+  const change = `${verb} ${JSON.stringify(file)}${sessionId.startsWith("project-") ? " in the project" : ""}`;
+  if (!edits) return `; only when the user asks to change this file, ${change}; a new version gets its own file`;
+  // Small models take "Edit <file>: <question>" for a change.
+  return `; ${JSON.stringify(edits.trim())} only says which file is meant; answer a question or a wish for ideas, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when the user tells you to change this file, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file`;
 }
 
 export function withSandboxAttachmentPaths<
@@ -97,10 +100,10 @@ export function withSandboxAttachmentPaths<
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
       const { name = "", content = [], projectPlace } = attachment as Attachment;
-      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace.file : null;
-      const edit = own ? editHint(name, own) : "";
+      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace : null;
+      const edit = own ? editHint(own) : "";
       // The sandbox copy misses the last change, so read the file being changed.
-      const file = own ?? copy.path;
+      const file = own?.file ?? copy.path;
       const reader = sandboxReader(file);
       const path = JSON.stringify(file);
       const textless =

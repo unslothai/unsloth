@@ -424,7 +424,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
-import { isAttachedAs } from "./utils/project-files";
+import { isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -509,8 +509,10 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
-        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
+        const held = composer.getState().attachments.map((held) => (held as { file?: File }).file).find((held) => isAttachedAs(held, file));
+        const place = projectPlaceOf(file);
+        if (file) withProjectPlace(held ?? file, place && { ...place, edits: prompt });
+        if (file && !held) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },

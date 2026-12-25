@@ -200,6 +200,9 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   assert.equal(sandboxReader("report.odt"), null);
 });
 
+const answers = (question: string, order: string, change: string) =>
+  `; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file]`;
+
 async function sentFromProject(path: string, extra = {}) {
   const { attachProjectFile } = loadWithStubs<typeof import("../src/features/chat/api/project-file.ts")>(
     new URL("../src/features/chat/api/project-file.ts", import.meta.url),
@@ -229,15 +232,26 @@ const noteOf = (attachment: { content: Part[] }, sessionId?: string) =>
 test("a file picked from the project is read and changed at its place there", async () => {
   assert.equal(
     noteOf(await sentFromProject("website/menu/index.html"), "project-shop"),
-    `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "website/menu/index.html"; to change the file, edit "website/menu/index.html" in the project]`,
+    `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "website/menu/index.html"; only when the user asks to change this file, edit "website/menu/index.html" in the project; a new version gets its own file]`,
   );
-  assert.match(noteOf(await sentFromProject("notes.md"), "project-shop"), /; to change the file, edit "notes\.md" in the project\]$/);
+  assert.match(noteOf(await sentFromProject("notes.md"), "project-shop"), /; only when the user asks to change this file, edit "notes\.md" in the project; a new version gets its own file\]$/);
   const uploaded = { original: { sha256: SHA, sizeBytes: 3 }, content: [{ type: "text", text: "[t.parquet: only the python tool can read this file]" }] };
   assert.match(
     noteOf(await sentFromProject("data/t.parquet", uploaded), "project-shop"),
-    /^\[t\.parquet is saved at data\/t\.parquet in .*where path = "data\/t\.parquet"; to change the file, save your change to "data\/t\.parquet" in the project\]$/,
+    /^\[t\.parquet is saved at data\/t\.parquet in .*where path = "data\/t\.parquet"; only when the user asks to change this file, save your change to "data\/t\.parquet" in the project; a new version gets its own file\]$/,
   );
-  assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop"), /; to change the file, save your change to "letters\/offer\.docx" in the project\]$/);
+  assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop"), /; only when the user asks to change this file, save your change to "letters\/offer\.docx" in the project; a new version gets its own file\]$/);
+});
+
+test("a file attached by Request edits is changed only when the user says so", async () => {
+  const picked = await sentFromProject("letters/offer.md");
+  const edited = { ...picked, projectPlace: { sessionId: "project-shop", file: "letters/offer.md", edits: "letters/offer.md bearbeiten: " } };
+  assert.ok(
+    noteOf(edited, "project-shop").endsWith(
+      'path = "letters/offer.md"; "letters/offer.md bearbeiten:" only says which file is meant' + answers("a question or a wish for ideas", "the user tells you to change this file", 'edit "letters/offer.md" in the project'),
+    ),
+  );
+  assert.equal(noteOf(edited, "project-other"), noteOf(picked, "project-other"));
 });
 
 test("a chat that left the project is not sent to the project's file", async () => {
