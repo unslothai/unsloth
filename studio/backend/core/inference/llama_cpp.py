@@ -16548,11 +16548,24 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_measured_host(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Windows; on Linux only the experts loaded into RAM (about 96 GB and more), the mapped plan for 64 GB is unmeasured."""
+    return sys.platform == "win32" or (_x86_64_linux() and _argv_loads_pinned(cmd, env))
+
+
+def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _nemochonk_measured_host(cmd, env) and _uneven_prompt_batch(cmd, env)
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
-    return _moe_cache_on_mtp(cmd, env) and (
-        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
-        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    return (
+        _nemochonk_measured_host(cmd, env)
+        and _moe_cache_on_mtp(cmd, env)
+        and (
+            env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+            or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+        )
     )
 
 
@@ -17119,7 +17132,7 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
+    # unslothai/llama.cpp#780. Measured on the 32 GB plans: Windows with 64 GB (experts mapped) and 128 GB of RAM, Linux with 128.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -17127,7 +17140,6 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
         when = _nemochonk_draft_head_plan,
-        host = lambda: sys.platform == "win32",
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
@@ -17287,14 +17299,13 @@ _PIN_OPT_INS = (
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
     # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
-    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    # per 8192 tokens at the same micro-batches. RTX 5090, lowest free: Windows 575 MiB, Linux (reserve 978, not 2048) 289.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
         _LLAMA_COMMON_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
-        when = _uneven_prompt_batch,
-        host = lambda: sys.platform == "win32",
+        when = _nemochonk_prompt_groups,
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
     ),
