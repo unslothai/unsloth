@@ -22802,6 +22802,33 @@ def _require_resolved_base_access(config) -> None:
             account_access.require_model_access(meta_base)
 
 
+def _refuse_missing_adapter_base(config) -> None:
+    """An adapter opens the base folder its config names, so refuse before the running model is unloaded."""
+    from utils.models.model_config import local_model_label
+    from utils.paths import is_local_path, local_path_is_missing
+
+    base = getattr(config, "base_model", None)
+    if not getattr(config, "is_lora", False) or not isinstance(base, str):
+        return
+    base = base.strip()
+    if not base or not is_local_path(base) or not local_path_is_missing(base):
+        return
+    # An Apple host may load an MLX repo in place of the base it names.
+    if _mlx_base_for_config(config):
+        return
+    try:
+        _require_resolved_base_access(config)
+    except HTTPException:
+        return  # /load answers this one: a managed account must not learn which paths exist.
+    raise HTTPException(
+        status_code = 400,
+        detail = (
+            f"This adapter needs its base model '{local_model_label(base)}', which was not found. "
+            "It may have been moved or deleted, or its drive may not be connected."
+        ),
+    )
+
+
 def _export_metadata_base(folder) -> Optional[str]:
     if not folder:
         return None
@@ -23663,6 +23690,7 @@ async def _load_model_impl(
                 detail = f"Invalid model identifier: {model_log_label}",
             )
         await asyncio.to_thread(_require_resolved_base_access, config)
+        await asyncio.to_thread(_refuse_missing_adapter_base, config)
 
         # Resolve inherited extras once before command-dependent preflights.
         extra_llama_args = _resolve_inherited_extra_args(
@@ -24897,6 +24925,7 @@ async def validate_model(
                 status_code = 400,
                 detail = f"Invalid model identifier: {model_log_label}",
             )
+        await asyncio.to_thread(_refuse_missing_adapter_base, config)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so /load's engine checks run here too.
             _reject_unsupported_managed_kind(request, config)

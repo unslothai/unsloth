@@ -41,8 +41,13 @@ def local_ocr_configured() -> bool:
     try:
         import pymupdf
         return os.path.isdir(pymupdf.get_tessdata())
-    except (ImportError, OSError, RuntimeError):
+    except Exception:  # noqa: BLE001 - also asked while an OCR error is being reported
         return False
+
+
+def _warn_ocr_failed(what: str, exc: Exception) -> None:
+    """A traceback only when Tesseract is set up: without it the reader already gets a clear message."""
+    logger.warning("%s: %s", what, exc, exc_info = local_ocr_configured())
 
 
 def _ocr_textpage(page):
@@ -75,9 +80,9 @@ def ocr_pages(
                 page = doc[number - 1]
                 textpage = _ocr_textpage(page)
                 text = page.get_text("text", textpage = textpage).strip()
-            except Exception:
+            except Exception as exc:
                 # A missing engine/language pack affects every page, so stop.
-                logger.warning("Local PDF OCR failed on page %s", number, exc_info = True)
+                _warn_ocr_failed(f"Local PDF OCR failed on page {number}", exc)
                 break
             if text:
                 out[number] = text
@@ -97,8 +102,8 @@ def ocr_image_blocks(path: str) -> tuple[str, list[dict]]:
             text = page.get_text("text", textpage = textpage).strip()
             found = page.get_text("dict", textpage = textpage).get("blocks", ())
             width, height = page.rect.width, page.rect.height
-    except Exception:
-        logger.warning("Local image OCR failed", exc_info = True)
+    except Exception as exc:
+        _warn_ocr_failed("Local image OCR failed", exc)
         return "", []
     blocks = []
     for block in found if width > 0 and height > 0 else ():

@@ -233,10 +233,26 @@ def is_local_path(path: str) -> bool:
     except Exception:
         pass
 
-    if path.count("/") == 1 and not path.startswith(("/", ".", "~")):
+    # "C:/model" has one slash like a repo id, but no repo id holds a drive.
+    if (
+        path.count("/") == 1
+        and not path.startswith(("/", ".", "~"))
+        and not _looks_windows_shaped(path)
+    ):
         return False
 
     return path.startswith(("/", ".", "~")) or ":" in path or "\\" in path or os.path.isabs(path)
+
+
+def local_path_is_missing(path: str) -> bool:
+    """Whether nothing exists at this local path. False when the system cannot tell (no permission, a stalled network share), so only a certain answer refuses a load."""
+    try:
+        os.stat(Path(normalize_path(path)).expanduser())
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return False
 
 
 def get_cache_path(model_name: str) -> Optional[Path]:
