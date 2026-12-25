@@ -166,7 +166,9 @@ def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwarg
         attn_mask = rows[:, None] >= torch.arange(keys, device = query.device)[None, :]
     elif isinstance(attn_mask, Tensor) and attn_mask.dim() >= 2 and attn_mask.shape[-2] != 1:
         attn_mask = attn_mask[..., start:stop, :]
-    return sdpa(query, key, value, attn_mask = attn_mask, **kwargs).to(dtype)
+    out = sdpa(query, key, value, attn_mask = attn_mask, **kwargs)
+    # Autocast picks the output dtype itself, whatever the inputs were.
+    return out if torch.is_autocast_enabled(out.device.type) else out.to(dtype)
 
 
 def _math_sdpa_rows(*part):

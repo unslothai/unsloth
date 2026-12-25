@@ -860,3 +860,25 @@ def test_chunk_gradients_add_up_in_fp32(monkeypatch, mask):
     out.sum().backward()
     assert v.grad.dtype == dtype
     torch.testing.assert_close(v.grad, torch.ones_like(v), rtol = 0.01, atol = 0)
+
+
+@pytest.mark.parametrize("autocast", [None, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_chunks_return_the_dtype_one_call_returns(monkeypatch, dtype, autocast):
+    _chunk_at(monkeypatch, 4 * 12 * 4 * 3)
+    results = []
+    for chunked in (False, True):
+        gen = torch.Generator().manual_seed(0)
+        q, k, v = (
+            torch.randn(1, 4, 12, 8, generator = gen).to(dtype).requires_grad_() for _ in "qkv"
+        )
+        with torch.autocast("cpu", dtype = autocast, enabled = autocast is not None):
+            if chunked:
+                out = ad._rocm_chunked_math_sdpa(
+                    F.scaled_dot_product_attention, (q, k, v), {"is_causal": True}
+                )
+            else:
+                out = F.scaled_dot_product_attention(q, k, v, is_causal = True)
+        results.append((out, *torch.autograd.grad(out.float().square().sum(), (q, k, v))))
+    for want, got in zip(*results):
+        torch.testing.assert_close(got, want, rtol = 0.05, atol = 0.05)
