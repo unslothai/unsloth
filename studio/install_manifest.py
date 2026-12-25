@@ -1069,8 +1069,7 @@ _SAME_PASS_S = 60
 _SAME_PASS_NEIGHBOURS = 3
 
 
-def _installed_by_studio(last_pass_ms: float, wanted: set, asked: set) -> set:
-    """*asked*: what every pass installed when missing until it was dropped; one from then is Studio's without a burst."""
+def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
     from bisect import bisect_left, bisect_right
     from importlib.metadata import distributions
 
@@ -1103,7 +1102,8 @@ def _installed_by_studio(last_pass_ms: float, wanted: set, asked: set) -> set:
         for name, when in times.items()
         if name not in foreign
         and when * 1000 <= last_pass_ms
-        and (name in asked or among_ours(when))
+        # mcp required pywin32, so every pass had it installed, often as the last of a burst.
+        and (name == "pywin32" or among_ours(when))
     }
 
 
@@ -1200,13 +1200,14 @@ def dropped_packages(
 
     wanted = set().union(*map(named, TRACKED_REQUIREMENT_FILES))
     settled = settled_dropped_packages(root)
-    names = [name for name in DROPPED_PACKAGES if name not in settled | wanted]
+    names = [name for name in DROPPED_PACKAGES if name not in settled.union(wanted, NPP_PACKAGES)]
     gone = [name for name in names if name not in index]
-    left = [name for name in names if name in index]
-    if last_pass_ms is None or not left:
+    left = [name for name in names if name in index and last_pass_ms is not None]
+    # Only torchcodec uses NPP, so whose it is, when it came and what an earlier update settled do not matter.
+    npp = [name for name in NPP_PACKAGES if name in index and name not in wanted]
+    if not left + npp:
         return [], gone
-    asked = {"pywin32"}.union(NPP_PACKAGES if "+cu" in index.get("torch", ("",))[0] else ())
-    studio = _installed_by_studio(last_pass_ms, wanted, asked)
+    studio = _installed_by_studio(last_pass_ms or 0, wanted)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
     # Every pass renews or links unsloth, so its time never marks it as ours; Studio asks for none of its extras.
@@ -1219,7 +1220,7 @@ def dropped_packages(
     while True:
         free = [
             name
-            for name in left
+            for name in left + npp
             if name not in theirs
             and name not in stuck
             and name not in remove

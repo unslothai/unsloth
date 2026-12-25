@@ -466,7 +466,6 @@ def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
     assert "pywin32" not in settled
 
 
-@pytest.mark.parametrize("name, torch", [("nvidia-npp", "2.12.0+cu130"), ("pywin32", "2.12.0+cpu")])
 @pytest.mark.parametrize(
     "how, leaves",
     [
@@ -476,26 +475,57 @@ def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
         ({"when": LAST_PASS - 5, "installer": "pip"}, False),
     ],
 )
-def test_what_every_pass_asked_for_is_studios(venv, name, torch, how, leaves):
-    metadata = venv.add("torch") / "METADATA"
-    metadata.write_text(metadata.read_text().replace("Version: 1.0", f"Version: {torch}"))
-    venv.add(name, **how)
+def test_pywin32_from_a_pass_is_studios_without_neighbours(venv, how, leaves):
+    venv.add("pywin32", **how)
     remove, settled = venv.ask()
-    assert remove == ([name] if leaves else []) and (name in settled) is not leaves
+    assert remove == (["pywin32"] if leaves else []) and ("pywin32" in settled) is not leaves
 
 
-def test_npp_without_a_cuda_torch_was_not_asked_for(venv):
-    venv.add("torch")
+def codec_becomes(info, version, when):
+    lines = (info / "METADATA").read_text().splitlines()
+    lines = [f"Version: {version}" if line.startswith("Version: ") else line for line in lines]
+    (info / "METADATA").write_text("\n".join(lines) + "\n")
+    os.utime(info / "RECORD", (when, when))
+
+
+def test_npp_leaves_after_a_pass_that_ended_with_it_and_torchcodec(venv):
+    """The order of v0.1.942: both come last, and the update replaces torchcodec before it asks."""
+    (venv.requirements / "extras.txt").write_text("torchcodec")
+    codec = venv.add("torchcodec")
+    codec_becomes(codec, "0.12.0+cu130", LAST_PASS - 6)
     venv.add("nvidia-npp", when = LAST_PASS - 5)
     remove, settled = venv.ask()
-    assert remove == [] and "nvidia-npp" in settled
+    assert remove == [] and "nvidia-npp" not in settled, "torchcodec could not be replaced"
+    codec_becomes(codec, "1.0.0+cpu", AFTER)
+    remove, settled = venv.ask()
+    assert remove == ["nvidia-npp"] and "nvidia-npp" not in settled
+
+
+@pytest.mark.parametrize("name", im.NPP_PACKAGES)
+@pytest.mark.parametrize("installer, address", [("uv", False), ("pip", False), ("uv", True)])
+@pytest.mark.parametrize("last_pass", [LAST_PASS, None])
+def test_npp_leaves_whoever_installed_it(venv, name, installer, address, last_pass):
+    info = venv.add(name, installer = installer, when = AFTER)
+    if address:
+        (info / "direct_url.json").write_text('{"url": "https://example.com/npp.whl"}')
+    im.settle_dropped_packages(im.NPP_PACKAGES)
+    assert venv.ask(last_pass)[0] == [name], "an earlier update took it for the user's"
+    venv.add("cv-cuda", name)
+    assert venv.ask(last_pass)[0] == [], "something installed needs it"
+
+
+def test_npp_in_an_environment_that_is_not_ours_stays(venv):
+    venv.add("nvidia-npp")
+    (im.venv_root() / im.SIDECAR_OWNED_MARKER).unlink()
+    assert venv.ask() == ([], set())
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "makes a link")
-def test_npp_linked_to_the_notebooks_stays_in_our_docker_image(venv, tmp_path):
+@pytest.mark.parametrize("when", [BEFORE, LAST_PASS - 5, AFTER])
+def test_npp_linked_to_the_notebooks_stays_in_our_docker_image(venv, tmp_path, when):
     info = venv.add("nvidia-npp")
     (info / "RECORD").write_text("nvidia/npp/lib/libnppc.so.12,,\n")
-    os.utime(info / "RECORD", (BEFORE, BEFORE))
+    os.utime(info / "RECORD", (when, when))
     notebooks = tmp_path / "notebooks"
     notebooks.mkdir()
     (notebooks / "libnppc.so.12").touch()
