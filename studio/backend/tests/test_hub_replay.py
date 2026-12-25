@@ -474,29 +474,52 @@ def test_a_signed_download_address_is_not_kept(hub):
     assert dict(hub_replay._pack(response)["headers"])["location"] == "/api/x?a=1"
 
 
-def test_two_servers_writing_the_same_record_leave_a_whole_one(hub, monkeypatch):
+def _write_at_once(record, answers):
     from concurrent.futures import ThreadPoolExecutor
-
-    _load(hub)
-    (record,) = (hub.cache.parent / "records").glob("*.json")
-    monkeypatch.setattr(hub_replay, "_MAX_RECORDS", 1)
-    answers = json.loads(record.read_text())["answers"]
 
     # Windows refuses to replace a file another thread is replacing.
     refused = contextlib.suppress(*([PermissionError] if os.name == "nt" else []))
+    keys = [record.stem if n % 2 else f"other{n}" for n in range(80)]
 
-    def write(n):
-        key = record.stem if n % 2 else f"other{n}"
+    def write(key):
         session = hub_replay._Session(key, None, None)
         session.answers = answers
         with refused:
             hub_replay._write(session)
+        with refused, contextlib.suppress(FileNotFoundError):  # pruned
+            assert json.loads(record.read_text())["answers"] == answers
 
     with ThreadPoolExecutor(8) as pool:
-        list(pool.map(write, range(80)))
+        list(pool.map(write, keys))
+    return set(keys)
+
+
+def test_two_servers_writing_the_same_record_leave_a_whole_one(hub):
+    _load(hub)
+    (record,) = (hub.cache.parent / "records").glob("*.json")
+    answers = json.loads(record.read_text())["answers"]
+    keys = _write_at_once(record, answers)
     left = list(record.parent.iterdir())
-    assert left and all(p.suffix == ".json" for p in left)
+    assert {p.name for p in left} == {f"{key}.json" for key in keys}
     assert all(json.loads(p.read_text())["answers"] == answers for p in left)
+
+
+def test_servers_that_write_and_prune_at_once_leave_only_whole_records(hub, monkeypatch):
+    _load(hub)
+    (record,) = (hub.cache.parent / "records").glob("*.json")
+    answers = json.loads(record.read_text())["answers"]
+    monkeypatch.setattr(hub_replay, "_MAX_RECORDS", 1)
+    _write_at_once(record, answers)
+    # May be empty: a record pruned after another server renewed it is asked for again.
+    left = list(record.parent.iterdir())
+    assert all(p.suffix == ".json" for p in left)
+    assert all(json.loads(p.read_text())["answers"] == answers for p in left)
+    for path in left:
+        os.utime(path, (1, 1))
+    session = hub_replay._Session("last", None, None)
+    session.answers = answers
+    hub_replay._write(session)
+    assert [p.name for p in record.parent.iterdir()] == ["last.json"]
 
 
 def test_a_refused_write_neither_fails_the_load_nor_leaves_a_file(hub, monkeypatch):
