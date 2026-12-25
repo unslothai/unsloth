@@ -242,3 +242,14 @@ def test_unmerge_after_a_final_merge_that_stopped_halfway(checkpoint):
     i, name = merged[0]
     got = getattr(_experts(model)[i], name)
     torch.testing.assert_close(got.float(), base[i, name], rtol = 2**-6, atol = 5e-3)
+
+
+def test_a_refused_second_adapter_leaves_neither_merged(checkpoint):
+    model = _lora(checkpoint)
+    model.add_adapter("second", model.peft_config["default"])
+    wrapper = next(m for m in model.modules() if isinstance(m, layer_module.ParamWrapper))
+    wrapper.lora_B["second"].weight.data[:] = float("nan")
+    with pytest.raises(ValueError, match = "NaN"):
+        wrapper.merge(safe_merge = True, adapter_names = ["default", "second"])
+    assert not wrapper.merged_adapters
+    assert getattr(wrapper.get_base_layer(), wrapper.parameter_name).dtype == torch.float8_e4m3fn

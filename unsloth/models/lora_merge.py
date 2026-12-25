@@ -357,30 +357,26 @@ def _patch_param_wrapper():
         before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
         try:
             result = original_merge(self, *args, **kwargs)
+            weight = experts._parameters[name]
+            if names is not None and dtype in _HALF and keep_lora_enabled():
+                rows = weight.data.flatten(0, 1)
+                key = f"{names.get(id(self), '')}.{name}"
+                weight.data = round_16bit(rows, before, dtype, key).view(weight.shape)
+            else:
+                weight.data = weight.data.to(dtype)
+            # PEFT's safe_merge saw float32 values, which can overflow float16.
+            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+            if safe_merge and not torch.isfinite(weight).all():
+                raise ValueError(
+                    f"NaNs detected in the merged weights. The adapters {self.merged_adapters} seem to be broken"
+                )
         except BaseException:
+            self.merged_adapters.clear()  # with several adapters some were added before the error
             _restore_fp8_stack(experts, name)
             raise
         if not self.merged_adapters:
             _restore_fp8_stack(experts, name)
             return result
-        weight = experts._parameters[name]
-        if names is not None and dtype in _HALF and keep_lora_enabled():
-            rows = weight.data.flatten(0, 1)
-            key = f"{names.get(id(self), '')}.{name}"
-            weight.data = round_16bit(rows, before, dtype, key).view(weight.shape)
-        else:
-            weight.data = weight.data.to(dtype)
-        # PEFT's safe_merge saw float32 values, which can overflow float16.
-        if (
-            kwargs.get("safe_merge", args[0] if args else False)
-            and not torch.isfinite(weight).all()
-        ):
-            adapters = list(self.merged_adapters)
-            self.merged_adapters.clear()
-            _restore_fp8_stack(experts, name)
-            raise ValueError(
-                f"NaNs detected in the merged weights. The adapters {adapters} seem to be broken"
-            )
         if names is not None:
             experts.__dict__[_FP8_STACKS][name] = {}  # frees the codes layer by layer
         return result
