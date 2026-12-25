@@ -47,8 +47,13 @@ def base_weights_unused(checkpoint_path) -> bool:
         return False
 
 
+def _is_expanded(tensor) -> bool:
+    return tensor.device.type != "meta" and tensor.numel() > 1 and not any(tensor.stride())
+
+
 class _KeepExpanded(TorchDispatchMode):
-    """A cast, move or copy of an expanded zero stays one, where torch would write it out in full."""
+    """A cast, move or copy of an expanded zero stays one, where torch would write it out in full. Zeroing a part of it,
+    as Unsloth does with the padding row, changes nothing, where torch would refuse."""
 
     def __torch_dispatch__(
         self,
@@ -60,9 +65,13 @@ class _KeepExpanded(TorchDispatchMode):
         kwargs = kwargs or {}
         if func in (torch.ops.aten._to_copy.default, torch.ops.aten.clone.default):
             source = args[0]
-            if source.device.type != "meta" and source.numel() > 1 and not any(source.stride()):
+            if _is_expanded(source):
                 kwargs = {key: value for key, value in kwargs.items() if key != "memory_format"}
                 return func(source[(slice(1),) * source.ndim], **kwargs).expand(source.shape)
+        if func is torch.ops.aten.fill_.Tensor:
+            target, value = args
+            if _is_expanded(target) and not value and not target[(0,) * target.ndim]:
+                return target
         return func(*args, **kwargs)
 
 
