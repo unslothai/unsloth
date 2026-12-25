@@ -2413,7 +2413,12 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
         """The prompt (cache None) or one more token per row with a DeepseekV41Cache; None when the cache cannot
         serve this call (right padding, packed rows, no token ids)."""
-        from .decode_cache import DeepseekV41Cache, one_token_step, prompt_step
+        from .decode_cache import (
+            DeepseekV41Cache,
+            compile_prompt,
+            compile_prompts_from_now_on,
+            one_token_step,
+        )
 
         if input_ids is None or (cache is None and any(l.training for l in self.layers)):
             return None
@@ -2471,8 +2476,23 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             return self.norm(hc_pre(h, pre_mix))
 
         if cache.prefilling:
-            with prompt_step(cache.limit is not None):
+            if compile_prompt(self, bsz, seqlen, cache.limit is not None):
                 h = through_the_layers(inputs_embeds, engram_rows)
+            else:
+                h, limit = None, cache.limit
+                try:
+                    with one_token_step():
+                        h = through_the_layers(inputs_embeds, engram_rows)
+                except torch.OutOfMemoryError:
+                    # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
+                    if not compile_prompts_from_now_on(self):
+                        raise
+                if h is None:
+                    cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+                    cache.limit = limit
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                    h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
             with one_token_step():
