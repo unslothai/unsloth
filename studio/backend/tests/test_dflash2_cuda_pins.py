@@ -242,9 +242,10 @@ def test_windows_build_markers(tmp_path):
     assert _pin(DFLASH_CMD, lib_dir = _build(tmp_path, {"llama.dll": KEYS})) == BOTH
 
 
-def test_golden_cells_wait_for_the_prebuilt():
-    """The golden harness models today's prebuilt, whose libllama lacks both pins, so no cell carries them yet."""
-    text = GOLDEN.read_text(encoding = "utf-8")
-    assert " spec=dflash:" in text
+def test_golden_cells_carry_the_pins():
+    """The published release has both pins; only launches that draft with DFlash2 on NVIDIA carry them."""
+    rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
-        assert key not in text
+        got = [r for r in rows if f"{key}=1" in r]
+        assert got, key
+        assert all(r.startswith("cuda-") and "dflash:" in r for r in got), key

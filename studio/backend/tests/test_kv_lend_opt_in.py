@@ -685,4 +685,33 @@ def test_stored_launches_with_the_kept_cache_carry_it():
         r.split(" env=") for r in golden.read_text(encoding = "utf-8").splitlines() if f"{ENV}=" in r
     ]
     kept = [cell for cell, env in rows if f"{ENV}_KEEP=" in env]
-    assert len(kept) >= 4 and [c for c, env in rows if f"{PRESERVE}=0" in env] == kept
+    # The published release of the table repairs the crash itself; only the cells that plan with a stub library do not.
+    stub = [cell for cell in kept if cell.split("  ")[0].endswith("|pin_oi_lib")]
+    assert len(kept) > len(stub) > 0
+    assert [cell for cell, env in rows if f"{PRESERVE}=0" in env] == stub
+
+
+def test_a_release_without_the_repair_still_gets_it(tmp_path):
+    """b13656-mix-852f67f and earlier free the logits too soon: the same launch, planned as an install of such a release."""
+    import json
+
+    import _launch_plan_harness as H
+
+    H.needs_fork()
+    release = json.loads(json.dumps(H.load_release()))
+    marker = lc._KV_LEND_SAMPLED_MARKER.decode()
+    for group in release["strings"]:
+        group["has"] = [name for name in group["has"] if marker not in name]
+    assert release != H.load_release()
+    old = tmp_path / "older_release.json"
+    old.write_text(json.dumps(release), encoding = "utf-8")
+    cells = [f"cuda-{system}|gemma4_26b_a4b_q4kxl|v16|g4|r64|auto" for system in ("linux", "win")]
+    new, older = H.plan_variants(
+        tmp_path / "plans",
+        [(cells, {}, {"LAUNCH_PLAN_RELEASE": path}) for path in ("1", str(old))],
+    )
+    for cell in cells:
+        env, was = new[cell][0]["env_added"], older[cell][0]["env_added"]
+        assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
+        assert was[PRESERVE] == "0"
+        assert new[cell][2] == older[cell][2]
