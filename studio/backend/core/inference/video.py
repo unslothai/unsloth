@@ -21369,7 +21369,7 @@ class VideoBackend:
                 if state.clip_room_mib is not None:
                     from .video_ltx25 import staged_clip_refusal
                     shortfall = staged_clip_refusal(
-                        state.clip_room_mib, width, height, int(frames) * batch_rows
+                        state.clip_room_mib, width, height, int(frames), batch_rows
                     )
                     if shortfall is not None:
                         if batch_rows > 1:

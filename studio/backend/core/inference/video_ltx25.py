@@ -81,6 +81,9 @@ LTX25_STAGED_TE_GB = 3.0
 # Linux: an encode is over before the clip takes its memory, so this is spare room for the clip. On a 64 GB Ryzen AI Max
 # the default clip fitted with 30.2 GiB free before the load; with 0.6 GiB less, the decode ran out in half of the clips.
 LTX25_STAGED_TE_LINUX_GB = 1.9
+# The longest clip measured there (width, height, frames), with 1.4 GiB free in its last steps: a longer one runs out in
+# the denoise, which nothing recovers. Its decode runs out too and goes on with the model moved to RAM.
+LTX25_STAGED_LINUX_LONGEST = (1280, 704, 361)
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
 LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
@@ -861,16 +864,31 @@ def staged_clip_room_mib(plan: Any) -> Optional[int]:
 
 
 def staged_clip_refusal(
-    room_mib: Optional[int], width: int, height: int, frames: int
+    room_mib: Optional[int],
+    width: int,
+    height: int,
+    frames: int,
+    clips: int = 1,
 ) -> Optional[str]:
+    """``clips``: how many are made at once; None in ``room_mib`` limits nothing."""
     from .diffusion_memory import estimate_video_runtime_mib
     from .video_ltx25_te_worker import _this_device
 
     if room_mib is None:
         return None
-    need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
+    need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames * clips)
     if need <= int(room_mib):
         return None
+    if sys.platform.startswith("linux") and clips == 1:
+        w, h, longest = LTX25_STAGED_LINUX_LONGEST
+        if width * height * frames <= w * h * longest:
+            return None
+        most = (w * h * longest // (width * height) - 1) // 8 * 8 + 1
+        return (
+            f"LTX-2.5 can make at most {most} frames at {width}x{height} with the memory of this device, not {frames}. "
+            f"Pick a shorter clip or a smaller size. Starting Unsloth with {LTX25_TE_LINUX_STAGED_ENV}=0 leaves more "
+            "room for a long clip and makes every clip slower."
+        )
     return (
         f"LTX-2.5 needs about {need / 1024:.1f} GB of memory beside its weights for {width}x{height} at {frames} "
         f"frames, but {_this_device()} has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "

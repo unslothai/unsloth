@@ -361,13 +361,26 @@ def test_load_anyway_streams_the_encoder_and_limits_no_clip(
     assert backend._state.clip_room_mib is None
 
 
-@pytest.mark.parametrize("platform_name, where", [("linux", "this device"), ("darwin", "this Mac")])
-def test_a_clip_past_the_memory_left_names_the_device(monkeypatch, platform_name, where):
+def test_linux_makes_every_clip_up_to_the_longest_one_measured(monkeypatch):
     from core.inference import video_ltx25
 
-    monkeypatch.setattr(video_ltx25.sys, "platform", platform_name)
+    monkeypatch.setattr(video_ltx25.sys, "platform", "linux")
+    refusal = video_ltx25.staged_clip_refusal
+    for size in ((1280, 704, 121), (1280, 704, 361), (704, 1280, 361), (768, 512, 825)):
+        assert refusal(7839, *size) is None
+    text = refusal(7839, 1280, 704, 369)
+    assert "at most 361 frames at 1280x704" in text and "not 369" in text
+    assert video_ltx25.LTX25_TE_LINUX_STAGED_ENV in text
+    assert refusal(None, 1280, 704, 1017) is None  # Load anyway
+    assert refusal(7839, 1280, 704, 121, 2) is not None  # two at once: made one after the other
+
+
+def test_a_mac_keeps_its_own_limit(monkeypatch):
+    from core.inference import video_ltx25
+
+    monkeypatch.setattr(video_ltx25.sys, "platform", "darwin")
     assert video_ltx25.staged_clip_refusal(7839, 1280, 704, 121) is None
-    assert f"{where} has about 7.7 GB" in video_ltx25.staged_clip_refusal(7839, 1920, 1088, 241)
+    assert "this Mac has about 7.7 GB" in video_ltx25.staged_clip_refusal(7839, 1280, 704, 241)
 
 
 @pytest.mark.parametrize("stream", ["1", "0"])
