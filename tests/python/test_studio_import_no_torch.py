@@ -29,6 +29,7 @@ DATA_COLLATORS = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "data
 CHAT_TEMPLATES = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "chat_templates.py"
 FORMAT_CONVERSION = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "format_conversion.py"
 
+# Run in the child: relative imports of the source under test find the shipped modules, or a stub in sys.modules.
 _AS_PACKAGE = f"""
 __package__ = "shipped"
 sys.modules["shipped"] = types.ModuleType("shipped")
