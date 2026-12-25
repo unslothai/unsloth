@@ -43,13 +43,7 @@ from test_fsdp2_native_bnb_8bit_gloo import (  # noqa: E402
     _set_grads,
 )
 
-if getattr(pytest.importorskip("bitsandbytes"), "__unsloth_shim__", False):
-    # Only `import unsloth` puts the stand-in in place (always on Windows). Spawned ranks take over sys.path.
-    sys.path.append(
-        os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "bnb_shim"
-        )
-    )
+pytest.importorskip("bitsandbytes")
 
 # name -> (bitsandbytes class name, kwargs, 8-bit state)
 _OPTIMS = {
