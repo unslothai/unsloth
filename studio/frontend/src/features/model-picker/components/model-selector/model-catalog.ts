@@ -1239,6 +1239,24 @@ function curatedPerfSuffix(
   );
 }
 
+/** Images on a PC without a graphics card: the models that finish a picture soonest lead, not the ones pinned for a
+ *  graphics card. FLUX.2 klein 4B needs a third of the time of FLUX.3 klein (62 vs 194 s, 512 px, 4 CPU threads). */
+const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
+  "unsloth/FLUX.2-klein-4B",
+  "unsloth/Z-Image-Turbo",
+  "black-forest-labs/flux-3-image-klein",
+  "Qwen/Qwen-Image-2.1-Turbo",
+];
+
+/** The groups that lead the model list on this host, in order. */
+export function pinnedGroupsFor(catalog: readonly CatalogGroup[], host: HostClass): CatalogGroup[] {
+  if (host === "cpu-only") {
+    const lead = CPU_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
+    if (lead.length) return lead;
+  }
+  return catalog.filter((g) => g.pinToTop);
+}
+
 /** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF trails, "Slow" or not.
  *  Video only, since its dense rows keep vendor ids and would otherwise sort under the unsloth/* GGUFs; undefined
  *  for Images, Audio and hosts without the Fast / Slow split, whose orders stay as they are. */
