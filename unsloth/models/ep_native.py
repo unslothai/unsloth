@@ -2411,9 +2411,8 @@ def _ddp_reduces_any(model):
 
 
 def _undo_reentrant_pin(trainer, model):
-    """A CPU load keeps torch's own checkpoint, and Unsloth's TRL configs pin it reentrant. DDP then marks a parameter
-    ready twice, since a mixture-of-experts step searches for unused ones. On a GPU the checkpoint installed at load
-    is already non-reentrant under DDP. A user's own use_reentrant = True stays."""
+    """CPU loads keep torch's checkpoint, which Unsloth's TRL configs pin reentrant: DDP's unused-parameter search then
+    marks a parameter ready twice. GPU loads install a non-reentrant one. A user's own use_reentrant = True stays."""
     import torch.utils.checkpoint as torch_checkpoint
 
     args = getattr(trainer, "args", None)

@@ -13,7 +13,10 @@ import time
 from pathlib import Path
 
 import pytest
-from _rendezvous_port import free_port
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from _rendezvous_port import free_port  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(
