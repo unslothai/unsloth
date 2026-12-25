@@ -614,6 +614,15 @@ class ChatGenerationSupervisor:
 
         _cancel_by_cancel_id_or_stash(run_id)
 
+    def end_for_shutdown(self) -> None:
+        self._stopping = True
+        runs = list(self._tasks)
+        self._shutdown_runs.update(runs)
+        for run_id in runs:
+            cancel_event = self._cancel_events.get(run_id)
+            if cancel_event is not None:
+                cancel_event.set()
+
     async def stop(self) -> None:
         self._stopping = True
         # before the runs, so the sweeper cannot settle a run as stalled while shutdown is settling it as interrupted

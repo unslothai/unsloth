@@ -23,6 +23,14 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_transformers_index import install as _install_transformers_index
+
+_install_transformers_index()
+del _install_transformers_index
+
+_trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+_import_runs = True  # until all is imported; read by models._lazy_trainers
+
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()
@@ -34,6 +42,12 @@ _install_scipy_stand_ins()
 del _install_scipy_stand_ins
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
+
+# Before anything asks for a GPU: NVIDIA's driver reads CUDA_VISIBLE_DEVICES once, at the first question.
+from ._windows_empty_cuda_mask import install as _hide_gpus_for_an_empty_mask
+
+_hide_gpus_for_an_empty_mask()
+del _hide_gpus_for_an_empty_mask
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
 # stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
@@ -745,9 +759,13 @@ if _IS_MLX:
 
             def reset_peak_memory_stats(device = None):
                 """Scope later max_* calls to the run, not earlier model-load peaks."""
+                import mlx.core as mx
+
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
+                    # mlx zeroes the peak; this allocation re-raises it to current usage, like torch.
+                    mx.array(0)
 
             def synchronize(device = None):
                 """Wait for queued MLX work when torch.cuda.synchronize() is called."""
@@ -2684,6 +2702,8 @@ from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 
 _uninstall_metadata_cache(_metadata_cache_token)
 del _uninstall_metadata_cache, _metadata_cache_token
+
+_import_runs = False
 
 from ._import_gc import restore_gc_threshold as _restore_gc_threshold
 

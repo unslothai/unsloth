@@ -59,7 +59,7 @@ def running_run():
         assistant_message_id = "assistant-1",
         request_payload = {
             "model": "local",
-            "messages": [{"role": "user", "content": "héllo \U0001f600  "}],
+            "messages": [{"role": "assistant", "content": "héllo \U0001f600  "}],
             "stream": True,
         },
     )

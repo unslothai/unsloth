@@ -245,6 +245,21 @@ def test_resident_groups_of_a_mapped_file_go_up_together(mapped, ring, monkeypat
     assert fl.upload_mapped(tensors, "cpu") == {}
 
 
+def test_a_radeon_that_shares_the_memory_takes_groups_only_when_asked(mapped, ring, monkeypatch):
+    path, tensors, _ = mapped
+    room = [True]
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: False)
+    monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes: (room[0], ""))
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", MIB)
+    assert fl.upload_mapped(tensors, "cpu") == {}
+    got = fl.upload_mapped(tensors, "cpu", windows_igpu = True)
+    assert set(got) == {id(t) for t in tensors}
+    assert bytes(got[id(tensors[1])].tolist()) == path.read_bytes()[2 * MIB + 256 :]
+    room[0] = False
+    assert fl.upload_mapped(tensors, "cpu", windows_igpu = True) == {}
+
+
 def test_the_groups_take_the_uploaded_copies_and_copy_the_rest_themselves(monkeypatch):
     hooks = pytest.importorskip("diffusers.hooks")
     from core.inference import diffusion_cuda_graph, diffusion_memory as dm

@@ -723,7 +723,10 @@ def _gguf_converter_remote_code(approved):
 
 
 def _converter_text_only_config(config):
-    """The config llama.cpp's converters need for a text-only class only Unsloth has, else None."""
+    """The config llama.cpp's converters need for a class name they do not know, else None."""
+    if config.get("architectures") == ["PhimoeForCausalLM"]:
+        # What transformers saves; the published checkpoints say PhiMoE.
+        return {**config, "architectures": ["PhiMoEForCausalLM"]}
     if config.get("model_type") == "glm5_next_text":
         from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
         return glm5_next_lora_gguf_base_config(config)
@@ -5043,15 +5046,12 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         from unsloth.models.loader_utils import checkpoint_folder_quant_method
         from unsloth.models.quantized_base_export import quantized_base_format
 
-        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 or bitsandbytes files: those are written as 16-bit first.
-        if (
-            quantized_base_format(model)
-            in (
-                "nvfp4-pack-quantized",
-                "mixed-precision",
-            )
-            or checkpoint_folder_quant_method(folder) == "bitsandbytes"
-        ):
+        # llama.cpp's converter reads FP8 but not the other quantized formats: write them as 16-bit first.
+        if quantized_base_format(model) in (
+            "nvfp4-pack-quantized",
+            "mxfp8-quantized",
+            "mixed-precision",
+        ) or checkpoint_folder_quant_method(folder) in ("bitsandbytes", "torchao"):
             return None
         return folder
     except Exception:
@@ -6147,6 +6147,7 @@ def unsloth_save_pretrained_gguf(
             from unsloth.models.quantized_base_export import (
                 dense_state_dict,
                 has_bnb_weights,
+                has_torchao_weights,
                 quantized_base_format,
                 saved_as_dense,
                 write_base_checkpoint_16bit,
@@ -6154,6 +6155,7 @@ def unsloth_save_pretrained_gguf(
 
             quantized_format = quantized_base_format(self)
             bnb_weights = state_dict is None and has_bnb_weights(self)
+            torchao_weights = state_dict is None and has_torchao_weights(self)
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
                 # (and any merged) weights instead.
@@ -6191,7 +6193,7 @@ def unsloth_save_pretrained_gguf(
                 # The user's own checkpoint, not an intermediate: without this a save_pretrained_gguf on a tight disk would delete the model it was handed.
                 merge_is_disposable = False
             elif (
-                quantized_format is not None
+                (quantized_format is not None or torchao_weights)
                 and state_dict is None
                 and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
             ):
@@ -6203,11 +6205,11 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    if quantized_format is not None or bnb_weights:
+                    if quantized_format is not None or bnb_weights or torchao_weights:
                         state_dict = dense_state_dict(self, state_dict)
                     _dense = (
                         saved_as_dense(self, state_dict, save_directory)
-                        if quantized_format is not None or bnb_weights
+                        if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
@@ -7391,13 +7393,19 @@ def _live_base_config_dir(model):
 
 def _converter_base_config(base, temp_dir):
     """(base, temp_dir) for --base, in a temporary copy when llama.cpp's converters need another config: the published
-    class for a text-only one, and a placeholder MTP layer count on Qwen (they assert one; an adapter has none)."""
+    class for a text-only one, a placeholder MTP layer count on Qwen (they assert one; an adapter has none), and no
+    indexer on Hy4."""
     import json
     import tempfile
 
     with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
         original = json.load(f)
     config = _converter_text_only_config(original) or original
+    if config.get("model_type") == "hy_v4":
+        # The converter demands the DSA indexer weights these keys announce. AutoConfig refills them, so it must not
+        # know the model_type: the converter then reads config.json itself.
+        config = {k: v for k, v in config.items() if k not in ("indexer_types", "layer_types")}
+        config["model_type"] = "hy_v4_lora_base"
     text = config.get("text_config")
     text = text if isinstance(text, dict) else config
     needs_mtp = str(text.get("model_type") or config.get("model_type")).startswith(
@@ -7760,20 +7768,32 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     # No gate: `up_proj` and `down_proj` stacks.
     "nemotron_h": ("up_proj", "down_proj"),
 }
-# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
-# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
+# The converter cannot transpose, split or name these stacks as LoRA: write ready (E, r, in) / (E, out, r) pairs under
+# names mapping to ffn_*_exps that it passes through. gpt-oss interleaves gate / up, the others concatenate them.
 _GGUF_LORA_STACKED_EXPERT_NAMES = {
     "gpt_oss": (
         "block_sparse_moe.experts.w1",
         "block_sparse_moe.experts.w3",
         "block_sparse_moe.experts.w2",
     ),
+    "llama4_text": (
+        "feed_forward.experts.gate_proj",
+        "feed_forward.experts.up_proj",
+        "feed_forward.experts.down_proj",
+    ),
+    # step3p5 is the text config of Step-3.7.
+    **{
+        model_type: ("mlp.experts.gate_proj", "mlp.experts.up_proj", "mlp.experts.down_proj")
+        for model_type in ("muse_spark_text", "step3p5", "hy_v4")
+    },
 }
+# These stacks are (E, in, out), all others (E, out, in).
+_GGUF_LORA_INPUT_FIRST_EXPERTS = ("gpt_oss", "llama4_text")
 # The converter knows Granite's original stacks, not transformers 5's `experts.*`: write (E, r, in) / (E, out, r) pairs
 # under those names, which it splits into gate and up itself.
 _GGUF_LORA_ORIGINAL_EXPERT_STACKS = {
     model_type: {"gate_up_proj": "input_linear", "down_proj": "output_linear"}
-    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared")
+    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared", "granitemoe_swa")
 }
 # llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
 _GGUF_LORA_FUSED_EXPERT_STACKS = {
@@ -7796,7 +7816,12 @@ def _gguf_lora_mapped_experts(model_type):
     for transform in get_checkpoint_conversion_mapping(model_type) or ():
         sources = [str(s).replace("\\.", ".") for s in getattr(transform, "source_patterns", ())]
         targets = [str(t).replace("\\.", ".") for t in getattr(transform, "target_patterns", ())]
-        renamed = renamed or (sources, targets) == ([".block_sparse_moe."], [".mlp."])
+        # MiniMax-M3 renames `.block_sparse_moe.(experts|gate|shared_experts).` only.
+        renamed = renamed or (
+            [re.sub(r"\([\w|]*\bexperts\b[\w|]*\)\.$", "", s) for s in sources]
+            == [".block_sparse_moe."]
+            and [t.removesuffix(r"\1.") for t in targets] == [".mlp."]
+        )
         merge = tuple(type(op).__name__ for op in getattr(transform, "operations", ()))
         names = [re.search(r"(?:^|\.)experts\.\*\.(\w+)\.weight$", s) for s in sources]
         for stack, count in (("gate_up_proj", 2), ("down_proj", 1)):
@@ -7846,9 +7871,10 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 break
         else:
             return None
-    hidden = int(text_config.hidden_size)
-    # gpt-oss, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
-    ffn = None if stacked or original else getattr(text_config, "moe_intermediate_size", None)
+    # Muse Spark runs its experts in a latent space.
+    hidden = int(getattr(text_config, "moe_hidden_size", None) or text_config.hidden_size)
+    # gpt-oss, Llama 4, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
+    ffn = None if original else getattr(text_config, "moe_intermediate_size", None)
     if not isinstance(ffn, int) and fused_scale is None:
         ffn = getattr(text_config, "intermediate_size", None)
     if not isinstance(ffn, int):
@@ -7867,12 +7893,15 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
             "down_proj": ((hidden, ffn), leaves[2:]),
         }
+    interleaved = getattr(text_config, "model_type", None) == "gpt_oss"
+    input_first = getattr(text_config, "model_type", None) in _GGUF_LORA_INPUT_FIRST_EXPERTS
     wrappers = {
         name: module
         for name, module in model.named_modules()
         if isinstance(module, ParamWrapper) and module.parameter_name in stacks
     }
-    if not wrappers:
+    minimax_m3 = getattr(text_config, "model_type", None) == "minimax_m3_vl_text"
+    if not wrappers and not minimax_m3:
         return None
     with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
         adapter_config = json.load(f)
@@ -7919,11 +7948,11 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss and Unsloth's Qwen3-VL-MoE store (E, in, out).
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss, Llama 4 and Unsloth's Qwen3-VL-MoE store (E, in, out).
         if out_features == in_features:
             swapped = bool(getattr(module, "_did_swap_in_out_features", False))
             transposed = getattr(module.get_base_layer(), "_unsloth_grouped_mm_format", False)
-            oriented = swapped != bool(stacked or transposed)
+            oriented = swapped != bool(input_first or transposed)
         else:
             oriented = got == (out_features, in_features)
         if oriented and got == (out_features, in_features):
@@ -7957,7 +7986,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
             # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
-            part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
+            part = B[:, i :: len(targets)] if interleaved else B[:, i * rows : (i + 1) * rows]
             owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
         if fused_scale is not None:
@@ -8009,12 +8038,12 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 )
             continue
         if stacked:
-            if not owner.endswith(".mlp.experts"):
+            layer = re.sub(r"\.(mlp|feed_forward)\.experts$", "", owner)
+            if layer == owner:
                 raise NotImplementedError(
-                    f"Unsloth: LoRA GGUF export: unexpected gpt-oss expert module {owner}. "
+                    f"Unsloth: LoRA GGUF export: unexpected expert module {owner}. "
                     "Export the merged model as GGUF instead."
                 )
-            layer = owner[: -len(".mlp.experts")]
             for leaf, (A, B) in adapted.items():
                 # gate and up share lora_A: clone, safetensors refuses tensors that share memory.
                 out[f"{layer}.{leaf}.lora_A.weight"] = A.clone(
@@ -8043,6 +8072,13 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
                     memory_format = torch.contiguous_format
                 )
+    if minimax_m3:
+        # Its dense and shared MLPs are fused Linears, gate rows first; the checkpoint has gate_proj and up_proj.
+        for key in [key for key in out if ".gate_up_proj.lora_" in key]:
+            factor = out.pop(key)
+            parts = factor.chunk(2) if ".lora_B." in key else (factor, factor)
+            for leaf, part in zip(("gate_proj", "up_proj"), parts):
+                out[key.replace("gate_up_proj", leaf)] = part.clone()
     if block_sparse_moe:
         # Only the MoE blocks were renamed: Kimi-Linear's leading dense layers are `mlp` in the checkpoint too.
         blocks = tuple(owner[: -len("experts")] for owner in owners)
@@ -8199,7 +8235,9 @@ def _unsloth_save_lora_gguf(
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
                 model, converter_input, converted = converted, adapter_name = active_adapter
             )
-        elif expert_targets and not is_nemochonk:
+        elif not is_nemochonk and (
+            expert_targets or getattr(config, "model_type", None) == "minimax_m3_vl_text"
+        ):
             converter_input = (
                 _lora_gguf_per_expert_adapter(
                     model, converter_input, os.path.join(scratch_dir, "experts")
@@ -9354,15 +9392,20 @@ def unsloth_generic_save(
         from unsloth.models.quantized_base_export import (
             dense_state_dict,
             has_bnb_weights,
+            has_torchao_weights,
             quantized_base_format,
             saved_as_dense,
             write_base_checkpoint_16bit,
         )
 
         _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
-        _bnb_weights = "16bit" in save_method and state_dict is None and has_bnb_weights(model)
+        _quantized_weights = (
+            "16bit" in save_method
+            and state_dict is None
+            and (has_bnb_weights(model) or has_torchao_weights(model))
+        )
         if (
-            (_dense_base or _bnb_weights)
+            (_dense_base or _quantized_weights)
             and state_dict is None
             and variant is None
             and safe_serialization is not False
@@ -9392,7 +9435,7 @@ def unsloth_generic_save(
                 "`safe_serialization = False` was not applied and the export is not a pickle."
             )
         is_qwen3_5_vlm = _is_qwen3_5_vlm(model)
-        if _dense_base or _bnb_weights:
+        if _dense_base or _quantized_weights:
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
@@ -10559,11 +10602,16 @@ def _unsloth_save_torchao_with_given_config(
     try:
         arguments["save_directory"] = staging
         from unsloth.models.gguf_packed import is_gguf_dense_load
-        from unsloth.models.quantized_base_export import has_bnb_weights, quantized_base_format
+        from unsloth.models.quantized_base_export import (
+            has_bnb_weights,
+            has_torchao_weights,
+            quantized_base_format,
+        )
 
         # save_pretrained writes these as they were loaded (also after merge_and_unload()), which torchao refuses.
         needs_16bit = (
             has_bnb_weights(model)
+            or has_torchao_weights(model)
             or quantized_base_format(model) is not None
             or is_gguf_dense_load(model)
         )
@@ -11333,6 +11381,10 @@ def _unsloth_save_torchao(
     """Export a device-agnostic torchao FP8 / INT8 "portable" checkpoint (no NVIDIA GPU needed). Merges LoRA to 16bit in a staging dir, then applies torchao weight-only quantization via `TorchAoConfig` into `save_directory + "-" + suffix`. No calibration, subprocess, or CUDA. `kind` is "fp8" (safetensors) or "int8" (.bin; torchao only whitelists float8 for safetensors)."""
     import tempfile
 
+    from .import_fixes import require_torchao
+
+    require_torchao(f'`save_method = "torchao_{kind}"`')
+
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)
     if token is None:
@@ -11626,6 +11678,9 @@ def unsloth_save_pretrained_torchao(
     `save_directory`: local folder, or a hub id when `push_to_hub` is True.
     `torchao_config` (TorchAOBaseConfig): required for PTQ, optional for QAT. https://docs.pytorch.org/ao/main/api_ref_quantization.html#inference-apis-for-quantize
     """
+    from .import_fixes import require_torchao
+
+    require_torchao("`save_pretrained_torchao`")
     _assert_export_target_is_not_base_with_lora_layers(self)
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)

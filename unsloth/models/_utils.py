@@ -22,6 +22,8 @@ __all__ = [
     "_drop_float16_overflowing_attention_dropout",
     "_mark_full_finetuning",
     "_is_full_finetuning",
+    "_mark_new_model_path",
+    "_is_new_model_path",
     "is_vLLM_available",
     "prepare_model_for_kbit_training",
     "xformers",
@@ -190,7 +192,12 @@ from ..device_type import (
     xpu_supports_native_bf16,
     zoo_shares_xpu_bf16,
 )
-from ..import_fixes import UNSLOTH_ENABLE_LOGGING, stale_kernel_hint
+from ..import_fixes import (
+    UNSLOTH_ENABLE_LOGGING,
+    require_torchao,
+    stale_kernel_hint,
+    torchao_install_hint,
+)
 from unsloth_zoo.log import logger
 from unsloth_zoo.tokenizer_utils import (
     patch_tokenizer as _patch_tokenizer,
@@ -4254,7 +4261,11 @@ warnings.filterwarnings(action = "ignore", category = UserWarning, module = "bit
 
 logging.getLogger("transformers.tokenization_utils_base").setLevel(logging.CRITICAL + 1)
 
-TORCHAO_MSG = "Error: torchao not found, please install with `pip install torchao`"
+# After require_torchao: torchao is there, but this release does not have what is asked for.
+TORCHAO_MSG = (
+    "Unsloth: the installed torchao does not have what this `qat_scheme` needs. Update it with "
+    + torchao_install_hint(upgrade = True)
+)
 
 
 # Artifacts a Transformers/PEFT load never reads (ONNX/TF/Flax/CoreML/GGUF/training state), skipped when prewarming so a mixed-format repo is not pulled in full.
@@ -4974,67 +4985,26 @@ class ReplaceWarningMessage:
         warnings.showwarning = _patched_showwarning
 
 
+_VLLM_SLEEP_MESSAGES = ("to fall asleep", "to wake up", "Executor is not sleeping")
+
 if not UNSLOTH_ENABLE_LOGGING:
-    try:
-        from vllm.worker.worker import logger as vllm_worker_logger
-        vllm_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_worker_logger
-    except:
-        pass
-    try:
-        from vllm.v1.worker.gpu_worker import logger as vllm_gpu_worker_logger
-        vllm_gpu_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_gpu_worker_logger
-    except:
-        pass
-    try:
-        from vllm.executor.executor_base import logger as vllm_executor_logger
-
-        vllm_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_executor_logger
-    except:
-        pass
-    try:
-        from vllm.v1.executor.abstract import logger as vllm_v1_executor_logger
-
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_v1_executor_logger
-    except:
-        pass
-    try:
-        from vllm.core.block.prefix_caching_block import (
-            logger as vllm_prefix_caching_logger,
-        )
-        vllm_prefix_caching_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_prefix_caching_logger
-    except:
-        pass
-    try:
-        from vllm.v1.core.block_pool import logger as vllm_block_pool_logger
-        vllm_block_pool_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_block_pool_logger
-    except:
-        pass
-    try:
-        from vllm.lora.models import logger as vllm_lora_model_logger
-        vllm_lora_model_logger.addFilter(
-            HideLoggingMessage("Regarding multimodal models, vLLM currently only supports adding")
-        )
-        del vllm_lora_model_logger
-    except:
-        pass
-    try:
-        from vllm.attention.utils.fa_utils import (
-            logger as vllm_attention_utils_fa_utils_logger,
-        )
-        vllm_attention_utils_fa_utils_logger.addFilter(HideLoggingMessage("Cannot use FA version"))
-        del vllm_attention_utils_fa_utils_logger
-    except:
-        pass
+    # By name: importing these modules only for their logger builds vLLM's whole worker (seconds) at every start.
+    for _vllm_module, _vllm_messages in (
+        ("worker.worker", ("Sleep mode freed",)),
+        ("v1.worker.gpu_worker", ("Sleep mode freed",)),
+        ("executor.executor_base", _VLLM_SLEEP_MESSAGES),
+        ("v1.executor.abstract", _VLLM_SLEEP_MESSAGES),
+        ("core.block.prefix_caching_block", ("reset prefix cache",)),
+        ("v1.core.block_pool", ("reset prefix cache",)),
+        (
+            "lora.models",
+            ("Regarding multimodal models, vLLM currently only supports adding",),
+        ),
+        ("attention.utils.fa_utils", ("Cannot use FA version",)),
+    ):
+        for _vllm_message in _vllm_messages:
+            logging.getLogger(f"vllm.{_vllm_module}").addFilter(HideLoggingMessage(_vllm_message))
+    del _vllm_module, _vllm_messages, _vllm_message
 
 from transformers.training_args import logger as transformers_training_args_logger
 
@@ -6861,6 +6831,23 @@ def _is_full_finetuning(model):
     if full_finetuning is None:
         return os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
     return bool(full_finetuning)
+
+
+def _mark_new_model_path(model, new_model_path):
+    """Record which loader built this model: UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it."""
+    try:
+        model._unsloth_new_model_path = bool(new_model_path)
+    except Exception:
+        pass
+    return model
+
+
+def _is_new_model_path(model):
+    """The model's own stamp; UNSLOTH_USE_NEW_MODEL (the last load) decides only for a model without one."""
+    new_model_path = getattr(model, "_unsloth_new_model_path", None)
+    if new_model_path is None:
+        return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
+    return bool(new_model_path)
 
 
 def is_vLLM_available():
@@ -13039,6 +13026,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
+    require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_
         from torchao.quantization.granularity import PerGroup, PerAxis
