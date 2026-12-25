@@ -10,6 +10,7 @@ import sys
 
 import pytest
 import torch
+from packaging.version import Version
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _tiny_mm  # noqa: E402
@@ -35,7 +36,11 @@ if cfg.get("several_gpus"):
     finally:
         torch.cuda.is_available = available
     import atexit
-    atexit.register(lambda: print("OFFLOADED SLICES", len(slices), flush = True))
+    def report():
+        stats = bc.get_block_compile_stats().values()
+        compiled, eager = (sum(s[k] for s in stats) for k in ("compiled", "fallback"))
+        print("OFFLOADED SLICES", len(slices), compiled, eager, flush = True)
+    atexit.register(report)
 """
 
 
@@ -87,6 +92,7 @@ def test_layers_that_take_slices_train_with_offloaded_checkpointing(
     tmp_path, monkeypatch, build, layout, trainer, rows
 ):
     pytest.importorskip("trl")
+    transformers = pytest.importorskip("transformers")
     pytest.importorskip("transformers.models." + build.__name__.split("_")[0])
     if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
         pytest.skip("compiled layers over pipeline stages need torch 2.13")
@@ -100,6 +106,8 @@ def test_layers_that_take_slices_train_with_offloaded_checkpointing(
     )
     plain = script.train(str(tmp_path), "plain", path, layout, 2, **kw)
     ranks = script.train(str(tmp_path), "ranks", path, layout, 2, several_gpus = True, **kw)
+    # Below 5.6 Gemma 3n shares K/V through a finalizer dynamo cannot guard: its layers run eager.
+    compiles = build is not gemma3n or Version(transformers.__version__) >= Version("5.6.0")
     offloaded = 0
     for rank, (res, want) in enumerate(zip(ranks, plain)):
         assert res["loss"] == pytest.approx(want["loss"], abs = 1e-4)
@@ -108,5 +116,8 @@ def test_layers_that_take_slices_train_with_offloaded_checkpointing(
             limit = 1e-2 if step else 1e-3
             script.close(res["grads"][step], grads, limit, f"rank {rank}, step {step}")
         log = (tmp_path / f"ranks.{rank}.log").read_text()
-        offloaded += int(log.split("OFFLOADED SLICES ")[1].split()[0])
+        slices, compiled, eager = map(int, log.split("OFFLOADED SLICES ")[1].split()[:3])
+        offloaded += slices
+        if compiles:
+            assert compiled and not eager, log[-3000:]
     assert offloaded > 0
