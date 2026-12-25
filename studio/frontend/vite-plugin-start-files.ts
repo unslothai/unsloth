@@ -112,11 +112,7 @@ export function startParts(graph: ModuleGraph, smallest?: number): StartParts {
   };
 }
 
-/**
- * The same code with characters above ASCII written as escapes: one character above U+00FF makes a browser
- * keep the whole file at two bytes per character. String.raw and license comments stay as they are; the
- * `source` of a regular expression shows the escapes and compiles to the same expression.
- */
+/** Escapes non-ASCII: one character above U+00FF makes a browser keep the whole file at two bytes per character. */
 export function asciiOnly(fileName: string, code: string): string {
   const { code: ascii, errors } = minifySync(fileName, code, {
     module: true,
