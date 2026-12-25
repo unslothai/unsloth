@@ -5364,6 +5364,29 @@ def _uninstall_distribution(name: str) -> bool:
     return removed.returncode == 0
 
 
+def _last_pass_end_ms() -> "float | None":
+    manifest = install_manifest.read_manifest() or install_manifest.read_previous_manifest() or {}
+    ended = manifest.get("completed_at_ms")
+    return ended if isinstance(ended, (int, float)) else None
+
+
+def _remove_dropped_packages(last_pass_ms: "float | None") -> None:
+    """Take out what older versions installed and nothing uses now. Leftovers do no harm, so no failure counts."""
+    if not _PASS_UNCONTENDED:
+        return
+    try:
+        importlib.invalidate_caches()
+        names, settled = install_manifest.dropped_packages(last_pass_ms, REQ_ROOT)
+        removed = [name for name in names if _uninstall_distribution(name)]
+        install_manifest.settle_dropped_packages([*settled, *removed])
+    except Exception as exc:  # noqa: BLE001
+        if VERBOSE:
+            _note(f"kept the packages of older versions: {exc!r}")
+        return
+    if removed:
+        _note(f"removed packages Studio no longer uses: {', '.join(removed)}")
+
+
 def _resident_xformers_build_torch() -> "str | None":
     """The torch build the installed xFormers extension was compiled against.
 
@@ -12401,6 +12424,7 @@ def install_python_stack() -> int:
     _TOTAL = base_total - int(skip_base and base_requirements is None)
 
     # Before the manifest goes: it is the only record of the last run.
+    _last_pass_ms = _last_pass_end_ms()
     _PASS_EVIDENCE = _plan_pass(package_name, local_repo, ci_source_overlay)
 
     # Drop the manifest up front: its absence tells the CLI, setup.sh and preflight a run was interrupted.
@@ -13067,8 +13091,9 @@ def install_python_stack() -> int:
                     "import on a host without the CUDA toolkit, leaving audio disabled"
                 )
 
-    # 14. Final check (silent; third-party conflicts are expected). Only when this pass installed
-    # something or the last run had no clean answer.
+    # 14. Packages of older versions go. Then the final check (silent; third-party conflicts are expected), only when
+    # this pass installed something or the last run had no clean answer.
+    _remove_dropped_packages(_last_pass_ms)
     _pip_check_ok = (_PASS_EVIDENCE or {}).get("pip_check_ok")
     if _INSTALL_ACTIONS > 0 or _pip_check_ok is not True:
         _pip_check_ok = (

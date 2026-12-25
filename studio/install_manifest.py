@@ -67,6 +67,23 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
 # Absent means not ours to delete, so not current either.
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
 
+# Packages nothing in Studio uses, plus what only they brought. An update takes them out of an older installation,
+# but never one that a requirement file still names on this system (scipy off Windows) or a package still requires.
+DROPPED_PACKAGES: Tuple[str, ...] = (
+    *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
+    *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
+    *("scikit-learn", "scipy", "joblib", "threadpoolctl", "cloudpickle", "numba", "llvmlite"),
+    *("librosa", "audioread", "audioop-lts", "decorator", "lazy-loader", "msgpack", "pooch"),
+    *("standard-aifc", "standard-chunk", "standard-sunau"),
+    *("inflect", "markdown2", "pystoi", "torch-stoi"),
+    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer"),
+)
+# Installed with --no-deps: what these declare but Studio leaves out does not keep a dropped package.
+NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
+NO_DEPS_PACKAGES = frozenset({"mflux"})  # by install_python_stack.py itself
+# The dropped names this installation has settled, so one that comes back later is the user's.
+DROPPED_PACKAGES_RECORD = ".unsloth-dropped-packages"
+
 
 def venv_root() -> Path:
     """Directory holding pyvenv.cfg for the interpreter running this code."""
@@ -1023,6 +1040,124 @@ def installed_dependency_index() -> Optional[Dict[str, Tuple[str, List[str]]]]:
         return index
     except Exception:
         return None
+
+
+def settled_dropped_packages(root: Optional[Path] = None) -> set:
+    try:
+        text = ((root or venv_root()) / DROPPED_PACKAGES_RECORD).read_text(encoding = "utf-8")
+    except (OSError, ValueError):
+        return set()
+    return set(text.split())
+
+
+def settle_dropped_packages(names, root: Optional[Path] = None) -> None:
+    """Never raises."""
+    known = settled_dropped_packages(root)
+    if known.issuperset(names):
+        return
+    try:
+        ((root or venv_root()) / DROPPED_PACKAGES_RECORD).write_text(
+            "\n".join(sorted(known.union(names))) + "\n", encoding = "utf-8"
+        )
+    except OSError:
+        pass
+
+
+# A pass installs many packages at once. One without any of Studio's this near in time was somebody else's idea.
+_SAME_PASS_S = 3600
+
+
+def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
+    """Installed by uv, before the end of Studio's last pass, and together with packages Studio asks for."""
+    from importlib.metadata import distributions
+
+    times: Dict[str, float] = {}
+    for dist in distributions(path = _metadata_scan_paths()):
+        folder = Path(dist._path)
+        if (
+            _is_pip_backup(dist)
+            or (dist.read_text("INSTALLER") or "").strip() != "uv"
+            or (folder / "direct_url.json").exists()
+        ):
+            continue
+        try:
+            times[_canonical(dist.metadata["Name"])] = (folder / "RECORD").stat().st_mtime
+        except (OSError, TypeError):
+            continue
+    ours = [when for name, when in times.items() if name in wanted]
+    return {
+        name
+        for name, when in times.items()
+        if when * 1000 <= last_pass_ms and any(abs(when - other) <= _SAME_PASS_S for other in ours)
+    }
+
+
+def dropped_packages(
+    last_pass_ms: Optional[float],
+    req_root: Path,
+    root: Optional[Path] = None,
+) -> Tuple[List[str], List[str]]:
+    """(to remove, settled without removing) among DROPPED_PACKAGES. A package that is still required is in
+    neither. *last_pass_ms* is when Studio's last pass ended; without it nobody can tell whose a package is."""
+    from packaging.requirements import Requirement
+
+    # Colab and a user's own environment hold packages that Studio never installed.
+    if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
+        return [], []
+    index = installed_dependency_index()
+    if index is None:
+        return [], []
+
+    def named(file: str) -> set:
+        rows = map(_parse_requirement_line, (req_root / file).read_text("utf-8-sig").splitlines())
+        return {_canonical(row[0]) for row in rows if row and _marker_applies(row[1])}
+
+    wanted = set().union(*map(named, TRACKED_REQUIREMENT_FILES))
+    alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
+    waiting = [
+        (key, Requirement(line))
+        for key, (_, requires) in index.items()
+        if key not in alone
+        for line in requires
+    ]
+    # An extra counts once something that counts asks for it.
+    extras: Dict[str, set] = {}
+    needed_by: Dict[str, set] = {}
+    found = True
+    while found:
+        found, rest = False, []
+        for key, requirement in waiting:
+            marker = requirement.marker
+            asked = extras.get(key, {""})
+            if marker is not None and not any(marker.evaluate({"extra": e}) for e in asked):
+                rest.append((key, requirement))
+                continue
+            found = True
+            name = _canonical(requirement.name)
+            needed_by.setdefault(name, set()).add(key)
+            extras.setdefault(name, {""}).update(requirement.extras)
+        waiting = rest
+
+    settled = settled_dropped_packages(root)
+    names = [name for name in DROPPED_PACKAGES if name not in settled | wanted]
+    gone = [name for name in names if name not in index]
+    left = [name for name in names if name in index]
+    if last_pass_ms is None:
+        return [], gone
+    studio = _installed_by_studio(last_pass_ms, wanted)
+    theirs = [name for name in left if name not in studio]
+    remove: List[str] = []
+    while True:
+        free = [
+            name
+            for name in left
+            if name not in theirs
+            and name not in remove
+            and needed_by.get(name, set()).issubset(remove)
+        ]
+        if not free:
+            return remove, gone + theirs
+        remove += free
 
 
 def unsatisfied_closure_requirement(
