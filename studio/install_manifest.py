@@ -1081,7 +1081,7 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
             if (
                 (dist.read_text("INSTALLER") or "").strip() != "uv"
                 or (folder / "direct_url.json").exists()
-                or name in times
+                or name in times  # two records of one package: either may be the user's
             ):
                 foreign.add(name)
             times[name] = (folder / "RECORD").stat().st_mtime
@@ -1123,6 +1123,7 @@ def _would_be_half_removed(name: str) -> bool:
 
 
 def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
+    """Package -> packages requiring it, ignoring those in *alone*; *studio*: what Studio asks for or installed."""
     from packaging.requirements import Requirement
 
     def applies(requirement, extra: str = "") -> bool:

@@ -5377,6 +5377,7 @@ def _last_pass_end_ms() -> "float | None":
 
 
 def _remove_dropped_packages(last_pass_ms: "float | None") -> None:
+    """Leftovers do no harm, so a failure is only logged when verbose."""
     if not _PASS_UNCONTENDED:
         return
     try:
@@ -13103,6 +13104,7 @@ def install_python_stack() -> int:
                     "import on a host without the CUDA toolkit, leaving audio disabled"
                 )
 
+    # 14. Packages of older versions go; the final pip check is silent (third-party conflicts are expected).
     _remove_dropped_packages(_LAST_PASS_MS)
     _pip_check_ok = (_PASS_EVIDENCE or {}).get("pip_check_ok")
     if _INSTALL_ACTIONS > 0 or _pip_check_ok is not True:
