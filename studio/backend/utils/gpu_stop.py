@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows + NVIDIA: a model server ended by force while it computes can leave the card at full clock and about 90 W
-with no program on it, until something opens the card again. So a stop first waits, briefly, for the server to be idle,
-and opens the card once when that did not work out."""
+"""Windows + NVIDIA: a model server ended by force while it computes can leave the card at full clock and about 90 W with
+no program on it, until something opens the card again. Seen only without a visible console window, which is how the
+desktop app runs Studio. So a stop first waits, briefly, for the server to be idle, and opens the card once when that
+did not work out."""
 
 from __future__ import annotations
 
@@ -29,7 +30,8 @@ _system_shutdown = threading.Event()
 _working: "set[object]" = set()
 _working_lock = threading.Lock()
 
-# cuInit alone does not touch the card, a context does. Every card: the stopped server's mask is gone by now.
+# On an RTX 5090 a context ends the busy state in about 0.15 s, cuInit alone does not. Every card: the stopped server's
+# mask is gone by now.
 _WAKE_CODE = """
 import ctypes
 cuda = ctypes.WinDLL("nvcuda.dll")
