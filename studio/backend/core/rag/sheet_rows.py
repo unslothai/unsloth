@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gives sheet rows found by search their column names; only the passage a table starts in has them."""
-
 from __future__ import annotations
 
 import csv
@@ -52,7 +50,6 @@ class _Table(NamedTuple):
 def _heading(lines: list[str], delimiter: str | None) -> tuple[int, list[str], int] | None:
     rows = [_cells(line, delimiter) for line in lines]
     filled = [[i for i, cell in enumerate(row) if cell] for row in rows]
-    # Titles and "Date | 2026" lines above a table are narrower than the table.
     wide = median([columns[-1] for columns in filled if len(columns) > 1] or [0])
     end = next(
         (n for n, cols in enumerate(filled, 1) if len(cols) > 1 and cols[-1] * 2 > wide), None
@@ -61,7 +58,6 @@ def _heading(lines: list[str], delimiter: str | None) -> tuple[int, list[str], i
         return None
     names = rows[end - 1]
     for row in rows[end:]:
-        # Another heading line fills columns to the right of a name and has numbers only below it.
         if any(map(_is_number, row)) or not any(
             cell and _is_number(value)
             for later in rows[end + 1 :]
@@ -87,9 +83,7 @@ def _names_numbers(row: list[str], below: list[str], titled: bool) -> bool:
     named = [cell.lower() for cell, value in zip(row, below) if cell and _is_number(value)]
     years = [int(cell) for cell in named if _YEAR.fullmatch(cell)]
     if len(years) < 2 or any(abs(a - b) != 1 for a, b in pairwise(years)):
-        # A count such as 2039 looks like a year; only years in a row are names.
         named = [cell for cell in named if not _YEAR.fullmatch(cell)]
-    # One is enough under a title; elsewhere it can be a remark in a row of the same table.
     return (
         len(named) >= (1 if titled else 2)
         and len(set(named)) == len(named)
@@ -98,8 +92,6 @@ def _names_numbers(row: list[str], below: list[str], titled: bool) -> bool:
 
 
 class _Sheet:
-    """A sheet's text up to the last passage found, as only that tells rows and tables apart."""
-
     def __init__(self, text: str, marks: str | None):
         self.tables: list[_Table] = []
         self.lines = text.split("\n")
@@ -111,7 +103,6 @@ class _Sheet:
             return
         self.broken = self._broken_lines()
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
-        # Splitting every row of a large sheet takes seconds, so lines with a plain number are skipped.
         end = rf" ?(?:{mark}|$)"
         cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*+{end})[^{mark}\n]*+"
         worded = re.compile(rf"^{cell}(?:{mark}{cell})*+$", re.MULTILINE)
@@ -124,7 +115,6 @@ class _Sheet:
                 or any(map(_is_number, row))
             ):
                 continue
-            # Only a name it shares proves a heading; after other likely ones the names are unknown.
             if _shares_name(row, names) and self._add_table(i):
                 names = self.tables[-1].names
             elif i + 1 < len(self.lines) and _names_numbers(
@@ -133,7 +123,6 @@ class _Sheet:
                 self.tables.append(_Table(self.starts[i], self.starts[i + 1], "", [], 0))
 
     def _broken_lines(self) -> set[int]:
-        """The lines of CSV rows that take several, none of which is a row."""
         broken: set[int] = set()
         if self.delimiter and any('"' in line for line in self.lines):
             reader, end = csv.reader(self.lines, delimiter = self.delimiter), 0
@@ -164,14 +153,12 @@ class _Sheet:
         return self.tables[max(0, bisect_right(self.tables, offset, key = lambda t: t.start) - 1)]
 
     def cells_at(self, offset: int, line: str) -> list[str]:
-        """The cells of a whole row; none for a part of one."""
         i = bisect_right(self.starts, offset) - 1
         if self.starts[i] != offset or i in self.broken:
             return []
         table, cells = self.table_at(offset), _cells(line, self.delimiter)
         if self.delimiter:
             return cells if len(cells) == len(table.names) else []
-        # A line break in a cell leaves two short lines that make up one row.
         joined = len(cells)
         while joined < table.width and self.starts[i] > table.body:
             i -= 1
@@ -241,7 +228,6 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         chunk_id, i, offset = key
         sheet, lines = passages[chunk_id]
         table, cells = sheet.table_at(offset), sheet.cells_at(offset, lines[i])
-        # A row longer than a passage can be cut at a space.
         cut = not i and len(cells) < table.width
         if room <= 0 or cut or len(table.names) < 3 or sum(map(bool, cells)) < 3:
             continue

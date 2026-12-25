@@ -221,7 +221,6 @@ def test_a_table_further_down_uses_its_own_column_names(passage_with):
     passage = passage_with("store140", "Revenue of store140?", "shops.xlsx", text)
     assert passage.startswith("Shop | Revenue | Costs\n...\n")
     assert "Shop: store140; Revenue: 140; Costs: 280" in passage
-    # This passage starts above the second heading and repeats the end of the first table.
     passage = passage_with("shop149", "Orders of shop149?", "shops.xlsx", text)
     assert "Shop: shop149; Orders: 149; Returns: 298" in passage
 
