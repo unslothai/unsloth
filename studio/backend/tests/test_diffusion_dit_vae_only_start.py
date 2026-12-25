@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import random
 import sys
+import weakref
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,6 +163,29 @@ def test_one_new_caption_or_preview_prompt_loads_the_text_encoders(run):
     assert run(["a", "bb"]) == (1, 0, ["bb"], 1)
     run.previews = ("ccc",)
     assert run(["a", "bb"]) == (1, 0, ["ccc"], 0)
+
+
+def test_the_known_captions_do_not_sit_in_ram_beside_the_text_encoder_load(run, monkeypatch):
+    run(["a", "bb"])
+    read, held = [], []
+    get, load = extras.PersistentConditioningCache.get, dit._load_conditioning
+
+    def tracked(cache, key):
+        entry = get(cache, key)
+        read.extend(weakref.ref(t) for t in entry or () if t is not None)
+        return entry
+
+    def conditioning(spec, *args):
+        full = spec.load_conditioners
+        spec.load_conditioners = lambda *a: held.append(sum(r() is not None for r in read)) or full(
+            *a
+        )
+        return load(spec, *args)
+
+    monkeypatch.setattr(extras.PersistentConditioningCache, "get", tracked)
+    monkeypatch.setattr(dit, "_load_conditioning", conditioning)
+    assert run(["a", "bb", "ccc"]) == (1, 0, ["ccc"], 1)
+    assert read and held == [0]
 
 
 def test_a_revision_the_vae_load_moved_encodes_the_captions_again(run):

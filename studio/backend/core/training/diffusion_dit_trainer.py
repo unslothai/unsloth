@@ -3850,6 +3850,17 @@ def _cached_caption(spec, pcache, cap):
     return whole if whole is not None and maybe_cut(whole) else None
 
 
+def _cached_captions(spec, pcache, captions):
+    """Every caption's entry, or None on the first miss: nothing read so far may stay in RAM beside the encoder load."""
+    entries = []
+    for cap in captions:
+        entry = _cached_caption(spec, pcache, cap)
+        if entry is None:
+            return None
+        entries.append(entry)
+    return entries
+
+
 def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
     """Encode captions, serving hits from the persistent cache and writing misses back; result aligned with to_encode, and no cache means plain encode_prompts."""
     if pcache is None:
@@ -3904,16 +3915,12 @@ def _load_conditioning(
     pcache,
     reopen = None,
 ):
-    """``reopen``: the cache is re-keyed after the load, so the texts must still be cached."""
+    """(pipe, vae, None), or (None, vae, embeddings) when every text is cached. ``reopen``: the cache is re-keyed after
+    the load, so the texts must still be cached."""
     load_vae = getattr(spec, "load_vae", None)
     if load_vae is not None and pcache is not None:
-        embeds = []
-        for text in texts:
-            entry = _cached_caption(spec, pcache, text)
-            if entry is None:
-                break
-            embeds.append(entry)
-        else:
+        embeds = _cached_captions(spec, pcache, texts)
+        if embeds is not None:
             try:
                 vae = load_vae(cfg)
                 if reopen is None or _rekey_conditioning_cache(pcache, reopen) is pcache:
@@ -3934,12 +3941,9 @@ def _load_warm_conditioning(
     spec = None,
 ):
     """Full hit: (caption_embeds, latent_cache), else (None, None); VAE/encoders never load."""
-    embeds = []
-    for cap in to_encode:
-        entry = _cached_caption(spec, pcache, cap)
-        if entry is None:
-            return None, None
-        embeds.append(entry)
+    embeds = _cached_captions(spec, pcache, to_encode)
+    if embeds is None:
+        return None, None
 
     from core.inference.host_pinning import host_pinning_allowed
 
