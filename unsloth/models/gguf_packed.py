@@ -801,13 +801,18 @@ class UnslothGGUFLinear(nn.Linear):
     def _inverse_permutation(self):
         return self.input_inverse
 
-    def dequantize_weight(self, dtype = None):
+    def dequantize_weight(
+        self,
+        dtype = None,
+        ops = None,
+    ):
         return _effective_weight(
             _resident_packed(self),
             self.ggml_type,
             self.shape,
             dtype or self.compute_dtype,
             self._inverse_permutation(),
+            ops,
         )
 
     @property
@@ -1024,6 +1029,8 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
+    # FastLanguageModel's fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
+    _unsloth_fp8_dgrad = True
     _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
     def __init__(self, module):
@@ -1041,6 +1048,11 @@ class GgufPackedState:
     def shape(self):
         return self.module.shape
 
+    def _decode(self, dtype):
+        # dX is eager even under block compile: gguf_ops() (torch < 2.14: the unfused torch reference) is slow there.
+        eager = not (_compiling() or torch.is_inference_mode_enabled())
+        return self.module.dequantize_weight(dtype, gguf_eager_ops() if eager else None)
+
     def dequantize(
         self,
         W = None,
@@ -1056,18 +1068,19 @@ class GgufPackedState:
                 return kept.t()
             if shared is not None:
                 return _shared_dequantize(shared, dtype).t()
-            return self.module.dequantize_weight(dtype).t()
+            return self._decode(dtype).t()
         if shared is not None:
             return _shared_dequantize(shared, dtype)
-        return self.module.dequantize_weight(dtype)
+        return self._decode(dtype)
 
     def matmul(
         self,
         X,
         W,
         out = None,
+        delta = None,
     ):
-        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
+        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it; `delta` [M, N] is added in the base GEMM's epilogue, so the sum rounds once (forward only)."""
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
@@ -1076,7 +1089,7 @@ class GgufPackedState:
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif shared is not None:
-            y = _shared_matmul(shared, X, None, transposed)
+            y = _shared_matmul(shared, X, delta, transposed)
         elif (
             not transposed
             and _reuse_recompute_weight()
@@ -1088,7 +1101,7 @@ class GgufPackedState:
             )
             self.__dict__["_unsloth_recompute_weight"] = weight
             _count_kept_weight(X.device, weight.numel() * weight.element_size())
-            y = torch.matmul(X, weight.t())
+            y = torch.nn.functional.linear(X, weight, delta)
         else:
             y = _cached_matmul(
                 X,
@@ -1096,13 +1109,56 @@ class GgufPackedState:
                 self.ggml_type,
                 self.shape,
                 inverse,
-                None,
+                delta,
                 transposed,
                 not transposed and _keeps_output(self.module, self.packed),
             )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
+
+    def lora_first(
+        self,
+        X,
+        W,
+        XA,
+        Bt,
+        alpha,
+        out = None,
+    ):
+        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`, so the LoRA is added after the base product."""
+        if not self.module.training:
+            return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
+        delta = X.new_empty((X.shape[0], Bt.shape[1]))
+        _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
+        if W is not None and _is_transposed(W):
+            result = self.dgrad_accum(X, W.t(), delta)
+        else:
+            result = GgufPackedState.matmul(self, X, W, delta = delta)
+        return out.copy_(result) if out is not None and out.shape == result.shape else result
+
+    def _dx_weight(self, dY, W):
+        kept = _pop_kept_weight(self)
+        if kept is not None and kept.dtype == dY.dtype:
+            return kept
+        if _compiling():
+            return self.dequantize(W.t(), dY.dtype).t()
+        inverse = self.module._inverse_permutation()
+        return _cached_weight(self.packed, self.ggml_type, self.shape, dY.dtype, inverse, _rows(dY))
+
+    def dgrad_accum(self, dY, W, delta):
+        """delta += dY @ D(W), rounded once."""
+        return _int8_kernels_utils().addmm_(delta, dY, self._dx_weight(dY, W))
+
+    def dgrad(
+        self,
+        dY,
+        W = None,
+    ):
+        shape = dY.shape
+        W = self.packed if W is None else W
+        result = self.matmul(dY.reshape(-1, shape[-1]), W.t())
+        return result.view(*shape[:-1], result.shape[-1])
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
@@ -1610,13 +1666,57 @@ def _report_gguf_int8(model, lines):
         print(line)
 
 
+_GGUF_INT8_TIGHT = "_unsloth_gguf_int8_tight"
+_GGUF_INT8_TIGHT_OK = "_unsloth_gguf_int8_tight_ok"
+_GGUF_INT8_LEFT = "_unsloth_gguf_int8_left"
+
+
+def _trainable_bytes(model, device):
+    return sum(
+        p.numel() * p.element_size()
+        for p in model.parameters()
+        if p.requires_grad and p.device == device
+    )
+
+
+def settle_tight_gguf_int8(model, can_retry):
+    if model is None:
+        return 0
+    roots = _gguf_int8_roots(model)
+    # Swapped layers: an accumulated step's micro-batches can interleave, so there is no second try.
+    can_retry = can_retry and getattr(model, "_unsloth_block_swap", None) is None
+    if not can_retry and any([r.__dict__.pop(_GGUF_INT8_TIGHT_OK, False) for r in roots]):
+        bases = automatic_gguf_int8_bases(model)
+        for base in bases:
+            base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+            base.__dict__[_GGUF_INT8_TIGHT] = True
+        _drop_gguf_int8(bases)
+    bases = [m for m in model.modules() if _GGUF_INT8_TIGHT in m.__dict__]
+    if not bases:
+        return 0
+    if not can_retry:
+        print(
+            "Unsloth: the packed GGUF base stays as is: int8 would train faster, but leaves this trainer too little "
+            "GPU memory (UNSLOTH_GGUF_LORA_INT8=1 forces it)."
+        )
+        return 0
+    for root in roots:
+        root.__dict__[_GGUF_INT8_TIGHT_OK] = True
+    for base in bases:
+        for name in (_GGUF_INT8_TIGHT, "_unsloth_gguf_int8_ok", "_unsloth_gguf_int8_auto_refused"):
+            base.__dict__.pop(name, None)
+    return prepare_gguf_int8(model)
+
+
 def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
-    if not enabled:
+    roots = _gguf_int8_roots(model)
+    if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
     try:
@@ -1654,6 +1754,7 @@ def prepare_gguf_int8(model):
         ):
             continue
         base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+        base.__dict__.pop(_GGUF_INT8_TIGHT, None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
         if ok and fused is not None and id(base) not in fused:
@@ -1691,7 +1792,12 @@ def prepare_gguf_int8(model):
         bases = measured
         if not bases:
             return 0
-    need, peak = {}, {}
+    need, peak, leaving = {}, {}, {}
+    if auto and _gguf_offload_wanted():
+        packed = [b._parameters["weight_packed"] for b in bases]
+        if _gguf_offload_host_ok(sum(p.numel() for p in packed), quiet = True):
+            for p in packed:
+                leaving[p.device] = leaving.get(p.device, 0) + p.numel()
     for base in bases:
         out_features, in_features = base.shape
         device = base._parameters["weight_packed"].device
@@ -1705,12 +1811,27 @@ def prepare_gguf_int8(model):
     for device, nbytes in need.items():
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
-        if free is None or free < nbytes + peak[device] + margin:
+        needed = nbytes + peak[device] + margin
+        # Blocks leaving for host RAM are not counted; a second set of trainable grads (_set_grads_aside) must fit.
+        tight = max(
+            nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
+            nbytes - leaving.get(device, 0) + margin + _trainable_bytes(model, device),
+        )
+        if auto and leaving and free is not None and tight <= free < needed:
+            if any(_GGUF_INT8_TIGHT_OK in root.__dict__ for root in roots):
+                needed = tight
+            else:
+                for base in bases:
+                    base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+                    base.__dict__[_GGUF_INT8_TIGHT] = True
+                _drop_gguf_int8(bases)
+                return 0
+        if free is None or free < needed:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
             if auto:
                 print(
-                    f"Unsloth: the int8 GGUF LoRA base would need {nbytes / 2**30:.1f} GiB more on {device} and "
-                    f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
+                    f"Unsloth: the int8 GGUF LoRA base needs {needed / 2**30:.1f} GiB free on {device}, with room to "
+                    f"train ({have} free): the packed GGUF base stays as is "
                     "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
                 )
                 for base in bases:
@@ -1860,6 +1981,33 @@ def _drop_gguf_int8(bases):
         base.__dict__.pop("_unsloth_gguf_int8_codes", None)
         base.__dict__.pop("_unsloth_packed_state", None)
         _restore_gguf_packed(base)
+
+
+def automatic_gguf_int8_bases(model):
+    if model is None or not _gguf_int8_live_mode()[1]:
+        return []
+    if not any(root.__dict__.get(_GGUF_INT8_MARKED) for root in _gguf_int8_roots(model)):
+        return []
+    return [
+        m
+        for m in model.modules()
+        if isinstance(m, UnslothGGUFLinear)
+        and m.__dict__.get("_unsloth_gguf_int8_ok") is True
+        and "_unsloth_gguf_int8_codes" in m.__dict__
+    ]
+
+
+def leave_gguf_int8(model):
+    bases = automatic_gguf_int8_bases(model)
+    for root in _gguf_int8_roots(model):
+        root.__dict__[_GGUF_INT8_LEFT] = True
+    # Every code goes before any block comes back.
+    for base in bases:
+        base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+        base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+    torch.cuda.empty_cache()
+    _drop_gguf_int8(bases)
+    return len(bases)
 
 
 def _no_storage(t):
@@ -2012,6 +2160,14 @@ class GgufInt8PackedState(GgufPackedState):
         # A misshapen caller buffer (a narrower MLP's scratch) is ignored, as on the packed path.
         return out.copy_(y) if out is not None and out.shape == y.shape else y
 
+    def _packed_lora_first(self, X, W, XA, Bt, alpha, out):
+        if not self.offloaded:
+            return GgufPackedState.lora_first(self, X, W, XA, Bt, alpha, out = out)
+        result = X.new_empty((X.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = alpha, beta = 0)
+        weight = self.module.dequantize_weight(X.dtype)
+        result.addmm_(X, weight if W is not None and _is_transposed(W) else weight.t())
+        return out.copy_(result) if out is not None and out.shape == result.shape else result
+
     def lora_first(
         self,
         X,
@@ -2031,17 +2187,17 @@ class GgufInt8PackedState(GgufPackedState):
             else:
                 result = i8.int8_lora_fwd(X, wq, ws, delta)
         else:
-            # The packed route's order and rounding: base product, then the LoRA term accumulated by addmm.
-            result = self._packed_matmul(X, W).addmm_(XA, Bt, alpha = alpha)
+            return self._packed_lora_first(X, W, XA, Bt, alpha, out)
         return out.copy_(result) if out is not None and out.shape == result.shape else result
 
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
             wq, ws = self._codes()
             return _int8_kernels().int8_lora_dgrad(dY, wq, ws, self._codes_t(), delta)
+        if not self.offloaded:
+            return GgufPackedState.dgrad_accum(self, dY, W, delta)
         if _compiling():
             return delta.add_(self._packed_matmul(dY, W.t()))
-        # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
         return delta.addmm_(dY, self.dequantize(W.t(), dY.dtype).t())
 
     def dgrad(
@@ -2822,6 +2978,9 @@ _GGUF_METADATA_HOOKED = []
 @contextlib.contextmanager
 def _gguf_metadata_memo():
     _install_gguf_metadata_memo()
+    if _GGUF_METADATA_MEMO.get() is not None:
+        yield  # inside another load: what it parsed is still right
+        return
     token = _GGUF_METADATA_MEMO.set({})
     try:
         yield
@@ -3291,11 +3450,12 @@ def _read_gguf_rope_freqs(path):
 @functools.lru_cache(maxsize = 8)
 def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
+    # Its stock array parsing takes seconds on a large vocabulary that nobody reads here.
     import numpy as np
-    from gguf import GGUFReader
+    from .gguf_fast_metadata import _open_reader
 
     for shard, _, _ in key:
-        for tensor in GGUFReader(shard).tensors:
+        for tensor in _open_reader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
     return None
@@ -3314,9 +3474,7 @@ def _gguf_llama3_rope(
         path = os.path.join(model_name, subfolder, gguf_file)
         if not os.path.isfile(path):
             from transformers.utils import cached_file
-            path = cached_file(
-                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
-            )
+            path = cached_file(model_name, gguf_file, **_pinned_hub_kwargs(model_name, hub_kwargs))
         factors = _read_gguf_rope_freqs(path)
     except Exception as error:
         if not quiet:
@@ -5325,11 +5483,21 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
         return _gguf_local_paths(base, gguf_file, {**hub_kwargs, "revision": None})
 
 
+def _pinned_hub_kwargs(model_name, hub_kwargs):
+    from .._gguf_load import _gpu_loader_utils
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    where = [options.get(k) for k in ("revision", "token", "local_files_only", "cache_dir")]
+    utils = _gpu_loader_utils()
+    revision = None if utils is None else utils._confirmed_revision(model_name, *where)
+    return options if revision is None else {**options, "revision": revision}
+
+
 def _gguf_first_shard(model_name, gguf_file, hub_kwargs):
     """The file with the metadata, in `_gguf_local_paths`' order. Fetches no other shard: a tokenizer needs none."""
     from transformers.utils import cached_file
 
-    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    options = _pinned_hub_kwargs(model_name, hub_kwargs)
     gguf_file, folder = os.fspath(gguf_file), options.get("subfolder") or ""
     local = os.path.join(os.fspath(model_name), folder, gguf_file)
     found = next(filter(os.path.isfile, (gguf_file, local)), None)
@@ -5349,7 +5517,7 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
         return gguf_split_paths(local)
     from transformers.utils import cached_file
 
-    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    options = _pinned_hub_kwargs(model_name, hub_kwargs)
     first = cached_file(model_name, gguf_file, **options)
     split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
     if split is not None:

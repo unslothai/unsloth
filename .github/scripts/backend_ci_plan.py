@@ -40,8 +40,10 @@ LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
         "_cpu_allocator_env",
+        "_fsspec_reference_guard",
         "_gpu_init",
         "_import_gc",
+        "_linux_cc",
         "_triton_off",
         "_version",
         "bnb_shim/__init__",

@@ -8,6 +8,8 @@ from __future__ import annotations
 import functools
 import json
 import os
+import platform
+import time
 import weakref
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -30,6 +32,8 @@ _TOPK_GROUP_KEYS = ("topk_group", "top_k_group")
 REPORT_NAME = "reap_report.json"
 # The export worker's pid, so a parent only removes staging copies it can prove a dead worker made.
 _OWNER_FILE = ".unsloth_reap_owner"
+# This process's locks on its markers: a pid says nothing inside a container that shares the host's name.
+_MARKER_LOCKS: dict = {}
 
 
 def _first_int(
@@ -421,9 +425,7 @@ def apply_reap(
             backend.is_peft = False
             # Kept until the next load: the base export must still refuse this LoRA checkpoint.
             backend._reap_merged_peft = True
-        sweep_reap_staging()
         staging = _staging_dir(staging_parent)
-        _register_staging(staging.name)
         backend._reap_staging = staging
         sparsity, samples, dataset = key
         # save_directory repoints every later save / merge / GGUF at the pruned copy, named after the model.
@@ -554,7 +556,13 @@ def _registry() -> Path:
 def _read_registry() -> list:
     try:
         entries = json.loads(_registry().read_text(encoding = "utf-8"))
-        return [e for e in entries if isinstance(e, dict) and "path" in e and "pid" in e]
+        return [
+            e
+            for e in entries
+            if isinstance(e, dict)
+            and isinstance(e.get("path"), str)
+            and isinstance(e.get("pid"), int)
+        ]
     except Exception:
         return []
 
@@ -563,28 +571,102 @@ def _write_registry(entries: list) -> None:
     try:
         path = _registry()
         path.parent.mkdir(parents = True, exist_ok = True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(entries), encoding = "utf-8")
         tmp.replace(path)
     except Exception as exc:
         logger.debug("Could not update the REAP staging registry: %s", exc)
 
 
-def _register_staging(path: str) -> None:
-    import os
+def _lock_marker(path: str) -> Optional[int]:
+    """The marker's locked handle, None where locks do not work. BlockingIOError: its owner lives."""
+    try:
+        import fcntl
+        fd = os.open(os.path.join(path, _OWNER_FILE), os.O_RDWR | os.O_NOFOLLOW)
+    except (ImportError, OSError):
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        raise
+    except OSError:
+        os.close(fd)
+        return None
 
+
+def _deletes_open_files(path: str) -> bool:
+    """NFS and some FUSE drives keep a deleted file while it is open: a held lock would then make the
+    folder's own cleanup fail, and the export or training run with it."""
+    import shutil
+
+    probe = os.path.join(path, _OWNER_FILE + ".probe")
+    try:
+        os.mkdir(probe)
+        with open(os.path.join(probe, "file"), "wb") as handle:
+            os.unlink(handle.name)
+            os.rmdir(probe)
+        return True
+    except OSError:
+        shutil.rmtree(probe, ignore_errors = True)
+        return False
+
+
+def _hold_marker(path: str) -> None:
+    for removed in [p for p in _MARKER_LOCKS if not os.path.exists(p)]:
+        os.close(_MARKER_LOCKS.pop(removed))
+    try:
+        fd = _lock_marker(path)
+    except BlockingIOError:
+        return
+    if fd is None:
+        return
+    if _deletes_open_files(path):
+        _MARKER_LOCKS[path] = fd
+    else:
+        os.close(fd)
+
+
+def _held_elsewhere(path: str) -> bool:
+    if path in _MARKER_LOCKS:
+        return False
+    try:
+        fd = _lock_marker(path)
+    except BlockingIOError:
+        return True
+    if fd is not None:
+        os.close(fd)
+    return False
+
+
+def _register_staging(path: str) -> None:
+    """Own any large temporary folder, not only REAP's: a killed worker leaves it to the sweep."""
+    sweep_reap_staging()
     pid = os.getpid()
     try:
         (Path(path) / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
     except OSError as exc:
-        logger.debug("Could not mark the REAP staging copy: %s", exc)
-    _write_registry(_read_registry() + [{"path": str(path), "pid": pid}])
+        logger.debug("Could not mark the export staging folder: %s", exc)
+    _hold_marker(str(path))
+    entry = {"path": str(path), "pid": pid, "host": platform.node()}
+    _write_registry(_read_registry() + [entry])
+
+
+def _unregister_staging(path: str) -> None:
+    """For a folder kept on purpose: the sweep after its worker exits must not remove it."""
+    try:
+        (Path(path) / _OWNER_FILE).unlink(missing_ok = True)
+    except OSError as exc:
+        logger.debug("Could not unmark the export staging folder: %s", exc)
+    _write_registry([e for e in _read_registry() if e["path"] != str(path)])
 
 
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     """Remove staging copies whose worker is gone: a cancel kills the worker, so neither
     ``cleanup_memory`` nor the TemporaryDirectory finalizer runs. ``dead_pid`` is a worker the
-    caller just killed; otherwise an owner counts as gone when its process no longer exists.
+    caller just killed; otherwise an owner counts as gone when its process no longer exists. A pid
+    from another machine or container sharing this home says nothing here, so that entry stays.
     Only folders carrying their owner marker are touched. Never raises."""
     import shutil
 
@@ -596,21 +678,36 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     entries = _read_registry()
     if not entries:
         return
-    keep = []
+    host, done = platform.node(), []
     for entry in entries:
         path, pid = Path(entry["path"]), entry["pid"]
-        if not path.exists():
+        if entry.get("host", host) != host:
+            continue
+        # os.path: Path.exists can raise on an unreachable network drive and fail the export.
+        if not os.path.exists(path):
+            if os.path.exists(path.parent):
+                done.append(entry)
             continue
         gone = pid == dead_pid or (dead_pid is None and alive is not None and not alive(pid))
         try:
             owned = (path / _OWNER_FILE).read_text(encoding = "utf-8").strip() == str(pid)
-        except OSError:
+        except (OSError, ValueError):
             owned = False
-        if gone and owned:
-            shutil.rmtree(path, ignore_errors = True)
-            if not path.exists():
-                logger.info("Removed a REAP staging copy left by a stopped export: %s", path)
-                continue
-        keep.append(entry)
-    if keep != entries:
-        _write_registry(keep)
+        if gone and owned and not _held_elsewhere(entry["path"]):
+            # Windows can hold a just killed worker's files open for a moment.
+            for _ in range(10 if pid == dead_pid else 1):
+                shutil.rmtree(path, ignore_errors = True)
+                if not os.path.exists(path):
+                    break
+                # A partial delete can take the marker first; without it no later sweep may finish.
+                try:
+                    (path / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
+                except OSError:
+                    pass
+                time.sleep(0.2)
+            if not os.path.exists(path):
+                logger.info("Removed a temporary folder left by a stopped run: %s", path)
+                done.append(entry)
+    if done:
+        # Read again: another Studio's worker may have registered a folder during a long delete.
+        _write_registry([e for e in _read_registry() if e not in done])

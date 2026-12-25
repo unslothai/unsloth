@@ -134,6 +134,7 @@ test("a standalone consumer renders its own categories and memory without a chat
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
+    "react-dom": {},
     "@/i18n": {
       useT: () => (key: string, values?: { tokens?: string }) =>
         [key, values?.tokens].filter(Boolean).join(" "),
@@ -152,7 +153,8 @@ test("a standalone consumer renders its own categories and memory without a chat
     ...ui,
     "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
     "@/i18n": { useT: () => (key: string) => key },
-    "@/lib/chevron-icons": {},
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
+    "@hugeicons/core-free-icons": {},
     "@hugeicons/react": { HugeiconsIcon: () => null },
   });
   const panel = React.createElement(

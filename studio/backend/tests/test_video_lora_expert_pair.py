@@ -164,7 +164,9 @@ def test_two_expert_models_take_catalog_pairs_only():
     assert "needs a pair" in msg
     # Disabled (weight 0) picks are not loads.
     assert video_lora.load_refusal(moe, "pipeline", None, [("someone/x", 0.0)]) is None
-    assert "GGUF" in video_lora.load_refusal(moe, "gguf", None, [(PAIR, 1.0)])
+    assert video_lora.load_refusal(moe, "gguf", None, [(PAIR, 1.0)]) is None
+    assert "needs a pair" in video_lora.load_refusal(moe, "gguf", None, [("someone/x", 1.0)])
+    assert "single-file" in video_lora.load_refusal(moe, "single_file", None, [(PAIR, 1.0)])
     assert video_lora.load_refusal(wan5b, "pipeline", None, [("someone/x", 1.0)]) is None
 
 

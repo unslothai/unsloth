@@ -3500,6 +3500,72 @@ def test_a_vulkan_device_lost_again_after_the_respawn_renders_this_load_on_cpu(m
     assert len([e for e in events if e[0] == "start"]) == 2
 
 
+@pytest.mark.parametrize("te_flags", [(), ("--clip-on-cpu",)])
+def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monkeypatch, te_flags):
+    # A card whose driver resets on a long decode keeps the steps: the restart decodes on the processor, as before
+    # Studio could read the card, and only a second loss takes the whole load off it.
+    b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    offloads: list = []
+    real_start = bk.SdCppServer.start
+
+    def start(self, files, **kwargs):
+        offloads.append(list(kwargs.get("offload") or ()))
+        return real_start(self, files, **kwargs)
+
+    monkeypatch.setattr(bk.SdCppServer, "start", start)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", *te_flags, "--vae-tiling", "--vae-tile-size", "1024", "--mmap")
+    object.__setattr__(b._state, "offload_flags", flags)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1
+    want = ["--offload-to-cpu", "--clip-on-cpu", "--vae-on-cpu", "--vae-tiling", "--vae-tile-size"]
+    assert offloads == [[*want, "768", "--mmap"]]
+    assert b._state.device == "vulkan" and b._state.offload_flags == tuple(offloads[0])
+    assert b._cpu_backend_forced is False and not persisted
+
+
+@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+    b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    b._gen = bk._SdGen(total_steps = 4, step = step)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
+    assert ("--vae-on-cpu" in b._state.offload_flags) is moves
+    assert moves or b._state.offload_flags == flags
+
+
+def test_the_retry_after_a_lost_device_asks_for_the_tile_of_the_new_flags(monkeypatch):
+    b, _events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    monkeypatch.setattr(
+        bk,
+        "_vae_tile",
+        lambda state, *_a: (640, 640, 0.25)
+        if "--vae-on-cpu" in state.offload_flags
+        else (1536, 640, None),
+    )
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    sent: list = []
+    real = bk.SdCppServer.img_gen
+    monkeypatch.setattr(
+        bk.SdCppServer,
+        "img_gen",
+        lambda self, payload, **kw: (
+            sent.append(payload.get("vae_tiling_params")),
+            real(self, payload, **kw),
+        )[1],
+    )
+    b._generate_server(b._state, **_gen_kwargs())
+    assert sent == [
+        {"enabled": True, "tile_size_w": 1536, "tile_size_h": 640},
+        {"enabled": True, "tile_size_w": 640, "tile_size_h": 640, "target_overlap": 0.25},
+    ]
+
+
 def test_a_single_vulkan_device_loss_stays_on_vulkan(monkeypatch):
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
@@ -3864,6 +3930,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         stage,
         real_files = False,
         family = None,
+        kept = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")

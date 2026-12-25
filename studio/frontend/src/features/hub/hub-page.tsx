@@ -32,6 +32,8 @@ import {
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
+import { IMAGE_CATALOG, VIDEO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
+import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import {
   type NpuModel,
   type NpuPickerSource,
@@ -44,6 +46,7 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useIsCompact } from "@/hooks/use-mobile";
+import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -438,23 +441,39 @@ export function ModelsPage() {
   // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
   const [audioDevice] = usePersistedChoice(AUDIO_DEVICE_KEY, "auto");
   const hubAudioCardGb = audioCppCardGb(gpu, audioDevice === "cpu");
+  const judgesFit = useChatRuntimeStore((s) => s.fitOnDeviceOnly);
+  const [imageGpu] = usePersistedChoice("unsloth_image_gpu_choice", "auto");
+  const [videoGpu] = usePersistedChoice("unsloth_video_gpu_choice", "auto");
+  const { answer: imageCards, ask: askImageCards } = useMediaLoadCards("image", {
+    open: judgesFit,
+    catalog: IMAGE_CATALOG,
+    gpu: imageGpu,
+  });
+  const { answer: videoCards, ask: askVideoCards } = useMediaLoadCards("video", {
+    open: judgesFit,
+    catalog: VIDEO_CATALOG,
+    gpu: videoGpu,
+  });
   // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
   // everything else the GGUF backend's inventory.
   const rowFitsDevice = useCallback(
     (result: HfModelResult) => {
-      const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
+      const page = studioPageForTask(result.pipelineTag);
+      const mediaRow = page !== undefined;
+      const card = cardForRow(page === "video" ? videoCards : imageCards, result.id);
+      const mediaGpu = gpuOnCard(gpu, card);
       const source = loadScopedGpu(
-        mediaRow ? withMediaLoadRam(gpu) : result.isGguf ? inferenceGpu : gpu,
+        mediaRow ? withMediaLoadRam(mediaGpu) : result.isGguf ? inferenceGpu : gpu,
         mediaRow,
       );
       return hfModelFitsDevice(result, source, {
         budgetFraction,
         gpuCount: source.deviceCount,
         mediaLoad: mediaRow,
-        hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+        hostPooledMemory: (mediaRow ? mediaGpu : gpu).loadDeviceSharesHostMemory,
       });
     },
-    [budgetFraction, gpu, inferenceGpu],
+    [budgetFraction, gpu, inferenceGpu, imageCards, videoCards],
   );
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
@@ -1273,6 +1292,14 @@ export function ModelsPage() {
   ]);
 
   const discoverRows = isDatasetMode ? datasetDiscoverRows : modelDiscoverRows;
+  useEffect(() => {
+    const idsFor = (page: "images" | "video") =>
+      modelDiscoverRows
+        .filter((row) => studioPageForTask(row.result.pipelineTag) === page)
+        .map((row) => row.id);
+    askImageCards(idsFor("images"));
+    askVideoCards(idsFor("video"));
+  }, [modelDiscoverRows, askImageCards, askVideoCards]);
 
   const filteredDiscoverRows = useMemo(() => {
     if (isDatasetMode) return discoverRows;

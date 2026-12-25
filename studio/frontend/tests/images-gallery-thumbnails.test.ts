@@ -76,19 +76,17 @@ test("the thumbnail placeholder offers no action that needs the original", () =>
 
 test("the live denoise preview shows only the in-flight preview and offers no action on it", () => {
   assert.ok(
-    page.includes(
-      'busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;',
-    ),
+    page.includes('const livePreviewShown = busy === "generating" && livePreview && hasPreview;'),
   );
-  const live = between(page, "{stagePreviewSrc ? (", ") : selected && selectedSrc ? (");
-  assert.ok(live.includes("src={stagePreviewSrc}"));
+  const live = between(page, "{stagePreviewShown ? (", ") : selected && selectedSrc ? (");
+  assert.ok(live.includes("<LivePreviewImage") && live.includes("progress={genProgress}"));
   for (const forbidden of ["selectedSrc", "thumbById", "selectedThumb", "downloadImage", "openViewer", "GalleryItemMenu"]) {
     assert.ok(!live.includes(forbidden), forbidden);
   }
 });
 
 test("an image picked during a run takes the stage from the live preview until the run is followed again", () => {
-  assert.ok(page.includes("const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;"));
+  assert.ok(page.includes("const stagePreviewShown = livePreviewShown && !pickedDuringRun;"));
   const pick = between(page, "const pickImage = useCallback((id: string) => {", "}, []);");
   assert.ok(pick.includes("galleryCache.selectedId = id;"));
   assert.ok(pick.includes("setSelectedId(id);") && pick.includes("setPickedDuringRun(true);"));
@@ -113,5 +111,12 @@ test("an image picked during a run takes the stage from the live preview until t
   );
   // An image the running batch just finished takes the stage unless the user picked another one.
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
-  assert.ok(page.includes("selected={!stagePreviewSrc && image.id === selected?.id}"));
+  assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
+});
+
+test("the spinner of a tile scrolled out of the strip does not run", () => {
+  const video = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
+  for (const source of [page, video]) {
+    assert.match(source, /\[content-visibility:auto\]">\s*<Spinner className="size-4 text-muted-foreground" \/>/);
+  }
 });

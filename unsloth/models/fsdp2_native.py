@@ -1445,20 +1445,41 @@ _REPLICATE_MINORITY_FRACTION = 0.10
 _ALWAYS_FLOAT32_PARAMS = ("A_log", "dt_bias")
 
 
-def _float32_local_views(module, install):
-    for name in module.__dict__.get("_unsloth_fsdp2_float32_views", ()):
-        module.__dict__.pop(name, None)
-        if install:
-            # An instance attribute shadows the Parameter; the gradient flows back into the DTensor.
-            module.__dict__[name] = module._parameters[name].to_local()
+def _float32_views_enter(module, args = None):
+    """Forward pre-hook: the float32 weights of `module` (its own, or those of a LoRA layer's factors) read as plain
+    local tensors until the outermost of the hooked forwards ends."""
+    for owner in module.__dict__["_unsloth_fsdp2_float32_owners"]:
+        state = owner.__dict__
+        depth = state.get("_unsloth_fsdp2_float32_depth", 0)
+        state["_unsloth_fsdp2_float32_depth"] = depth + 1
+        if depth == 0:
+            for name in state["_unsloth_fsdp2_float32_views"]:
+                # An instance attribute shadows the Parameter; the gradient flows back into the DTensor.
+                state[name] = owner._parameters[name].to_local()
 
 
-def _float32_views_pre_hook(module, args):
-    _float32_local_views(module, True)
+def _float32_views_exit(
+    module,
+    args = None,
+    output = None,
+):
+    for owner in module.__dict__["_unsloth_fsdp2_float32_owners"]:
+        state = owner.__dict__
+        depth = state.get("_unsloth_fsdp2_float32_depth", 0) - 1
+        state["_unsloth_fsdp2_float32_depth"] = max(depth, 0)
+        if depth <= 0:
+            for name in state["_unsloth_fsdp2_float32_views"]:
+                state.pop(name, None)
 
 
-def _float32_views_post_hook(module, args, output):
-    _float32_local_views(module, False)
+def _hook_float32_views(module, owners):
+    hooked = module.__dict__.get("_unsloth_fsdp2_float32_owners", ())
+    module.__dict__["_unsloth_fsdp2_float32_owners"] = (*hooked, *owners)
+    if hooked:
+        return
+    module.register_forward_pre_hook(_float32_views_enter)
+    # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
+    module.register_forward_hook(_float32_views_exit, always_call = True)
 
 
 def _replicate_float32_kept(model, mesh, replicated):
@@ -1490,9 +1511,21 @@ def _replicate_float32_kept(model, mesh, replicated):
             names.append(name)
         if names:
             module.__dict__["_unsloth_fsdp2_float32_views"] = tuple(names)
-            module.register_forward_pre_hook(_float32_views_pre_hook)
-            # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
-            module.register_forward_hook(_float32_views_post_hook, always_call = True)
+            _hook_float32_views(module, [module])
+    if done:
+        # Unsloth's compiled LoRA forward (GPU) reads lora_A.weight without calling lora_A, so its hooks never ran.
+        for layer in model.modules():
+            if not isinstance(getattr(layer, "lora_A", None), nn.ModuleDict):
+                continue
+            owners = [
+                m
+                for name, child in layer.named_children()
+                if name.startswith("lora_")
+                for m in child.modules()
+                if "_unsloth_fsdp2_float32_views" in m.__dict__
+            ]
+            if owners:
+                _hook_float32_views(layer, owners)
     return len(done)
 
 
@@ -1551,7 +1584,7 @@ def _unify_dtypes(
         else set()
     )
     n = 0
-    seen = set()
+    seen = {id(p) for p in _expert_parallel_params(model)}  # not FSDP2's: they keep their dtype
     for params in groups:
         params = [p for p in params if id(p) not in seen and not seen.add(id(p))]
         trainable = [p for p in params if _floating(p) and p.requires_grad]
@@ -1670,6 +1703,19 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
+    """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
+    sharded = _fully_shard_class(fully_shard, module, **kwargs)
+    for m in module if isinstance(module, (list, tuple)) else (module,):
+        cls = type(m)
+        if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
+            own = cls.__bases__[1].__module__
+            # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
+            if not own.startswith("torch."):
+                cls.__module__ = own
+    return sharded
+
+
+def _fully_shard_class(fully_shard, module, **kwargs):
     """fully_shard, retrying with an ABC-compatible FSDPModule for ABC-derived models on torch builds where the
     dynamic `FSDP<cls>` subclass hits a metaclass conflict (verl `maybe_patch_fsdp_module`)."""
     try:
@@ -1760,9 +1806,9 @@ def _enroll_block_cudagraphs(
 
 
 def _block_never_graphed(module):
-    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
+    """MoE, 8-bit and packed DoRA blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8", "_graphs_unsafe_dora"):
         check = getattr(block_compile, name, None)
         if not callable(check):
             continue
@@ -2866,7 +2912,10 @@ def _sync_trainable_from_first_rank(
     params = [
         p
         for p in model.parameters()
-        if p.requires_grad and p.device.type != "meta" and _floating(p)
+        if p.requires_grad
+        and p.device.type != "meta"
+        and _floating(p)
+        and getattr(p, "_unsloth_ep", None) is None
     ]
     if not params or dist.get_world_size() == 1:
         return 0
@@ -3056,6 +3105,29 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
             )
         config = dataclasses.replace(config, shard_frozen = False)
+    if _is_unsloth_expert_parallel(model):  # also a rank that holds none of the experts
+        if not _supports_ignored_params(fully_shard):
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 keeps every rank's own experts out of FSDP2 "
+                f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
+            )
+        if config.mesh is not None:
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 shards the rest of the model over every rank; a mesh of "
+                "your own is not supported there."
+            )
+        from .layout_offload import asked
+
+        if config.cpu_offload or asked(model) is not None:
+            raise RuntimeError(
+                "Unsloth: native FSDP2 cpu_offload and offload_layers are not supported under expert parallel with "
+                "FSDP2 yet: the experts stay on the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, load with "
+                "offload_layers = 0, or drop ep."
+            )
+        config = dataclasses.replace(
+            config,
+            ignored_params = set(config.ignored_params or ()) | _expert_parallel_params(model),
+        )
     if (
         config.shard_frozen is None
         and _supports_ignored_params(fully_shard)
@@ -3612,6 +3684,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    if not layout.fits and not config.cpu_offload:
+        from .ep_native import fsdp2_offload_hint
+        hint = fsdp2_offload_hint(model)
+        if hint is not None:
+            _print_rank0(hint)
     layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
@@ -3800,6 +3877,12 @@ def native_full_state_dict(
     {} on the others."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_model_state_dict
 
+    if _is_unsloth_expert_parallel(model):
+        raise NotImplementedError(
+            "Unsloth: native_full_state_dict / accelerator.get_state_dict under expert parallel would hold only one "
+            "rank's experts. Call model.save_pretrained(directory) or trainer.save_model(directory) on every rank, "
+            "which gather them."
+        )
     from .fsdp2_save import mesh_writer_rank
 
     writer_rank = mesh_writer_rank(model) if cpu_offload else 0
@@ -5593,7 +5676,8 @@ def _embedding_load_state(root, optimizer, state):
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
     # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
     same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
-    if same_split and len(saved) == len(optimizer.param_groups):
+    dropped = _dropped_empty_group(saved, optimizer.param_groups)
+    if same_split and len(saved) == len(optimizer.param_groups) and not dropped:
         return state
     from .portable_resume import _check_merged_groups
 
@@ -5647,8 +5731,13 @@ def _marks_32(groups):
 
 
 def _dropped_empty_group(saved, live):
-    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA).
-    return len(saved) < len(live) and any(not g["params"] for g in live)
+    if all(g["params"] for g in live):
+        return False
+    # Sharded checkpoint metadata has no parameter names, so named is False there.
+    named = all(isinstance(g.get("params"), (list, tuple)) for g in saved)
+    return len(saved) < len(live) or (
+        named and (len(saved) > len(live) or all(g["params"] for g in saved))
+    )
 
 
 def _regroup_positional_embeddings(trainer, inner, state, numels):
@@ -6578,7 +6667,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         return
     if unsplit and not (
         any("optim_bits" in g for g in saved.values())
-        or _dropped_empty_group(saved, optimizer.param_groups)
+        or _dropped_empty_group(list(saved.values()), optimizer.param_groups)
     ):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
@@ -8473,8 +8562,8 @@ def _refuse_bnb_optimizer_instance(optimizer):
     if _is_bnb_optimizer_class(type(inner)):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step "
-            "local shards). "
+            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion, AdEMAMix, "
+            "SGD, RMSprop and Adagrad step local shards). "
             "Build a torch optimizer (torch.optim.AdamW over "
             "`unsloth.models.fsdp2_native.split_param_groups(...)`), or let the Trainer build it with "
             "optim = 'adamw_8bit'."
@@ -8591,6 +8680,12 @@ def _expert_parallel_requested(model):
     return False
 
 
+def _expert_parallel_params(model):
+    if not _is_unsloth_expert_parallel(model):
+        return set()
+    return {p for p in model.parameters() if getattr(p, "_unsloth_ep", None) is not None}
+
+
 def _is_unsloth_expert_parallel(model):
     """apply_expert_parallel keeps its ep mesh under `_unsloth_ep` on every wrapper level. The same walk as
     _utils._is_unsloth_expert_parallel, kept here because this module also runs without `unsloth` imported
@@ -8620,12 +8715,7 @@ def _refuse_tensor_parallel_model(
     if not isinstance(model, nn.Module) or getattr(model, _NATIVE_FLAG, False):
         return False
     if _is_unsloth_expert_parallel(model):
-        # Each rank holds its own expert slices: FSDP2 would sync rank 0's values into them before sharding.
-        raise RuntimeError(
-            "Unsloth: native FSDP2 does not compose with Unsloth expert parallelism (apply_expert_parallel / "
-            'UNSLOTH_PARALLEL="ep=N"): every rank holds different expert slices. Unset UNSLOTH_FSDP2 for '
-            "expert parallel, or drop ep for FSDP2."
-        )
+        return False  # shard_model leaves this rank's experts out and shards the rest
     tp_size = getattr(model, "tp_size", None)
     try:
         tp_size = int(tp_size) if tp_size is not None else None
@@ -9057,8 +9147,10 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
+    from ._method_to_wrap import method_to_wrap
+
     for name in _REF_SCORING_METHODS:
-        function = getattr(trainer_cls, name, None)
+        function = method_to_wrap(trainer_cls, name)
         if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
             setattr(trainer_cls, name, _hold_reference_root(function))
     return trainer_cls

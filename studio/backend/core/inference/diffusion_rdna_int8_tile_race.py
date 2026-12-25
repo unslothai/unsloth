@@ -12,6 +12,11 @@ Candidates: fastest bit-identical tiles of a 110-tile gfx1151 sweep (7-20% faste
 were 7-40% slower under Triton. Linux only by default: on Windows a prototype gave 2 of 9 non-identical renders.
 ``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` disables; ``=1`` also races on Windows and other RDNA cards.
 
+A call of ``2 * _RACE_MAX_M`` rows or more (video: 1344x768, 10 s, a reference clip) shares the verdict of
+``_RACE_MAX_M`` rows and races on that many of its own. A race runs 11 launches per tile and holds two more outputs: on
+all 58,815 rows of a MiniMax-H3 clip with one reference video that was 73 s and 7 GB inside the first step.
+``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_MAX_ROWS=0`` races every row bucket on all rows, as before.
+
 On an image render or load (``diffusion_int8_cutlass_defer.allow``) nothing races on the request path: a key with no
 in-process pick serves today's tile and queues one unit (its shape, today's tile, never its operands) on the deferred
 CUTLASS race thread, which runs it once a render has ended and Studio has been idle (a client busy past
@@ -34,6 +39,7 @@ from typing import Any, Optional
 
 TILE_RACE_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE"
 DEFER_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_DEFER"
+MAX_ROWS_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_MAX_ROWS"
 # back-to-back renders before a never-idle client's queued keys race one per render end (the sm75 native defer's)
 _DEFER_TRICKLE_AFTER = 3
 _UNIT_SEED = 1234
@@ -42,6 +48,9 @@ _UNIT_HEADROOM = 512 << 20
 _RACE_ARCHS = ("gfx1151",)
 _RACE_PLATFORMS = ("linux",)
 _RACE_MIN_M = 1024
+_RACE_MAX_M = 16384
+# most rows one tile covers: a race on fewer rows keeps the call's partly filled last tile
+_TILE_ROWS = 128
 _RACE_MARGIN = 0.03
 _ROUNDS, _REPS = 3, 3
 # (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, warps, stages)
@@ -59,8 +68,16 @@ _H3_VIDEO_PRERACED = tuple(
     for nk in ("7168x5376", "5376x7168", "28672x5376", "5376x14336")
     for rows in (8192, 16384)
 )
+# its text rows with one or two reference videos: they run once per render, so no race pays there
+_H3_VIDEO_TEXT_PRERACED = (
+    "7168x5376|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
+    "5376x7168|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
+    "5376x14336|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
+    "5376x5120|m4096|torch.bfloat16|bias1|today128x128x128x8x8x2",
+    "5376x5120|m8192|torch.bfloat16|bias1|today128x128x128x8x8x2",
+)
 # arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192; MiniMax-H3 video, rows
-# 8192 / 16384): no first-session race. Today's tile is the default build, so output is unchanged;
+# 8192 / 16384 and up, its text rows): no first-session race. Today's tile is the default build, so output is unchanged;
 # UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
@@ -72,6 +89,7 @@ PRERACED_TODAY: dict = {
             "3072x9216|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
             "3072x9216|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
             *_H3_VIDEO_PRERACED,
+            *_H3_VIDEO_TEXT_PRERACED,
         }
     ),
 }
@@ -127,9 +145,23 @@ def _defer_armed() -> bool:
         return False
 
 
+def _max_rows() -> Optional[int]:
+    raw = (os.environ.get(MAX_ROWS_ENV) or "").strip().lower()
+    return None if raw in ("0", "false", "no", "off") else _RACE_MAX_M
+
+
 def row_bucket(m: int) -> int:
-    """Power-of-two row bucket so text-length changes do not re-race."""
-    return 1 << (max(int(m), 1).bit_length() - 1)
+    """Power-of-two row bucket so text-length changes do not re-race; ``_RACE_MAX_M`` is the last one."""
+    bucket = 1 << (max(int(m), 1).bit_length() - 1)
+    limit = _max_rows()
+    return bucket if limit is None else min(bucket, limit)
+
+
+def _race_rows(m: int) -> int:
+    """Rows a race of an ``m``-row call runs on: all of them inside its bucket, else ``_RACE_MAX_M`` and the part of
+    a tile that the call ends with."""
+    limit = _max_rows()
+    return m if limit is None or m < 2 * limit else limit + m % _TILE_ROWS
 
 
 def _store() -> Any:
@@ -363,6 +395,10 @@ def pick(
                 "source": "preraced",
             }
         return None
+    rows = _race_rows(m)
+    if rows < m:  # views of the first rows, no copy
+        xq, out, m = xq[:rows], out[:rows], rows
+        xs = None if xs is None else xs[:rows]
     if _defer_armed():
         return _defer(index, launch, today_cfg, key, out, bias, m, n, k)
     import torch
