@@ -37,8 +37,6 @@ _PROBE_TIMEOUT = httpx.Timeout(4.0, connect = 2.5)
 _CALL_TIMEOUT = httpx.Timeout(10.0, connect = 5.0)
 _TRANSFER_TIMEOUT = httpx.Timeout(120.0, connect = 5.0)
 _READING_TTL_S = 5.0
-# An old answer stands until a new one comes: a picked computer that blinked out would hand Generate to this one.
-_READING_KEPT_S = 3600.0
 _LIST_WAIT_S = 0.4
 _POLL_S = 0.5
 _PREVIEW_WATCH_S = 3.0
@@ -140,7 +138,7 @@ async def read_all(
     """``peers`` values resolve in a worker thread: a host name lookup can block for seconds."""
     now = time.monotonic()
     loop = asyncio.get_running_loop()
-    for key in [k for k, (at, _) in _readings.items() if now - at > _READING_KEPT_S]:
+    for key in [k for k, (at, _) in _readings.items() if now - at > 60.0]:
         _readings.pop(key, None)
 
     async def read(key: tuple, target: Callable[[], tuple[str, dict]]) -> None:
@@ -349,7 +347,6 @@ class RemoteImageRun:
         self._stop = asyncio.Event()
         self._preview_until = 0.0
         self._sending: Optional[asyncio.Future] = None
-        self._finished_ids: list[str] = []
 
     def stop(self) -> None:
         self._stop.set()
@@ -365,7 +362,7 @@ class RemoteImageRun:
             job = await self._follow(job_id)
             if job["status"] == "done":
                 return Outcome([await self._picture(i) for i in self._ids(job.get("image_ids"))])
-            return Outcome(await self._finished_before_the_end(), self._end_reason(job))
+            return Outcome(await self._finished_before_the_end(job), self._end_reason(job))
         except asyncio.CancelledError:
             _detach(self._abandon())
             raise
@@ -490,8 +487,6 @@ class RemoteImageRun:
         except (httpx.HTTPError, ValueError):
             return
         self.progress = _clean_progress(raw)
-        if isinstance(raw, dict) and raw.get("finished"):
-            self._finished_ids = self._ids(raw["finished"])
 
     @staticmethod
     def _ids(raw: Any) -> list[str]:
@@ -524,23 +519,31 @@ class RemoteImageRun:
             raise self._error(502, "The finished image could not be copied from it.")
         return Picture(image_id, data, recipe)
 
-    def _is_ours(self, picture: Picture) -> bool:
-        """Its progress lists every running batch of the account there, not only this one's."""
-        body, recipe = self._body, picture.recipe
-        seed = recipe.get("batch_seed", recipe.get("seed"))
+    def _is_ours(self, recipe: Mapping[str, Any]) -> bool:
+        body = self._body
+        seed = recipe.get("batch_seed")
+        seed = recipe.get("seed") if seed is None else seed
         return recipe.get("prompt") in (body.get("prompts") or [body["prompt"]]) and seed in (
             body.get("seeds") or [body.get("seed")]
         )
 
-    async def _finished_before_the_end(self) -> list[Picture]:
+    async def _finished_before_the_end(self, job: dict) -> list[Picture]:
+        """Read from the gallery there: a job that did not finish does not name the pictures it saved."""
+        began = job.get("started_at")
+        if not isinstance(began, (int, float)):
+            return []
+        try:
+            response = await self._call("GET", "/gallery", params = {"limit": "64"})
+            rows = response.json()["images"] if response.status_code == 200 else []
+            ours = [r["id"] for r in rows if r["created_at"] >= began and self._is_ours(r)]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []
         kept = []
-        for image_id in self._finished_ids:
+        for image_id in reversed(self._ids(ours)):
             try:
-                picture = await self._picture(image_id)
+                kept.append(await self._picture(image_id))
             except (RemoteImageError, httpx.HTTPError):
                 continue
-            if self._is_ours(picture):
-                kept.append(picture)
         return kept
 
     async def _delete(self, image_ids: Iterable[str]) -> None:
@@ -557,6 +560,6 @@ class RemoteImageRun:
         try:
             job = await self._follow(await self._sending)
             ids = self._ids(job.get("image_ids"))
-            await self._delete(ids or [p.id for p in await self._finished_before_the_end()])
+            await self._delete(ids or [p.id for p in await self._finished_before_the_end(job)])
         except (RemoteImageError, httpx.HTTPError, httpx.InvalidURL) as exc:
             logger.info("remote_images.abandon_failed: %s", type(exc).__name__)

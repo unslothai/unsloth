@@ -6,12 +6,7 @@ import { useEffect, useState } from "react";
 import { authFetch } from "@/features/auth";
 import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import type { ConnectedImageModel, UnreachableComputer } from "./lib/connected-models";
-
-export interface ImageConnections {
-  models: ConnectedImageModel[];
-  unreachable: UnreachableComputer[];
-}
+import { type ConnectedImageModel, type ImageConnections, keptWhileChecking } from "./lib/connected-models";
 
 const NONE: ImageConnections = { models: [], unreachable: [] };
 let known = NONE;
@@ -21,14 +16,14 @@ const CHECKING_POLL_MS = 1_500;
 
 const PROVIDER_TYPES = new Set(["openai", "gemini", REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
-async function listImageConnections(signal: AbortSignal): Promise<ImageConnections & { checking: boolean }> {
+async function listImageConnections(signal: AbortSignal): Promise<ImageConnections & { checking: string[] }> {
   const response = await authFetch("/api/inference/images/connected-models", { signal });
   if (!response.ok) throw new Error(`Could not list connected image models (${response.status})`);
   const body = (await response.json()) as Partial<ImageConnections> & { checking?: string[] };
   return {
     models: body.models ?? [],
     unreachable: body.unreachable ?? [],
-    checking: (body.checking ?? []).length > 0,
+    checking: body.checking ?? [],
   };
 }
 
@@ -62,8 +57,8 @@ export function useImageConnections(active = true): ImageConnections {
       let checking = false;
       try {
         const next = await listImageConnections(request.signal);
-        checking = next.checking;
-        known = settled({ models: next.models, unreachable: next.unreachable });
+        checking = next.checking.length > 0;
+        known = settled(keptWhileChecking(known, next, next.checking));
         setConnections(known);
       } catch {
         // An older backend has no such route.

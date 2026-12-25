@@ -114,6 +114,24 @@ export function choiceOptionLabel(option: string): string {
   return OPTION_LABELS[option] ?? option.charAt(0).toUpperCase() + option.slice(1);
 }
 
+export interface ImageConnections {
+  models: ConnectedImageModel[];
+  unreachable: UnreachableComputer[];
+}
+
+/** A computer still being asked keeps its last answer: without it Generate would run on this one. */
+export function keptWhileChecking(
+  before: ImageConnections,
+  next: ImageConnections,
+  checking: readonly string[],
+): ImageConnections {
+  const asked = (row: { provider_id: string }) => checking.includes(row.provider_id);
+  return {
+    models: [...next.models, ...before.models.filter(asked)],
+    unreachable: [...next.unreachable, ...before.unreachable.filter(asked)],
+  };
+}
+
 /** The picked computer when it cannot draw now: running here instead would be a surprise. */
 export function lostComputer(
   unreachable: readonly UnreachableComputer[],
