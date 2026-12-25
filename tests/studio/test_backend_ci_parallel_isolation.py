@@ -348,7 +348,10 @@ def _allowance(node: ast.AST, holder: ast.AST | None) -> float | None:
     stored = [
         inner
         for inner in ast.walk(holder)
-        if isinstance(inner, ast.Name) and inner.id == node.id and isinstance(inner.ctx, ast.Store)
+        if (isinstance(inner, ast.arg) and inner.arg == node.id)
+        or (
+            isinstance(inner, ast.Name) and inner.id == node.id and isinstance(inner.ctx, ast.Store)
+        )
     ]
     values = [
         _allowance(inner.value, None)
@@ -643,6 +646,14 @@ def test_the_scan_finds_all_three_shapes(tmp_path):
         "from a measurement": (
             "    deadline = time.monotonic() + small\n",
             "time.monotonic() < deadline",
+            True,
+        ),
+        "from a parameter": (
+            "    deadline = time.monotonic() + 240\n"
+            "    def wait(deadline):\n"
+            "        assert time.monotonic() < deadline\n"
+            "    wait(time.monotonic() + 0.05)\n",
+            "deadline",
             True,
         ),
         "a stored reading": (
