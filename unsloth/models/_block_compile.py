@@ -8079,6 +8079,8 @@ def patch_block_compile(model):
     compiled_layers = []
     gated = []
     for layer, legacy in layers:
+        if type(layer).__name__ == "_PPPassThrough":
+            continue  # another pipeline stage's layer
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue

@@ -155,3 +155,20 @@ def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
     found = [log.split("CONVERTS ")[1].split()[0] for log in logs]
     # Every target layer of a stage, minus the one MLP output with the huge activation on the first stage.
     assert found == [str(LAYERS // 2 * 7 - 1), str(LAYERS // 2 * 7)]
+
+
+def test_a_stage_stays_on_its_gpu_when_weights_wait_in_host_ram():
+    from types import SimpleNamespace
+
+    import torch
+
+    from unsloth.models.pp_native import PipelineParallel
+
+    where = lambda *names: SimpleNamespace(
+        module = SimpleNamespace(
+            parameters = lambda: iter([SimpleNamespace(device = torch.device(n)) for n in names])
+        )
+    )
+    device = PipelineParallel.device.fget
+    assert device(where("meta", "cpu", "cuda:1")) == torch.device("cuda:1")
+    assert device(where("meta", "cpu")) == device(where()) == torch.device("cpu")

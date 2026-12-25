@@ -3072,8 +3072,9 @@ class PipelineParallel:
 
     @property
     def device(self):
+        # Weights may wait in host RAM (offloaded layers, what the int8 LoRA base was made from): the GPU's come first.
         for p in self.module.parameters():
-            if p.device.type != "meta":
+            if p.device.type not in ("meta", "cpu"):
                 return p.device
         return torch.device("cpu")
 
