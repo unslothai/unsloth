@@ -570,6 +570,46 @@ test("totals weigh rates by tokens and count prompt cache reuse", () => {
   assert.deepEqual([totals.reusedTokens, totals.reusedRequests], [1000, 1]);
 });
 
+test("a model's average generation excludes idle gaps and other models' replies", () => {
+  const reply = (id: string, start: number, tokens: number, rate: number) =>
+    entry({
+      id,
+      model: "Qwen",
+      started_at: start,
+      updated_at: start + tokens / rate,
+      finished_at: start + tokens / rate,
+      completion_tokens: tokens,
+      tok_per_sec: rate,
+    });
+
+  // 1,800 tokens in 15 seconds of decoding, even across a five-minute window.
+  for (const gap of [0, 285]) {
+    const api = response(
+      [
+        reply("first", 0, 300, 100),
+        reply("last", 3 + gap, 1500, 125),
+        entry({
+          id: "other",
+          model: "Gemma",
+          completion_tokens: 500,
+          tok_per_sec: 50,
+        }),
+      ],
+      { active_model: "Qwen", server_time: 300 },
+    );
+    const selected = scopeMonitor(api, "Qwen");
+    assert.equal(requestTotals(selected?.entries ?? []).outputRate, 120);
+    const summary = monitorSummary({
+      api: selected,
+      system: null,
+      counters: null,
+      gpus: [],
+      at: new Date(300_000),
+    });
+    assert.ok(summary.includes("120.0 tok/s average generation"));
+  }
+});
+
 test("model rows group requests per model, busiest first", () => {
   const rows = modelRows(
     response([
