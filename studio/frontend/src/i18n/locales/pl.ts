@@ -9432,6 +9432,7 @@ export const pl = {
     },
     filter: {
       format: "Format",
+      modality: "Modalność",
       ariaLabel: "Filtr: {format}",
       ariaLabelFit: "Filtr: {format}, tylko modele, które się mieszczą",
       fitOnly: "Pokaż tylko modele, które się mieszczą",

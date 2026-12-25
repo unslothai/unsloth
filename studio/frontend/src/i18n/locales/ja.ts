@@ -8867,6 +8867,7 @@ export const ja = {
     },
     filter: {
       format: "形式",
+      modality: "モダリティ",
       ariaLabel: "フィルター: {format}",
       ariaLabelFit: "フィルター: {format}、収まるモデルのみ",
       fitOnly: "収まるモデルのみ表示",

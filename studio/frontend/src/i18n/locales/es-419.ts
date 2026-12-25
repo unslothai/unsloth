@@ -9476,6 +9476,7 @@ export const es419 = {
     },
     filter: {
       format: "Formato",
+      modality: "Modalidad",
       ariaLabel: "Filtro: {format}",
       ariaLabelFit: "Filtro: {format}, solo modelos que caben",
       fitOnly: "Mostrar solo los modelos que caben",

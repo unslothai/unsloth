@@ -44,7 +44,10 @@ import {
   parseExternalModelId,
 } from "@/features/chat/external-providers";
 import { DROP_CUE_CLASS } from "@/features/chat/hooks/use-sidebar-drag";
-import {} from "@/features/chat/model-catalog";
+import {
+  modelCatalogVersion,
+  subscribeModelCatalog,
+} from "@/features/chat/model-catalog";
 import { providerLogoPath } from "@/features/chat/provider-logo-path";
 import { ensureServedModelControls } from "@/features/chat/served-model-catalog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -158,6 +161,7 @@ import {
   isChatGgufTask,
   reconcileGgufPinsAfterDelete,
 } from "@/features/model-picker/components/model-selector/reconcile-gguf-pins";
+import { connectedModelMarks } from "@/features/model-picker/components/model-selector/connected-model-meta";
 import { repinExportedGgufAfterDelete } from "@/features/model-picker/components/model-selector/repin-exported-gguf";
 import {
   attachedLoraAdapters,
@@ -257,7 +261,11 @@ import { useHubRepoSizes } from "./hub-repo-size";
 import { EffortSlider } from "./effort-slider";
 import { ListScrollbar } from "./list-scrollbar";
 import {
+  CONNECTED_MODALITY_LABEL,
+  CONNECTED_SORT_LABEL,
   CONNECTED_TAB,
+  type ConnectedModality,
+  type ConnectedSort,
   DEFAULT_PROVIDERS,
   DEVICE_SORT_DESC,
   DEVICE_SORT_LABEL,
@@ -1634,6 +1642,80 @@ function glyphScale(key: Capability["key"], label: string): string | undefined {
     : GLYPH_SCALE[key];
 }
 
+/** What a row's model does, by the backend's flags first and the repo's tags and name after. */
+function rowCapabilities(
+  row: Row,
+  known: ChatModelSummary | undefined,
+  hit?: { tags?: string[]; pipelineTag?: string | null },
+): Capability[] {
+  const task =
+    row.gguf?.task ?? row.cached?.task ?? hit?.pipelineTag ?? undefined;
+  const id = row.lora?.baseModel ? `${row.lora.baseModel} ${row.id}` : row.id;
+  // The backend's own flags (projector, audio and video towers) beat the name, which only guesses.
+  const vision =
+    row.npu?.supports_vision ??
+    row.gguf?.has_vision ??
+    (known?.isVision ? true : undefined);
+  const found = detectHubCapabilities(
+    // The backend sends null for a cached repo without tags.
+    hit?.tags ?? row.cached?.tags ?? undefined,
+    task,
+    id,
+  ).filter(
+    (c) =>
+      SHOWN_CAPABILITIES.has(c.key) &&
+      !(c.key === "vision" && vision === false),
+  );
+  const has = (key: Capability["key"]) => found.some((c) => c.key === key);
+  if (vision === true && !has("vision")) {
+    found.push({ key: "vision", label: "Vision" });
+  }
+  if ((known?.hasAudioInput || known?.isAudio) && !has("audio")) {
+    found.push({ key: "audio", label: "Audio" });
+  }
+  if (row.npu?.supports_reasoning && !has("reasoning")) {
+    found.push({ key: "reasoning", label: "Reasoning" });
+  }
+  return found.sort(
+    (a, b) => CAPABILITY_ORDER.indexOf(a.key) - CAPABILITY_ORDER.indexOf(b.key),
+  );
+}
+
+function RowCapabilities({
+  capabilities,
+  dimmed,
+}: {
+  capabilities: readonly Capability[];
+  dimmed: boolean;
+}) {
+  if (capabilities.length === 0) {
+    return null;
+  }
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]",
+        dimmed && DIM_CLASS,
+      )}
+    >
+      {capabilities.map((c) => (
+        <Hint key={c.key} label={capabilityText(c)}>
+          <span
+            role="img"
+            aria-label={capabilityText(c)}
+            className="grid size-[calc(14px*var(--ui-space-scale,1))] place-items-center"
+          >
+            <CapabilityGlyph
+              capability={c}
+              className={glyphScale(c.key, c.label)}
+            />
+          </span>
+        </Hint>
+      ))}
+    </span>
+  );
+}
+
 function modelFacts(
   row: Row,
   onDisk: readonly GgufVariantDetail[],
@@ -1667,31 +1749,7 @@ function modelFacts(
   if (params) {
     facts.push([translate("composerModelPicker.facts.parameters"), params]);
   }
-  const task = row.gguf?.task ?? row.cached?.task ?? undefined;
-  const id = row.lora?.baseModel ? `${row.lora.baseModel} ${row.id}` : row.id;
-  // The backend's own flags (projector, audio and video towers) beat the name, which only guesses.
-  const vision =
-    row.npu?.supports_vision ??
-    row.gguf?.has_vision ??
-    (known?.isVision ? true : undefined);
-  const found = detectHubCapabilities(undefined, task, id).filter(
-    (c) =>
-      SHOWN_CAPABILITIES.has(c.key) &&
-      !(c.key === "vision" && vision === false),
-  );
-  const has = (key: Capability["key"]) => found.some((c) => c.key === key);
-  if (vision === true && !has("vision")) {
-    found.push({ key: "vision", label: "Vision" });
-  }
-  if ((known?.hasAudioInput || known?.isAudio) && !has("audio")) {
-    found.push({ key: "audio", label: "Audio" });
-  }
-  if (row.npu?.supports_reasoning && !has("reasoning")) {
-    found.push({ key: "reasoning", label: "Reasoning" });
-  }
-  found.sort(
-    (a, b) => CAPABILITY_ORDER.indexOf(a.key) - CAPABILITY_ORDER.indexOf(b.key),
-  );
+  const found = rowCapabilities(row, known);
   const mark = (key: string, glyph: ReactNode, label: string) => (
     <span key={key} className="inline-flex items-center gap-1">
       {glyph}
@@ -3317,6 +3375,34 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
   const [deviceSort, setDeviceSort] = useState<DeviceSort>("recent");
   const [deviceSortDesc, setDeviceSortDesc] = useState(DEVICE_SORT_DESC.recent);
+  const [connectedSort, setConnectedSort] = useState<ConnectedSort>("provider");
+  const [connectedModality, setConnectedModality] =
+    useState<ConnectedModality>("all");
+  const catalogVersion = useSyncExternalStore(
+    subscribeModelCatalog,
+    modelCatalogVersion,
+  );
+  const connectedMatches = useCallback(
+    (row: Row) => {
+      if (connectedModality === "all") {
+        return true;
+      }
+      const provider = providers.find(
+        (p) => `${EXT_PREFIX}${p.id}` === row.tab,
+      );
+      const marks = connectedModelMarks({
+        providerType: row.providerType,
+        modelId: parseExternalModelId(row.id)?.modelId ?? row.label,
+        baseUrl: provider?.baseUrl ?? null,
+        apiType: provider?.apiType,
+      });
+      return connectedModality === "vision"
+        ? marks.vision
+        : marks.capabilities.imageGen;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the marks read catalog state a provider sync writes later.
+    [connectedModality, providers, catalogVersion],
+  );
   // Stamped here too: the header picker that used to record chat loads is gone from Chat.
   const loadTimes = useModelLoadTimes(
     loadStampId(checkpoint, isExternalModelId(checkpoint) || source?.loaded),
@@ -3347,6 +3433,16 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     return map;
   }, [hubResults]);
+  const hubHits = useMemo(
+    () =>
+      new Map(
+        hubResults.map((r) => [
+          r.id.toLowerCase(),
+          { tags: r.tags, pipelineTag: r.pipelineTag },
+        ]),
+      ),
+    [hubResults],
+  );
   const hubSizeOf = useCallback(
     (id: string): number | undefined => {
       const key = id.toLowerCase();
@@ -3431,7 +3527,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       });
     }
     const lastLoaded = (row: Row) => loadedAt(loadTimes, row.id);
-    if (viewed === CONNECTED_TAB || viewed.startsWith(EXT_PREFIX)) {
+    if (viewed === CONNECTED_TAB) {
+      return sortConnectedRows(
+        found.filter(connectedMatches),
+        isFavorite,
+        lastLoaded,
+        connectedSort,
+      );
+    }
+    if (viewed.startsWith(EXT_PREFIX)) {
       return sortConnectedRows(found, isFavorite, lastLoaded);
     }
     const favoritesFirst = (list: Row[]) =>
@@ -3463,6 +3567,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     deviceFormat,
     deviceSort,
     deviceSortDesc,
+    connectedSort,
+    connectedMatches,
     loadTimes,
     fitOnDeviceOnly,
     hubFit,
@@ -3528,9 +3634,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       );
     }
     if (viewed === CONNECTED_TAB) {
-      return found.filter(
-        (row) => !collapsedSections.has(`${viewed}:${row.tab}`),
-      );
+      return connectedSort === "name"
+        ? found
+        : found.filter((row) => !collapsedSections.has(`${viewed}:${row.tab}`));
     }
     if (viewed !== FAVORITES_TAB) {
       return found;
@@ -3552,6 +3658,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     listSections,
     collapsedSections,
     foundRows,
+    connectedSort,
   ]);
   const customFolders = useCustomFolders({
     enabled: open && viewed === DEVICE_TAB,
@@ -5058,6 +5165,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const sizeBytes =
       row.kind === "hub" && sizeFilter ? hubSizeOf(row.id) : undefined;
     const sizeLabel = sizeBytes ? formatBytes(sizeBytes) : null;
+    // Call only inside the memoized render: a hover must not search the models for every row.
+    const known = () =>
+      chatModels.find(
+        (m) => m.id.toLowerCase() === (row.loadedId ?? row.id).toLowerCase(),
+      );
+    const hubHit =
+      row.kind === "hub" ? hubHits.get(row.id.toLowerCase()) : undefined;
+    // Two connections can serve one model id, so a row without a connection header names its own.
+    const connectionName =
+      viewed === CONNECTED_TAB && connectedSort === "name"
+        ? row.providerName
+        : undefined;
     const onDisk = deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS;
     const hubCached =
       row.kind === "hub" && row.onDevice && row.hub?.isGguf
@@ -5148,6 +5267,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           row.npu ? npuCatalog : null,
           paramLabel,
           sizeLabel,
+          hubHit,
+          connectionName,
           t,
         ]}
         render={() => (
@@ -5243,6 +5364,17 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 {row.variant}
               </span>
             ) : null}
+            {connectionName ? (
+              <span className="max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground">
+                {connectionName}
+              </span>
+            ) : null}
+            {row.kind === "external" ? null : (
+              <RowCapabilities
+                capabilities={rowCapabilities(row, known(), hubHit)}
+                dimmed={dimmed}
+              />
+            )}
             {row.media ? (
               <StatusTag
                 tone="accent"
@@ -5342,15 +5474,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     details={
                       row.tab === DEVICE_TAB ? (
                         <ModelFacts
-                          facts={modelFacts(
-                            row,
-                            onDisk,
-                            chatModels.find(
-                              (m) =>
-                                m.id.toLowerCase() ===
-                                (row.loadedId ?? row.id).toLowerCase(),
-                            ),
-                          )}
+                          facts={modelFacts(row, onDisk, known())}
                         />
                       ) : undefined
                     }
@@ -6196,7 +6320,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   };
 
   const renderSections = () => {
-    if (viewed === CONNECTED_TAB && foundRows.length > 0) {
+    if (
+      viewed === CONNECTED_TAB &&
+      connectedSort === "provider" &&
+      foundRows.length > 0
+    ) {
       return renderConnectedGroups();
     }
     if (listSections.length === 0) {
@@ -6284,6 +6412,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     </>
   );
   const viewedTab = tabs.find((t) => t.value === viewed);
+  const connectedRowCount = externalModels?.length ?? 0;
   // Only when the tab changes, so a sideways scroll of the user's own is left alone.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `viewed` is the trigger; the DOM holds the selection.
   useEffect(() => {
@@ -6731,6 +6860,79 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   </DropdownMenuRadioGroup>
                   <DropdownMenuSeparator />
                   {formatGroup(deviceFormat, hasGenerationModels)}
+                </NonModalDropdownMenu>
+              ) : null}
+              {viewed === CONNECTED_TAB && connectedRowCount > 0 ? (
+                <NonModalDropdownMenu
+                  align="end"
+                  className="composer-filter-menu w-auto min-w-[calc(140px*var(--ui-space-scale,1))]"
+                  trigger={(ref) => (
+                    <button
+                      ref={ref}
+                      type="button"
+                      aria-label={t("composerModelPicker.sort.ariaLabel", {
+                        sort: t(CONNECTED_SORT_LABEL[connectedSort]),
+                        direction: t("composerModelPicker.sort.ascending"),
+                        format: t(CONNECTED_MODALITY_LABEL[connectedModality]),
+                      })}
+                      className="relative grid size-[calc(24px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground data-[state=open]:bg-sidebar-accent max-md:size-8"
+                    >
+                      <HugeiconsIcon
+                        icon={FilterMailIcon}
+                        strokeWidth={1.75}
+                        className="size-4 -translate-y-[0.5px]"
+                      />
+                      {connectedModality !== "all" ? (
+                        <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" />
+                      ) : null}
+                    </button>
+                  )}
+                >
+                  <DropdownMenuLabel className={MENU_LABEL}>
+                    {t("composerModelPicker.sort.label")}
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={connectedSort}
+                    onValueChange={(next) =>
+                      setConnectedSort(next as ConnectedSort)
+                    }
+                  >
+                    {(Object.keys(CONNECTED_SORT_LABEL) as ConnectedSort[]).map(
+                      (key) => (
+                        <DropdownMenuRadioItem
+                          key={key}
+                          value={key}
+                          className={MENU_ITEM}
+                        >
+                          {t(CONNECTED_SORT_LABEL[key])}
+                        </DropdownMenuRadioItem>
+                      ),
+                    )}
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className={MENU_LABEL}>
+                    {t("composerModelPicker.filter.modality")}
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={connectedModality}
+                    onValueChange={(next) =>
+                      setConnectedModality(next as ConnectedModality)
+                    }
+                  >
+                    {(
+                      Object.keys(
+                        CONNECTED_MODALITY_LABEL,
+                      ) as ConnectedModality[]
+                    ).map((key) => (
+                      <DropdownMenuRadioItem
+                        key={key}
+                        value={key}
+                        className={MENU_ITEM}
+                      >
+                        {t(CONNECTED_MODALITY_LABEL[key])}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
                 </NonModalDropdownMenu>
               ) : null}
               {source && viewed === CONNECTED_TAB ? (

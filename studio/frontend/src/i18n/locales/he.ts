@@ -9042,6 +9042,7 @@ export const he = {
     },
     filter: {
       format: "פורמט",
+      modality: "מודאליות",
       ariaLabel: "סינון: {format}",
       ariaLabelFit: "סינון: {format}, רק מודלים שנכנסים",
       fitOnly: "הצג רק מודלים שנכנסים",

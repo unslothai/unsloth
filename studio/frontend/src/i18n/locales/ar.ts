@@ -8959,6 +8959,7 @@ export const ar = {
     },
     filter: {
       format: "التنسيق",
+      modality: "الوسائط",
       ariaLabel: "التصفية: {format}",
       ariaLabelFit: "التصفية: {format}، النماذج التي تتسع فقط",
       fitOnly: "عرض النماذج التي تتسع فقط",

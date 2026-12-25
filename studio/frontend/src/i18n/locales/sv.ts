@@ -9220,6 +9220,7 @@ export const sv = {
     },
     filter: {
       format: "Format",
+      modality: "Modalitet",
       ariaLabel: "Filter: {format}",
       ariaLabelFit: "Filter: {format}, endast modeller som får plats",
       fitOnly: "Visa endast modeller som får plats",

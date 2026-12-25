@@ -9394,6 +9394,7 @@ export const cs = {
     },
     filter: {
       format: "Formát",
+      modality: "Modalita",
       ariaLabel: "Filtr: {format}",
       ariaLabelFit: "Filtr: {format}, jen modely, které se vejdou",
       fitOnly: "Zobrazit jen modely, které se vejdou",

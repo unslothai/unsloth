@@ -8982,6 +8982,7 @@ export const hi = {
     },
     filter: {
       format: "फ़ॉर्मैट",
+      modality: "मोडैलिटी",
       ariaLabel: "फ़िल्टर: {format}",
       ariaLabelFit: "फ़िल्टर: {format}, केवल समाने वाले मॉडल",
       fitOnly: "केवल समाने वाले मॉडल दिखाएँ",

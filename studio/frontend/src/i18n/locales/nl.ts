@@ -9448,6 +9448,7 @@ export const nl = {
     },
     filter: {
       format: "Formaat",
+      modality: "Modaliteit",
       ariaLabel: "Filter: {format}",
       ariaLabelFit: "Filter: {format}, alleen modellen die passen",
       fitOnly: "Alleen modellen tonen die passen",

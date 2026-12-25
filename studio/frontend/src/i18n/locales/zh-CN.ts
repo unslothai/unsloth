@@ -8802,6 +8802,7 @@ export const zhCN = {
     },
     filter: {
       format: "格式",
+      modality: "模态",
       ariaLabel: "筛选：{format}",
       ariaLabelFit: "筛选：{format}，仅可运行的模型",
       fitOnly: "仅显示可运行的模型",

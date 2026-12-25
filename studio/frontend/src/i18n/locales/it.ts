@@ -9058,6 +9058,7 @@ export const it = {
     },
     filter: {
       format: "Formato",
+      modality: "Modalità",
       ariaLabel: "Filtro: {format}",
       ariaLabelFit: "Filtro: {format}, solo i modelli che entrano",
       fitOnly: "Mostra solo i modelli che entrano",

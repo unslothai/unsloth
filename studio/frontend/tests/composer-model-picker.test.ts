@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import {
+  CONNECTED_MODALITY_LABEL,
   CONNECTED_TAB,
   DEVICE_TAB,
   FAVORITES_TAB,
@@ -40,7 +41,7 @@ import {
   sortConnectedRows,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
 import { enText } from "./helpers/en-text.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const row = (over: Partial<PickerRow>): PickerRow => ({
   key: over.id ?? "k",
@@ -795,7 +796,7 @@ test("the details menu shows modalities with the Model Hub's coloured icons", ()
     picker,
     /<CapabilityGlyph\s+capability=\{c\}\s+className=\{glyphScale\(c\.key, c\.label\)\}/,
   );
-  assert.match(picker, /detectHubCapabilities\(undefined, task, id\)/);
+  assert.match(picker, /hit\?\.tags \?\? row\.cached\?\.tags \?\? undefined,\s+task,\s+id,\s+\)/);
 });
 
 test("an MLX variant's gear keeps its format, and exported GGUFs delete per quant", () => {
@@ -808,6 +809,102 @@ test("an MLX variant's gear keeps its format, and exported GGUFs delete per quan
   assert.match(
     picker,
     /source: "exported",\s+exportType: "gguf",\s+ggufVariant: variant\.quant,/,
+  );
+});
+
+test("Discover and Device rows show what the model does, from the facts' own source", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  // One source for the row and its details menu.
+  assert.match(picker, /const found = rowCapabilities\(row, known\);/);
+  assert.match(
+    picker,
+    /row\.kind === "external" \? null : \(\s+<RowCapabilities\s+capabilities=\{rowCapabilities\(row, known\(\), hubHit\)\}/,
+  );
+  // A Discover row reads its Hub tags and task.
+  assert.match(picker, /\{ tags: r\.tags, pipelineTag: r\.pipelineTag \}/);
+  assert.match(
+    picker,
+    /\{connectionName\}\s+<\/span>\s+\) : null\}\s+\{row\.kind === "external" \? null : \(\s+<RowCapabilities/,
+  );
+});
+
+test("a cached repo whose tags are null still gets its capabilities", async () => {
+  registerBundlerResolver();
+  const { detectCapabilities } = await import(
+    "../src/features/hub/lib/model-capabilities.ts"
+  );
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("function rowCapabilities(");
+  const to = picker.indexOf("function RowCapabilities(");
+  assert.ok(from > 0 && to > from);
+  const order = ["vision", "audio"];
+  const rowCapabilities = new Function(
+    "detectHubCapabilities",
+    "SHOWN_CAPABILITIES",
+    "CAPABILITY_ORDER",
+    `${stripTypeScriptTypes(picker.slice(from, to))}; return rowCapabilities;`,
+  )(detectCapabilities, new Set(order), order);
+  const keys = (tags: string[] | null) =>
+    rowCapabilities({ id: "org/some-model", cached: { tags } }).map(
+      (c: { key: string }) => c.key,
+    );
+  assert.deepEqual(keys(null), []);
+  assert.deepEqual(keys(["image-text-to-text"]), ["vision"]);
+});
+
+test("Connected filters by Vision or Image gen and sorts by connection or name", () => {
+  const ext = (id: string, provider: string, providerName: string) =>
+    row({
+      key: id,
+      id: `external::${provider}::${id}`,
+      label: id,
+      kind: "external",
+      tab: `ext:${provider}`,
+      groups: [CONNECTED_TAB],
+      providerName,
+    });
+  const rows = [
+    ext("gpt-5", "p2", "OpenAI"),
+    ext("claude-opus", "p1", "Anthropic"),
+    ext("claude-haiku", "p1", "Anthropic"),
+  ];
+  assert.deepEqual(
+    sortConnectedRows(rows, undefined, undefined, "name").map((r) => r.key),
+    ["claude-haiku", "claude-opus", "gpt-5"],
+  );
+  assert.deepEqual(
+    sortConnectedRows(rows, (r) => r.key === "gpt-5", undefined, "name").map(
+      (r) => r.key,
+    ),
+    ["gpt-5", "claude-haiku", "claude-opus"],
+  );
+  assert.deepEqual(CONNECTED_MODALITY_LABEL, {
+    all: "composerModelPicker.formats.all",
+    vision: "composerModelPicker.capabilities.vision",
+    imageGen: "composerModelPicker.capabilities.imageGen",
+  });
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /found\.filter\(connectedMatches\),\s+isFavorite,\s+lastLoaded,\s+connectedSort,/,
+  );
+  assert.match(picker, /marks\.vision\s+: marks\.capabilities\.imageGen/);
+  // By name it is one list, so no connection headers.
+  assert.match(
+    picker,
+    /viewed === CONNECTED_TAB &&\s+connectedSort === "provider" &&\s+foundRows\.length > 0/,
+  );
+  assert.match(picker, /sort: t\(CONNECTED_SORT_LABEL\[connectedSort\]\)/);
+  // Two connections can serve one model id, so a row in that list names its connection.
+  assert.match(
+    picker,
+    /viewed === CONNECTED_TAB && connectedSort === "name"\s+\? row\.providerName\s+: undefined;/,
   );
 });
 

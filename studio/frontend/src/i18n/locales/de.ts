@@ -9074,6 +9074,7 @@ export const de = {
     },
     filter: {
       format: "Format",
+      modality: "Modalität",
       ariaLabel: "Filter: {format}",
       ariaLabelFit: "Filter: {format}, nur passende Modelle",
       fitOnly: "Nur passende Modelle anzeigen",

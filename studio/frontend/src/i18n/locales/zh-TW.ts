@@ -8976,6 +8976,7 @@ export const zhTW = {
     },
     filter: {
       format: "格式",
+      modality: "模態",
       ariaLabel: "篩選：{format}",
       ariaLabelFit: "篩選：{format}，僅放得下的模型",
       fitOnly: "僅顯示放得下的模型",
