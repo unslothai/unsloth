@@ -27,6 +27,5 @@ test("an item of a closed select sits out a render that changes nothing for it",
     },
   );
   assert.equal(SelectItem.$$typeof, Symbol.for("react.memo"));
-  // Every prop counts, so one added later cannot be missed.
   assert.equal(SelectItem.compare, null);
 });

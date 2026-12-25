@@ -178,8 +178,7 @@ function SelectLabel({
   );
 }
 
-// Radix keeps the items of a closed select mounted to read their text, and each render of an item
-// detaches and attaches its refs, which renders it again: with the same props it sits out.
+// Radix keeps the items of a closed select mounted, and each render of one renders it twice.
 const SelectItem = memo(function SelectItem({
   className,
   children,

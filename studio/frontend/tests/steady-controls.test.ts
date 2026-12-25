@@ -14,7 +14,6 @@ const none = () => null;
 const isMemo = (component: unknown) =>
   (component as { $$typeof?: symbol }).$$typeof === Symbol.for("react.memo");
 
-/** One mounted instance: every call of `render` is one more render of the same control. */
 function mount(Control: unknown, callbacks: string[]) {
   const slots: unknown[] = [];
   let at = 0;

@@ -3,9 +3,8 @@
 
 import { type FunctionComponent, memo, useInsertionEffect, useRef, useState } from "react";
 
-/** memo() for a control whose owner makes its callbacks anew on every render, as a page that renders on every
- *  key does: the props named in `callbacks` always call the owner's newest one, and only a change in another
- *  prop redraws it. Name only callbacks that events call, never one whose result is drawn. */
+/** memo() that ignores new identities of the named `callbacks` and always calls the newest.
+ *  Name only callbacks that events or effects call, never one whose result is drawn. */
 export function steady<P extends object>(
   Control: FunctionComponent<P>,
   callbacks: readonly (keyof P)[],
@@ -13,7 +12,7 @@ export function steady<P extends object>(
   const Drawn = memo(Control) as unknown as FunctionComponent<P>;
   function Steady(props: P) {
     const newest = useRef(props);
-    // Before any layout effect, so nothing that runs in this commit reads the owner's previous render.
+    // Insertion, not layout: a child's layout effect may already call one.
     useInsertionEffect(() => {
       newest.current = props;
     });

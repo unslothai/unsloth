@@ -22,6 +22,5 @@ test("an info hint sits out a render that keeps its text", () => {
     },
   );
   assert.equal(InfoHint.$$typeof, Symbol.for("react.memo"));
-  // Every prop counts, so one added later cannot be missed.
   assert.equal(InfoHint.compare, null);
 });
