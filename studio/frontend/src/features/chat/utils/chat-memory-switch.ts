@@ -10,13 +10,11 @@ import { useContextReportStore } from "../stores/context-report-store";
 import { ensureStoredChatThread, listStoredChatThreads } from "./chat-history-storage";
 import { refreshContextUsage } from "./refresh-context-usage";
 
-/** No `threadId` until the chat is created. */
 export type MemoryChat = { threadId?: string; pairId?: string };
 
 async function createdThreads({ threadId, pairId }: MemoryChat): Promise<string[]> {
   if (pairId) return (await listStoredChatThreads({ pairId })).map(({ id }) => id);
   if (!threadId) return [];
-  // The server only takes this for a saved chat, and the first message can still be saving it.
   await ensureStoredChatThread(threadId);
   return [threadId];
 }

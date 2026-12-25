@@ -67,7 +67,6 @@ async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ 
     const { url } = await createPullRequest(projectId, { title, body, draft: kind === "draft", branch, head });
     return { url, made: true };
   } catch (error) {
-    // No signed-in GitHub CLI: the branch is pushed, so GitHub's page can finish it.
     if ((error as { code?: string }).code === "gh") return { url: page, made: false };
     throw error;
   }

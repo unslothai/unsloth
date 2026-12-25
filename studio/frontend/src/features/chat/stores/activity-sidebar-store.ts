@@ -11,7 +11,6 @@ export const useActivitySidebar = create<{
   page: "summary" | "files";
 }>(() => ({ open: false, page: "summary" }));
 
-// Run settings takes the same place; beside the side panel both float instead.
 useChatRuntimeStore.subscribe((state, last) => {
   if (state.settingsPanelOpen !== last.settingsPanelOpen && !useBrowserStore.getState().open)
     useActivitySidebar.setState({ open: false });

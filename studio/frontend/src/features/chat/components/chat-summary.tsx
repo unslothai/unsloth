@@ -198,7 +198,6 @@ function SectionHandle({ id, label, onPointerDown }: { id: SummarySectionId; lab
     if (next === order) return;
     event.preventDefault();
     setSummaryOrder(next);
-    // Moving the section drops its focus.
     window.requestAnimationFrame(() => handle.focus());
   };
   return (

@@ -357,7 +357,6 @@ export function taskActivityState(task: TaskLike): ActivityState {
   return task.exitCode || task.note ? "failed" : "done";
 }
 
-/** Editing a message drops the call, but its task keeps running. */
 export function tasksWithoutCall<T extends TaskLike>(
   tasks: readonly T[],
   calls: readonly Pick<ToolActivity, "task">[],

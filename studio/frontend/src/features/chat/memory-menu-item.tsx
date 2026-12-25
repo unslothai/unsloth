@@ -17,7 +17,6 @@ import {
   turnMemoryOn,
 } from "./utils/chat-memory-switch";
 
-// Off is for this chat; on also turns memory on everywhere if it was off.
 export function MemoryMenuItem({
   threadId,
   pairId,

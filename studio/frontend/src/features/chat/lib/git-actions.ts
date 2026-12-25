@@ -65,7 +65,6 @@ export function pullRequestUrl(state: GitState): string | null {
   return newPullUrl(state);
 }
 
-/** Null `pulls`: GitHub could not be asked. */
 export function canCreatePull(
   state: GitState,
   pulls: readonly PullRequest[] | null,

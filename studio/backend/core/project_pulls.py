@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pull requests of a project folder's branch, read with the GitHub CLI's own sign-in."""
-
 import json
 import os
 import re
@@ -16,7 +14,6 @@ from core.project_git import GitRefused, Repo
 SECONDS = 10.0
 SHOWN = 3
 
-# Often missing from a desktop app's PATH.
 _FOLDERS = (
     (r"%ProgramFiles%\GitHub CLI", r"%LOCALAPPDATA%\Microsoft\WinGet\Links")
     if os.name == "nt"
@@ -68,7 +65,7 @@ def _head(repo: Repo) -> Optional[tuple[str, str, str]]:
 
 
 def _api(gh: str, path: str, body: dict) -> tuple[bool, dict]:
-    # Outside the project folder: gh reads the Git config of the one it starts in.
+    # Not the project folder: gh would read its Git config.
     home = os.path.expanduser("~")
     try:
         done = subprocess.run(
@@ -92,12 +89,12 @@ def _ask(gh: str, query: str, **variables: str) -> Optional[dict]:
 
 
 def _owner(repository: dict) -> str:
-    # Not the remote's: GitHub still answers to the old one after a rename or transfer.
+    # Not the remote's: that can be from before a rename.
     return repository["nameWithOwner"].partition("/")[0]
 
 
 def _default_branch(repo: Repo, remote: str) -> str:
-    # Asked, because refs/remotes/<remote>/HEAD is missing in a repository that was not cloned.
+    # refs/remotes/<remote>/HEAD is missing unless the repository was cloned.
     project_git._network(repo)
     told = project_git._run(
         repo, "ls-remote", "--symref", remote, "HEAD", timeout = SECONDS, network = True

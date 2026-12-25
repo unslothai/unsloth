@@ -16,7 +16,6 @@ const PULLS_POLL_MS = 60_000;
 
 const usePullsStore = create<Record<string, PullRequest[] | null>>(() => ({}));
 
-/** Undefined until GitHub answers, null when it cannot be asked. */
 export function usePullRequests(
   projectId: string | null,
   state: GitState | null,

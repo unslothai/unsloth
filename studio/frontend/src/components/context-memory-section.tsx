@@ -15,7 +15,6 @@ const OFF_REASONS = {
 } as const;
 const ROW = "px-3 py-2";
 
-/** `load` must be referentially stable. */
 export function ContextMemorySection({
   title,
   load,
