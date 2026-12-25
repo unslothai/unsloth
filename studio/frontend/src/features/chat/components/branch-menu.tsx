@@ -12,6 +12,7 @@ import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
+import { sameBytes } from "@/lib/same-bytes";
 import { cn } from "@/lib/utils";
 import { FolderGitIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { GitBranchIcon } from "lucide-react";
@@ -71,12 +72,12 @@ function useBranches(projectId: string, query: string) {
   return read;
 }
 
-/** A new worktree has no untracked files, so a chat keeps its own copy of those. */
+/** A new worktree has no untracked files or uncommitted edits, so a chat keeps its own copy of those. */
 async function filesAlsoIn(projectId: string, files: readonly File[]): Promise<File[]> {
   const found = await Promise.all(
     files.map(async (file) => {
       const place = projectPlaceOf(file);
-      return place !== undefined && readProjectFile(projectId, place.file).then(() => true, () => false);
+      return place !== undefined && readProjectFile(projectId, place.file).then((there) => sameBytes(file, there), () => false);
     }),
   );
   return files.filter((_, index) => found[index]);

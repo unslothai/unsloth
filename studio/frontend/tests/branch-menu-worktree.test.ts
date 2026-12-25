@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { sandboxSessionIdFor } from "../src/components/assistant-ui/sandbox-files.ts";
 import * as draftFiles from "../src/features/chat/utils/draft-files.ts";
 import * as projectFiles from "../src/features/chat/utils/project-files.ts";
+import { sameBytes } from "../src/lib/same-bytes.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 const { projectPlaceOf, withProjectPlace } = projectFiles;
@@ -52,6 +53,7 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves
         useAui: () => ({ composer: () => assert.fail("requires an AuiProvider") }),
       },
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
+      "@/lib/same-bytes": { sameBytes },
       "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop" }) },
       "../api/chat-api": {
         readProjectFile: async (id: string, path: string) => {
@@ -82,13 +84,13 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves
   const row = rows.find(({ props }) => "data-new-worktree" in props)!;
   const open = async () => {
     (row.props.onSelect as () => void)();
-    await new Promise((resolve) => setImmediate(resolve));
+    while (started.length === 0) await new Promise((resolve) => setImmediate(resolve));
     return started;
   };
   return { open, unmount: () => cleanups.forEach((run) => run()), summary };
 }
 
-const picked = (name = "offer.md") => withProjectPlace(new File(["x"], name), { sessionId: "project-shop", file: `letters/${name}` });
+const picked = (name = "offer.md", text = "x") => withProjectPlace(new File([text], name), { sessionId: "project-shop", file: `letters/${name}` });
 
 test("a new worktree opens from the browser overlay, and an unsent chat's project files follow", async () => {
   const file = picked();
@@ -116,4 +118,10 @@ test("a file the new worktree does not have keeps its copy", async () => {
   const untracked = picked("data.parquet");
   await worktreeMenu([{ file: untracked }, { file: tracked }], []).open();
   assert.deepEqual([untracked, tracked].map((file) => projectPlaceOf(file)?.sessionId), ["project-shop", "project-shop-fix"]);
+});
+
+test("a file with uncommitted edits keeps its copy", async () => {
+  const edited = picked("offer.md", "y");
+  await worktreeMenu([{ file: edited }], []).open();
+  assert.equal(projectPlaceOf(edited)?.sessionId, "project-shop");
 });
