@@ -9935,6 +9935,7 @@ export const vi = {
         group: "Đã kiểm tra tác vụ nền {count} lần",
       },
       tool: { done: "Đã dùng {subject}", running: "Đang dùng {subject}…", group: "Đã dùng {subject} {count} lần" },
+      denied: "Không được phép: {subject}",
       stopped: "đã dừng",
       side: "Đang trả lời trong cuộc trò chuyện bên…",
       failed: {

@@ -9538,6 +9538,7 @@ export const zhTW = {
         group: "已檢查背景工作 {count} 次",
       },
       tool: { done: "已使用 {subject}", running: "正在使用 {subject}…", group: "已使用 {subject} {count} 次" },
+      denied: "未獲允許：{subject}",
       stopped: "已停止",
       side: "正在側邊對話中回答…",
       failed: {

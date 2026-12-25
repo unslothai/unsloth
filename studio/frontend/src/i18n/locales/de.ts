@@ -9636,6 +9636,7 @@ export const de = {
         group: "Hintergrundaufgaben {count}-mal geprüft",
       },
       tool: { done: "{subject} verwendet", running: "Verwende {subject}…", group: "{subject} {count}-mal verwendet" },
+      denied: "Nicht erlaubt: {subject}",
       stopped: "gestoppt",
       side: "Antworte im Seitenchat…",
       failed: {

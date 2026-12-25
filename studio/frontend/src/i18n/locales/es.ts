@@ -9618,6 +9618,7 @@ export const es = {
         group: "Revisé tareas en segundo plano {count} veces",
       },
       tool: { done: "Usé {subject}", running: "Usando {subject}…", group: "Usé {subject} {count} veces" },
+      denied: "No permitido: {subject}",
       stopped: "detenido",
       side: "Respondiendo en el chat lateral…",
       failed: {

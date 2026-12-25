@@ -9956,6 +9956,7 @@ export const cs = {
         group: "Úlohy na pozadí zkontrolovány {count}×",
       },
       tool: { done: "Použito: {subject}", running: "Používám {subject}…", group: "{subject} použito {count}×" },
+      denied: "Nepovoleno: {subject}",
       stopped: "zastaveno",
       side: "Odpovídám v postranním chatu…",
       failed: {
