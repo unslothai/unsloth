@@ -480,15 +480,21 @@ class LlamaServerBackend:
         return None
 
     @staticmethod
+    def cached_model_path(model: str) -> str | None:
+        """The GGUF already on disk that the loader would open for ``model``: local, planned, then variant."""
+        desired = config.effective_gguf_repo_for_embedding_model(model)
+        path = LlamaServerBackend._resolve_local_gguf(model)
+        path = path or LlamaServerBackend._planned_family_path(model, desired)
+        return path or LlamaServerBackend._resolve_cached_gguf(desired)
+
+    @staticmethod
     def cached_pooling(model: str) -> str | None:
         """Pooling of the cached GGUF, found offline; None until the file is known. Lookup follows
         the loader's local, planned, variant order so identity never reads another family."""
         try:
-            desired = config.effective_gguf_repo_for_embedding_model(model)
-            path = LlamaServerBackend._resolve_local_gguf(model)
-            path = path or LlamaServerBackend._planned_family_path(model, desired)
-            path = path or LlamaServerBackend._resolve_cached_gguf(desired)
+            path = LlamaServerBackend.cached_model_path(model)
             if path is None:
+                desired = config.effective_gguf_repo_for_embedding_model(model)
                 try:
                     from utils.embedding_model_settings import get_stored_download_pending
                     download_pending = get_stored_download_pending(model)

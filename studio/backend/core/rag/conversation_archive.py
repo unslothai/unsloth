@@ -34,11 +34,13 @@ logger = logging.getLogger(__name__)
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
 # Background embedding waits for idle inference; small batches bound a new generation's wait.
-_PREWARM_BATCH = 16
+_PREWARM_BATCH = 4
 _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
+# A chat noted before its first compaction waits this long into a gap: a quick tool call is not an idle gap.
+_EARLY_SETTLE_S = 2.0
 # How long this module leaves the embedder alone after a timeout, doubling until a batch succeeds.
 _REST_S = 15 * 60.0
 _REST_MAX_S = 4 * 3600.0
@@ -549,6 +551,7 @@ _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
 _prewarm_stop = threading.Event()
+_early_loading = threading.Event()
 _rest_s = 0.0
 _rest_until = 0.0
 _rested_embedder: Optional[tuple] = None
@@ -587,8 +590,10 @@ def note_branch(
     thread_id: Optional[str],
     messages: list[dict],
     cancel_check: Optional[Callable[[], bool]] = None,
+    early: bool = False,
 ) -> None:
-    """Remember a thread's latest transcript for the next idle gap; replaces the previous snapshot."""
+    """Remember a thread's latest transcript for the next idle gap; replaces the previous snapshot.
+    ``early``: nothing was evicted yet, so the gap must last a moment and the embedder must be cheap to load."""
     if not thread_id or not messages or not enabled():
         return
     from utils.account_context import current_account
@@ -601,6 +606,9 @@ def note_branch(
             if job[3] is not None and job[3]():
                 _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
+        if early and key in _noted_branches and not _noted_branches[key][4]:
+            # A compaction earlier in this request noted the turns it evicted; those are still wanted first.
+            return
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
             _noted_branches.pop(next(iter(_noted_branches), None), None)
@@ -609,6 +617,7 @@ def note_branch(
             thread_id,
             list(messages),
             cancel_check,
+            early,
         )
 
 
@@ -663,8 +672,13 @@ def _pause_prewarm() -> None:
     """Stops gap worker; bounded wait for its batch so wedged embedder cannot hold generation."""
     _prewarm_stop.set()
     worker = _prewarm_worker
-    if worker is not None and worker is not threading.current_thread():
-        worker.join(_PAUSE_JOIN_S)
+    if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+        deadline = time.monotonic() + _PAUSE_JOIN_S
+        while worker.is_alive() and time.monotonic() < deadline:
+            if _early_loading.is_set():
+                # Loading takes seconds and the stop above ends the worker before its first batch: nobody waits.
+                return
+            worker.join(0.05)
         if worker.is_alive():
             logger.warning("conversation_archive.prewarm_pause_timed_out after=%ss", _PAUSE_JOIN_S)
 
@@ -727,7 +741,9 @@ def _requeue(jobs: list) -> None:
 
 def _prewarm_jobs(jobs: list) -> None:
     from utils.account_context import run_as
-    for index, (account, thread_id, messages, cancel_check) in enumerate(jobs):
+    for index, (account, thread_id, messages, cancel_check, early) in enumerate(jobs):
+        if early:
+            _prewarm_stop.wait(_EARLY_SETTLE_S)
         if _gap_closed():
             _requeue(jobs[index:])
             return
@@ -735,8 +751,9 @@ def _prewarm_jobs(jobs: list) -> None:
         stopped = cancel_check or (lambda: False)
         if stopped():
             continue
+        warm = functools.partial(_prewarm_thread, early = True) if early else _prewarm_thread
         try:
-            run_as(account, _prewarm_thread, thread_id, messages, stopped)
+            run_as(account, warm, thread_id, messages, stopped)
         except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
             logger.debug(
                 "conversation_archive.prewarm_failed thread_id=%s", thread_id, exc_info = True
@@ -751,11 +768,19 @@ def _prewarm_thread(
     thread_id: str,
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
+    early: bool = False,
 ) -> None:
     if _resting() or not can_archive(thread_id):
         return
     model = config.effective_embedding_model()
     try:
+        if early:
+            _early_loading.set()
+            try:
+                if not embeddings.warm_if_cheap(model, _gap_closed):
+                    return
+            finally:
+                _early_loading.clear()
         _prewarm_turns(thread_id, messages, stopped, model)
     except embeddings.EmbedderTimeoutError as exc:
         _rest_embedder(exc, model)

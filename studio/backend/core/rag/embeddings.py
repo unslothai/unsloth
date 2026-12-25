@@ -19,6 +19,9 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Any, Callable
 
 from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
@@ -1639,9 +1642,100 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
+# Free RAM to leave beside the weights: torch and sentence-transformers alone take about 1.2 GB.
+_CHEAP_LOAD_FREE_MIB = 4096
+
+
+def _cheap_to_load(name: str, cancelled: Callable[[], bool]) -> bool:
+    """The files are on disk, no VRAM is taken, RAM is plentiful and torch is importable without a race."""
+    from utils import host_memory
+
+    device = config.embed_device_preference()
+    # Looked up, not imported: the import alone takes seconds.
+    in_process = (
+        not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
+    )
+    if not in_process:
+        from utils.hardware import is_apple_silicon
+
+        from .embed_llama_server import LlamaServerBackend
+
+        weights = LlamaServerBackend.cached_model_path(name)
+        if weights is None:
+            return False
+        # Apple's GPU shares the RAM checked below.
+        if device != "cpu" and not is_apple_silicon():
+            if device == "gpu" or LlamaServerBackend._gpu_available():
+                return False
+        files = [Path(weights)]
+    else:
+        if device == "gpu":
+            return False
+        from utils.paths import is_local_path
+        from utils.utils import cached_st_source, is_st_weight_name
+
+        source = (name, name) if is_local_path(name) else cached_st_source(name)
+        if source is None:
+            return False
+        folder = Path(source[1]).expanduser()
+        files = [path for path in folder.rglob("*") if is_st_weight_name(path.name)]
+        if not files:
+            return False
+    # Twice the files: a half-precision checkpoint is widened to float32 on CPU.
+    needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
+    free = host_memory.usable_host_ram_mib()
+    if free is None or free < needed:
+        return False
+    return not in_process or _import_st_in_background(cancelled)
+
+
+def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
+    """sentence-transformers imported from an idle gap. An image or video load waits for the step in flight in the
+    media window, as for Studio's other background imports, and needs torch and transformers itself. A lost import
+    race ends here instead of pinning the llama-server fallback."""
+    from utils import torch_warmup
+
+    torch_warmup.join_background_warm()
+    if not torch_warmup.gate_torch_stack_import("embedder warm-up", logger):
+        return False
+    with torch_warmup.background_media_import() as window_open:
+        if not window_open and "sentence_transformers" not in sys.modules:
+            return False
+        try:
+            _install_torchao_stub_once()
+            for module in ("transformers.modeling_utils", "sentence_transformers"):
+                if cancelled():
+                    return False
+                import_module(module)
+        except Exception as exc:  # noqa: BLE001 - the embedder's own load reports it
+            logger.debug("sentence-transformers warm-up import failed: %r", exc)
+            return False
+    return not cancelled()
+
+
 def warm(model_name: str | None = None) -> None:
     """Eagerly load the embedder so the first real request isn't slow."""
     _get_backend(model_name).warm(model_name = model_name)
+
+
+def warm_if_cheap(
+    model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
+) -> bool:
+    """Load the embedder for work nobody asked for yet; False when that would cost the user something. Never a
+    remote embedder: it is billed and is sent the text."""
+    name = model_name or config.effective_embedding_model()
+    if config.is_connection_model(name):
+        return False
+    if backend_is_loaded(name):
+        return True
+    try:
+        if not _cheap_to_load(name, cancelled):
+            return False
+    except Exception:  # noqa: BLE001 - unknown is not cheap
+        logger.debug("embedder cost probe failed for %s", name, exc_info = True)
+        return False
+    warm(name)
+    return True
 
 
 def encode(

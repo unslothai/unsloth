@@ -2822,6 +2822,52 @@ def _recall_top_k(budget_tokens: int) -> int:
     return max(0, min(cap, fits))
 
 
+class _LastCount:
+    """A ``count_tokens`` that keeps its last answer: the whole prompt's, after a fit that dropped nothing."""
+
+    def __init__(self, count: Callable[[list[dict]], int]):
+        self._count = count
+        self.tokens = 0
+
+    def __call__(self, messages: list[dict]) -> int:
+        self.tokens = self._count(messages)
+        return self.tokens
+
+
+def _note_before_compaction(
+    thread_id: Optional[str],
+    messages: list[dict],
+    prompt_tokens: int,
+    *,
+    context_length: int,
+    max_tokens: Optional[int],
+    compaction_percent: Optional[int] = None,
+    turn_record: Optional[TurnRecord] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> None:
+    """A saved chat whose next prompt may be compacted: the idle gap embeds its turns, so that request does not
+    embed them in front of its answer. llama.cpp only, like ``background`` in `_archive_and_recall`."""
+    if not thread_id:
+        return
+    window, reply = local_fit_limits(context_length, max_tokens, compaction_percent)
+    line = prompt_budget(window, reply)
+    # The last quarter before the line: room for a few turns, so a gap comes in time, and most chats never get here.
+    if prompt_tokens <= line - line // 4:
+        return
+    try:
+        from core.rag import conversation_archive
+
+        if not conversation_archive.can_archive(thread_id):
+            return
+        if turn_record is not None:
+            messages = turn_record.originals(messages)
+        conversation_archive.note_branch(
+            thread_id, [source_of(message) for message in messages], cancel_check, early = True
+        )
+    except Exception:  # noqa: BLE001 -- a cache warm-up must never cost a chat
+        logger.debug("early archive note failed", exc_info = True)
+
+
 def _archive_and_recall(
     conversation: list[dict],
     before: list[dict],
@@ -68510,6 +68556,7 @@ class LlamaCppBackend:
             try:
                 _before_fit = openai_messages
 
+                @_LastCount
                 def _count_fitted(fitted):
                     return self._count_prompt(
                         fitted, None, _reasoning_kw, continue_final_message, cancel_event
@@ -68555,6 +68602,16 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                if truncation is None:
+                    _note_before_compaction(
+                        thread_id,
+                        _before_fit,
+                        _count_fitted.tokens,
+                        context_length = self._effective_context_length,
+                        max_tokens = payload["max_tokens"],
+                        compaction_percent = compaction_percent,
+                        cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                    )
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -70511,15 +70568,16 @@ class LlamaCppBackend:
                             "Compaction: the last part of a cut thought goes, its notes stay"
                         )
                         conversation = _short
+                    _count_round = _LastCount(
+                        lambda fitted: _fit_count_tokens(fitted, safe_tools, _reasoning_kw)
+                    )
                     conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message and not _open_reply,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
-                        count_tokens = lambda fitted: _fit_count_tokens(
-                            fitted, safe_tools, _reasoning_kw
-                        ),
+                        count_tokens = _count_round,
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
                         recalled_message_ids = _epoch_recall_ids,
@@ -70672,6 +70730,17 @@ class LlamaCppBackend:
                         ) - sum(self._estimate_countable_message(m) for m in conversation)
                     if truncation and truncation.get("continuation_trimmed"):
                         _full_reply = _before_fit[-1]
+                    if truncation is None:
+                        _note_before_compaction(
+                            thread_id,
+                            _before_fit,
+                            _count_round.tokens,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            compaction_percent = _fit_percent,
+                            turn_record = _turn_record,
+                            cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                        )
                     if truncation and _needs_archive(truncation):
                         _extend_live_branch(_before_fit)
                         _projected = {
@@ -74110,6 +74179,7 @@ class LlamaCppBackend:
         _final_preflight_context_length = None
         _final_preflight_succeeded = False
 
+        @_LastCount
         def _count_final(fitted):
             return self._count_prompt(
                 fitted, _final_tools, _reasoning_kw, cancel_event = cancel_event
@@ -74149,6 +74219,17 @@ class LlamaCppBackend:
                     conversation, truncation = _fit_with_document(_before_final_fit, **final_fit)
                 _sticky_boundary_applied = True
                 _release_recalled(conversation, truncation)
+                if truncation is None:
+                    _note_before_compaction(
+                        thread_id,
+                        _before_final_fit,
+                        _count_final.tokens,
+                        context_length = self._effective_context_length,
+                        max_tokens = _final_max_tokens,
+                        compaction_percent = compaction_percent,
+                        turn_record = _turn_record,
+                        cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                    )
                 if truncation:
                     _recalled = _archive_and_recall(
                         conversation,
