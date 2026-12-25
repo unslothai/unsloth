@@ -131,6 +131,31 @@ Remove-Item -LiteralPath $dir -Recurse -Force
 
 @requires_pwsh
 @pytest.mark.parametrize(
+    ("staged", "pinned"),
+    [
+        (("cp312", "cp313", "cp314"), "pandas==3.1.2.post1"),
+        (("cp312",), ""),  # none for this Python: PyPI's has to do
+        ((), ""),
+    ],
+)
+def test_our_signed_pandas_is_pinned(tmp_path, staged, pinned):
+    """A newer unsigned pandas on PyPI must not win over the copy Smart App Control accepts."""
+    for tag in staged:
+        (tmp_path / f"pandas-3.1.2.post1-{tag}-{tag}-win_arm64.whl").touch()
+    out = _run(f"""
+$WoaWheelDir = '{tmp_path}'
+$WoaVenvMinor = "3.13"
+$WoaWheelTag = "cp313"; $WoaWheelAbi = "cp313"; $WoaWheelStable = $true; $WoaWheelMinor = 13
+$script:WoaPyPIProvided = @{{}}
+function substep {{ param($a, $b) }}
+{_drop_list_block(INSTALL_SRC)}
+($WoaOverrideLines | Where-Object {{ $_ -like "pandas*" }}) -join ","
+""")
+    assert out == pinned
+
+
+@requires_pwsh
+@pytest.mark.parametrize(
     ("wheel", "py_tag", "abi_tag", "usable"),
     [
         ("hf_transfer-0.1.9-cp38-abi3-win_arm64.whl", "cp313", "cp313", True),

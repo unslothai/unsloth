@@ -8315,6 +8315,7 @@ exit 0
             if (-not $WoaWheelNames.ContainsKey($_woaWheelKey)) { $WoaWheelNames[$_woaWheelKey] = @() }
             $WoaWheelNames[$_woaWheelKey] += $parts[1]
         }
+        $_woaSignedPandas = $WoaWheelNames['pandas'] | Where-Object { $_ -match '\.post\d+$' } | Select-Object -Last 1
         # Still available for win_arm64, or the drop list below excludes it on ARM64 entirely.
         foreach ($_woaProvided in $script:WoaPyPIProvided.Keys) {
             if (-not $WoaWheelNames.ContainsKey($_woaProvided)) { $WoaWheelNames[$_woaProvided] = @() }
@@ -8357,6 +8358,8 @@ exit 0
             }
             $WoaOverrideLines += "$candidate ; platform_machine == `"AMD64`""
         }
+        # Our signed copy: Smart App Control refuses PyPI's, a newer one and one already installed too.
+        if ($_woaSignedPandas) { $WoaOverrideLines += "pandas==$_woaSignedPandas" }
         # Released unsloth metadata caps torch below the win_arm64 CUDA builds (2.14.0+cu134 on the GA index, 2.16 dev on the nightly one).
         $WoaOverrideLines += 'torch>=2.4'
         $WoaOverrideLines += 'torchvision>=0.19'
