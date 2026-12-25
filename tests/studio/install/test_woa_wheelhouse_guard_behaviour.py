@@ -131,6 +131,69 @@ Remove-Item -LiteralPath $dir -Recurse -Force
 
 @requires_pwsh
 @pytest.mark.parametrize(
+    ("staged", "pinned"),
+    [
+        (("cp312", "cp313", "cp314"), "pandas==3.1.2.post1"),
+        (("cp312",), ""),  # none for this Python: PyPI's has to do
+        ((), ""),
+    ],
+)
+def test_our_signed_pandas_is_pinned(tmp_path, staged, pinned):
+    for tag in staged:
+        (tmp_path / f"pandas-3.1.2.post1-{tag}-{tag}-win_arm64.whl").touch()
+    out = _run(f"""
+$WoaWheelDir = '{tmp_path}'
+$WoaVenvMinor = "3.13"
+$WoaWheelTag = "cp313"; $WoaWheelAbi = "cp313"; $WoaWheelStable = $true; $WoaWheelMinor = 13
+$script:WoaPyPIProvided = @{{}}
+function substep {{ param($a, $b) }}
+{_drop_list_block(INSTALL_SRC)}
+($WoaOverrideLines | Where-Object {{ $_ -like "pandas*" }}) -join ","
+""")
+    assert out == pinned
+
+
+@requires_pwsh
+@pytest.mark.parametrize("local", [True, False])
+def test_only_wheels_for_this_python_are_staged(tmp_path, local):
+    house, wheels = tmp_path / "house", tmp_path / "wheels"
+    house.mkdir()
+    wheels.mkdir()
+    usable = {
+        "pandas-3.1.2.post1-cp313-cp313-win_arm64.whl",
+        "sqlite_vec-0.1.9-py3-none-win_arm64.whl",
+        "hf_transfer-0.1.9-cp38-abi3-win_arm64.whl",
+        "plain-1.0-py3-none-any.whl",
+    }
+    names = usable | {
+        f"pandas-3.1.2.post1-{t}-win_arm64.whl" for t in ("cp312-cp312", "cp313-cp313t")
+    }
+    for name in names:
+        (house / name).touch()
+    loop = re.search(
+        r"(?ms)^        \$WoaExtraStaged = 0\r?$.*?(?=^        if \(\$WoaExtraStaged -gt 0\))",
+        INSTALL_SRC,
+    )
+    assert loop, "the wheelhouse staging loop moved"
+    _run(f"""
+$script:WoaWheelhouse = '{house}'; $WoaWheelDir = '{wheels}'; $script:WoaPyPIProvided = @{{}}
+$WoaVenvMinor = "3.13"
+function Get-WoaAbiTag {{ "cp313" }}
+function Test-WoaWheelhouseIsLocal {{ ${local} }}
+function Test-WoaWheelhouseWheelIsRedundant {{ $false }}
+function Test-ZipArchiveReadable {{ $true }}
+function Test-WoaSamePath {{ $false }}
+function Join-UrlPath {{ param($a, $b) Join-Path $a $b }}
+function Invoke-RestMethod {{ "{" ".join(sorted(names))}" }}
+function Invoke-WebRequest {{ param($Uri, $OutFile) Copy-Item $Uri $OutFile }}
+function substep {{ param($a, $b) }}
+{loop.group(0)}
+""")
+    assert {wheel.name for wheel in wheels.iterdir()} == usable
+
+
+@requires_pwsh
+@pytest.mark.parametrize(
     ("wheel", "py_tag", "abi_tag", "usable"),
     [
         ("hf_transfer-0.1.9-cp38-abi3-win_arm64.whl", "cp313", "cp313", True),

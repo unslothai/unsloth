@@ -369,7 +369,7 @@ elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
 fi
 
 # Forward only if set (empty would shadow the image's); bare -e VAR keeps secrets out of argv.
-declare -a ENV_FORWARD=(-e HF_HUB_ENABLE_HF_TRANSFER=1)
+declare -a ENV_FORWARD=()
 [[ -n "${HF_TOKEN:-}"          ]] && ENV_FORWARD+=(-e HF_TOKEN)
 [[ -n "${WANDB_API_KEY:-}"     ]] && ENV_FORWARD+=(-e WANDB_API_KEY)
 [[ -n "${UNSLOTH_LICENSE:-}"   ]] && ENV_FORWARD+=(-e UNSLOTH_LICENSE)
@@ -581,6 +581,6 @@ exec docker run --rm ${TTY_FLAG[@]+"${TTY_FLAG[@]}"} \
     ${RUN_USER_ENV[@]+"${RUN_USER_ENV[@]}"} \
     ${STUDIO_MOUNT[@]+"${STUDIO_MOUNT[@]}"} \
     ${MODEL_MOUNTS[@]+"${MODEL_MOUNTS[@]}"} \
-    "${ENV_FORWARD[@]}" \
+    ${ENV_FORWARD[@]+"${ENV_FORWARD[@]}"} \
     ${PORT_FLAGS[@]+"${PORT_FLAGS[@]}"} \
     "$IMAGE" "$@"

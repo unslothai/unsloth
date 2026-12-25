@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The registry refuses float8_training under tp / pp / cp before the split. CPU only."""
+"""The registry refuses float8_training under tp / pp before the split, and lets cp run it. CPU only."""
 
 import types
 
@@ -105,10 +105,9 @@ BUILDERS = {
     "float8_subclass": _float8_subclass,
 }
 LAYOUTS = {
-    "cp2": (dict(tp = 1, dp = 1, world = 2, cp = 2), "cp x precision"),
     "tp2": (dict(tp = 2, dp = 1, world = 2), "tp / pp x precision"),
     "pp2": (dict(tp = 1, dp = 1, world = 2, pp = 2), "tp / pp x precision"),
-    "cp2_tp2": (dict(tp = 2, dp = 1, world = 4, cp = 2), "cp x precision"),
+    "cp2_tp2": (dict(tp = 2, dp = 1, world = 4, cp = 2), "tp / pp x precision"),
 }
 
 
@@ -118,7 +117,7 @@ def _snapshot(model):
 
 @pytest.mark.parametrize("layout", sorted(LAYOUTS))
 @pytest.mark.parametrize("kind", sorted(BUILDERS))
-def test_low_precision_training_is_refused_under_tp_pp_cp_before_the_split(kind, layout):
+def test_low_precision_training_is_refused_under_tp_pp_before_the_split(kind, layout):
     model = BUILDERS[kind]()
     assert caps.query_from(None, None, model).mode == "fp8"
     sizes, axis = LAYOUTS[layout]
@@ -136,14 +135,15 @@ def test_low_precision_training_is_refused_under_tp_pp_cp_before_the_split(kind,
 
 
 @pytest.mark.parametrize("kind", sorted(BUILDERS))
-def test_low_precision_training_alone_or_with_dp_is_not_refused(kind):
+def test_low_precision_training_alone_with_dp_or_cp_is_not_refused(kind):
     model = BUILDERS[kind]()
-    for fsdp2 in (False, True):
+    for cp, fsdp2 in ((1, False), (1, True), (2, False), (2, True)):
         caps.check_layout(
-            ParallelLayout(1, 2, 2, fsdp2),
+            ParallelLayout(tp = 1, dp = 2, world = 2 * cp, fsdp2 = fsdp2, cp = cp),
             None,
             model,
             types.SimpleNamespace(packing = False),
+            cp_backend = "ulysses",
         )
 
 

@@ -21,6 +21,7 @@ import datetime
 import functools
 import logging
 import os
+import re
 import threading
 import time
 
@@ -657,6 +658,7 @@ def fsdp2_gathered(
     offload_to_cpu = True,
     include = None,
     offload_4bit = False,
+    skip = None,
 ):
     """Yields None for a model FSDP2 does not shard (nothing happens). Otherwise every rank must
     enter; rank 0 sees whole parameters (and yields True), the other ranks yield False and should
@@ -666,7 +668,9 @@ def fsdp2_gathered(
     Packed 4-bit weights stay on their device (a merge dequantizes them there) unless `offload_4bit`:
     they then go, with a CPU copy of their QuantState, to the CPU right after each one is gathered, so
     rank 0 never holds the whole quantized base on its accelerator. A merge brings them back one layer
-    at a time (`merge_4bit_lora_layer_by_layer`)."""
+    at a time (`merge_4bit_lora_layer_by_layer`).
+    `skip`: names of parameters that are not gathered (`weights_read_from_the_checkpoint`); rank 0 sees
+    them without data, on the meta device."""
     _install_table_provenance()  # adapter saves write frozen_tables.json when the model has frozen tables
     if _ACTIVE:
         yield _ACTIVE[-1]
@@ -726,6 +730,12 @@ def fsdp2_gathered(
                 and not (include and include(name, param))
             ):
                 continue
+            if skip and name in skip:
+                if writer:
+                    empty = torch.empty(tuple(param.shape), dtype = param.dtype, device = "meta")
+                    module = owners[id(param)][0][0]
+                    replaced[id(param)] = (param, _rebuild(param, empty, module))
+                continue
             full = _gather_full(param, DTensor)
             if not writer:
                 del full
@@ -756,7 +766,9 @@ def fsdp2_gathered(
         with writes_off_rank0(model, writer_rank if writer else 0):
             yield writer
     except BaseException as exc:
-        failure = exc
+        failure = _as_whole_base_needed(exc) if skip and writer else exc
+        if failure is not exc:
+            raise failure
         raise
     finally:
         if pushed:
@@ -831,6 +843,84 @@ def _merges_onto_dequantized_4bit(model):
     except Exception:
         pass
     return bool(_model_type_needs_dequant_merge_base(model))
+
+
+def weights_read_from_the_checkpoint(model):
+    """Names of the frozen weights that a merged_16bit save of a LoRA reads from the 16-bit checkpoint, so they need not
+    travel to rank 0: most of the model. Empty for the models whose merge reads the live base."""
+    try:
+        from peft.tuners.lora import LoraLayer
+        from peft.utils import ModulesToSaveWrapper
+
+        from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+        from .inkling2 import is_inkling2_config
+        from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
+        from .qat_expert_stacks import _MERGE_BASE_HOOK
+    except Exception:
+        return frozenset()
+    if (
+        not isinstance(model, torch.nn.Module)
+        or _merges_onto_dequantized_4bit(model)
+        or is_gguf_packed_model(model)
+        or is_gguf_dense_load(model)
+        or is_inkling2_config(getattr(model, "config", None))
+        or getattr(model, "_unsloth_reap_report", None)
+        or any({MERGED_WEIGHT_HOOK, _MERGE_BASE_HOOK} & vars(m).keys() for m in model.modules())
+    ):
+        return frozenset()
+    live = set()  # modules whose own weights the merge takes from the model
+    for name, module in model.named_modules():
+        if isinstance(module, LoraLayer):
+            # An adapter that is switched off or already merged leaves its layer to the live weight.
+            active = set(getattr(module, "active_adapters", None) or ())
+            if getattr(module, "merged_adapters", None) or not active & set(module.lora_A):
+                live.add(f"{name}." if name else "")
+        elif isinstance(module, (torch.nn.Embedding, ModulesToSaveWrapper)):
+            live.add(f"{name}.")
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            table = getattr(model, getter)()
+        except Exception:
+            continue
+        live.update(f"{name}." for name, module in model.named_modules() if module is table)
+    live = tuple(live)
+    names = {
+        name
+        for name, param in model.named_parameters()
+        # Norms, biases and scales are small, and trained ones are written from the model.
+        if param.dim() >= 2
+        and not param.requires_grad
+        and ".lora_" not in name
+        and not name.startswith(live)
+    }
+    return frozenset(names)
+
+
+class WholeBaseNeeded(RuntimeError):
+    """The writer's save read a weight `fsdp2_gathered(skip = ...)` left without data."""
+
+
+# torch's own messages, not a path or a repository such as meta-llama/...
+_READ_WITHOUT_DATA = re.compile(r"(?<![\w./-])[Mm]eta(?![\w/-]|\.\w)")
+
+
+def _as_whole_base_needed(error):
+    """`error`, or WholeBaseNeeded when it comes from a weight without data. Named by the writer alone: the other
+    ranks get its message shortened, and must take the same decision."""
+    cause = error
+    while cause is not None:
+        if _READ_WITHOUT_DATA.search(str(cause)):
+            needed = WholeBaseNeeded(
+                "Unsloth: this merge reads base weights that stayed on the cards."
+            )
+            needed.__cause__ = error
+            return needed
+        cause = cause.__cause__ or cause.__context__
+    return error
+
+
+def needs_the_whole_base(error):
+    return WholeBaseNeeded.__name__ in f"{type(error).__name__}: {error}"
 
 
 def merged_save_gather_options(model, save_method):
@@ -917,6 +1007,7 @@ def _gathered_host_bytes(
     include = None,
     offload_to_cpu = True,
     offload_4bit = False,
+    skip = None,
 ):
     """Bytes `fsdp2_gathered` with these options leaves in the writer's host RAM: every selected
     sharded parameter it moves to the CPU, at its full (global) size."""
@@ -931,6 +1022,8 @@ def _gathered_host_bytes(
         if id(param) in seen or not isinstance(param, DTensor) or _is_absmax_holder(name, param):
             continue
         seen.add(id(param))
+        if skip and name in skip:
+            continue
         if trainable_only and not param.requires_grad and not (include and include(name, param)):
             continue
         offload = offload_to_cpu(name, param) if callable(offload_to_cpu) else offload_to_cpu
@@ -946,6 +1039,7 @@ def _cgroup_available_bytes():
     """Bytes left under this process's cgroup memory limits (v2 memory.max - memory.current over the
     cgroup and its parents, v1 memory.limit_in_bytes - memory.usage_in_bytes), or None without one.
     A container (Docker, Kubernetes, Kaggle, Colab) is killed at its limit, not at host RAM."""
+    from .._cgroup_path import cgroup_path_in_mount
 
     def read(path):
         try:
@@ -964,6 +1058,7 @@ def _cgroup_available_bytes():
     for line in lines:
         hierarchy, controllers, path = (line.split(":", 2) + ["", ""])[:3]
         if hierarchy == "0" and controllers == "":
+            path = cgroup_path_in_mount("/sys/fs/cgroup", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup", *parts[:depth])
@@ -975,6 +1070,7 @@ def _cgroup_available_bytes():
                     left.append(limit - used)
         elif "memory" in controllers.split(","):
             # A limit may sit on any ancestor (/job over /job/worker): every level counts, as in v2.
+            path = cgroup_path_in_mount("/sys/fs/cgroup/memory", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup/memory", *parts[:depth])
@@ -1293,6 +1389,7 @@ def fsdp2_export_on_writer(
     offload_4bit = False,
     convert_on = None,
     converts_in_place = False,
+    skip = None,
 ):
     """Every rank must call it. The writer checks gathered weights fit its host RAM (all ranks
     refuse if not), gathers to CPU, alone runs the single-process export; others wait on the
@@ -1303,7 +1400,9 @@ def fsdp2_export_on_writer(
     writer = rank == writer_rank
     refusal = None
     if writer:
-        need = _gathered_host_bytes(model, trainable_only, include, offload_to_cpu, offload_4bit)
+        need = _gathered_host_bytes(
+            model, trainable_only, include, offload_to_cpu, offload_4bit, skip
+        )
         what = "gathered weights"
         if converts_in_place:
             need, what = (
@@ -1336,12 +1435,14 @@ def fsdp2_export_on_writer(
             offload_to_cpu = offload_to_cpu,
             include = include,
             offload_4bit = offload_4bit,
+            skip = skip,
         ) as gathered_writer:
             if gathered_writer is not False:
                 try:
                     with _module_tree_kept(model), _torchao_convert_device(convert_on):
                         outcome = ("ok", run())
                 except BaseException as e:
+                    e = _as_whole_base_needed(e) if skip else e
                     error = e
                     outcome = ("error", f"{type(e).__name__}: {e}")
                 if dist is not None:
@@ -2079,6 +2180,8 @@ def reduce_unsharded_trainable_grads(model):
     managed = False
     for name, param in model.named_parameters():
         if id(param) in seen or not param.requires_grad:
+            continue
+        if getattr(param, "_unsloth_ep", None) is not None:
             continue
         if isinstance(param, DTensor):
             if managed is False:

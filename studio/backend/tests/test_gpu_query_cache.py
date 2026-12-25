@@ -18,6 +18,8 @@ from core.inference.llama_cpp import LlamaCppBackend
 from utils import gpu_memory_events
 from utils.hardware import gpu_query, nvidia
 
+from ._stub_unsloth import stubbed_unsloth
+
 _FAKE = r"""#!{python}
 import json, os, sys, time
 state = json.load(open({state!r}))
@@ -406,11 +408,12 @@ def test_display_after_a_load_reads_afresh_inside_the_ttl(smi, monkeypatch):
 
 
 def test_studio_load_unload_and_training_methods_invalidate():
-    from core.inference import diffusion, inference, orchestrator, video
-    from core.inference import native_audio, sd_cpp_backend
-    from core.rag import embed_llama_server
-    from core.inference import stt_registry
-    from core.training import diffusion_training_service, training
+    with stubbed_unsloth():
+        from core.inference import diffusion, inference, orchestrator, video
+        from core.inference import native_audio, sd_cpp_backend
+        from core.rag import embed_llama_server
+        from core.inference import stt_registry
+        from core.training import diffusion_training_service, training
 
     methods = [
         LlamaCppBackend.load_model,

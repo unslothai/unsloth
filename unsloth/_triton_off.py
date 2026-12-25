@@ -17,6 +17,7 @@ import sysconfig
 
 import torch
 
+from ._linux_cc import ensure_linux_c_compiler
 from ._windows_refused_libraries import _try_again, came_from_refusal, is_refusal
 from .torch_native_fallback import _DRIVER, REFUSED_ENV, _driver_ready, logger
 
@@ -156,6 +157,8 @@ def _does_not_work():
             return False
         _say_refused(error)
         return True
+    # Before the libcuda check: its early return leaves Triton on, which then needs a compiler too.
+    ensure_linux_c_compiler(logger, warn = False)
     if _libcuda_is_linked_later():
         return False
     if _driver_ready():
@@ -164,6 +167,17 @@ def _does_not_work():
             return False
         _say_refused(error)
     return True
+
+
+def _tell_gptqmodel():
+    """gptqmodel imported before unsloth has already noted that Triton works, and would crash at the first forward."""
+    for name, module in list(sys.modules.items()):
+        if module is not None and name.startswith("gptqmodel."):
+            for flag, value in list(vars(module).items()):
+                if value is True and flag.lower().endswith(
+                    ("triton_available", "triton_dequant_available")
+                ):
+                    setattr(module, flag, False)
 
 
 def switch_off():
@@ -188,6 +202,7 @@ def switch_off():
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     # Makes `import triton` raise ModuleNotFoundError; a refused Triton left only submodules behind.
     sys.modules.update(dict.fromkeys(saved), triton = None)
+    _tell_gptqmodel()
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():
             getattr(asked, "cache_clear", int)()

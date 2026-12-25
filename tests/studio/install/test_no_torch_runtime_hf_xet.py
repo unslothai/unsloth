@@ -36,22 +36,25 @@ def _requirement_names(path: pathlib.Path) -> set[str]:
     return names
 
 
-def _hf_xet_requirements(path: pathlib.Path) -> list[Requirement]:
-    out = []
+def _hf_xet_rows(path: pathlib.Path) -> list[Requirement]:
+    lines = [line.strip() for line in path.read_text(encoding = "utf-8").splitlines()]
     if path.suffix == ".toml":
-        for line in path.read_text(encoding = "utf-8").splitlines():
-            text = line.strip().rstrip(",")
-            if text.startswith('"hf-xet') or text.startswith("'hf-xet"):
-                out.append(Requirement(text.strip("\"'")))
-        return out
-    for line in path.read_text(encoding = "utf-8").splitlines():
-        text = line.split("#", 1)[0].strip()
-        if not text or text.startswith("-"):
-            continue
-        req = Requirement(text)
-        if req.name.lower().replace("_", "-") == "hf-xet":
-            out.append(req)
-    return out
+        texts = [
+            line.rstrip(",")[1:-1] for line in lines if line.startswith(('"hf-xet', "'hf-xet"))
+        ]
+    else:
+        texts = [line.split("#", 1)[0].strip() for line in lines]
+    rows = [Requirement(text) for text in texts if text and not text.startswith("-")]
+    return [row for row in rows if row.name.lower().replace("_", "-") == "hf-xet"]
+
+
+def _is_windows_row(row: Requirement) -> bool:
+    """The version for Smart App Control, beside the row for every system."""
+    return 'sys_platform == "win32"' in str(row.marker)
+
+
+def _hf_xet_requirements(path: pathlib.Path) -> list[Requirement]:
+    return [row for row in _hf_xet_rows(path) if not _is_windows_row(row)]
 
 
 def _env(python_version: str, machine: str) -> dict[str, str]:
@@ -125,6 +128,24 @@ def test_hf_xet_floor_is_not_below_the_hub_requirement(path: pathlib.Path):
 
 
 def test_the_four_declarations_agree():
-    pins = {p.name: str(_hf_xet_requirements(p)[0]) for p in ALL_FILES + (PYPROJECT,)}
+    # constraints.txt leaves Windows to its own row there: two rows must not overlap.
+    windows = ' and (sys_platform != "win32" or python_version < "3.12")'
+    pins = {
+        p.name: str(_hf_xet_requirements(p)[0]).replace(windows, "")
+        for p in ALL_FILES + (PYPROJECT,)
+    }
     canonical = {str(Requirement(v)) for v in pins.values()}
     assert len(canonical) == 1, f"hf-xet pins disagree across files: {pins}"
+
+
+@pytest.mark.parametrize("path", (CONSTRAINTS, PYPROJECT), ids = lambda p: p.name)
+def test_windows_rows_only_narrow_the_version_there(path: pathlib.Path):
+    (row,) = [row for row in _hf_xet_rows(path) if _is_windows_row(row)]
+    windows = {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt"}
+    for machine in ("AMD64", "ARM64"):
+        assert row.marker.evaluate({**_env("3.13", machine), **windows})
+    assert not row.marker.evaluate({**_env("3.9", "AMD64"), **windows})
+    assert not row.marker.evaluate(_env("3.13", "x86_64"))
+    assert "1.5.1" not in row.specifier and "2.0" not in row.specifier
+    if path == PYPROJECT:  # constraints.txt asks for nothing
+        assert not row.marker.evaluate({**_env("3.13", "x86"), **windows}), "no wheel, a Rust build"

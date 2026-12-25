@@ -156,8 +156,13 @@ def test_kill_switch():
         ("1", "gfx1100", False),
         ("1", "gfx1150", False),
         ("1", "gfx942", False),
-        ("1", "gfx1201", False),
+        ("1", "gfx1201", True),
+        ("1", "gfx1200", True),
+        ("1", "gfx1030", False),
+        ("0", "gfx1201", False),
         ("all", "gfx1100", True),
+        ("all", "gfx1200", True),
+        ("all", "gfx1030", True),
         ("all", "gfx942", False),
     ],
 )
@@ -198,7 +203,7 @@ def test_pick_config_measured_rule():
 
 def test_routing_rule_matches_measurements():
     mod = _load()
-    # (N, K) -> routed, from the gfx1151 sweep (Linux and Windows agree)
+    # (N, K) -> routed, from the gfx1151 sweep
     measured = {
         (2048, 1024): True,
         (1024, 1024): True,
@@ -209,12 +214,47 @@ def test_routing_rule_matches_measurements():
         (1024, 2560): True,
         (9728, 2560): True,
         (1024, 4096): True,
-        (2560, 4096): False,
-        (4096, 4096): False,
-        (14336, 4096): False,
+        (2560, 4096): True,
+        (4096, 4096): True,
+        (2560, 9728): True,
+        (15360, 3840): True,
+        (4096, 14336): True,
+        (14336, 4096): True,
     }
     for (N, K), want in measured.items():
         assert mod.routed(N, K) is want, (N, K)
+        assert mod.routed(N, K, rdna4 = True) is True
+
+
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+def test_rdna4_settings_and_who_gets_them(monkeypatch):
+    mod = _load()
+    for (N, K), split in {
+        (1024, 1024): 4,
+        (1024, 3072): 8,
+        (2048, 2048): 8,
+        (2560, 2560): 4,
+        (4096, 4096): 4,
+        (2560, 9728): 4,
+        (8192, 2048): 1,
+        (14336, 4096): 1,
+    }.items():
+        assert mod.pick_config(N, K, rdna4 = True) == (64, 64, 2, split, 2), (N, K)
+    for (N, K), split in {
+        (2048, 2048): 1,
+        (2560, 9728): 2,
+        (9728, 2560): 1,
+        (4096, 4096): 1,
+        (2560, 4096): 2,
+    }.items():
+        assert mod.pick_config(N, K) == (16, 256, 2, split, 2), (N, K)
+    assert mod.pick_config(1024, 3072) == (64, 64, 2, 8, 2)
+    for arch, want in (("gfx1200", True), ("gfx1201:xnack-", True), ("gfx1151", False)):
+        monkeypatch.setattr(mod, "_RDNA4", {})
+        props = type("P", (), {"gcnArchName": arch})()
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index, p = props: p)
+        assert mod._rdna4(torch.device("cuda", 0)) is want
+    assert mod._rdna4(torch.device("cpu")) is False
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -302,7 +342,9 @@ _INTERP = textwrap.dedent(
     torch.manual_seed(0)
     for M, N, K, R, cfg, strided in [(4, 96, 160, 32, (32, 64, 4, 1), False), (1, 50, 100, 8, (16, 32, 2, 1), True),
                                      (16, 64, 300, 16, (32, 64, 4, 3), False), (7, 33, 129, 0, (16, 64, 4, 2), True),
-                                     (3, 70, 200, 16, None, True)]:
+                                     (3, 70, 200, 16, None, True), (4, 50, 600, 32, (16, 256, 2, 1, 2), True),
+                                     (2, 50, 600, 32, (16, 256, 2, 2, 2), False),
+                                     (2, 50, 600, 64, (16, 256, 2, 2, 2), False)]:
         dt = torch.float16
         X = torch.randn(M, 2 * K).to(dt)[:, ::2] if strided else torch.randn(M, K).to(dt)
         W = (torch.randn(N, K) * 0.05).to(dt)
@@ -361,23 +403,21 @@ _INTERP = textwrap.dedent(
 )
 
 
-def _gfx1151():
-    if torch.version.hip is None or not torch.cuda.is_available():
-        return False
-    return torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx1151"
+def _radeon():
+    return torch.version.hip is not None and torch.cuda.is_available()
 
 
 def _interpreter_ok():
     # Triton 3.6's interpreter cannot run the split-K loop bound (InterpreterError on a 1-element array);
     # 3.8 can. GPU hosts run the compiled kernel tests below instead.
-    if not _have_triton() or _gfx1151():
+    if not _have_triton() or _radeon():
         return False
     import triton
     return tuple(int(x) for x in triton.__version__.split("+")[0].split(".")[:2]) >= (3, 8)
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_kernel_under_triton_interpreter(tmp_path):
     script = tmp_path / "interp.py"
@@ -434,7 +474,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
     script = tmp_path / "interp_split_k.py"
@@ -452,10 +492,13 @@ def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
 
 
 def _rocm_skinny_gpu():
-    # The GPU tests import the real module: UNSLOTH_ROCM_SKINNY_LINEAR=0 leaves it without Triton.
-    return (
-        os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") != "0" and _gfx1151() and _have_triton()
+    # The production gate on the current card, under the ambient UNSLOTH_ROCM_SKINNY_LINEAR (=0: none, =all: more).
+    if not _radeon() or not _have_triton():
+        return False
+    mod = _load(
+        env = {"UNSLOTH_ROCM_SKINNY_LINEAR": os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")}
     )
+    return mod.skinny_linear_supported(torch.device("cuda", 0))
 
 
 def _cuda_skinny_gpu():
@@ -469,7 +512,7 @@ def _cuda_skinny_gpu():
     return mod.skinny_linear_supported(torch.device("cuda"))
 
 
-gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled gfx1151 ROCm GPU")
+gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled ROCm GPU")
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -492,7 +535,7 @@ def test_gpu_selectors_honour_the_kill_switches(monkeypatch, hip, mode, want):
 
 @pytest.mark.skipif(
     not (_rocm_skinny_gpu() or _cuda_skinny_gpu()),
-    reason = "needs an enabled gfx1151 ROCm GPU or an NVIDIA card the CUDA gate takes",
+    reason = "needs an enabled ROCm GPU or an NVIDIA card the CUDA gate takes",
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("M", [1, 2, 4, 8, 16])
@@ -605,7 +648,7 @@ def test_wrapper_subclass_weights_keep_their_own_matmul(monkeypatch):
     mod = _load()
     ran = []
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
-    monkeypatch.setattr(mod, "routed", lambda n, k: True)
+    monkeypatch.setattr(mod, "routed", lambda n, k, rdna4 = False: True)
     for name in ("skinny_linear", "_launch"):
         monkeypatch.setattr(mod, name, lambda *a, **k: ran.append(1), raising = False)
     if mod.triton is None:
