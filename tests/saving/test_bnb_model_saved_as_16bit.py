@@ -68,7 +68,11 @@ def _merge(model, want):
             if "lora_" in name:
                 param.fill_(0.05)
     want[Q_PROJ] = want[Q_PROJ] + 4 * 0.05 * 0.05
-    return lora.merge_and_unload()
+    merged = lora.merge_and_unload()
+    # The first forward moves an 8-bit layer's scales from its weight to the layer.
+    with torch.no_grad():
+        merged(input_ids = torch.tensor([[1, 2, 3]]))
+    return merged
 
 
 def _check(

@@ -53,20 +53,26 @@ def _method(quant):
     return str(getattr(method, "value", method)).lower().replace("_", "-")
 
 
-def _bnb_params(model):
-    """(name, param) of every weight bitsandbytes holds as 4-bit or 8-bit codes, also after merge_and_unload()."""
+def _bnb_weights(model):
+    """(name, param, scale) of every weight bitsandbytes holds as codes, also after merge_and_unload(). `scale` is the
+    row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
     if _method(_quantization_config(model)) != "bitsandbytes":
         return
-    for name, param in model.named_parameters():
-        if (
-            getattr(param, "quant_state", None) is not None
-            or getattr(param, "SCB", None) is not None
-        ) and not param.is_floating_point():
-            yield name, param
+    seen = set()
+    for prefix, module in model.named_modules():
+        for name, param in module.named_parameters(recurse = False):
+            if param.is_floating_point() or id(param) in seen:
+                continue
+            scale = getattr(param, "SCB", None)
+            if scale is None and param.dtype == torch.int8:
+                scale = getattr(getattr(module, "state", None), "SCB", None)
+            if scale is not None or getattr(param, "quant_state", None) is not None:
+                seen.add(id(param))
+                yield f"{prefix}.{name}" if prefix else name, param, scale
 
 
 def has_bnb_weights(model):
-    return next(_bnb_params(model), None) is not None
+    return next(_bnb_weights(model), None) is not None
 
 
 def _dense_bnb_state_dict(model, dtype):
@@ -79,14 +85,14 @@ def _dense_bnb_state_dict(model, dtype):
         "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
     )
     out = model.state_dict()
-    for name, param in _bnb_params(model):
+    for name, param, scale in _bnb_weights(model):
         base, _, _ = name.rpartition(".")
-        if getattr(param, "quant_state", None) is not None:
+        if scale is None:
             dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
             # A fused expert stack keeps its 3D shape beside the quant state.
             dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
         else:
-            dense = param.data.float() * (param.SCB.to(param.device).view(-1, 1) / 127.0)
+            dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
         for key in [k for k in out if k.startswith(name + ".")]:
             del out[key]
         out.pop(f"{base}.SCB", None)
