@@ -381,6 +381,7 @@ import {
   codeToolsOn,
   settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
+  withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
   forkBoundaryAnchor,
@@ -2634,7 +2635,7 @@ export const Thread: FC<{
     [viewportRef, runtimeThreadId],
   );
 
-  // plain-text copy skips styled data that consumes over 99% of long-thread copy time.
+  // our own copy skips styled data that consumes over 99% of long-thread copy time.
   // thread-fast-copy.ts falls back to browser copying unless the substitution is invisible.
   useEffect(() => {
     if (!viewportEl) return;
@@ -4816,7 +4817,7 @@ const Composer: FC<{
       pendingSettingsIds.delete(settingsId);
       discardQueuedChatRunSettings(settingsId);
     };
-    return {
+    const target: PromptQueueTarget = {
       getDocumentThreadId: () => {
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
@@ -4838,6 +4839,10 @@ const Composer: FC<{
           for (const id of getQueueThreadIds()) {
             markThreadIncognito(id);
           }
+        }
+        // Before the prompt's files are prepared: Python is only given them while Tools is on.
+        if (runSettingsAtQueueStart.deepResearchEnabled && target.researchStarted()) {
+          target.consumeDeepResearch();
         }
         const settingsId = registerQueuedChatRunSettings(
           getQueueThreadIds(),
@@ -5009,9 +5014,10 @@ const Composer: FC<{
       },
       temporary: incognitoAtQueueStart,
       consumeDeepResearch: () => {
-        runSettingsAtQueueStart.deepResearchEnabled = false;
+        Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart));
       },
     };
+    return target;
   }, [aui, referenceThreadId]);
 
   // Whether a pending start will be refused, so a retry replaces it instead of being deduped.
