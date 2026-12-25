@@ -375,7 +375,7 @@ def _timezone_headers(request: Request) -> dict[str, str]:
 
 
 def _answer(run: dict[str, Any]) -> dict[str, Any]:
-    """Keeps only a reply being continued from the sent messages, so answers stay small."""
+    """Of the messages sent, only a reply being continued: a reload of the page reads that one back."""
     request = run["requestPayload"]
     messages = request.get("messages") if isinstance(request, dict) else None
     if not isinstance(messages, list):
