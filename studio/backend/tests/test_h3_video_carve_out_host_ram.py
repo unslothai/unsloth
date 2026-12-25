@@ -98,7 +98,6 @@ def test_a_lora_loads_where_the_model_does(host, card, monkeypatch, merged):
     if not merged:
         _gate(loras_active = True)
         return
-    # Merged into the bf16 denoiser, which does not fit.
     monkeypatch.setenv(v.video_lora.SIDE_BRANCH_ENV, "0")
     with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
         _gate(loras_active = True)
