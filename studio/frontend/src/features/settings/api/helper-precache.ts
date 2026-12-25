@@ -4,8 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-const HELPER_PRECACHE_EVENT = "unsloth-helper-precache-change";
-
 export type HelperPrecacheSettings = {
   enabled: boolean;
   defaultEnabled: boolean;
@@ -23,16 +21,6 @@ type ApiHelperPrecacheSettings = {
 let cachedHelperPrecache: HelperPrecacheSettings | null = null;
 let inFlightHelperPrecache: Promise<HelperPrecacheSettings> | null = null;
 
-export function subscribeHelperPrecacheSettings(
-  listener: (settings: HelperPrecacheSettings) => void,
-) {
-  const handleChange = (event: Event) => {
-    listener((event as CustomEvent<HelperPrecacheSettings>).detail);
-  };
-  window.addEventListener(HELPER_PRECACHE_EVENT, handleChange);
-  return () => window.removeEventListener(HELPER_PRECACHE_EVENT, handleChange);
-}
-
 function fromApi(settings: ApiHelperPrecacheSettings): HelperPrecacheSettings {
   return {
     enabled: settings.enabled,
@@ -43,9 +31,6 @@ function fromApi(settings: ApiHelperPrecacheSettings): HelperPrecacheSettings {
 
 function cacheHelperPrecache(settings: HelperPrecacheSettings) {
   cachedHelperPrecache = settings;
-  window.dispatchEvent(
-    new CustomEvent(HELPER_PRECACHE_EVENT, { detail: settings }),
-  );
   return settings;
 }
 

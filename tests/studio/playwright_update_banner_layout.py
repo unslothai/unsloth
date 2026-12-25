@@ -1400,7 +1400,7 @@ def main() -> int:
                 ("**/api/inference/status", CHAT_LOADED),
                 ("**/api/inference/images/status", NOTHING_DIFFUSION),
                 ("**/api/inference/video/status", NOTHING_VIDEO),
-                ("**/api/inference/audio/stt/status", NOTHING_STT),
+                ("**/api/inference/audio/stt/status*", NOTHING_STT),
             ):
                 context.route(pattern, stub(payload))
             page = context.new_page()
