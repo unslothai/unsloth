@@ -84,8 +84,10 @@ def _make_base(directory):
     )
     torch.manual_seed(0)
     model = Qwen3ForCausalLM(config).to(torch.bfloat16)
-    model.save_pretrained(directory)
-    tokenizer.save_pretrained(directory)
+    # Written before the ranks start: transformers 5 writes a checkpoint on rank 0 only.
+    for path, limit in ((directory, "5GB"), (f"{directory}_in_four", "200KB")):
+        model.save_pretrained(path, max_shard_size = limit)
+        tokenizer.save_pretrained(path)
 
 
 def _load(
@@ -341,8 +343,6 @@ def _run_cases(rank, world_size, base, out):
 
     def p_broken():
         # The first upload stops halfway: the second leaves the files of an undisturbed one in the repository.
-        import shutil
-
         import unsloth_zoo.saving_utils as zoo
 
         remote, uploads, merged_shards = {}, [], []
@@ -360,17 +360,7 @@ def _run_cases(rank, world_size, base, out):
             def list_repo_files(self, **kwargs):
                 return sorted(remote)
 
-        small = os.path.join(out, f"small_{tag}")
-        shutil.copytree(base, small)
-        from transformers import AutoModelForCausalLM
-
-        for name in os.listdir(small):
-            if name.endswith(".safetensors"):
-                os.remove(os.path.join(small, name))
-        AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16).save_pretrained(
-            small, max_shard_size = "200KB"
-        )
-        model, tokenizer = _load(small)
+        model, tokenizer = _load(f"{base}_in_four")
         if sharded:
             model = _shard(model, world_size)
         weight = "model.layers.0.mlp.down_proj.base_layer.weight"
