@@ -1353,8 +1353,10 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     """One file under ``name``: plain LoRA via ``pipe.load_lora_weights``, LoKR modules as ``KronLinear`` slots."""
     from .diffusion_lora_addmm import install as _install_lora_addmm
+    from .diffusion_lora_addmm import prepare as _prepare_lora_sum
 
     _install_lora_addmm()  # unfolded adapters add their delta in the B GEMM's epilogue
+    _prepare_lora_sum()
     _remember_requires_grad(pipe)
     if family not in NORMALIZED_FAMILIES:
         check_alphas(path, name)  # the normalised families fold alpha themselves

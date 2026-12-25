@@ -803,6 +803,13 @@ def _this_device() -> str:
     return "this Mac" if sys.platform == "darwin" else "this device"
 
 
+def _shares_ram(device: Any) -> bool:
+    if str(device).split(":", 1)[0] != "cuda":
+        return False
+    from core.inference.host_pinning import rocm_is_integrated
+    return bool(rocm_is_integrated(device))
+
+
 def _staged_from_file(config: dict) -> bool:
     """Only ``video_ltx25.stage_encoder_on_apple`` loads a non-resident encoder on MPS, and only ``stage_encoder_on_linux``
     a ``hosted_only`` one on CUDA."""
@@ -2186,7 +2193,7 @@ def _run_encode_on(
         set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
     # Unified memory too: Module.to("cpu") would replace the file view with a private copy.
-    repoints = _discrete_card(device) or _staged_from_file(config)
+    repoints = _discrete_card(device) or _staged_from_file(config) or _shares_ram(device)
     whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:

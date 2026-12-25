@@ -100,9 +100,12 @@ setup_fail() {
 
 # ── Helper: can the controlling terminal actually be opened for reading? ──
 # `test -r` passes in containers where open() fails with ENXIO; probe with a real open.
-# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process).
+# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process). Not this script's own
+# input: install.sh always gives it /dev/null, and says here whether its own input was that too.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "$_UNATTENDED" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _is_verbose() {
@@ -1011,6 +1014,15 @@ _cg_rel() {
     return 0
 }
 
+# "/../..": our group sits under names the namespace hides; take the cgroup.procs listing this shell.
+_cg_find() {
+    local _root=$1 _point=$2 _rel=${3%/} _found
+    [[ "$_root" =~ ^(/\.\.)+$ ]] || return 0
+    _found=$(grep -lxs "$$" "$_point"${_root//../*}"$_rel/cgroup.procs" | head -n 1) || true
+    _found=${_found%/cgroup.procs}
+    printf '%s' "${_found#"$_point"}"
+}
+
 # Every containing mount is inspected and the smallest allowance wins (nested rootless podman).
 _cg_pick_mounts() {
     local _rel=$1 _root _point _droot _any="" _firstroot="" _firstpoint=""
@@ -1059,6 +1071,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v2rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v2rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.current")
             for _name in memory.max memory.high; do
@@ -1074,6 +1087,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v1rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v1rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.usage_in_bytes")
             _limit=$(_cg_limit "$(_cg_read "$_dir/memory.limit_in_bytes")")

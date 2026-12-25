@@ -22,7 +22,7 @@ import {
   curatedRowLabelFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
-import { useDenseQuantSchemes, useHostClass } from "@/hooks/use-host-class";
+import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
@@ -285,6 +285,7 @@ function quantPick(
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const host = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -307,10 +308,10 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     return [
       ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
       ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
+        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
       ),
     ];
-  }, [host, denseQuantSchemes, deviceModels]);
+  }, [host, denseQuantSchemes, slowRows, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null &&
     (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());

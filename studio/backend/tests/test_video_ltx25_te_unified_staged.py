@@ -85,11 +85,12 @@ def _load_gguf(
     **load_kwargs,
 ):
     import core.inference.video as video_mod
+    from core.inference.diffusion_memory import apu_pool_is_card
 
     started: list[dict] = []
 
     def _start(**kwargs):
-        started.append(kwargs)
+        started.append({**kwargs, "as_card": apu_pool_is_card()})
         client = tvb._FakeLtx25Encoder()
         client.config = {"te_quant": kwargs["te_quant"], "resident": kwargs["resident"]}
         return client
@@ -136,13 +137,14 @@ def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
     assert status["loaded"] is True
     assert [k["resident"] for k in started] == [False]
     assert [k.get("hosted_only") for k in started] == [True]
+    assert [k["as_card"] for k in started] == [False]  # every other weight stays on the GPU
     assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
 
 
 # On the card the decode of the default clip ran out of memory in both: the desktop holds 2.8 GB; it holds 1 GB and a
 # LoRA of 643 MiB is loaded with the model.
 @pytest.mark.parametrize("free_gib, lora_mib", [(28.4, 0), (30.2, 643)])
-def test_a_load_whose_clip_would_not_fit_is_refused(
+def test_a_load_whose_clip_would_not_fit_uses_the_ram_beside_the_gpus_half(
     fake_runtime,  # noqa: F811
     monkeypatch,
     tmp_path,
@@ -157,8 +159,14 @@ def test_a_load_whose_clip_would_not_fit_is_refused(
         pool_free_gib = free_gib,
         avail_ram_gib = 55.0,
     )
+    size = _UD_Q4_K_XL_BYTES + (lora_mib << 20)
+    backend, status, started = _load_gguf(monkeypatch, tmp_path, gguf_bytes = size)
+    assert status["loaded"] is True
+    assert [(k["as_card"], k.get("hosted_only")) for k in started] == [(True, None)]
+    assert backend._state.clip_room_mib is None
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD", "0")
     with pytest.raises(RuntimeError, match = "unified memory"):
-        _load_gguf(monkeypatch, tmp_path, gguf_bytes = _UD_Q4_K_XL_BYTES + (lora_mib << 20))
+        _load_gguf(monkeypatch, tmp_path, gguf_bytes = size)
 
 
 def test_a_48_gb_linux_cuda_unified_host_loads_the_default_ltx25_gguf(
@@ -178,6 +186,7 @@ def test_a_48_gb_linux_cuda_unified_host_loads_the_default_ltx25_gguf(
     assert status["loaded"] is True
     assert [k["resident"] for k in started] == [False]
     assert [k.get("hosted_only") for k in started] == [True]
+    assert [k["as_card"] for k in started] == [False]  # every other weight stays on the GPU
     assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
 
 
@@ -255,6 +264,9 @@ def test_loads_that_stay_refused(
     monkeypatch,
     tmp_path,
 ):
+    monkeypatch.setenv(
+        "UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD", "0"
+    )  # its own tests: test_video_apu_pool_offload.py
     # 32 GB Linux Ryzen AI (15.6 GiB pool): still too small even with staged TE.
     _unified_linux_host(
         monkeypatch,
