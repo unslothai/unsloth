@@ -13,6 +13,7 @@ off / on).
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
 import types
@@ -141,6 +142,14 @@ def _dense_attention_ok(module) -> bool:
         getattr(config, "model_type", None) in _DENSE_TEXT_TYPES
         and getattr(module, "is_causal", True)
         and not getattr(config, "attention_dropout", 0)
+    )
+
+
+def _scales_by_stream_offset(cls) -> bool:
+    # transformers < 5.4 scales Ministral 3 queries by cache_position: the offset in the shared stream, not in the answer.
+    return (
+        cls.__name__ == "Ministral3Attention"
+        and "cache_position" in inspect.signature(cls.forward).parameters
     )
 
 
@@ -1081,6 +1090,8 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         if not callable(forward) or getattr(forward, "_unsloth_gated", False):
             return False
         found.append(module)
+    if any(_scales_by_stream_offset(cls) for cls in {type(m) for m in found}):
+        return False
     mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False

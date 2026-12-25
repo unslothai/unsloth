@@ -4,6 +4,7 @@
 """GRPO shares the prompt between its answers on Ministral 3, Qwen3-VL and Muse Glimmer (text prompts): log-probs and
 gradients match every answer run on its own. CPU flex has no backward, so the grad test uses a dense mask."""
 
+import inspect
 import sys
 from pathlib import Path
 
@@ -113,10 +114,22 @@ def _eager_kernel(monkeypatch):
         yield
 
 
-def _model(family, **text):
+def _ministral3_attention():
+    from transformers.models.ministral3 import modeling_ministral3
+    return modeling_ministral3.Ministral3Attention
+
+
+def _model(
+    family,
+    stream_offset_ok = False,
+    **text,
+):
     build, needs = FAMILIES[family]
     if not hasattr(transformers, needs):
-        pytest.skip(f"transformers {transformers.__version__} has no {needs}")
+        pytest.skip(reason = f"transformers {transformers.__version__} has no {needs}")
+    if family == "ministral3" and not stream_offset_ok:
+        if "cache_position" in inspect.signature(_ministral3_attention().forward).parameters:
+            pytest.skip(reason = "this transformers scales Ministral 3 queries by the stream offset")
     cls, config = build(**text)
     torch.manual_seed(0)
     model = (
@@ -207,3 +220,23 @@ def test_plain_forward_is_unchanged(family):
         assert pg.prefix_seg_info_applied(model) is True
         after = model(input_ids = ids, use_cache = False).logits
     assert torch.equal(before, after)
+
+
+def test_ministral3_scaled_by_the_stream_offset_is_refused(monkeypatch):
+    model = _model("ministral3", stream_offset_ok = True)
+    attention = _ministral3_attention()
+    stock = attention.forward
+
+    def forward(
+        self,
+        *args,
+        cache_position = None,
+        **kwargs,
+    ):
+        return stock(self, *args, **kwargs)
+
+    if "cache_position" not in inspect.signature(stock).parameters:
+        monkeypatch.setattr(attention, "forward", forward)
+    before = attention.forward
+    assert pg.prefix_seg_info_applied(model) is False
+    assert attention.forward is before
