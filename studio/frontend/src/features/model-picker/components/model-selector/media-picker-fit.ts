@@ -14,8 +14,25 @@ import {
 
 export type PickerFitStatus = GgufFitClass | VramFitStatus | "offload";
 
-/** Listing offloadable media keeps Auto's pick; a host pool is never a second allowance. */
+/** No verdict while the one it would get depends on what the backend has not answered yet. */
 export function curatedPickerFit(
+  repoId: string,
+  catalog: CatalogGroup[],
+  budget: DeviceBudget,
+) {
+  const fit = settledPickerFit(repoId, catalog, budget);
+  if (!fit || budget.mediaCapabilitiesPending !== true) return fit;
+  const capable = settledPickerFit(repoId, catalog, {
+    ...budget,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+  });
+  return capable && capable.status !== fit.status
+    ? { ...capable, status: null, ramGb: undefined }
+    : fit;
+}
+
+function settledPickerFit(
   repoId: string,
   catalog: CatalogGroup[],
   budget: DeviceBudget,

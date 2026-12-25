@@ -200,6 +200,9 @@ from core.inference.llama_server_args import (
     memory_state_satisfies_settings,
     fit_is_effectively_on,
     fit_target_margin_in,
+    iter_flag_values,
+    last_flag_text,
+    last_toggle,
     MANAGED_DIO_FLAGS,
     no_reserve_requires_dio,
     keep_resident_lock_applicable,
@@ -1426,15 +1429,13 @@ def _llama_line_is_warning_or_error(line: str, line_lower: str) -> bool:
 def _log_shows_load_stages(argv, environ) -> bool:
     """True when llama-server logs at trace verbosity or above, the only levels that mark the load stages."""
     verbosity = None
-    args = [str(a) for a in argv] if isinstance(argv, (list, tuple)) else []
-    for i, arg in enumerate(args):
-        flag, (_name, eq, value) = _flag_name(arg), arg.partition("=")
+    args = argv if isinstance(argv, (list, tuple)) else ()
+    for flag, value in iter_flag_values(args, _LOG_VERBOSITY_FLAGS):
         if flag == "--log-disable":
             return False
         if flag in ("-v", "--verbose", "--log-verbose"):
             verbosity = sys.maxsize
-        elif flag in ("-lv", "--verbosity", "--log-verbosity"):
-            value = value if eq else (args[i + 1] if i + 1 < len(args) else "")
+        else:
             try:
                 verbosity = int(value)
             except ValueError:
@@ -1651,15 +1652,7 @@ def _extra_weight_file_bytes(argv, env: Optional[Mapping[str, str]] = None) -> i
     the ``LLAMA_ARG_*`` env first and lets argv override it, so ``env`` is the one the child got."""
     tokens = [str(token) for token in argv] if isinstance(argv, (list, tuple)) else []
     env_map = env or {}
-    projector: Optional[str] = None
-    for index, token in enumerate(tokens):
-        if _flag_name(token) not in ("--mmproj", "-mm"):
-            continue
-        _, eq, value = token.partition("=")
-        if eq:
-            projector = value
-        elif index + 1 < len(tokens):
-            projector = tokens[index + 1]
+    projector = last_flag_text(tokens, ("--mmproj", "-mm"))
     if projector is None:
         projector = (env_map.get("LLAMA_ARG_MMPROJ") or "").strip() or None
     drafter, remote = _extra_args_mtp_draft_source(tokens, env_map)
@@ -1890,7 +1883,7 @@ _HAS_ANSWER_ARTIFACT = re.compile(
 
 _FENCE_RUN_RE = re.compile(r"(?<!`)(?P<backticks>`{3,})(?!`)|(?<!~)(?P<tildes>~{3,})(?!~)")
 # One list marker may precede the quote: "- > ```py" is a quote in a list item.
-_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])?[ \t]*(?:>[ \t]?)+")
+_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?(?:>[ \t]?)+")
 # Language token that makes an inline run an opener; never ends in a dot so "here." is prose.
 _FENCE_INFO_STRING_RE = re.compile(r"[A-Za-z][\w+#-]*(?:\.[\w+#-]+)*")
 # A fence on a list-marker line is block level, so the prose rules below do not apply.
@@ -7780,16 +7773,12 @@ def _spilled_decode_threads(
     if n_threads is not None and n_threads > 0:
         requested = int(n_threads)
     args = [str(arg) for arg in extra_args] if extra_args else []
-    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+    if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS):
         return None
-    for i, arg in enumerate(args):
-        name, _, inline = arg.partition("=")
-        if name not in _THREAD_OVERRIDE_FLAGS:
-            continue
-        value = inline if inline else (args[i + 1] if i + 1 < len(args) else "")
+    for _flag, value in iter_flag_values(args, _THREAD_OVERRIDE_FLAGS):
         try:
             requested = int(value.strip())
-        except (TypeError, ValueError):
+        except ValueError:
             continue
     physical: Optional[int] = None
     logical: Optional[int] = None
@@ -7869,11 +7858,7 @@ def _argv_puts_moe_experts_on_cpu(argv: Iterable[str], env: Mapping[str, str]) -
     args = [str(a) for a in argv]
     if _args_put_experts_on_cpu(args, env):
         return True
-    values = []
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in {"-ot", "--override-tensor"}:
-            _, eq, inline = raw.partition("=")
-            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    values = [value for _, value in iter_flag_values(args, {"-ot", "--override-tensor"})]
     values.append(str(env.get("LLAMA_ARG_OVERRIDE_TENSOR") or ""))
     return any(
         "exps" in part.rsplit("=", 1)[0] and _override_targets_host(part)
@@ -7893,7 +7878,7 @@ def _apple_cpu_moe_threads(
     if sys.platform != "darwin" or str(env.get(APPLE_FAST_CORES_ENV, "")).strip() == "0":
         return None
     args = [str(arg) for arg in argv]
-    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+    if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS):
         return None
     user_named_moe_placement = any(
         _flag_name(a) in {"--cpu-moe", "-ncmoe", "--n-cpu-moe", "-ot", "--override-tensor"}
@@ -7935,7 +7920,7 @@ def _small_smt_host_threads(extra_args: Optional[Iterable[str]] = None) -> Optio
     """Every logical CPU on an unrestricted host with at most 2 physical cores and SMT, where llama.cpp's physical-core
     default leaves the siblings idle; None elsewhere or with an explicit -C / --cpu-mask."""
     args = [str(arg) for arg in extra_args] if extra_args else []
-    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+    if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS):
         return None
     try:
         import psutil
@@ -7985,7 +7970,7 @@ def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) 
     except Exception:
         logical = os.cpu_count()
     args = [str(arg) for arg in extra_args] if extra_args else []
-    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+    if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS):
         return None
     # llama.cpp reads no cgroup quota and _restricted_cpu_count sees only v2 cpu.max.
     quota_threads: Optional[int] = None
@@ -8422,7 +8407,7 @@ def _without_flag_values(args: Sequence[str], flag: str) -> list:
         if skip:
             skip = False
             continue
-        if _preempt.flag_name(raw) == flag:
+        if _flag_name(str(raw)) == flag:
             skip = "=" not in str(raw)
             continue
         out.append(raw)
@@ -8966,13 +8951,7 @@ def _reasoning_preserve_from_args_or_env(
 ) -> Optional[bool]:
     """The user's --[no-]reasoning-preserve choice, else None: last flag wins, as in
     llama.cpp's parser, and the extras beat the inherited LLAMA_ARG_REASONING_PRESERVE."""
-    choice: Optional[bool] = None
-    for raw in extra_args or ():
-        flag = _flag_name(str(raw))
-        if flag == "--reasoning-preserve":
-            choice = True
-        elif flag == "--no-reasoning-preserve":
-            choice = False
+    choice = last_toggle(extra_args, ("--reasoning-preserve",), ("--no-reasoning-preserve",))
     if choice is not None:
         return choice
     value = env.get("LLAMA_ARG_REASONING_PRESERVE")
@@ -9040,13 +9019,8 @@ def _kv_offload_from_args(
             enabled = False
         elif value in _LLAMA_ARG_TRUE_VALUES:
             enabled = True
-    for raw in extra_args or ():
-        flag = _flag_name(str(raw))
-        if flag in {"-kvo", "--kv-offload"}:
-            enabled = True
-        elif flag in {"-nkvo", "--no-kv-offload"}:
-            enabled = False
-    return enabled
+    asked = last_toggle(extra_args, ("-kvo", "--kv-offload"), ("-nkvo", "--no-kv-offload"))
+    return enabled if asked is None else asked
 
 
 def _is_positive_int(value: Optional[str]) -> bool:
@@ -9059,17 +9033,12 @@ def _is_positive_int(value: Optional[str]) -> bool:
 
 def _args_place_tensors_on_cpu(extra_args: Optional[Iterable[str]] = None) -> bool:
     """True when extras keep weights on CPU whatever the layer count says; a CPU-MoE or CPU-FFN count counts only when positive (-ncmoe 0 places nothing)."""
-    values = [str(raw) for raw in extra_args or ()]
-    for i, raw in enumerate(values):
-        flag = _flag_name(raw)
-        # Any -ot counts, even if it matches nothing: non-empty is enough, and the pattern is not guessed at.
-        if flag in _CPU_PLACEMENT_PRESENCE_FLAGS:
-            return True
-        if flag in _CPU_MOE_COUNT_FLAGS | _CPU_FFN_COUNT_FLAGS:
-            _, eq, inline = raw.partition("=")
-            if _is_positive_int(inline if eq else (values[i + 1] if i + 1 < len(values) else "")):
-                return True
-    return False
+    values = list(extra_args or ())
+    # Any -ot counts, even one whose pattern matches nothing: presence is enough.
+    return _extra_args_set_any_flag(values, _CPU_PLACEMENT_PRESENCE_FLAGS) or any(
+        _is_positive_int(value)
+        for _, value in iter_flag_values(values, _CPU_MOE_COUNT_FLAGS | _CPU_FFN_COUNT_FLAGS)
+    )
 
 
 def _env_places_tensors_on_cpu(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -9160,13 +9129,8 @@ def _kv_unified_from_args(
     if default:
         # Unsloth's managed --kv-unified is appended after environment parsing and before user extras.
         enabled = True
-    for raw in extra_args or ():
-        flag = _flag_name(str(raw))
-        if flag in {"-kvu", "--kv-unified"}:
-            enabled = True
-        elif flag in {"-no-kvu", "--no-kv-unified"}:
-            enabled = False
-    return enabled
+    asked = last_toggle(extra_args, ("-kvu", "--kv-unified"), ("-no-kvu", "--no-kv-unified"))
+    return enabled if asked is None else asked
 
 
 # llama.cpp forces flash attention off for Grok (KQ logit softcap).
@@ -9323,19 +9287,9 @@ def _user_fit_disabled(
 ) -> bool:
     """Whether the USER has turned llama.cpp's fitter off, last-wins: Unsloth's own token
     comes first and a retry rewrites it, so only a user's later value survives a re-place."""
-    values = [str(arg) for arg in extra_args] if extra_args else []
-    asked: Optional[str] = None
-    inherited = (os.environ if env is None else env).get("LLAMA_ARG_FIT")
-    if inherited is not None and str(inherited).strip():
-        asked = str(inherited).strip()
-    for i, raw in enumerate(values):
-        if _flag_name(raw) not in {"-fit", "--fit"}:
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else "on"
-        if not eq and i + 1 < len(values):
-            value = values[i + 1]
-        asked = value
+    asked = last_flag_text(extra_args, ("-fit", "--fit"))
+    if asked is None:
+        asked = (os.environ if env is None else env).get("LLAMA_ARG_FIT")
     return str(asked).strip().lower() in {"off", "0", "false", "no", "disabled"}
 
 
@@ -9350,14 +9304,7 @@ def _placement_is_fitter_proof(
     for any value but -1, so re-enabling the fitter for a respawn buys nothing."""
     if gpu_layers is not None and gpu_layers >= 0:
         return True
-    values = [str(arg) for arg in extra_args] if extra_args else []
-    for i, raw in enumerate(values):
-        if _flag_name(raw) not in _GPU_LAYER_FLAGS:
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else ""
-        if not eq and i + 1 < len(values):
-            value = values[i + 1]
+    for _flag, value in iter_flag_values(extra_args, _GPU_LAYER_FLAGS):
         value = value.strip().lower()
         if value and value not in _LLAMA_ARG_AUTO_VALUES:
             return True
@@ -9384,25 +9331,22 @@ def _reserved_flash_attn_state(
     return planned
 
 
+def _flash_attn_request(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
+) -> Optional[str]:
+    value = (os.environ if env is None else env).get("LLAMA_ARG_FLASH_ATTN")
+    asked = value if value in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES else None
+    for _flag, value in iter_flag_values(args, {"-fa", "--flash-attn"}):
+        asked = value if value in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES else "on"
+    return asked
+
+
 def _asked_for_auto_flash_attn(
     extra_args: Optional[Iterable[str]] = None, *, env: Optional[Mapping[str, str]] = None
 ) -> bool:
     """``_flash_attn_enabled_from_args`` folds auto into True because it answers what the
     argv will SAY; sizing needs to know nobody has decided yet."""
-    asked: Optional[str] = None
-    value = (os.environ if env is None else env).get("LLAMA_ARG_FLASH_ATTN")
-    if value in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES:
-        asked = value
-    values = [str(arg) for arg in extra_args] if extra_args else []
-    for i, raw in enumerate(values):
-        if _flag_name(raw) not in {"-fa", "--flash-attn"}:
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else "on"
-        if not eq and i + 1 < len(values) and values[i + 1] in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES:
-            value = values[i + 1]
-        asked = value
-    return asked in _LLAMA_ARG_AUTO_VALUES
+    return _flash_attn_request(extra_args, env) in _LLAMA_ARG_AUTO_VALUES
 
 
 def _flash_attn_enabled_from_args(
@@ -9411,48 +9355,19 @@ def _flash_attn_enabled_from_args(
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Resolve llama.cpp's environment and last-wins flash-attention settings."""
-    enabled = default
-    # llama.cpp applies the env before argv, so the CLI still wins.
-    value = (os.environ if env is None else env).get("LLAMA_ARG_FLASH_ATTN")
-    if value in _LLAMA_ARG_FALSE_VALUES:
-        enabled = False
-    elif value in _LLAMA_ARG_TRUE_OR_AUTO_VALUES:
-        enabled = True
-    values = [str(arg) for arg in args] if args else []
-    for i, raw in enumerate(values):
-        if _flag_name(raw) not in {"-fa", "--flash-attn"}:
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else "on"
-        if not eq and i + 1 < len(values) and values[i + 1] in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES:
-            value = values[i + 1]
-        if value in _LLAMA_ARG_FALSE_VALUES:
-            enabled = False
-        elif value in _LLAMA_ARG_TRUE_OR_AUTO_VALUES:
-            enabled = True
-    return enabled
+    asked = _flash_attn_request(args, env)
+    return default if asked is None else asked not in _LLAMA_ARG_FALSE_VALUES
 
 
 def _effective_spec_type(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
     """Display label only: llama.cpp accumulates spec types, so ask _extra_args_requests_mtp for MTP."""
-    args = [str(a) for a in extra_args] if extra_args else []
-    cli_present = False
-    cli_value: Optional[str] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag == "--spec-default":
-            cli_present = True
-            cli_value = "default"
-            continue
-        if flag != "--spec-type":
-            continue
-        cli_present = True
-        cli_value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-    if cli_present:
-        return cli_value
+    asked: Optional[str] = None
+    for flag, value in iter_flag_values(extra_args, ("--spec-default", "--spec-type")):
+        asked = "default" if flag == "--spec-default" else value
+    if asked is not None:
+        return asked
     return (os.environ if env is None else env).get("LLAMA_ARG_SPEC_TYPE")
 
 
@@ -10531,12 +10446,7 @@ def _accumulated_spec_types(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> set:
     """Types accumulate rather than replace, and even --spec-type none only appends, so read them all."""
-    values = []
-    args = [str(a) for a in extra_args] if extra_args else []
-    for i, raw in enumerate(args):
-        _, eq, inline = raw.partition("=")
-        if _flag_name(raw) == "--spec-type":
-            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    values = [value for _, value in iter_flag_values(extra_args, ("--spec-type",))]
     env_value = (os.environ if env is None else env).get("LLAMA_ARG_SPEC_TYPE")
     if env_value:
         values.append(env_value)
@@ -10786,20 +10696,16 @@ def effective_ctx_checkpoints_for_caps(
 
 
 def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) -> bool:
-    """Old binaries without --cache-ram never clear idle slots; an absent flag keeps the default-on clearing; --cache-ram 0 disables it; last-wins."""
-    enabled = bool(supports_cache_ram)
-    for i, arg in enumerate(cmd):
-        if arg == "--cache-ram":
-            # Missing or unreadable --cache-ram value reads as no clearing, not the default; the conservative answer.
-            try:
-                enabled = int(cmd[i + 1]) > 0
-            except (IndexError, TypeError, ValueError):
-                enabled = False
-        elif arg == "--cache-idle-slots":
-            enabled = True
-        elif arg == "--no-cache-idle-slots":
-            enabled = False
-    return enabled
+    """Per llama-server (server-context.cpp): --no-cache-idle-slots or --cache-ram 0 turns it off; -1 is no limit."""
+    asked = last_toggle(cmd, ("--cache-idle-slots",), ("--no-cache-idle-slots",))
+    size = last_flag_text(cmd, _CACHE_RAM_FLAGS)
+    if asked is False or size is None:
+        return bool(supports_cache_ram) if asked is None else asked
+    # Unreadable or "auto" (0 when RAM is short) reads as no clearing.
+    try:
+        return int(size) != 0
+    except ValueError:
+        return False
 
 
 def _mmproj_env_is_audio_only(path: Optional[str]) -> bool:
@@ -10940,16 +10846,7 @@ def _halved_ctx_after_oom(
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
     """Last occurrence wins across both spellings; --no-mmproj-offload keeps the projector in host RAM."""
-    if not extra_args:
-        return None
-    value: Optional[bool] = None
-    for raw in extra_args:
-        flag = _flag_name(str(raw))
-        if flag == "--mmproj-offload":
-            value = True
-        elif flag == "--no-mmproj-offload":
-            value = False
-    return value
+    return last_toggle(extra_args, ("--mmproj-offload",), ("--no-mmproj-offload",))
 
 
 # Env applies before argv; LLAMA_ARG_NO_ form wins on presence, even empty.
@@ -11023,20 +10920,9 @@ def requested_video_fps(
     extra_args: Optional[Sequence[str]] = None, env: Optional[Mapping[str, str]] = None
 ) -> Optional[float]:
     """Argv beats LLAMA_ARG_VIDEO_FPS and the last occurrence wins; underscore spellings such as --video_fps count too; preprocessing must see the rate."""
-    args = [str(a) for a in (extra_args or ())]
-    raw = None
-    for i in range(len(args) - 1, -1, -1):
-        if _flag_name(args[i]) != "--video-fps":
-            continue
-        raw = (
-            args[i].split("=", 1)[1]
-            if "=" in args[i]
-            else (args[i + 1] if i + 1 < len(args) else None)
-        )
-        break
+    raw = last_flag_text(extra_args, ("--video-fps",))
     if raw is None:
-        source = os.environ if env is None else env
-        raw = source.get(_VIDEO_FPS_ENV_VAR)
+        raw = (os.environ if env is None else env).get(_VIDEO_FPS_ENV_VAR)
     try:
         rate = float(raw)
     except (TypeError, ValueError):
@@ -11229,19 +11115,11 @@ def _extra_args_requests_separate_draft(
 
 def _extra_args_spec_draft_n_max(extra_args: Optional[Iterable[str]]) -> Optional[int]:
     """Draft depth from extras (``--spec-draft-n-max`` or legacy ``--draft-max``), else None."""
-    if not extra_args:
-        return None
-    args = [str(a) for a in extra_args]
     found: Optional[int] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag not in ("--spec-draft-n-max", "--draft-max"):
-            continue
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    for _flag, value in iter_flag_values(extra_args, ("--spec-draft-n-max", "--draft-max")):
         try:
             found = int(value)
-        except (TypeError, ValueError):
+        except ValueError:
             continue
     return found
 
@@ -11265,21 +11143,16 @@ def _extra_args_ngram_rows_n_max(
 ) -> int:
     """common_speculative_n_max over the drafterless types the extras name: the depth whose verify rows
     llama-server reserves (server_output_limits). Flags are read in order, as llama.cpp parses them."""
-    args = [str(a) for a in extra_args] if extra_args else []
     mod_n = _NGRAM_MOD_DEFAULT_N_MAX
     size_m = {t: _NGRAM_SIZE_M_DEFAULT for t in _NGRAM_ROWS_SIZE_M_FLAGS.values()}
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
+    flags = ("--spec-default", "--spec-ngram-mod-n-max", *_NGRAM_ROWS_SIZE_M_FLAGS)
+    for flag, value in iter_flag_values(extra_args, flags):
         if flag == "--spec-default":
             mod_n = _NGRAM_MOD_DEFAULT_N_MAX
             continue
-        if flag != "--spec-ngram-mod-n-max" and flag not in _NGRAM_ROWS_SIZE_M_FLAGS:
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
         try:
             v = int(value)
-        except (TypeError, ValueError):
+        except ValueError:
             continue
         if flag == "--spec-ngram-mod-n-max":
             mod_n = max(0, v)
@@ -11336,13 +11209,7 @@ def _fit_target_values(user_args: Iterable[str], env: Optional[Mapping[str, str]
     found = []
     if env and env.get("LLAMA_ARG_FIT_TARGET"):
         found.append(str(env["LLAMA_ARG_FIT_TARGET"]))
-    tokens = [str(a) for a in user_args]
-    for i, raw in enumerate(tokens):
-        _, eq, inline = raw.partition("=")
-        if _flag_name(raw) in ("-fitt", "--fit-target"):
-            value = inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else None)
-            if value is not None:
-                found.append(value)
+    found += [value for _, value in iter_flag_values(user_args, ("-fitt", "--fit-target")) if value]
     return found
 
 
@@ -11689,15 +11556,9 @@ def _extra_args_mtp_draft_source(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> tuple[Optional[str], bool]:
     """Last-wins across remote and local flags, so only the winning flag says whether it is a repo id."""
-    args = [str(a) for a in extra_args] if extra_args else []
     found: Optional[str] = None
     found_remote = False
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag not in _HF_DRAFT_FLAGS and flag not in _LOCAL_DRAFT_FLAGS:
-            continue
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    for flag, value in iter_flag_values(extra_args, {*_HF_DRAFT_FLAGS, *_LOCAL_DRAFT_FLAGS}):
         if value and not value.startswith("-"):
             found = value
             found_remote = flag in _HF_DRAFT_FLAGS
@@ -11797,17 +11658,11 @@ def _extra_args_draft_cache_types(
     """Draft KV cache types (k_type, v_type), each from extras else the
     LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K/_V env, else None (f16). K and V are
     independent: a one-sided override must not apply to both."""
-    args = [str(a) for a in extra_args] if extra_args else []
     k_flags = {"--cache-type-k-draft", "--spec-draft-type-k", "-ctkd"}
     v_flags = {"--cache-type-v-draft", "--spec-draft-type-v", "-ctvd"}
     k_type: Optional[str] = None
     v_type: Optional[str] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag not in k_flags and flag not in v_flags:
-            continue
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    for flag, value in iter_flag_values(extra_args, k_flags | v_flags):
         if not value or value.startswith("-"):
             continue
         if flag in k_flags:
@@ -11868,17 +11723,10 @@ def _extra_args_draft_gpu_layers(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
     """Last-wins over argv, falling back to LLAMA_ARG_N_GPU_LAYERS_DRAFT; None when neither is set."""
-    args = [str(a) for a in extra_args] if extra_args else []
-    last_ngl: Optional[str] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-        if flag in _DRAFT_GPU_LAYER_FLAGS:
-            last_ngl = value
-    if last_ngl is None:
-        last_ngl = (os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS_DRAFT")
-    return last_ngl
+    asked = last_flag_text(extra_args, _DRAFT_GPU_LAYER_FLAGS)
+    if asked is None:
+        asked = (os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS_DRAFT")
+    return asked
 
 
 def _draft_is_split_across_host(
@@ -11927,13 +11775,8 @@ def _draft_card_share_unknown(
     # Each positive count appends draft CPU overrides, so any positive one is a placement.
     if _is_positive_int(source_env.get("LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE")):
         return True
-    args = [str(a) for a in extra_args] if extra_args else []
-    for i, raw in enumerate(args):
-        _, eq, inline = raw.partition("=")
-        if _flag_name(raw) in _DRAFT_N_CPU_MOE_FLAGS and _is_positive_int(
-            inline if eq else (args[i + 1] if i + 1 < len(args) else None)
-        ):
-            return True
+    if any(_is_positive_int(v) for _, v in iter_flag_values(extra_args, _DRAFT_N_CPU_MOE_FLAGS)):
+        return True
     return _draft_is_split_across_host(extra_args, env, n_draft_layers = n_draft_layers)
 
 
@@ -11959,17 +11802,11 @@ def _sidecar_child_ctx(
     # Without -c, --kv-unified-per-slot N sizes the pool to n_parallel * N
     # (tools/server/server.cpp).
     source_env = os.environ if env is None else env
-    tokens = [str(a) for a in args] if args else []
     full_window = str(source_env.get("LLAMA_ARG_CTX_SIZE", "")).strip() == "0"
     if str(source_env.get("LLAMA_ARG_FIT_CTX", "")).strip():
         full_window = False
     per_slot = source_env.get("LLAMA_ARG_KV_UNIFIED_PER_SLOT")
-    for i, raw in enumerate(tokens):
-        flag = _flag_name(raw)
-        if flag not in ("-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"):
-            continue
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+    for flag, value in iter_flag_values(args, _CTX_OVERRIDE_FLAGS):
         if flag == "--kv-unified-per-slot":
             per_slot = value
         elif flag in ("-fitc", "--fit-ctx"):
@@ -11988,12 +11825,9 @@ def _draft_n_ubatch(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[int]:
     """A positive --spec-draft-n-ubatch (env twin overridden by argv), else None."""
-    found = (os.environ if env is None else env).get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
-    tokens = [str(a) for a in args] if args else []
-    for i, raw in enumerate(tokens):
-        _, eq, inline = raw.partition("=")
-        if _flag_name(raw) == "--spec-draft-n-ubatch":
-            found = inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else None)
+    found = last_flag_text(args, ("--spec-draft-n-ubatch",))
+    if found is None:
+        found = (os.environ if env is None else env).get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
     return int(str(found).strip()) if _is_positive_int(found) else None
 
 
@@ -12263,14 +12097,7 @@ def _extra_args_device(
     extra_args: Optional[Iterable[str]], flags: Collection[str]
 ) -> Optional[str]:
     """Return the last value for any device flag in ``flags``."""
-    args = [str(a) for a in extra_args] if extra_args else []
-    value: Optional[str] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag in flags:
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-    return value
+    return last_flag_text(extra_args, flags)
 
 
 def _extra_args_main_device(extra_args: Optional[Iterable[str]]) -> Optional[str]:
@@ -12498,13 +12325,9 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
         value = _extra_args_device(cmd, flags) or ""
         if any(_GPU_DEVICE_TOKEN_RE.match(token.strip()) for token in value.split(",")):
             return True
-    args = [str(a) for a in cmd]
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
-            _, eq, inline = raw.partition("=")
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-            if _GPU_BUFFER_NAME_RE.search(value):
-                return True
+    overrides = iter_flag_values(cmd, _OVERRIDE_TENSOR_FLAGS)
+    if any(_GPU_BUFFER_NAME_RE.search(value) for _, value in overrides):
+        return True
     if _GPU_BUFFER_NAME_RE.search(str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))):
         return True
     return any(
@@ -12527,12 +12350,8 @@ def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str
         value = _extra_args_device(extra_args or (), flags) or ""
         if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
             return True
-    args = [str(a) for a in extra_args or ()]
     values = [str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))]
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
-            _, eq, inline = raw.partition("=")
-            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    values += [value for _, value in iter_flag_values(extra_args, _OVERRIDE_TENSOR_FLAGS)]
     return any(_VULKAN_BUFFER_NAME_RE.search(v) for v in values)
 
 
@@ -12752,12 +12571,7 @@ def _extra_args_split_mode(
     raw = source_env.get("LLAMA_ARG_SPLIT_MODE")
     if raw and str(raw).strip():
         found = str(raw).strip().lower()
-    args = [str(a) for a in extra_args] if extra_args else []
-    for i, arg in enumerate(args):
-        _, _, inline = arg.partition("=")
-        if _flag_name(arg) not in _SPLIT_MODE_FLAGS:
-            continue
-        value = inline if inline else (args[i + 1] if i + 1 < len(args) else "")
+    for _flag, value in iter_flag_values(extra_args, _SPLIT_MODE_FLAGS):
         if value.strip():
             found = value.strip().lower()
     return found
@@ -12772,12 +12586,7 @@ def _extra_args_tensor_split(
     env_value = source_env.get("LLAMA_ARG_TENSOR_SPLIT")
     if env_value and str(env_value).strip():
         raw = str(env_value).strip()
-    args = [str(a) for a in extra_args] if extra_args else []
-    for i, arg in enumerate(args):
-        if _flag_name(arg) not in _TENSOR_SPLIT_FLAGS:
-            continue
-        _, _, inline = arg.partition("=")
-        value = inline if inline else (args[i + 1] if i + 1 < len(args) else "")
+    for _flag, value in iter_flag_values(extra_args, _TENSOR_SPLIT_FLAGS):
         if value.strip():
             raw = value.strip()
     if raw is None:
@@ -12827,15 +12636,10 @@ def _extra_args_n_parallel(
             found = int(str(raw).strip())
         except (TypeError, ValueError):
             pass
-    args = [str(a) for a in extra_args] if extra_args else []
-    for i, arg in enumerate(args):
-        name, _, inline = arg.partition("=")
-        if name not in ("-np", "--parallel"):
-            continue
-        value = inline if inline else (args[i + 1] if i + 1 < len(args) else "")
+    for _flag, value in iter_flag_values(extra_args, ("-np", "--parallel")):
         try:
             found = int(value.strip())
-        except (TypeError, ValueError):
+        except ValueError:
             continue
     return found
 
@@ -12872,24 +12676,18 @@ def _named_batch_sizes(
         values["ubatch"] = int(n_ubatch)
         named["ubatch"] = True
 
-    args = [str(a) for a in extra_args] if extra_args else []
     flags = {
         "-b": "batch",
         "--batch-size": "batch",
         "-ub": "ubatch",
         "--ubatch-size": "ubatch",
     }
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        key = flags.get(flag)
-        if key is None:
-            continue
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    for flag, value in iter_flag_values(extra_args, flags):
+        key = flags[flag]
         try:
             values[key] = int(value)
             named[key] = True
-        except (TypeError, ValueError):
+        except ValueError:
             continue
     return values["batch"], values["ubatch"], named["batch"], named["ubatch"]
 
@@ -14064,13 +13862,8 @@ def _nemochonk_mtp_slim_launch(
 
     def value(flag: str) -> Optional[str]:
         # Only a flag named once, spaced or --flag=value: a user repeat may override Studio's.
-        hits = [i for i, a in enumerate(cmd) if _flag_name(str(a)) == flag]
-        if len(hits) != 1:
-            return None
-        _, eq, inline = str(cmd[hits[0]]).partition("=")
-        if eq:
-            return inline
-        return cmd[hits[0] + 1] if hits[0] + 1 < len(cmd) else None
+        hits = [value for _, value in iter_flag_values(cmd, {flag})]
+        return hits[0] if len(hits) == 1 else None
 
     ub = value("--ubatch-size") or ""
     if (
@@ -14596,23 +14389,11 @@ def _moe_cpu_miss_physical_cores() -> Optional[int]:
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
     """Whether the last --moe-cache-mib in cmd is ``auto``."""
-    args = [str(a) for a in cmd]
-    value = None
-    for i, raw in enumerate(args):
-        name, eq, inline = raw.partition("=")
-        if name == "--moe-cache-mib":
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-    return str(value or "").strip().lower() == "auto"
+    return (last_flag_text(cmd, ("--moe-cache-mib",)) or "").strip().lower() == "auto"
 
 
 def _argv_moe_cache_enabled(cmd: Sequence[str]) -> bool:
-    args = [str(a) for a in cmd]
-    value = None
-    for i, raw in enumerate(args):
-        name, eq, inline = raw.partition("=")
-        if name == "--moe-cache-mib":
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-    text = str(value or "").strip().lower()
+    text = (last_flag_text(cmd, ("--moe-cache-mib",)) or "").strip().lower()
     if text == "auto":
         return True
     try:
@@ -14623,14 +14404,9 @@ def _argv_moe_cache_enabled(cmd: Sequence[str]) -> bool:
 
 def _argv_moe_cpu_share(cmd: Sequence[str]) -> float:
     """The last --moe-cache-cpu-share in cmd, 0 if there is none or it is not a number."""
-    args = [str(a) for a in cmd]
-    value = None
-    for i, raw in enumerate(args):
-        name, eq, inline = raw.partition("=")
-        if name == "--moe-cache-cpu-share":
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    value = last_flag_text(cmd, ("--moe-cache-cpu-share",))
     try:
-        share = float(str(value or "0").strip())
+        share = float(value or "0")
     except ValueError:
         return 0.0
     return share if math.isfinite(share) else 0.0
@@ -15796,7 +15572,7 @@ def _guard_moe_cache_direct_io(
     switch = _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV)
     if switch == "off" or env.get(_MOE_CACHE_DIRECT_IO_ENV):
         return False
-    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+    if not _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return False
     if switch != "on" and not _prebuilt_moe_cache_direct_io_broken(
         binary or (cmd[0] if cmd else None)
@@ -15839,7 +15615,7 @@ def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]
     """Set ``name`` to 0 with no room for the copy; CUDA's DEVICE stops mappings locking RAM pages."""
     if not name or name in env or _MOE_CACHE_MATERIALIZE_ENV in env:
         return False
-    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+    if not _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return False
     env[name] = "0"
     logger.info(
@@ -15871,7 +15647,7 @@ def _nemochonk_moe_prefetch(
     switch = _moe_switch(_NEMOCHONK_MOE_PREFETCH_SWITCH)
     if switch == "off" or architecture != "nemochonk" or _NEMOCHONK_MOE_PREFETCH_ENV in env:
         return False
-    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+    if not _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return False
     if switch != "on" and (backend not in (None, "cuda") or (n_gpus is not None and n_gpus > 1)):
         return False
@@ -16556,14 +16332,8 @@ def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _argv_repack_enabled(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     raw_env = str(env.get("LLAMA_ARG_REPACK") or "").strip().lower()
-    enabled = raw_env not in _LLAMA_ARG_FALSE_VALUES if raw_env else True
-    for raw in cmd:
-        flag = _flag_name(str(raw))
-        if flag in ("-nr", "--no-repack"):
-            enabled = False
-        elif flag == "--repack":
-            enabled = True
-    return enabled
+    asked = last_toggle(cmd, ("--repack",), ("-nr", "--no-repack"))
+    return raw_env not in _LLAMA_ARG_FALSE_VALUES if asked is None else asked
 
 
 def _cpu_repack_moe_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17981,16 +17751,7 @@ def _pin_opt_in_env(
 
 def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     """Whether the launch page-locks the weights (--mlock, or a last-wins --load-mode with mlock)."""
-    locked = False
-    args = [str(a) for a in cmd]
-    for i, a in enumerate(args):
-        if a == "--mlock":
-            locked = True
-        elif a in ("--load-mode", "-lm") and i + 1 < len(args):
-            locked = "mlock" in args[i + 1]
-        elif a.startswith("--load-mode="):
-            locked = "mlock" in a.split("=", 1)[1]
-    return locked
+    return resolve_effective_memory_state(cmd)[0]
 
 
 def _rocm_copies_mapped_experts() -> bool:
@@ -18374,9 +18135,7 @@ def _moe_cache_cpu_share_tokens(
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
-    if any(
-        a == "--moe-cache-cpu-share" or str(a).startswith("--moe-cache-cpu-share=") for a in cmd
-    ):
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-cpu-share",)):
         return []
     source_env = os.environ if env is None else env
     # An argv value would override the user's own env share.
@@ -18902,11 +18661,7 @@ def _main_tensor_overrides(
     add_count(source_env.get("LLAMA_ARG_N_CPU_FFN"), FFN_DENSE_OVERRIDE)
     if n_cpu_moe:
         add_count(str(n_cpu_moe), FFN_EXPS_OVERRIDE)
-    args = [str(a) for a in extra_args or ()]
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    for flag, value in iter_flag_values(extra_args, _CPU_PLACEMENT_FLAGS | _CPU_FFN_COUNT_FLAGS):
         if flag in {"-ot", "--override-tensor"}:
             add_value(value)
         elif flag in _MOE_OFFLOAD_FLAGS - _CPU_MOE_COUNT_FLAGS:
@@ -20202,9 +19957,8 @@ def _extra_args_have_tensor_split(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
 ) -> bool:
     """Presence counts even if unparseable; reads the child env, as the variable is scrubbed earlier."""
-    for token in extra_args or ():
-        if str(token).split("=", 1)[0] in ("--tensor-split", "-ts", "--tensor_split"):
-            return True
+    if _extra_args_set_any_flag(extra_args, _TENSOR_SPLIT_FLAGS):
+        return True
     return bool(str((env or {}).get("LLAMA_ARG_TENSOR_SPLIT", "")).strip())
 
 
@@ -42223,14 +41977,7 @@ class LlamaCppBackend:
             nxt = out[i + 1] if i + 1 < len(out) else None
             return nxt if nxt in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES else None
 
-        effective = None
-        for i, tok in enumerate(out):
-            name = _flag_name(tok)
-            if name in ("--flash-attn", "-fa") and "=" in tok:
-                effective = tok.partition("=")[2]
-            elif name in ("--flash-attn", "-fa"):
-                effective = explicit(i) or "on"
-        if effective not in _LLAMA_ARG_TRUE_OR_AUTO_VALUES:
+        if _flash_attn_request(out, {}) not in _LLAMA_ARG_TRUE_OR_AUTO_VALUES:
             return None
         # A bare flag cannot take =off, so dropping the token disables FA; remove back to front.
         bare_at: list[int] = []
@@ -64570,8 +64317,7 @@ class LlamaCppBackend:
         _args = [str(a) for a in cmd]
         if any(a.startswith("--mmproj") or _flag_name(a) == "-mm" for a in _args):
             # --no-mmproj-offload disables clip.cpp's GPU backend, so the projector holds no VRAM.
-            _off = [a for a in _args if a in ("--mmproj-offload", "--no-mmproj-offload")]
-            if not _off or _off[-1] != "--no-mmproj-offload":
+            if _extra_args_mmproj_offload_value(_args) is not False:
                 return True
         if _extra_args_mtp_draft_path(cmd, env) is None:
             return False
@@ -64590,21 +64336,7 @@ class LlamaCppBackend:
     @staticmethod
     def _cmd_has_gpu_device_pin(cmd: list, env: Optional[Mapping[str, str]] = None) -> bool:
         """True when the effective main or draft ``--device`` pin names a GPU."""
-        main_flags = {"--device", "-dev"}
-        draft_flags = {"--spec-draft-device", "-devd", "--device-draft"}
-        last_main: Optional[str] = None
-        last_draft: Optional[str] = None
-        args = [str(arg) for arg in cmd]
-        for index, raw in enumerate(args):
-            flag = _flag_name(raw)
-            _, equals, inline = raw.partition("=")
-            if flag not in main_flags and flag not in draft_flags:
-                continue
-            value = inline if equals else (args[index + 1] if index + 1 < len(args) else "")
-            if flag in main_flags:
-                last_main = value
-            else:
-                last_draft = value
+        last_main, last_draft = _extra_args_main_device(cmd), _extra_args_draft_device(cmd)
         if last_main is None:
             last_main = (env or {}).get("LLAMA_ARG_DEVICE")
 
@@ -66060,7 +65792,7 @@ class LlamaCppBackend:
         UNSLOTH_MOE_CACHE_WARMUP=0: off."""
         if os.environ.get("UNSLOTH_MOE_CACHE_WARMUP", "1").strip() == "0":
             return
-        if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        if not _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
             return
         t0 = time.monotonic()
         try:
@@ -66268,12 +66000,7 @@ class LlamaCppBackend:
         # llama.cpp: comma-separated paths, FNAME:SCALE on -scaled (older builds: FNAME SCALE).
         args = [str(a).strip() for a in (self._extra_args or ())]
         files: list[str] = []
-        for i, arg in enumerate(args):
-            flag = _flag_name(arg)
-            _, sep, inline = arg.partition("=")
-            if flag not in self._SIDECAR_WEIGHT_FLAGS:
-                continue
-            operand = inline if sep else (args[i + 1] if i + 1 < len(args) else "")
+        for flag, operand in iter_flag_values(args, self._SIDECAR_WEIGHT_FLAGS):
             if not operand:
                 continue
             candidates = [operand]
@@ -66302,13 +66029,9 @@ class LlamaCppBackend:
 
     def _prompt_cache_off(self) -> bool:
         # Caching off makes restores useless; last prompt-cache flag wins, env only when unset.
-        last = None
-        for arg in self._extra_args or ():
-            flag = arg.strip().split("=", 1)[0]
-            if flag in ("--cache-prompt", "--no-cache-prompt"):
-                last = flag
-        if last is not None:
-            return last == "--no-cache-prompt"
+        asked = last_toggle(self._extra_args, ("--cache-prompt",), ("--no-cache-prompt",))
+        if asked is not None:
+            return not asked
         if self._prompt_cache_disabled:
             return True
         if os.environ.get("LLAMA_ARG_NO_CACHE_PROMPT") is not None:
@@ -66356,6 +66079,15 @@ class LlamaCppBackend:
         if gguf_stat is None:
             return None
         launch = self._slot_launch_fingerprint()
+        # Read before the writes: an unload meanwhile clears these.
+        manifest = {
+            "dir": self._slot_save_dir,
+            "binary": self._slot_save_binary,
+            "gguf": str(self._gguf_path),
+            "gguf_stat": gguf_stat,
+            "launch": launch,
+            "long_rope": self._slot_long_rope,
+        }
         # GGUF or sidecar swapped on disk: live KV belongs to old weights, don't persist.
         if self._slot_loaded_identity is not None and self._slot_loaded_identity != (
             gguf_stat,
@@ -66468,15 +66200,7 @@ class LlamaCppBackend:
                 with contextlib.suppress(OSError):
                     (save_dir / entry["filename"]).unlink()
             return None
-        return {
-            "dir": self._slot_save_dir,
-            "binary": self._slot_save_binary,
-            "gguf": str(self._gguf_path),
-            "gguf_stat": gguf_stat,
-            "launch": launch,
-            "long_rope": self._slot_long_rope,
-            "slots": entries,
-        }
+        return {**manifest, "slots": entries}
 
     def restore_slots_for_resume(self, manifest: dict) -> None:
         if not self.is_loaded or not self._slot_save_dir:
@@ -68106,21 +67830,18 @@ class LlamaCppBackend:
             embedding = bool(self.is_embedding_gguf)
         except Exception:
             embedding = False
-        args = [str(a) for a in (self._extra_args or ())]
         # Argv only (load_model strips inherited LLAMA_ARG_POOLING); last-wins, as common/arg.cpp
         # applies them.
         pooling = None
-        for i, raw in enumerate(args):
-            flag = _flag_name(raw)
-            if flag in ("--embedding", "--embeddings"):
-                embedding = True
-            elif flag in ("--rerank", "--reranking"):
-                embedding = True
-                pooling = "rank"
-            elif flag == "--pooling":
-                _, eq, inline = raw.partition("=")
-                value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        rerank = ("--rerank", "--reranking")
+        flags = ("--embedding", "--embeddings", *rerank, "--pooling")
+        for flag, value in iter_flag_values(self._extra_args, flags):
+            if flag == "--pooling":
                 pooling = value.strip().lower() or pooling
+                continue
+            embedding = True
+            if flag in rerank:
+                pooling = "rank"
         if embedding and pooling == "rank":
             route, body = "/rerank", {"query": " ", "documents": [" "]}
         elif embedding and pooling is None and getattr(self, "_pooling_type", None) == 4:

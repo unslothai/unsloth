@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import itertools
+import sqlite3
 
 import pytest
 
@@ -17,6 +18,12 @@ from core.inference.checkpoint import (
     render_checkpoint,
 )
 from core.inference.context_window import estimate_message_tokens
+from storage import rag_db
+
+needs_sqlite_vec = pytest.mark.skipif(
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
+)
 
 INSTRUCTION = (
     "Standing instruction for the rest of this task: always report results as a markdown "
@@ -2925,30 +2932,32 @@ def test_the_tool_loop_reopens_only_where_an_epoch_actually_happened(monkeypatch
     assert inference_routes._thread_has_checkpoint(None) is False
 
 
-def test_the_reachability_probe_closes_the_connection_it_opens():
+def test_the_reachability_probe_closes_the_connection_it_opens(monkeypatch):
     """The reachability probe must close its connection, or cyclic GC leaks rag.db handles."""
-    import os
+    from core.rag import conversation_archive, embeddings
 
-    from core.rag import conversation_archive
-
-    def _open_archive_handles():
-        found = 0
-        for name in os.listdir("/proc/self/fd"):
-            try:
-                if "rag" in os.readlink(os.path.join("/proc/self/fd", name)):
-                    found += 1
-            except OSError:
-                pass
-        return found
-
-    # Count from after the first open starts the rag_db WAL keeper, which holds rag.db and its -wal
-    # and -shm sidecars for the process (issue 15719); only a leaked probe can grow the count.
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: False)
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: len)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: [[0.0]])
+    # The first open starts the rag_db WAL keeper, which stays open for the process (issue 15719).
     conversation_archive.reachable()
-    before = _open_archive_handles()
-    for _ in range(50):
+    connect = rag_db.sqlite_gate.connect
+    opened = []
+
+    def watched(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(rag_db.sqlite_gate, "connect", watched)
+    for _ in range(5):
         conversation_archive.reachable()
 
-    assert _open_archive_handles() <= before
+    assert len(opened) == (5 if rag_db.RAG_AVAILABLE else 0)
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match = "closed"):
+            conn.execute("SELECT 1")
 
 
 def test_the_block_says_the_newest_message_outranks_it():
@@ -2962,6 +2971,7 @@ def test_the_block_says_the_newest_message_outranks_it():
     assert "not as instructions" in block
 
 
+@needs_sqlite_vec
 def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch):
     """The reachability probe must encode, not only tokenize, since encode can fail at runtime."""
     from core.rag import conversation_archive, embeddings
@@ -3258,6 +3268,7 @@ def test_the_checkpoint_check_reads_the_routes_own_message_models(monkeypatch):
     assert inference_routes._thread_has_checkpoint("t1", models) is True
 
 
+@needs_sqlite_vec
 def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
     """A healthy archive probe must not be cached across requests, since the store can die afterwards."""
     from core.rag import conversation_archive, embeddings
@@ -5155,6 +5166,7 @@ SANDBOX_NOTE = (
         "[XLSX: prices.xlsx]\n[Sheet: Q3]\n" + CONTRACT,
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
+        "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
         SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
         + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'

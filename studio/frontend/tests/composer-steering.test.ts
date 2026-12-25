@@ -630,6 +630,7 @@ for (const researched of [true, false]) {
       useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
       useResearchRunStore: { getState: () => ({ claimedThreadIds: { chat: researched } }) },
       compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+      withChatMaxTokens: (chat: unknown) => chat,
       snapshotQueuedChatRunSettings: () => settings,
       chatOwnedSamplingKeys: () => [],
       persistChatModelSelection: { intent: () => 1 },
@@ -693,6 +694,7 @@ async function targetForSelection(
     indexingActiveRef: { current: false },
     useChatRuntimeStore: { getState: () => runtime },
     compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+    withChatMaxTokens: (chat: unknown) => chat,
     snapshotQueuedChatRunSettings: (...args: Parameters<typeof snapshotQueuedChatRunSettings>) => {
       settings = snapshotQueuedChatRunSettings(...args);
       return settings;
