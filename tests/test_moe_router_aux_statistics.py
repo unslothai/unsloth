@@ -189,6 +189,43 @@ def test_statistics_stay_float32_under_autocast(masked):
     torch.testing.assert_close(stats[E : 2 * E], probs, rtol = 1e-5, atol = 0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_experts_are_counted_as_float32_probabilities_rank_them(dtype):
+    """Main's float32 softmax under autocast. A flat router's probabilities tie in bfloat16; its logits do not."""
+    E, k, rows, L = 64, 8, 512, 6
+    logits = [(x.detach() * 0.2).to(dtype) for x in _logits(L, rows, E, torch.float32)]
+    expected = sum(
+        torch.bincount(x.float().softmax(-1).topk(k).indices.reshape(-1), minlength = E)
+        for x in logits
+    )
+    counts = pp_native._router_statistics(tuple(logits), E, k)[:E]
+    assert torch.equal(counts, expected.float())
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
+    """40 layers at 8 per run are 5 top-k and 5 softmax calls, not 40."""
+    E, k, rows, L = 16, 4, 32, 40
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", 8 * rows * E)
+    calls = []
+
+    class Count(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            calls.append(func.overloadpacket.__name__)
+            return func(*args, **(kwargs or {}))
+
+    mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
+    with Count():
+        pp_native._router_statistics(tuple(_logits(L, rows, E, torch.bfloat16)), E, k, mask)
+    assert (calls.count("topk"), calls.count("_softmax")) == (5, 5)
+
+
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
     """Zoo's generated module holds the function wrapped in torch.compile: neither the check at load nor training runs
     the wrapper."""

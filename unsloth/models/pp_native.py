@@ -1055,8 +1055,11 @@ class _LayerStatistics(torch.autograd.Function):
         ctx.save_for_backward(flat, *gates)
         # Off: the probabilities stay in the logits' own dtype, the sums in float32.
         with torch.autocast(gates[0].device.type, enabled = False):
-            weights = torch.softmax(torch.stack(gates), dim = -1)
-            selected = torch.topk(weights, top_k, dim = -1).indices.reshape(-1)
+            stacked = torch.stack(gates)
+            # Not from the probabilities: bfloat16 rounds close ones to ties, which moves up to 11% of the tokens.
+            selected = torch.topk(stacked, top_k, dim = -1).indices.reshape(-1)
+            weights = torch.softmax(stacked, dim = -1)
+            del stacked
             per_token = weights.sum(dim = 0, dtype = torch.float32)
             if flat is None:
                 taken = per_token.new_ones(()).expand(selected.numel())
