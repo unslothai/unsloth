@@ -29,6 +29,7 @@ import {
 import {
   awaitThreadScopedSettingsWrite,
   capParamsToLoadedContext,
+  chatOwnedSamplingKeys as heldSamplingKeys,
   inheritedSystemPrompt as newChatInheritedSystemPrompt,
   mergeThreadScopedSettingsIntoRow,
   sendThreadScopedSettingsBeacon,
@@ -203,6 +204,14 @@ function presetIn(
   return { activePreset: preset.name, activePresetSource: same ? getPresetSource(preset.name) : "modified" };
 }
 
+/** What the open chat holds itself, which a model's load leaves alone. */
+export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
+  const held = heldSamplingKeys();
+  const { activeThreadId } = useChatRuntimeStore.getState();
+  const own = activeThreadId !== null && useCompareSettingsStore.getState().maxTokensByChat[activeThreadId] !== undefined;
+  return own && !held.includes("maxTokens") ? [...held, "maxTokens"] : held;
+}
+
 export function withChatMaxTokens<T extends ChatRuntime>(state: T, threadId: string | null | undefined): T {
   const maxTokens = threadId ? useCompareSettingsStore.getState().maxTokensByChat[threadId] : undefined;
   if (maxTokens === undefined) return state;
@@ -293,17 +302,21 @@ function toRow(own: CompareSettings, model?: string, rowId?: string): CompareRow
   return row;
 }
 
+function savedValues(row: CompareRow): Values {
+  const values = normalizeSavedThreadScopedSettings(row) as Values;
+  return typeof row.maxTokens === "number" ? { ...values, maxTokens: row.maxTokens } : values;
+}
+
 function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): CompareSettings | undefined {
   let own: CompareSettings | undefined;
   for (const row of saved as readonly (CompareRow | null | undefined)[]) {
     if (!row?.compare) continue;
     const { preset, changed = [], recommended: follows = [], model } = row.compare;
-    const values: Record<string, unknown> = { ...normalizeSavedThreadScopedSettings(row) };
-    if (typeof row.maxTokens === "number") values.maxTokens = row.maxTokens;
+    const values = savedValues(row);
     const recommended = RECOMMENDED_SAMPLING_KEYS.filter((key) => follows.includes(key));
     const split = (here: boolean): Settings => ({
       values: pick(
-        values as Values,
+        values,
         OWNED_KEYS.filter((key) => changed.includes(key) === here && !follows.includes(key)),
       ),
       recommended: recommended.filter((key) => changed.includes(key) === here),
@@ -315,9 +328,10 @@ function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): 
 }
 
 function recallRecommended(rowId: string, model: string | undefined, settings: ThreadScopedSettings | null | undefined): void {
-  const compare = (settings as CompareRow | null | undefined)?.compare;
+  const row = settings as CompareRow | null | undefined;
+  const compare = row?.compare;
   if (!compare?.model || compare.model !== model) return;
-  const saved = normalizeSavedThreadScopedSettings(settings) as Values;
+  const saved = savedValues(row as CompareRow);
   recommendedByRow.set(rowId, pick(saved, RECOMMENDED_SAMPLING_KEYS.filter((key) => compare.recommended?.includes(key))));
 }
 
@@ -341,6 +355,7 @@ function writeSlot(slot: Slot): void {
     if (slot.own || slot.waiting) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(slot));
     else if (readSlot(slot.pairId)) sessionStorage.removeItem(UNSAVED_KEY);
   } catch {
+    // Storage is full or off: the settings last until the page goes.
   }
 }
 
@@ -374,6 +389,9 @@ function saveNow(leaving = false): void {
       savedRows.set(id, JSON.stringify(row));
     });
     beacons.set(id, { row, done });
+  }
+  for (const id of unsavedReleases) {
+    void sendThreadScopedSettingsBeacon(id, RELEASED, true).then((saved) => saved && unsavedReleases.delete(id));
   }
 }
 
@@ -491,6 +509,7 @@ export function closeCompareSettings(): void {
 
 export async function settleThreadScopedSettingsForCopy(threadId: string): Promise<void> {
   await saveAfterBeacons([threadId]);
+  if (unsavedReleases.has(threadId)) await saveReleasedMaxTokens(threadId);
   await settleChatSettingsForCopy(threadId);
 }
 
@@ -616,15 +635,20 @@ function pickInNewChat(preset: Preset): void {
 /** Chats whose Max Tokens was changed in them: a read from before that does not bring the old one back. */
 const releasedMaxTokens = new Set<string>();
 
-function saveReleasedMaxTokens(threadId: string): void {
-  void mergeThreadScopedSettingsIntoRow(threadId, { maxTokens: null } as CompareRow).catch(() => undefined);
+const unsavedReleases = new Set<string>();
+const RELEASED: CompareRow = { maxTokens: null };
+
+async function saveReleasedMaxTokens(threadId: string): Promise<void> {
+  unsavedReleases.add(threadId);
+  await mergeThreadScopedSettingsIntoRow(threadId, RELEASED);
+  unsavedReleases.delete(threadId);
 }
 
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
   const row = settings as CompareRow | null | undefined;
   const own = row?.compare?.changed?.includes("maxTokens") ? (row.maxTokens ?? undefined) : undefined;
   if (own !== undefined && releasedMaxTokens.has(threadId)) {
-    saveReleasedMaxTokens(threadId);
+    void saveReleasedMaxTokens(threadId).catch(() => undefined);
     return;
   }
   const { maxTokensByChat } = useCompareSettingsStore.getState();
@@ -645,7 +669,7 @@ const setChatParams: ChatRuntime["setParams"] = (params, options) => {
     // Not read yet: adoptChatMaxTokens saves it if the chat turns out to have its own.
     if (useCompareSettingsStore.getState().maxTokensByChat[threadId] !== undefined) {
       putChatMaxTokens(threadId, undefined);
-      saveReleasedMaxTokens(threadId);
+      void saveReleasedMaxTokens(threadId).catch(() => undefined);
     }
     state.setParams(params, options);
     return;

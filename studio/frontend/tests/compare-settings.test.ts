@@ -674,8 +674,25 @@ test("a prompt queued in a fork keeps the Max Tokens it was queued with", async 
   page.newChat().setActiveThreadId("fork");
   page.compare.adoptChatMaxTokens("fork", row);
   const queued = snapshotQueuedChatRunSettings(page.compare.withChatMaxTokens(page.newChat(), "fork") as never);
+  assert.ok(page.compare.chatOwnedSamplingKeys().includes("maxTokens"), "a model loaded for it leaves the limit");
   page.slide("maxTokens", 700);
   assert.deepEqual([queued.params.maxTokens, page.panel().params.maxTokens], [512, 700]);
+  assert.ok(!page.compare.chatOwnedSamplingKeys().includes("maxTokens"));
+});
+
+test("a fork's old Max Tokens is cleared before a copy, also when clearing it failed at first", async () => {
+  const page = await start("compare-fork-release-failed");
+  const row = { maxTokens: 512, compare: { preset: "Default", changed: ["maxTokens"] } };
+  threadRows.rows.set("fork", row);
+  page.newChat().setActiveThreadId("fork");
+  page.compare.adoptChatMaxTokens("fork", row as never);
+  await settle();
+  threadRows.failNext = true;
+  page.slide("maxTokens", 700);
+  await settle();
+  assert.deepEqual([threadRows.failNext, threadRows.rows.get("fork")?.maxTokens], [false, 512]);
+  await page.compare.settleThreadScopedSettingsForCopy("fork");
+  assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
 });
 
 test("a change whose save failed outlives one from another tab, and is saved with the next try", async () => {
@@ -1079,6 +1096,23 @@ for (const how of ["reloaded", "read again"]) {
     assert.deepEqual(sampling(), expected);
   });
 }
+
+test("Default's Max Tokens stays saved when only the prompt is changed after a reload", async () => {
+  const page = await start("compare-default-limit");
+  page.openCompare("pair");
+  page.pick("Default");
+  page.makeRows("pair");
+  page.runs("pair");
+  await settle();
+  const before = threadRows.rows.get(PANES[0])?.maxTokens;
+  assert.equal(typeof before, "number");
+  const reloaded = await open("compare-default-limit-later");
+  reloaded.openCompare("pair");
+  reloaded.type("typed later");
+  await settle();
+  const { systemPrompt, maxTokens } = threadRows.rows.get(PANES[0]) ?? {};
+  assert.deepEqual([systemPrompt, maxTokens], ["typed later", before]);
+});
 
 for (const when of ["while it is read again", "before it was first read"]) {
   test(`Max Tokens changed in a fork ${when} is not undone by that read`, async () => {

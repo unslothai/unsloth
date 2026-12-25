@@ -380,11 +380,14 @@ import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-me
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
-  chatOwnedSamplingKeys,
   codeToolsOn,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
-import { settleThreadScopedSettingsForCopy, withChatMaxTokens } from "@/features/chat/stores/compare-settings-store";
+import {
+  chatOwnedSamplingKeys,
+  settleThreadScopedSettingsForCopy,
+  withChatMaxTokens,
+} from "@/features/chat/stores/compare-settings-store";
 import {
   forkBoundaryAnchor,
   setForkBoundaryAnchor,
