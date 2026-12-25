@@ -4,6 +4,9 @@
 """load_in_fp8 with text_only: the FP8 copy of a vision-language model's text part loads again. Transformers saved it
 under the weight names of the whole model, which the text-only class does not know."""
 
+import hashlib
+import os
+import re
 import types
 
 import pytest
@@ -78,9 +81,13 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
     whole = getattr(transformers, name + "ForConditionalGeneration")(config).to(torch.bfloat16)
     source = tmp_path / "source"
     whole.save_pretrained(source)
-    stale = str(source) + "-fp8-row-"  # an earlier release left copies that do not load
+    # A copy that an earlier release left behind holds the whole model's names: it is not read again.
+    before = str(source) + loader_utils._fp8_source_version(str(source))
+    stale = f"source-fp8-row-{hashlib.sha256(before.encode()).hexdigest()[:12]}-text-only"
+    (tmp_path / stale).mkdir()
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = True)
-    assert copy.startswith(stale) and not copy.endswith("-text-only"), copy
+    assert re.fullmatch(r"source-fp8-row-[0-9a-f]{12}-text-only", os.path.basename(copy)), copy
+    assert os.path.basename(copy) != stale
     model, info = transformers.AutoModelForCausalLM.from_pretrained(copy, output_loading_info = True)
     assert type(model).__name__ == name + "ForCausalLM"
     assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info

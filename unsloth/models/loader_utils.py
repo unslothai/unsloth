@@ -3374,6 +3374,8 @@ def _offline_quantize_to_fp8(
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
     version = _fp8_source_version(source, revision, token)
+    if text_config is not None:
+        version += "\nown names"  # another hash: copies made before kept the whole model's weight names and do not load
     cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
@@ -3381,7 +3383,7 @@ def _offline_quantize_to_fp8(
         readable = re.sub(r"[^0-9A-Za-z_-]", "_", revision)[:40]
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
-        cache_name += "-text-only-own-names"  # copies named "-text-only" do not load again
+        cache_name += "-text-only"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
