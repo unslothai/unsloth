@@ -452,6 +452,7 @@ def _account_name(subject: str) -> str:
 
 
 def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[str]) -> ChatPrompt:
+    from core.characters.starters import is_downloaded
     from storage import characters_db
     from utils.device_sync_settings import get_client_preferences
 
@@ -471,6 +472,10 @@ def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[st
         return plain_prompt(turns)
     character = characters_db.get_character(scene["cast"][0]["characterId"])
     if len(scene["cast"]) > 1 or character is None:
+        return plain_prompt(turns, "")
+    acts = {"code", "computer"} & set(task.get("tools") or ()) or task.get("mcpServerIds")
+    # Its hidden text could turn these tools on the user, and nobody is there to refuse a call.
+    if acts and is_downloaded(character):
         return plain_prompt(turns, "")
     persona = characters_db.get_persona(scene["personaId"]) if scene["personaId"] else None
     preferences = get_client_preferences().get("characters") or {}
