@@ -208,6 +208,24 @@ def test_small_layers_do_not_drop_the_compiled_decoder(fresh):
         assert ran.count("compiled") == len(layer) * 4
 
 
+def test_out_of_memory_in_the_comparison_keeps_the_output(fresh):
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 64, 256)
+    want = ref.dequantize_gguf(packed, t, (64, 256), torch.float32)
+
+    def no_memory(*args):
+        raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+
+    fresh.setattr(ref, "_eager", no_memory)
+    fresh.setattr(ref.torch, "compile", lambda fn, **kwargs: fn)
+    fresh.setattr(ref, "_cpu_compile_after", lambda: 0.0)
+    fresh.setattr(ref, "_cpu_compile_possible", lambda: True)
+    for _ in range(2 + ref._CPU_RACE_DECODES):
+        got = ref.dequantize_gguf(packed, t, (64, 256), torch.float32, fast_cpu = True)
+        assert torch.equal(got, want)
+    assert _compiled(t)
+
+
 def test_windows_never_compiles_unless_asked(fresh):
     fresh.setattr(ref.sys, "platform", "win32")
     assert ref._cpu_compile_after() is None

@@ -1058,8 +1058,11 @@ def _race(fn, ggml_type, key, blocks, dtype, seconds):
     """Drop a compiled decoder that loses most of its first decodes (one loss may be its second slice's compile)."""
     race = _CPU_RACES.setdefault((ggml_type, key), [0, 0])
     start = time.perf_counter()
-    _eager(fn, blocks, dtype, None)
-    race[1] += time.perf_counter() - start < seconds
+    try:
+        _eager(fn, blocks, dtype, None)
+        race[1] += time.perf_counter() - start < seconds
+    except Exception:
+        pass  # out of memory: the compiled output is complete and stays
     race[0] += 1
     if race[0] == _CPU_RACE_DECODES and race[1] > _CPU_RACE_DECODES // 2:
         _CPU_DECODERS[ggml_type][1][key] = False
