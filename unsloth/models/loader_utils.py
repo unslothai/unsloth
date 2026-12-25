@@ -6615,7 +6615,7 @@ def _get_fp8_mode_and_check_settings(
     load_in_8bit: bool = False,
     load_in_16bit: bool = False,
 ) -> str:
-    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either H100+ with torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
+    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either an NVIDIA GPU with FP8 cores (compute capability 8.9, or 9.0 with fast_inference) and torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
     assert load_in_fp8 is not False
     if load_in_fp8 is True:
         fp8_mode = "row"  # default
@@ -6638,14 +6638,21 @@ def _get_fp8_mode_and_check_settings(
                 "Unsloth: On the fly `load_in_fp8` on Intel XPU needs `fast_inference = False`."
             )
         min_torchao = "0.18.0"
-    elif not (
-        torch.cuda.is_available()
-        and torch.version.cuda
-        and torch.cuda.get_device_capability() >= (9, 0)
-    ):
-        raise ValueError(
-            "Unsloth: On the fly `load_in_fp8` requires H100 GPUs or after. Try `unsloth/Qwen3-8B` instead."
-        )
+    else:
+        capability = (0, 0)
+        if torch.cuda.is_available() and torch.version.cuda:
+            capability = tuple(torch.cuda.get_device_capability())
+        if capability < (8, 9):
+            raise ValueError(
+                "Unsloth: this GPU cannot multiply in FP8, so `load_in_fp8` cannot convert a model here. "
+                "Use `load_in_4bit = True`, or 16 bit with `load_in_4bit = False`."
+            )
+        if capability < (9, 0) and fast_inference:
+            raise ValueError(
+                "Unsloth: `load_in_fp8` with `fast_inference = True` cannot convert a model on this GPU. "
+                "Set `fast_inference = False`, load a model that has an FP8 repository, or use "
+                "`load_in_4bit = True`."
+            )
 
     if Version(torch.__version__) < Version("2.9.0"):
         raise ValueError(
