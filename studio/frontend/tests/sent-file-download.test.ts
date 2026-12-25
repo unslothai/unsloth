@@ -172,12 +172,15 @@ for (const [name, type, body] of OWN_TEXT) {
 }
 
 for (const [name, type, body] of [...OWN_TEXT, ["work.ipynb", "application/x-ipynb+json", '{"cells": []}']]) {
-  test(`the panel keeps a sent ${name} as it was when its original is gone`, async () => {
+  test(`the panel keeps a sent ${name} as it was when its original is gone or was never kept`, async () => {
     served = new Blob([body], { type: "text/plain; charset=utf-8" });
-    (await sent(name, type, wrapped(name, body), true)).find("Opener")[0].props.value();
-    await settle();
-    const { blob, name: tab, contentType, plainText } = opened[0];
-    assert.deepEqual([tab, contentType, plainText, await blob.text()], [name, type, false, body]);
+    for (const original of [true, false]) {
+      opened = [];
+      (await sent(name, type, wrapped(name, body), original)).find("Opener")[0].props.value();
+      await settle();
+      const { blob, name: tab, contentType, plainText } = opened[0];
+      assert.deepEqual([tab, contentType, plainText, await blob.text()], [name, type, false, body]);
+    }
   });
 }
 

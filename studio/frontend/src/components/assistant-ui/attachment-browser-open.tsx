@@ -7,7 +7,6 @@ import "@/i18n/en/surfaces";
 import type { AttachmentSource } from "@/components/assistant-ui/use-attachment-source";
 import { authFetch } from "@/features/auth";
 import {
-  attachmentBodyText,
   fetchChatAttachmentBlob,
   isPastedTextContent,
   isPastedTextFile,
@@ -62,12 +61,8 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
       // Not fetch(): connect-src allows no data:, so a packaged or served build refuses it.
       return () => urlToBlob(url).then((blob) => ({ blob }));
     }
-    case "document":
-      return !source.hasOriginal && text !== undefined
-        ? () => Promise.resolve({ blob: new Blob([attachmentBodyText(text)], { type: "text/plain" }), plainText: true })
-        : null;
     default:
-      return text === undefined
+      return text === undefined || (source.kind === "document" && source.hasOriginal)
         ? null
         : () => Promise.resolve({ blob: sentText(source), plainText: isExtracted(source) });
   }
