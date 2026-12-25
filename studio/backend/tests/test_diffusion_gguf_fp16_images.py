@@ -189,11 +189,15 @@ def matmuls(monkeypatch):
     return seen
 
 
-def test_qwen_image_dense_float32_attends_in_float16_on_turing(turing):
+def test_qwen_image_attends_in_float16_only_with_gguf_blocks(turing):
     from diffusers.models.transformers import transformer_qwenimage
 
     before = transformer_qwenimage.dispatch_attention_fn
-    pipe = _qwen_dit()
+    # bitsandbytes, INT8 and dense loads: not compared with the 16-bit model, so they stay as they were.
+    assert not diffusion_fp16_attention.install_image(_qwen_dit(), "cuda")
+    assert transformer_qwenimage.dispatch_attention_fn is before
+
+    pipe = _qwen_dit(gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
     exact = _run_qwen(pipe, masked = True)
     assert diffusion_fp16_attention.install_image(pipe, "cuda")
     assert transformer_qwenimage.dispatch_attention_fn is diffusion_fp16_attention._attention
@@ -207,7 +211,8 @@ def test_qwen_image_dense_float32_attends_in_float16_on_turing(turing):
 
 
 def test_qwen_image_unbounded_added_norm_refuses_float16_attention(turing):
-    pipe = _qwen_dit()
+    pipe = _qwen_dit(gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
+    assert diffusion_fp16_attention.install_image(pipe, "cuda")
     head_dim = 32
     assert diffusion_fp16_attention.largest_value(pipe.transformer) == pytest.approx(
         math.sqrt(head_dim)
@@ -550,7 +555,7 @@ def test_a_controlnet_without_a_proven_bound_ends_float16_attention(
     from core.inference.diffusion_controlnet import ResolvedControlNet
     from core.inference.diffusion_families import detect_family
 
-    pipe = _qwen_dit()
+    pipe = _qwen_dit(gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
     assert diffusion_fp16_attention.install_image(pipe, "cuda")
     net = _qwen_dit().transformer
     with torch.no_grad():

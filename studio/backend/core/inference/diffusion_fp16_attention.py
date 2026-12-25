@@ -22,6 +22,9 @@ _IMAGE_DITS = {
     "MOSSImageTransformer": (f"{__package__}.diffusion_moss_image",),
     "QwenImageTransformer2DModel": ("diffusers.models.transformers.transformer_qwenimage",),
 }
+# Compared with the 16-bit model only while their GGUF blocks multiply in float16 (``diffusion_gguf_fp16``): their
+# bitsandbytes, INT8 and dense loads keep float32 attention.
+_GGUF_ONLY = frozenset({"QwenImageTransformer2DModel"})
 
 _DISPATCH = "dispatch_attention_fn"
 # (Q norm, K norm) attributes of an attention module: the first pair is mandatory, the others are optional.
@@ -96,11 +99,20 @@ def scores_fit(transformer: Any) -> bool:
     return largest_value(transformer) < _LARGEST
 
 
+def _holds_gguf(transformer: Any) -> bool:
+    return any(
+        type(m).__name__ == "GGUFLinear" and getattr(m.weight, "quant_type", None) is not None
+        for m in _modules(transformer)
+    )
+
+
 def wanted(transformer: Any, device: Any) -> bool:
     """Whether an image load attends in float16. The INT8 route asks too: only these loads hand its kernel float16."""
     if type(transformer).__name__ not in _IMAGE_DITS:
         return False
     if (os.environ.get(FP16_ATTENTION_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if type(transformer).__name__ in _GGUF_ONLY and not _holds_gguf(transformer):
         return False
     try:
         norms = (m.weight for m in _modules(transformer) if type(m).__name__ in _LENGTHS)
