@@ -2415,6 +2415,35 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     return out
 
 
+def _one_card_note(stage, args):
+    """One line when the whole model would fit one card, where a pipeline only costs time. None otherwise."""
+    import torch
+
+    device = _comm_device(stage)
+    layout = getattr(stage, "env_layout", None)
+    if device.type != "cuda" or stage.num_stages < 2 or getattr(layout, "tp", 1) > 1:
+        return None
+    from ..parallel_auto import training_state_bytes
+
+    need = torch.cuda.memory_allocated(device)
+    for p in stage.parameters():
+        if p.requires_grad:
+            need += training_state_bytes(
+                p.numel(), p.element_size(), getattr(args, "optim", None), bucket_copy = False
+            )
+    parts = [None] * stage.num_stages
+    card = torch.cuda.get_device_properties(device).total_memory
+    _dist().all_gather_object(parts, (need, card), group = stage.group)
+    need, card = sum(part[0] for part in parts), min(part[1] for part in parts)
+    if need * 2 > card:  # the other half is for activations
+        return None
+    return (
+        f"Unsloth: the weights and training state of all {stage.num_stages} stages take about {_gib(need)} and one "
+        f"card has {_gib(card)}. If your batches fit there too, one card or DDP (without {_env_vars(stage)}) trains "
+        "faster: a pipeline is for models that do not fit one card."
+    )
+
+
 def pp_trainer_setup(trainer):
     """After Trainer.__init__ (models/_utils.py) for a model split under UNSLOTH_PP_SIZE."""
     from .tp_native import (
@@ -2495,4 +2524,7 @@ def pp_trainer_setup(trainer):
     _print_rank0(
         f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; every step runs through the pipeline schedule."
     )
+    note = _one_card_note(stage, trainer.args)
+    if note is not None:
+        _print_rank0(note)
     return True
