@@ -218,6 +218,27 @@ def test_a_compiled_recompute_decodes_the_weight_once(name, monkeypatch):
     assert len(decodes) == 1
 
 
+@pytest.mark.parametrize("name", list(BASES))
+def test_compiled_recompute(name, monkeypatch):
+    if not FL.TRACE_LORA_FUNCTIONS:
+        pytest.skip("LoRA functions are traced from torch 2.11 on")
+    model, layer = _lora(BASES[name]())
+    x, dy = _data(300)
+    base = layer.base_layer
+    shared = (gp.gguf_ops(), base.weight_packed, base.ggml_type, [N, K], None, False)
+    monkeypatch.setattr(gp, "_shared_graph_args", lambda module, inverse = None: shared)
+    runs = []
+    for again in (False, True):
+        monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [again])
+        torch._dynamo.reset()
+        layer.zero_grad()
+        compiled = torch.compile(layer, backend = "aot_eager", fullgraph = True)
+        out = _run(compiled, x, dy)
+        runs.append((*out, *(p.grad.clone() for p in layer.parameters() if p.grad is not None)))
+    assert len(runs[0]) == 4
+    assert all(torch.equal(a, b) for a, b in zip(*runs))
+
+
 def test_the_state_of_a_gguf_base_adds_the_lora_first():
     base = _gguf("Q4_K").train()
     state, w = base.mxfp4_quant_state(), base.dequantize_weight(torch.bfloat16)
