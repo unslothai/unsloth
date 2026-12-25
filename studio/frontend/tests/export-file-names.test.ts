@@ -16,6 +16,10 @@ test("titles become file names every OS accepts", () => {
   assert.equal(safeFileName("CON"), "CON_");
   assert.equal(safeFileName("CON.txt"), "CON_.txt");
   assert.equal(safeFileName("nul.logs"), "nul_.logs");
+  assert.equal(safeFileName("COM1"), "COM1_");
+  assert.equal(safeFileName("COM¹"), "COM¹_");
+  assert.equal(safeFileName("COM¹.txt"), "COM¹_.txt");
+  assert.equal(safeFileName("LPT¹.txt"), "LPT¹_.txt");
   assert.equal(safeFileName("console.log"), "console.log");
   assert.equal(safeFileName("x".repeat(200)).length, 80);
 });
