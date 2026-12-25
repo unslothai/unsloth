@@ -1475,29 +1475,29 @@ def _docx_keep_written_prompts(body) -> None:
         flag = props.find(_W + "showingPlcHdr")
         part = props.find(f"{_W}placeholder/{_W}docPart")
         # Word's own prompts all come from building blocks with this name.
-        if None not in (flag, part) and not part.get(_W + "val", "").startswith(
-            "DefaultPlaceholder"
-        ):
+        stock = part is not None and part.get(_W + "val", "").startswith("DefaultPlaceholder")
+        if flag is not None and not stock:
             props.remove(flag)
 
 
 def _docx_join_deleted_marks(body) -> None:
     """A paragraph whose mark is tracked as deleted runs on into the next one, under that one's number."""
-    after = (_W + "p", _W + "tbl", _W + "sdt", _W + "customXml")
-    # Backwards, so a long chain moves each run once.
-    for p in reversed(list(body.iter(_W + "p"))):
-        if p.find(f"{_W}pPr/{_W}rPr/{_W}del") is None:
-            continue
-        following = next(p.itersiblings(*after), None)
-        if following is None or following.tag != _W + "p":
-            continue
-        props = following.find(_W + "pPr")
-        for child in reversed([child for child in p if child.tag != _W + "pPr"]):
-            if props is None:
-                following.insert(0, child)
-            else:
-                props.addnext(child)
-        p.getparent().remove(p)
+    run_on: dict = {}
+    for p in list(body.iter(_W + "p")):
+        content = run_on.pop(p, [])
+        props = p.find(_W + "pPr")
+        if props is not None and props.find(f"{_W}rPr/{_W}del") is not None:
+            blocks = p.itersiblings(_W + "p", _W + "tbl", _W + "sdt", _W + "customXml")
+            following = next(blocks, None)
+            if following is not None and following.tag == _W + "p":
+                # The same list all along: a long chain moves each run once.
+                content.extend(child for child in p if child is not props)
+                run_on[following] = content
+                p.getparent().remove(p)
+                continue
+        if content:
+            at = 0 if props is None else p.index(props) + 1
+            p[at:at] = content
 
 
 def _docx_unwrap_table_controls(body) -> None:

@@ -247,7 +247,7 @@ def test_only_a_reader_that_asks_gets_the_comments(rag_home, tmp_path):
     [
         ("9A1B7C", "Dear [Your Name],"),
         ("DefaultPlaceholder_-1854013440", "Dear ,"),
-        (None, "Dear ,"),
+        (None, "Dear [Your Name],"),
     ],
 )
 def test_chat_reads_the_prompts_a_template_author_wrote(tmp_path, building_block, chat):
