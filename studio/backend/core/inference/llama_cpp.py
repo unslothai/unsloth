@@ -13082,6 +13082,52 @@ def _lazy_table_read_env(
     return {**env, **new} if new else None
 
 
+# One indexer key per KV cell instead of a raw | pooled pair: half the Qwen4 indexer cache, the same logits.
+_QSA_POOL_INPLACE_ENV = "LLAMA_QSA_POOL_INPLACE"
+# Earlier builds know the switch too, but search the used cells again for every token (writing 3% slower after 32K).
+_QSA_POOL_PAD_RESUME_ENV = "LLAMA_QSA_POOL_PAD_RESUME"
+_QWEN4_QSA_POOL_INPLACE_ENV = "UNSLOTH_QWEN4_QSA_POOL_INPLACE"
+# llama.cpp keeps the pair above this block size (qwen4exp load_arch_hparams).
+_QSA_POOL_INPLACE_MAX_RATIO = 8
+# NVIDIA on Linux only, Windows not measured. RX 9060 XT 16 GB: the longer context takes 245 MiB from the expert cache and decode after a 32K
+# prompt falls 1.5%. Other Radeon cards, Vulkan and Metal: free memory with the longer context not measured.
+_QSA_INDEX_SAVING_BACKENDS = frozenset({"cuda"})
+
+
+def _f16_enough_ctx(floor: int, pool_inplace: bool) -> int:
+    """The f16 keep floor for a launch that prices one indexer key per cell. An f16 plan then holds up to
+    10% more tokens for the same memory; the floor moves with it, so the saving never turns a q8_0 plan
+    into an f16 plan with less context."""
+    return floor * 11 // 10 if pool_inplace else floor
+
+
+def _qsa_pool_inplace(
+    binary: Optional[str],
+    backends: Iterable[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether a Qwen4 launch on ``binary`` keeps one indexer key per cell. A build that does not read
+    the switch keeps two whatever the environment says, so it is always priced at two. Studio turns it on
+    only with a build that no longer slows down as the chat grows."""
+    env = os.environ if env is None else env
+    try:
+        if not binary:
+            return False
+        libs = _llama_lib_dir(binary)
+        if not _lib_reads_env(libs, _LLAMA_LIB_GLOBS, _QSA_POOL_INPLACE_ENV):
+            return False
+        if _QSA_POOL_INPLACE_ENV in env:
+            return env.get(_QSA_POOL_INPLACE_ENV) == "1"
+        return (
+            _moe_switch(_QWEN4_QSA_POOL_INPLACE_ENV, env) != "off"
+            and _x86_64_linux()
+            and not _QSA_INDEX_SAVING_BACKENDS.isdisjoint(backends)
+            and _lib_reads_env(libs, _LLAMA_LIB_GLOBS, _QSA_POOL_PAD_RESUME_ENV)
+        )
+    except Exception:
+        return False
+
+
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
 _MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
 
@@ -15821,6 +15867,36 @@ _CARD24_DFLASH_FIT_TARGET_MIB = 1344
 _CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
+
+
+# With one index key per token and the compact indexer the context may be 9% longer. Prompt groups then need a lower floor:
+# RTX 3090 at 167K, 320 left 321 MiB free and refused no group, 352 refused 10 and 29.
+_CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
+
+
+def _card24_one_key(
+    binary: Optional[str],
+    backends: Iterable[str],
+    model_path: Optional[str],
+    gpus: Sequence[tuple[int, int]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether an Auto context for Qwen4 UD-Q4_K_XL with DFlash on one 24 GB card is planned with one index key per token."""
+    env = os.environ if env is None else env
+    return bool(
+        len(gpus) == 1
+        and _KV_LEND_FREE_MIB_24[0] < gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
+        and os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _qsa_pool_inplace(binary, backends, env)
+        # What keeps memory free at the longer context; whoever changes one of them keeps today's context.
+        and _QSA_COMPACT_INDEXER_ENV not in env
+        and _qsa_compact_indexer(binary, env)
+        and _LM_GROW_FLOOR_ENV not in env
+        and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
+        and _moe_switch(_MEASURED_RESERVE_SWITCH, env) != "off"
+        and not env.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        and fit_target_margin_in((), env) is None
+    )
 
 
 def _card24_fit_target_argv(
@@ -20268,6 +20344,7 @@ class LlamaCppBackend:
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
         self._metal_ubatch_raise: bool = False
+        self._qsa_pool_inplace: bool = False
         self._hip_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._qwen4_wide_prompt: bool = False
@@ -34528,8 +34605,8 @@ class LlamaCppBackend:
 
     def _indexer_kv_bytes_per_cell(self, n_attn_layers: int, bpe_k: float) -> float:
         """Per-cell indexer key bytes as llama-memory-hybrid-idx.cpp sizes them: K only, one head per
-        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero. 0 off
-        _INDEXER_KV_ARCHS."""
+        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero, unless the build
+        keeps the pooled key in the raw key's place. 0 off _INDEXER_KV_ARCHS."""
         if getattr(self, "_architecture", None) not in _INDEXER_KV_ARCHS:
             return 0.0
         key_len = getattr(self, "_indexer_key_length", None)
@@ -34539,7 +34616,15 @@ class LlamaCppBackend:
         if isinstance(ratios, list):
             pooled = any(r > 0 for r in ratios)
         else:
-            pooled = bool(ratios)
+            ratios = [ratios or 0]
+            pooled = bool(ratios[0])
+        if (
+            pooled
+            and getattr(self, "_qsa_pool_inplace", False)
+            and self._architecture == "qwen4exp"
+            and max(ratios) <= _QSA_POOL_INPLACE_MAX_RATIO
+        ):
+            pooled = False
         return float(n_attn_layers * key_len * (2 if pooled else 1) * bpe_k)
 
     def _per_layer_attention_count(self, n_layers: int) -> int:
@@ -42909,6 +42994,7 @@ class LlamaCppBackend:
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
+        one_key = False
         if (
             row is None
             and _x86_64_linux()
@@ -42918,6 +43004,9 @@ class LlamaCppBackend:
             )
         ):
             floor = _CARD24_DFLASH_GROW_FLOOR_MIB
+            one_key = getattr(self, "_qsa_pool_inplace", False)
+            if one_key:
+                floor = _CARD24_ONE_KEY_GROW_FLOOR_MIB
         if (
             floor
             and _LM_GROW_FLOOR_ENV not in _env
@@ -42927,6 +43016,8 @@ class LlamaCppBackend:
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
             _env[_LM_GROW_FLOOR_ENV] = str(floor)
+            if one_key:
+                _env[_QSA_COMPACT_INDEXER_ENV] = "1"
             return _env
         return _env if _set else None
 
@@ -44406,6 +44497,7 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._qsa_compact = False
+            self._qsa_pool_inplace = False
             try:
                 self._moe_reduce_inplace = bool(
                     self._qsa_compact and _cuda_moe_reduce_inplace(binary)
@@ -48703,6 +48795,17 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
+                    _one_key_ok = bool(
+                        _experts_spill
+                        and not explicit_ctx
+                        and not extra_args
+                        and _auto_studio_mtp
+                        and _mtp_effective == "dflash"
+                        and self._architecture == "qwen4exp"
+                        and _card24_one_key(
+                            binary, self._installed_ggml_backends(binary), model_path, gpus
+                        )
+                    )
                     # Cut before the context walk, so the plan is the one Studio makes for that count.
                     _spill_slots = None
                     if (
@@ -48980,6 +49083,7 @@ class LlamaCppBackend:
                             _moe_edge_spilled = False
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
+                            self._qsa_pool_inplace = False
                             pin_fraction = _pin_fraction
                             self._inkling2_dense_margins = _inkling2_dense_margins
                             ranked, _auto_min_gpus = _auto_ranked()
@@ -49282,6 +49386,13 @@ class LlamaCppBackend:
                                                 else self._spill_cache_share_cuda(
                                                     [g[0] for g in ranked]
                                                 )
+                                            )
+                                            # Measured only where the experts have their RAM and the card a full PCIe link.
+                                            self._qsa_pool_inplace = (
+                                                _one_key_ok
+                                                and (cache_type_kv or "f16") == "f16"
+                                                and _cache_share
+                                                <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
                                             )
                                             _cache_cap_of = functools.partial(
                                                 self._spilled_moe_cache_ctx,
@@ -49645,6 +49756,7 @@ class LlamaCppBackend:
                                     binary, _kv_step_gpu_ids.get(None)
                                 )
 
+                            _f16_floor = _f16_enough_ctx(_QWEN4_KV_F16_ENOUGH_CTX, _one_key_ok)
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -49656,7 +49768,7 @@ class LlamaCppBackend:
                                     else 0
                                 ),
                                 f16_enough = (
-                                    _QWEN4_KV_F16_ENOUGH_CTX
+                                    _f16_floor
                                     if _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
@@ -49758,11 +49870,11 @@ class LlamaCppBackend:
                             if (
                                 _kv_step_cuda_q8
                                 and _kv_step_chosen is not None
-                                and _kv_step_reaches[0][1] >= _QWEN4_KV_F16_ENOUGH_CTX
+                                and _kv_step_reaches[0][1] >= _f16_floor
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
-                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but "
+                                    f"{_f16_floor:,} f16 floor, but "
                                     f"{_QWEN4_KV_CUDA_STEP_ENV}=on, so the step aims at "
                                     f"{_kv_step_target:,} (unset it to keep the faster f16 cache)."
                                 )
@@ -60223,6 +60335,16 @@ class LlamaCppBackend:
                                 "Qwen4: compact QSA indexer on (%s=1; %s=off keeps the dense one).",
                                 _QSA_COMPACT_INDEXER_ENV,
                                 _QWEN4_QSA_COMPACT_ENV,
+                            )
+                        if (
+                            getattr(self, "_qsa_pool_inplace", False)
+                            and _QSA_POOL_INPLACE_ENV not in _attempt_env
+                        ):
+                            _attempt_env = {**_attempt_env, _QSA_POOL_INPLACE_ENV: "1"}
+                            logger.info(
+                                "Qwen4: one indexer key per KV cell (%s=1; %s=off keeps two).",
+                                _QSA_POOL_INPLACE_ENV,
+                                _QWEN4_QSA_POOL_INPLACE_ENV,
                             )
                         # Unpriced: 2048 headroom at the 512 price; resident plans only (MoE-cache path not measured).
                         if (
@@ -75653,6 +75775,8 @@ _binary_scan.register(
             _QSA_POOL_RESERVE_UNSHARED_ENV,
             _QSA_VIEW_ENV,
             _QSA_VIEW_CHECK_ENV,
+            _QSA_POOL_INPLACE_ENV,
+            _QSA_POOL_PAD_RESUME_ENV,
             _LAZY_LOOKAHEAD_ENV,
             _LAZY_READ_ONCE_ENV,
             _LM_UNION_ENV,
