@@ -7,10 +7,16 @@ step's weight decay in the update norm, and only CUDA rounds a decayed float16 g
 
 import torch
 
-from ._adam_torch import adam_8bit_blockwise_torch, adam_32bit_torch, decay_first
+from ._adam_torch import (
+    _MANY,
+    _side_by_side,
+    adam_8bit_blockwise_torch,
+    adam_32bit_torch,
+    decay_first,
+)
 from ._lion_ademamix_torch import _absmax, _blocks, _chunks, _consts, _signed_codes
 
-__all__ = ["one_state_torch", "lamb_torch"]
+__all__ = ["one_state_torch", "one_state_many_torch", "lamb_torch"]
 
 
 def _moment(name, s, g, beta1, step):
@@ -92,6 +98,36 @@ def one_state_torch(
             absmax[b0:b1] = new.to(absmax.dtype)
             s1 = _signed_codes(code, s1, new)
         flat_s[lo:hi] = s1.reshape(-1)[: hi - lo].to(flat_s.dtype)
+
+
+@torch.no_grad()
+def one_state_many_torch(name, members, step, *scalars):
+    """one_state_torch for weights [(p, g, state)] of one device, dtype, state kind and hyperparameters, with the same
+    bits; small ones are stepped as one, since a launch per weight and operation costs more than the maths."""
+    while members:
+        count = total = 0
+        while count < len(members) and (not count or total + members[count][0].numel() <= _MANY):
+            total += members[count][0].numel()
+            count += 1
+        part, members = members[:count], members[count:]
+        if count == 1:
+            one_state_torch(name, *part[0], step, *scalars)
+            continue
+        ps, gs, states = zip(*part)
+        eight = states[0]["state1"].dtype == torch.uint8
+        pads = [-p.numel() % 256 if eight else 0 for p in ps]
+        old = [s["state1"] for s in states]
+        p, g = _side_by_side(ps, pads, 0), _side_by_side(gs, pads, 0)
+        state = {"state1": _side_by_side(old, pads, 128)}
+        if eight:
+            absmax = [s["absmax1"] for s in states]
+            state["qmap1"], state["absmax1"] = states[0]["qmap1"], torch.cat(absmax)
+        one_state_torch(name, p, g, state, step, *scalars)
+        sizes = [n for q, pad in zip(ps, pads) for n in (q.numel(), pad)]
+        for home, new in ((ps, p), (old, state["state1"])):
+            torch._foreach_copy_([t.view(-1) for t in home], new.split(sizes)[::2])
+        if eight:
+            torch._foreach_copy_(absmax, state["absmax1"].split([a.numel() for a in absmax]))
 
 
 @torch.no_grad()

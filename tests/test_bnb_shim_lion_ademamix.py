@@ -448,3 +448,46 @@ def test_sgd_rmsprop_adagrad_lars_lamb_follow_the_textbook_rule():
     for name, apart in out["apart"].items():
         assert apart < (0.05 if name.endswith("8bit") else 2e-5), (name, apart)
     assert all(v > 0 for v in out["zero"].values()), out["zero"]
+
+
+def test_small_weights_stepped_side_by_side_keep_their_bits():
+    out = run(
+        ONE_STATE_AND_LAMB
+        + textwrap.dedent(
+            """
+        def train(name, together):
+            os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = "1" if together else "0"
+            torch.manual_seed(0)
+            ps = [torch.nn.Parameter((torch.randn(n) * 0.1).to(d)) for n in (1, 300, 4096, 9001, 70_001)
+                  for d in (torch.float32, torch.bfloat16, torch.float16)]
+            make = lambda: getattr(O, name + "8bit")([{"params": ps[::2], "weight_decay": 0.1}, {"params": ps[1::2]}], **KW[name])
+            opt = make()
+            for t in range(7):
+                for i, p in enumerate(ps):
+                    p.grad = None if (i + t) % 6 == 0 else torch.cos(3 * p.detach()) + 0.1 * torch.randn_like(p)
+                if t == 3:
+                    saved, opt = opt.state_dict(), make()
+                    opt.load_state_dict(saved)
+                opt.step()
+            return ps + [v for p in ps for k, v in sorted(opt.state[p].items()) if torch.is_tensor(v)], [opt.state[p]["step"] for p in ps]
+        from bitsandbytes.optim import _one_state_lamb_torch as T
+        calls = [0]
+        many = T.one_state_many_torch
+        def counted(*args):
+            calls[0] += 1
+            return many(*args)
+        T.one_state_many_torch = counted
+        res = {}
+        for name in KW:
+            one, steps1 = train(name, False)
+            before = calls[0]
+            all_, steps2 = train(name, True)
+            res[name] = [all(torch.equal(a, b) for a, b in zip(one, all_)), steps1 == steps2, before, calls[0]]
+            calls[0] = 0
+        print("OUT " + json.dumps(res))
+        """
+        )
+    )
+    for name, (same, steps, before, after) in out.items():
+        assert same and steps and before == 0, (name, same, steps, before)
+        assert (after > 0) == (name in ("SGD", "RMSprop", "Adagrad")), (name, after)

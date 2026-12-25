@@ -86,14 +86,6 @@ def _launch(optimizer, plans, key, kernels, members, signature, scalars, max_uno
     """One step of members [(weight, state, slot)] through the plan kept under `key`."""
     plan = plans.get(key)
     if plan is None or plan.signature != signature:
-        for qmap in ("qmap1", "qmap2"):
-            # a loaded checkpoint holds one copy of the codes per weight
-            maps = {id(s[qmap]): s[qmap] for _, s, _ in members if qmap in s}
-            if (
-                len(maps) > 1
-                and not (torch.stack(list(maps.values())) == members[0][1][qmap]).all()
-            ):
-                return False
         plan = plans[key] = kernels.StepPlan(optimizer.optimizer_name, members, signature)
     weights = [p for p, _, _ in members]
     try:
@@ -103,12 +95,28 @@ def _launch(optimizer, plans, key, kernels, members, signature, scalars, max_uno
         raise
     for _, state, _ in members:
         state["step"] += 1
+
+
+def _share_codes(optimizer, state):
+    """A loaded checkpoint holds one copy of the codes per weight: use the optimizer's. False: they differ."""
+    for key, name in (("qmap1", "dynamic"), ("qmap2", "udynamic")):
+        own = optimizer.name2qmap.get(name)
+        if key not in state or state[key] is own:
+            continue
+        if own is None or own.device != state[key].device:
+            if own is None:
+                optimizer.fill_qmap()
+            own = optimizer.name2qmap[name] = optimizer.name2qmap[name].to(state[key].device)
+        if not torch.equal(state[key], own):
+            return False
+        state[key] = own
     return True
 
 
 def step_all(optimizer):
-    """Every weight of the step in one launch per (device, weight dtype, state kind). False, with nothing changed: a
-    weight does not fit, and each one takes update_step in order."""
+    """Every weight of the step in one launch per (device, weight dtype, state kind); without Triton, small weights of
+    a one-state optimizer side by side. False, with nothing changed: a weight does not fit, and each one takes
+    update_step in order."""
     cls = type(optimizer)
     if (
         not _multi_tensor_wanted()
@@ -128,29 +136,35 @@ def step_all(optimizer):
         kind = (p.device, p.dtype)
         if kind not in kernels:
             kernels[kind] = kernels_for(p) if p.is_cuda else None
-        if kernels[kind] is None:
-            return False
-    slots, parts = {}, {}
+    slots, parts, without = {}, {}, {}
     for gindex, pindex, group, p in active:
         state = optimizer.state[p]
         if len(state) == 0:
             optimizer.init_state(group, p, gindex, pindex)
         config = _config(optimizer, group, p, gindex, pindex)
         max_unorm = config["max_unorm"]
-        if not _fits(p, state) or (max_unorm > 0.0 and "unorm_vec" not in state):
+        if (
+            not _fits(p, state)
+            or not _share_codes(optimizer, state)
+            or (max_unorm > 0.0 and "unorm_vec" not in state)
+        ):
             return False
         scalars = _scalars(config)
         # a weight whose own override differs from its param group takes a slot of its own
         slot = slots.setdefault(gindex, (len(slots), scalars))
         if slot[1] != scalars:
             slot = slots.setdefault((gindex, pindex), (len(slots), scalars))
+        if kernels[p.device, p.dtype] is None:
+            key = (p.device, p.dtype, state["state1"].dtype, max_unorm, state["step"], scalars)
+            without.setdefault(key, []).append((p, state, None))
+            continue
         key = (p.device, p.dtype, state["state1"].dtype, max_unorm, slot[0] // _SLOTS)
         parts.setdefault(key, []).append((p, state, slot[0] % _SLOTS))
     values = [scalars for _, scalars in slots.values()]
     plans = optimizer.__dict__.setdefault("_unsloth_step_plans", {})
     signatures = {k: kernels[k[:2]].StepPlan.sign(m) for k, m in parts.items()}
-    if {k: plan.signature for k, plan in plans.items()} != signatures:
-        # one launch steps its weights at the same time: none may share memory with another
+    if without or {k: plan.signature for k, plan in plans.items()} != signatures:
+        # these weights step at the same time: none may share memory with another
         if _overlapping([p for *_, p in active]):
             return False
         for key in set(plans) - set(parts):
@@ -160,22 +174,38 @@ def step_all(optimizer):
         key, members = left[0]
         first = key[-1] * _SLOTS
         try:
-            done = _launch(
+            _launch(
                 optimizer, plans, key, kernels[key[:2]], members, signatures[key],
                 values[first : first + _SLOTS], key[3],
             )  # fmt: skip
         except Exception as error:
             if not _triton_failed(error):
                 raise
-            done = False
-        if not done:
             break
         left.pop(0)
+    left += _side_by_side_steps(optimizer, without)
     rest = {id(p) for _, members in left for p, _, _ in members}
     for gindex, pindex, group, p in active:
         if id(p) in rest:
             optimizer.update_step(group, p, gindex, pindex)
     return True
+
+
+def _side_by_side_steps(optimizer, parts):
+    """Step the small weights without Triton; returns the parts left for update_step."""
+    from ._one_state_lamb_torch import one_state_many_torch
+
+    left = []
+    for key, members in parts.items():
+        *_, max_unorm, step, scalars = key
+        if max_unorm > 0.0 or optimizer.optimizer_name == "lamb" or len(members) == 1:
+            left.append((key, members))  # a norm per weight
+            continue
+        weights = [(p, p.grad, state) for p, state, _ in members]
+        one_state_many_torch(optimizer.optimizer_name, weights, step + 1, *scalars)
+        for _, state, _ in members:
+            state["step"] += 1
+    return left
 
 
 _SLOTS = 4  # param groups one launch takes (MAX_GROUPS of the kernels)
