@@ -72,7 +72,7 @@ def _checkpoint_renames(config, parts = False) -> list:
     if parts:
         keys += [
             getattr(part, "model_type", None)
-            for part in vars(config).values()
+            for part in getattr(config, "__dict__", {}).values()
             if hasattr(part, "to_dict") and hasattr(part, "model_type")
         ]
     renames = []
