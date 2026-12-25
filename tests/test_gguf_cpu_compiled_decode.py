@@ -164,6 +164,50 @@ def test_the_faster_decoder_stays(fresh, winner):
     assert ran == [winner] * 3
 
 
+def test_small_layers_do_not_drop_the_compiled_decoder(fresh):
+    """A chain of layers whose small weights decode faster eagerly keeps the compiled decoder for every layer."""
+    clock, ran = [0.0], []
+
+    def eager(
+        fn,
+        blocks,
+        dtype,
+        out,
+        _eager = ref._eager,
+    ):
+        ran.append("eager")
+        clock[0] += 0.1 if blocks.shape[0] < 512 else 10.0
+        return _eager(fn, blocks, dtype, out)
+
+    def compiled(fn, **kwargs):
+        def run(blocks, out):
+            ran.append("compiled")
+            clock[0] += 1.0
+            return fn(blocks, out)
+
+        return run
+
+    fresh.setattr(ref, "_eager", eager)
+    fresh.setattr(ref.time, "perf_counter", lambda: clock[0])
+    fresh.setattr(ref.torch, "compile", compiled)
+    fresh.setattr(ref, "_cpu_compile_after", lambda: 0.0)
+    fresh.setattr(ref, "_cpu_compile_possible", lambda: True)
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    layer = [(16, 256)] * 4 + [(64, 256)] * 3
+    weights = {shape: _blocks("Q8_0", *shape) for shape in set(layer)}
+    want = {
+        shape: ref.dequantize_gguf(packed, t, shape, torch.float32)
+        for shape, packed in weights.items()
+    }
+    for step in range(3):
+        ran.clear()
+        for shape in layer * 4:
+            got = ref.dequantize_gguf(weights[shape], t, shape, torch.float32, fast_cpu = True)
+            assert torch.equal(got, want[shape])
+        assert ran.count("eager") == (ref._CPU_RACE_DECODES if step == 0 else 0)
+        assert ran.count("compiled") == len(layer) * 4
+
+
 def test_windows_never_compiles_unless_asked(fresh):
     fresh.setattr(ref.sys, "platform", "win32")
     assert ref._cpu_compile_after() is None

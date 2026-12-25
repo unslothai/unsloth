@@ -1191,7 +1191,8 @@ def _call(
     if compiled is False:
         return _eager(fn, blocks, dtype, out)
     full = n - n % big
-    race = compiled is not None and _races(ggml_type, key)
+    # Weights under one full slice are padded and nearly tie: they must not decide for the large ones.
+    race = full > 0 and compiled is not None and _races(ggml_type, key)
     start_time = time.perf_counter() if race else 0.0
     try:
         if compiled is None:
