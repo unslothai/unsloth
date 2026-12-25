@@ -94,6 +94,49 @@ class Shot:
     full: Any = field(repr = False)
 
 
+def _hide_secrets(backend: Backend, display: Display, image: Any) -> Any:
+    """Paint password-manager windows black before the picture is resized or sent."""
+    from PIL import ImageDraw
+
+    from .policy import hides_screen
+
+    boxes = []
+    try:
+        stack = backend.window_stack()
+    except Exception:  # noqa: BLE001
+        stack = None
+    if stack:
+        for _identity, bounds in stack:
+            left, top, width, height = bounds
+            try:
+                window = backend.window_at(left + width / 2, top + height / 2)
+            except Exception:  # noqa: BLE001
+                window = None
+            if window is not None and hides_screen(window):
+                boxes.append(bounds)
+    else:
+        try:
+            front = backend.front_window()
+        except Exception:  # noqa: BLE001
+            front = None
+        if front is not None and front.bounds is not None and hides_screen(front):
+            boxes.append(front.bounds)
+    if not boxes:
+        return image
+    painted = image.copy()
+    draw = ImageDraw.Draw(painted)
+    scale_x = painted.width / max(display.width, 1)
+    scale_y = painted.height / max(display.height, 1)
+    for left, top, width, height in boxes:
+        x0 = (left - display.x) * scale_x
+        y0 = (top - display.y) * scale_y
+        draw.rectangle(
+            [x0, y0, x0 + width * scale_x, y0 + height * scale_y],
+            fill = "black",
+        )
+    return painted
+
+
 def take(
     backend: Backend,
     display: Display,
@@ -106,7 +149,10 @@ def take(
         windows = backend.window_stack()
     except Exception:  # noqa: BLE001 - the pixels are still compared without it
         windows = None
-    full = backend.capture(display)
+    from .policy import harness
+
+    captured = backend.capture(display)
+    full = _hide_secrets(backend, display, captured) if harness() else captured
     size = fit_size(display.width, display.height, budget, tuple(full.size))
     image = full.resize(size, Image.Resampling.LANCZOS, reducing_gap = 2.0)
     frame = Frame(display, size[0], size[1], windows = windows)

@@ -36,7 +36,13 @@ def desktop(monkeypatch):
     state.reset()
     host_policy._reset_loopback_default_state()
     host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
-    chosen = {"enabled": True, "coordinates": "auto", "allowed_apps": [], "blocked_apps": []}
+    chosen = {
+        "enabled": True,
+        "coordinates": "auto",
+        "mode": "legacy",
+        "allowed_apps": [],
+        "blocked_apps": [],
+    }
     monkeypatch.setattr(policy, "settings", lambda: dict(chosen))
 
     def save_apps(**lists):
@@ -1880,11 +1886,18 @@ def client(desktop, monkeypatch):
 
     saved: dict = {}
 
-    def update(*, enabled = None, coordinates = None):
+    def update(
+        *,
+        enabled = None,
+        coordinates = None,
+        mode = None,
+    ):
         if enabled is not None:
             saved["enabled"] = enabled
         if coordinates is not None:
             saved["coordinates"] = coordinates
+        if mode is not None:
+            saved["mode"] = mode
         desktop.chosen.update(saved)
         return dict(desktop.chosen)
 
@@ -1904,6 +1917,7 @@ def test_the_status_route_reports_the_switch_and_the_machine(client):
         "reason": None,
         "enabled": False,
         "coordinates": "auto",
+        "mode": "legacy",
         "platform": "virtual",
         "permissions": {"screen": None, "input": None},
         "allowed_apps": [],
@@ -1916,6 +1930,9 @@ def test_the_status_route_reports_the_switch_and_the_machine(client):
     assert (
         client.put("/api/computer-use/settings", json = {"coordinates": "inches"}).status_code == 422
     )
+    harness = client.put("/api/computer-use/settings", json = {"mode": "harness"})
+    assert harness.status_code == 200 and harness.json()["mode"] == "harness"
+    assert client.put("/api/computer-use/settings", json = {"mode": "other"}).status_code == 422
     assert client.put("/api/computer-use/settings", json = {"enabled": "yes"}).status_code == 422
 
 

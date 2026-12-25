@@ -473,6 +473,10 @@ class MacBackend(Backend):
             self._cf.CFRelease(windows)
         return found
 
+    def list_controls(self) -> list:
+        from ..readers import macos
+        return macos(self.front_window().pid)
+
     def front_window(self) -> FrontWindow:
         app, bundle, pid = self._front_app()
         for layer, _number, window in self._windows():

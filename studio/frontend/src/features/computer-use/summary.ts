@@ -16,6 +16,15 @@ const num = (value: unknown): string =>
 const given = (value: unknown) => value !== undefined && value !== null && value !== "";
 
 // x and y first, as the server reads them, so the card names the point that is clicked.
+function target(raw: Raw, prefix = ""): string {
+  const element = raw[prefix ? "to_element" : "element"];
+  if (given(element)) {
+    const label = String(element).replace(/^#/, "");
+    return /^\d+$/.test(label) ? `control ${label}` : `"${label}"`;
+  }
+  return point(raw, prefix);
+}
+
 function point(raw: Raw, prefix = ""): string {
   const [x, y] = [raw[`${prefix}x`], raw[`${prefix}y`]];
   const pair = raw.coordinate ?? raw.coordinates;
@@ -74,6 +83,9 @@ function pointSaid(raw: Raw): boolean {
   if (pair !== undefined && !(given(raw.x) && given(raw.y) && given(raw.to_x))) {
     return Array.isArray(pair) && pair.length === 2 && pair.every(isNumber);
   }
+  if (given(raw.element) || given(raw.to_element)) {
+    return [raw.x, raw.y, raw.to_x, raw.to_y].every((value) => value === undefined || isNumber(value));
+  }
   return [raw.x, raw.y, raw.to_x, raw.to_y].every((value) => value === undefined || isNumber(value));
 }
 
@@ -85,22 +97,25 @@ function one(raw: Raw): string {
     case "zoom":
       return "Look closer at part of the screen";
     case "click":
-      return `Click at ${point(raw)}`;
+      return `Click ${given(raw.element) ? target(raw) : `at ${point(raw)}`}`;
     case "left_click":
-      return `Click at ${point(raw)}${holding(raw)}`;
+      return `Click ${given(raw.element) ? target(raw) : `at ${point(raw)}`}${holding(raw)}`;
     case "double_click":
-      return `Double-click at ${point(raw)}${holding(raw)}`;
+      return `Double-click ${given(raw.element) ? target(raw) : `at ${point(raw)}`}${holding(raw)}`;
     case "right_click":
-      return `Right-click at ${point(raw)}${holding(raw)}`;
+      return `Right-click ${given(raw.element) ? target(raw) : `at ${point(raw)}`}${holding(raw)}`;
     case "move":
     case "mouse_move":
-      return `Move the pointer to ${point(raw)}`;
+      return `Move the pointer to ${target(raw)}`;
     case "drag":
     case "left_click_drag":
-      return dragSaid(raw);
+      return given(raw.element) || given(raw.to_element)
+        ? `Drag from ${target(raw)} to ${target(raw, "to_")}`
+        : dragSaid(raw);
     case "scroll": {
       const direction = text(raw.direction || raw.scroll_direction) || "down";
-      return `Scroll ${direction}${"x" in raw || "coordinate" in raw ? ` at ${point(raw)}` : ""}`;
+      const aimed = given(raw.element) || "x" in raw || "coordinate" in raw;
+      return `Scroll ${direction}${aimed ? ` at ${target(raw)}` : ""}`;
     }
     case "type": {
       // The server's rule: one trailing line end is an Enter, so the card names it.
@@ -110,7 +125,7 @@ function one(raw: Raw): string {
         typed = typed.slice(0, -1);
         submit = true;
       }
-      return `Type "${typed}"${submit ? " and press Enter" : ""}`;
+      return `Type "${typed}"${given(raw.element) ? ` into ${target(raw)}` : ""}${submit ? " and press Enter" : ""}`;
     }
     case "key":
     case "keypress":
@@ -154,7 +169,7 @@ export function describeComputerCall(argsText: string | undefined): string[] {
 
 // A call carrying any other field is not fully said by its summary.
 const SAID = new Set([
-  "action", "type", "x", "y", "to_x", "to_y", "coordinate", "coordinates", "text", "submit", "keys", "key",
+  "action", "type", "x", "y", "to_x", "to_y", "element", "to_element", "coordinate", "coordinates", "text", "submit", "keys", "key",
   "direction", "scroll_direction", "name", "why", "then", "actions", "steps", "seconds", "amount", "region",
   "display",
 ]);

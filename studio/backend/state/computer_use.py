@@ -40,6 +40,10 @@ class Session:
     stopped: str = ""
     # Clicks in a row near one spot that changed nothing: (how many, x, y in the picture).
     misses: tuple = (0, 0.0, 0.0)
+    # Controls listed with the latest screenshot. A number is only good for that list.
+    controls: list = field(default_factory = list)
+    # Last decision-model answers, keyed by the step and the controls that were listed.
+    picks: dict = field(default_factory = dict)
 
 
 _lock = threading.RLock()

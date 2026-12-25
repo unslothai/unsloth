@@ -28,6 +28,7 @@ class ComputerUseStatus(BaseModel):
     reason: Optional[str] = None
     enabled: bool
     coordinates: Literal["auto", "pixels", "grid"]
+    mode: Literal["legacy", "harness"]
     platform: str
     permissions: ComputerUsePermissions
     allowed_apps: list[str] = []
@@ -46,6 +47,7 @@ class ComputerUseSettingsRequest(BaseModel):
 
     enabled: Optional[StrictBool] = None
     coordinates: Optional[Literal["auto", "pixels", "grid"]] = None
+    mode: Optional[Literal["legacy", "harness"]] = None
 
 
 def _status() -> ComputerUseStatus:
@@ -69,6 +71,7 @@ def _status() -> ComputerUseStatus:
         reason = reason,
         enabled = current["enabled"],
         coordinates = current["coordinates"],
+        mode = current["mode"],
         platform = backend.name,
         permissions = ComputerUsePermissions(**permissions),
         allowed_apps = current["allowed_apps"],
@@ -94,7 +97,9 @@ async def update_computer_use_settings(
         if problem:
             raise HTTPException(status_code = 403, detail = problem)
     try:
-        policy.update_settings(enabled = payload.enabled, coordinates = payload.coordinates)
+        policy.update_settings(
+            enabled = payload.enabled, coordinates = payload.coordinates, mode = payload.mode
+        )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     if payload.enabled is not None:
@@ -105,10 +110,11 @@ async def update_computer_use_settings(
         else:
             state.revoke_account(current_account_id())
     logger.info(
-        "settings.computer_use_updated subject=%s enabled=%s coordinates=%s",
+        "settings.computer_use_updated subject=%s enabled=%s coordinates=%s mode=%s",
         current_subject,
         payload.enabled,
         payload.coordinates,
+        payload.mode,
     )
     return await asyncio.to_thread(_status)
 

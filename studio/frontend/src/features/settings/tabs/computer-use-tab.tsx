@@ -20,6 +20,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import {
   type ComputerUseCoordinates,
+  type ComputerUseMode,
   type ComputerUsePermission,
   type ComputerUseStatus,
   blockComputerUseApp,
@@ -195,6 +196,39 @@ export function ComputerUseTab() {
               </SettingsRow>
             ))
           : null}
+        {on ? (
+          <SettingsRow
+            label={t("computerUse.settings.mode")}
+            description={
+              <span className="flex flex-col gap-1">
+                <span>
+                  <span className="font-medium text-foreground">{t("computerUse.settings.modeLegacy")}. </span>
+                  {t("computerUse.settings.modeLegacyDescription")}
+                </span>
+                <span>
+                  <span className="font-medium text-foreground">{t("computerUse.settings.modeHarness")}. </span>
+                  {t("computerUse.settings.modeHarnessDescription")}
+                </span>
+              </span>
+            }
+          >
+            <Select
+              value={status.mode}
+              disabled={locked}
+              onValueChange={(value) =>
+                void run(() => updateComputerUseSettings({ mode: value as ComputerUseMode }))
+              }
+            >
+              <SelectTrigger className="w-72" aria-label={t("computerUse.settings.mode")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="legacy">{t("computerUse.settings.modeLegacy")}</SelectItem>
+                <SelectItem value="harness">{t("computerUse.settings.modeHarness")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+        ) : null}
         {on ? (
           <SettingsRow
             label={t("computerUse.settings.coordinates")}

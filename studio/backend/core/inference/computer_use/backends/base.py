@@ -134,3 +134,7 @@ class Backend:
 
     def open_app(self, name: str) -> str:
         raise BackendError("opening an application by name isn't supported on this system.")
+
+    def list_controls(self) -> list:
+        """Controls of the app in front, in desktop points, or an empty list when they can't be read."""
+        return []

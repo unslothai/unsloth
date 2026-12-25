@@ -18,9 +18,12 @@ from .keys import Chord, chord_text
 
 ENABLED_SETTING_KEY = "computer_use_enabled"
 COORDINATES_SETTING_KEY = "computer_use_coordinates"
+MODE_SETTING_KEY = "computer_use_mode"
 ALLOWED_APPS_SETTING_KEY = "computer_use_allowed_apps"
 BLOCKED_APPS_SETTING_KEY = "computer_use_blocked_apps"
 COORDINATE_SETTINGS = ("auto", "pixels", "grid")
+# legacy is the screenshot and x/y tool Studio already shipped. harness lists controls and may ask a decision model.
+MODE_SETTINGS = ("legacy", "harness")
 MAX_ALLOWED_APPS = 100
 _MAX_APP_NAME_CHARS = 80
 
@@ -105,6 +108,7 @@ def settings() -> dict:
             [
                 ENABLED_SETTING_KEY,
                 COORDINATES_SETTING_KEY,
+                MODE_SETTING_KEY,
                 ALLOWED_APPS_SETTING_KEY,
                 BLOCKED_APPS_SETTING_KEY,
             ]
@@ -112,12 +116,19 @@ def settings() -> dict:
     except Exception:  # noqa: BLE001
         stored = {}
     coordinates = stored.get(COORDINATES_SETTING_KEY)
+    mode = stored.get(MODE_SETTING_KEY)
     return {
         "enabled": stored.get(ENABLED_SETTING_KEY) is True,
         "coordinates": coordinates if coordinates in COORDINATE_SETTINGS else "auto",
+        "mode": mode if mode in MODE_SETTINGS else "legacy",
         "allowed_apps": _app_names(stored.get(ALLOWED_APPS_SETTING_KEY)),
         "blocked_apps": _app_names(stored.get(BLOCKED_APPS_SETTING_KEY)),
     }
+
+
+def harness() -> bool:
+    """Whether this install uses listed controls and the decision model."""
+    return settings().get("mode") == "harness"
 
 
 def _app_names(value: Any) -> list[str]:
@@ -206,7 +217,12 @@ def blocked_window(window: FrontWindow) -> Optional[str]:
     return None
 
 
-def update_settings(*, enabled: Optional[bool] = None, coordinates: Optional[str] = None) -> dict:
+def update_settings(
+    *,
+    enabled: Optional[bool] = None,
+    coordinates: Optional[str] = None,
+    mode: Optional[str] = None,
+) -> dict:
     changes: dict = {}
     if enabled is not None:
         if not isinstance(enabled, bool):
@@ -216,6 +232,10 @@ def update_settings(*, enabled: Optional[bool] = None, coordinates: Optional[str
         if coordinates not in COORDINATE_SETTINGS:
             raise ValueError(f"coordinates must be one of: {', '.join(COORDINATE_SETTINGS)}.")
         changes[COORDINATES_SETTING_KEY] = coordinates
+    if mode is not None:
+        if mode not in MODE_SETTINGS:
+            raise ValueError(f"mode must be one of: {', '.join(MODE_SETTINGS)}.")
+        changes[MODE_SETTING_KEY] = mode
     if changes:
         from storage.studio_db import upsert_app_settings
         upsert_app_settings(changes, read_back = False)
@@ -389,6 +409,19 @@ def _window_at(
 ) -> FrontWindow:
     from . import screen
 
+    key = "to_element" if prefix == "to_" else "element"
+    if action.get(key):
+        from . import controls
+
+        control = controls.listed(session.controls, action[key])
+        if control is None:
+            return FrontWindow()
+        try:
+            x, y = control.center()
+            found = backend.window_at(x, y)
+        except Exception:  # noqa: BLE001
+            return current
+        return window_or_front(found, current, x, y)
     frame = session.frame
     if frame is None:
         return current
@@ -481,6 +514,11 @@ def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWi
     ]
 
 
+def hides_screen(window: FrontWindow) -> bool:
+    """Password managers are painted out of the screenshot. Their contents are not the task."""
+    return _sensitive_kind(window) == "a password manager"
+
+
 def is_security_prompt(front: FrontWindow) -> bool:
     names = (front.app.casefold(), front.app_id.casefold())
     return any(word in name for word in _PROTECTED for name in names if name)
@@ -526,6 +564,25 @@ def risks(
     return list(dict.fromkeys(found))
 
 
+def control_risks(actions: list[dict], session: Any) -> list[str]:
+    """Why a named control asks first. The list is the one the latest screenshot showed."""
+    from . import controls
+
+    found: list[str] = []
+    for action in actions:
+        if action["op"] == "move":
+            continue
+        for key in ("element", "to_element"):
+            query = action.get(key)
+            if not query:
+                continue
+            control = controls.listed(session.controls, query)
+            reason = controls.risk_reason(control) if control is not None else None
+            if reason:
+                found.append(reason)
+    return list(dict.fromkeys(found))
+
+
 def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
     """Why a call asks first, for its approval card. Never raises."""
     from state import computer_use as state
@@ -543,6 +600,8 @@ def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
         session = state.session(key)
         used = _targets(actions, session, backend, front)
         found = risks(actions, front, tuple(_distinct(used)))
+        if harness():
+            found.extend(control_risks(actions, session))
         if any(not window.app for window in used):
             found.append(UNIDENTIFIED)
         if state.is_stopped(key):
@@ -575,4 +634,8 @@ def needs_confirmation(arguments: Any, session_id: Optional[str]) -> bool:
     if any(not window.app for window in targets):
         return True
     used = tuple(_distinct(targets))
-    return bool(risks(actions, front, used) or new_apps(actions, session, backend, front))
+    return bool(
+        risks(actions, front, used)
+        or (harness() and control_risks(actions, session))
+        or new_apps(actions, session, backend, front)
+    )
