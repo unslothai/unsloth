@@ -198,8 +198,8 @@ def _cells_exact(kind, cells: list, file_ext: Optional[str]) -> bool:
         return all(type(cell) is bool for cell in present)
     if dtype in ("float32", "float64"):
         # JSON has no NaN or infinity: the viewer sends null for them.
-        # The CSV reader's last digit depends on its version.
-        exact = file_ext != ".csv" and len(present) == len(cells)
+        # CSV files and JSON arrays are read by pandas, whose last digit depends on its version.
+        exact = file_ext in (".parquet", ".jsonl") and len(present) == len(cells)
         return exact and all(type(cell) is float for cell in present)
     return dtype == "null" and not present
 

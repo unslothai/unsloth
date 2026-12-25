@@ -188,10 +188,11 @@ def test_any_doubt_streams_as_before(hub, change):
     assert _streamed(hub)
 
 
-def test_a_json_file_read_by_name_keeps_its_column_order(hub, monkeypatch):
+@pytest.mark.parametrize("name", ["train.json", "train.jsonl"])
+def test_a_json_file_read_by_name_keeps_its_column_order(hub, monkeypatch, name):
     heads = [json.dumps(ROWS)[:200], json.dumps([dict(reversed(ROWS[0].items()))])]
     monkeypatch.setattr(formatting, "_repo_file_head", lambda *a: heads.pop(0))
-    hub.files, hub.card = ["train.json"], None
+    hub.files, hub.card = [name], None
     _check()
     assert not _streamed(hub)
     _check()
@@ -356,10 +357,10 @@ def test_a_file_read_by_name_follows_the_default_config():
     assert _split([path], card, subset = "dump", tier1_file = path) is None
 
 
-def test_csv_floats_are_refused():
+@pytest.mark.parametrize("name", ["a.csv", "a.json"])
+def test_floats_read_by_pandas_are_refused(name):
     body = _body([{"score": 0.9961210191249849}], {"score": FLOAT})
-    csv = ViewerSplit("default", "a.csv", False, False)
-    assert exact_rows(body, {}, csv, 10) is None
+    assert exact_rows(body, {}, ViewerSplit("default", name, False, False), 10) is None
     assert exact_rows(body, {}, JSONL, 10) == [{"score": 0.9961210191249849}]
 
 
