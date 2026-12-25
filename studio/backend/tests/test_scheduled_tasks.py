@@ -4794,21 +4794,23 @@ def test_a_run_leaves_out_example_dialogue_turned_off_in_settings(monkeypatch):
     assert "A patient guide." in system and "Example dialogue" not in system
 
 
-@pytest.mark.parametrize("long", [False, True])
-def test_a_note_on_a_turn_too_old_to_send_moves_to_the_oldest_one_sent(monkeypatch, long):
-    depth = 4 if long else 50
+@pytest.mark.parametrize("chars, sent", [(0, 41), (20_000, 3), (30_000, 1)])
+def test_a_note_on_a_turn_too_old_to_send_moves_to_the_oldest_one_sent(monkeypatch, chars, sent):
+    depth = 4 if chars else 50
     note = {"prompt": "Stay upbeat.", "depth": depth, "role": "system"}
     chat = _character_chat(_add_character("Guide", depthPrompt = note))
-    parent, rows = None, []
+    opening = studio_db.list_chat_messages(chat)[-1]
+    parent, rows = opening["id"], []
     for index in range(1, 61):
         role = "user" if index % 2 else "assistant"
-        text = "x" * 30_000 if long else f"Turn {index}"
-        rows.append((f"m{index}", parent, role, text, index))
+        text = "x" * chars if chars else f"Turn {index}"
+        rows.append((f"m{index}", parent, role, text, opening["createdAt"] + index))
         parent = f"m{index}"
     _add_messages(chat, rows)
 
     turns = [turn.content for turn in _sent_by_a_run(monkeypatch, chat).messages[1:]]
 
+    assert len(turns) == sent
     assert ["[Stay upbeat.]" in turn for turn in turns] == [True] + [False] * (len(turns) - 1)
     assert turns[-1].startswith("Write a haiku about mornings.")
 
