@@ -26,6 +26,18 @@ def file_contents_available_locally(path, stat_result = None) -> bool:
     return not bool(attributes & _WINDOWS_CONTENT_RECALL_ATTRIBUTES)
 
 
+# A stamp this close to the read may hide a same-tick write, so it is never trusted.
+STAT_SETTLE_NS = 2_000_000_000
+
+
+def settled_stat_key(path, settled_before_ns: int) -> Optional[tuple]:
+    """Identity of a file version; None while its stamps are too recent to tell two writes apart."""
+    st = os.stat(path)
+    if st.st_mtime_ns >= settled_before_ns or st.st_ctime_ns >= settled_before_ns:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 # macOS stores xattrs in ._ companions on exFAT/FAT/SMB/NFS; only the magic identifies one,
 # since a user's own ._model.gguf is a real model.
 # ── macOS Finder metadata companions ───────────────────────────
@@ -714,7 +726,6 @@ def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
 def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
     """Refuses extensions outside DEFAULT_APP_OPEN_EXTENSIONS (PermissionError) and symlinks; the opener gets a staged name, never path itself."""
     import stat as stat_module
-    import subprocess
 
     if path.suffix.lower() not in DEFAULT_APP_OPEN_EXTENSIONS:
         raise PermissionError(str(path))
@@ -724,7 +735,11 @@ def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
         raise FileNotFoundError(str(path)) from exc
     if not stat_module.S_ISREG(entry.st_mode):
         raise FileNotFoundError(str(path))
-    target = str(_stage_for_open(path, root))
+    launch_default_app(str(_stage_for_open(path, root)))
+
+
+def launch_default_app(target: str) -> None:
+    import subprocess
     if sys.platform == "darwin":
         subprocess.Popen(["open", target])
     elif os.name == "nt":

@@ -152,11 +152,18 @@ def cgroup_memory_budgets(
     return budgets
 
 
-def _v1_reclaimable_usage(directory: str, raw: Optional[int]) -> Optional[int]:
+def _v1_reclaimable_usage(
+    directory: str,
+    raw: Optional[int],
+    *,
+    credit_mapped: bool = False,
+) -> Optional[int]:
     """A v1 ``*.usage_in_bytes`` reading less reclaimable file cache, as ``cgroup_memory_budgets`` reads it."""
     if raw is None:
         return None
-    reclaimable = _reclaimable_file_bytes(os.path.join(directory, "memory.stat"), v1 = True)
+    reclaimable = _reclaimable_file_bytes(
+        os.path.join(directory, "memory.stat"), v1 = True, credit_mapped = credit_mapped
+    )
     return max(raw - reclaimable, 0)
 
 
@@ -260,7 +267,10 @@ def cgroup_swap_allowance_bytes(
 
 
 def cgroup_v1_memsw_headroom_bytes(
-    cgroup_root: Optional[str] = None, proc_self_cgroup: Optional[str] = None
+    cgroup_root: Optional[str] = None,
+    proc_self_cgroup: Optional[str] = None,
+    *,
+    credit_mapped: bool = False,
 ) -> Optional[int]:
     """Tightest cgroup v1 memsw headroom (RAM plus swap) up the cgroup chain; None without a finite
     limit, 0 if its usage is unreadable; unreadable membership uses the root."""
@@ -287,7 +297,9 @@ def cgroup_v1_memsw_headroom_bytes(
         if limit is None:
             continue
         used = _v1_reclaimable_usage(
-            directory, _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes")))
+            directory,
+            _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes"))),
+            credit_mapped = credit_mapped,
         )
         room = 0 if used is None else max(limit - used, 0)
         best = room if best is None else min(best, room)

@@ -230,6 +230,28 @@ def test_progress_is_reported_while_the_load_runs(monkeypatch, fast_polls):
     assert result["structuredContent"]["loaded"] is True
 
 
+@pytest.mark.parametrize(
+    "reading,fraction,message",
+    [
+        ({"fraction": 0.25, "file": "mmproj-F16.gguf"}, 0.25, "Downloading mmproj-F16.gguf"),
+        ({"fraction": 0.0, "file": "mtp-Muse.gguf"}, 0.0, "Downloading mtp-Muse.gguf"),
+        ({"fraction": 0.5, "file": None}, 0.5, "Downloading the model"),
+    ],
+)
+def test_a_download_inside_the_load_is_not_called_loading_into_memory(
+    monkeypatch, fast_polls, reading, fraction, message
+):
+    routes = {
+        **PAYLOADS,
+        LOAD: slow(LOADED, 0.3),
+        ("GET", "/api/inference/load-progress"): {"phase": "downloading", **reading},
+    }
+    progress, result = call_with_progress(
+        monkeypatch, fake_studio(routes), "load_model", {"model": LLM}, "p1"
+    )
+    assert (progress[0]["progress"], progress[0]["message"]) == (fraction, message), result
+
+
 def test_download_progress_is_used_before_the_load_starts(monkeypatch, fast_polls):
     routes = {
         **PAYLOADS,
@@ -288,6 +310,7 @@ def _media_studio(
     plan = None,
     chat_statuses = None,
     catalog = None,
+    listing = None,
 ):
     """``progress`` and ``statuses`` are consumed in order; the last one repeats."""
     prefix = "/api/inference/images" if kind == "image" else "/api/inference/video"
@@ -295,7 +318,8 @@ def _media_studio(
         {
             **({STATUS_ROUTE: sequence(*chat_statuses)} if chat_statuses else {}),
             **({("GET", "/api/inference/media/catalog"): catalog} if catalog is not None else {}),
-            ("GET", "/api/hub/gguf-variants"): {
+            ("GET", "/api/hub/gguf-variants"): listing
+            or {
                 "repo_id": FLUX_GGUF,
                 "default_variant": "Q4_K_S",
                 "variants": [{"filename": f"flux1-schnell-{q}.gguf", "quant": q} for q in QUANTS],
@@ -678,6 +702,35 @@ def test_wait_s_defaults_to_the_cap_and_is_clamped(wait_s, expected):
     assert round(loading.deadline_after(wait_s) - time.monotonic()) == expected
 
 
+def test_an_agent_waits_under_a_minute_and_a_chat_the_longest():
+    from studio_mcp.profile import CHAT
+
+    from .mcp_harness import make_caller
+    for expected, caller in ((50, make_caller()), (240, make_caller(profile = CHAT))):
+        assert round(loading.deadline_after(None, caller) - time.monotonic()) == expected
+
+
+UNLOAD = ("POST", "/api/inference/unload")
+
+
+def test_cancel_stops_a_chat_load_still_running(monkeypatch, fast_polls):
+    empty = {"loading": [], "serving": [], "loaded": []}
+    states = sequence(empty, {**empty, "loading": [LLM]})
+    unloaded = {"status": "unloaded", "model": LLM}
+    routes = {**PAYLOADS, LOAD: slow(LOADED, 5), UNLOAD: unloaded, STATUS_ROUTE: states}
+    studio = fake_studio(routes)
+    with session(monkeypatch, studio) as call:
+        job_id = call("load_model", {"model": LLM, "wait_s": 1})["structuredContent"]["job_id"]
+        job = {"kind": "load", "id": job_id}
+        assert call("cancel", job)["structuredContent"]["cancelled"] is True
+        (load,) = [json.loads(c[3]) for c in studio.state.calls if c[1] == LOAD[1]]
+        assert bodies(studio, UNLOAD[1]) == [
+            {"model_path": LLM, "cancel_load_request_id": load["load_request_id"]}
+        ]
+        assert call("get_job", job)["structuredContent"]["status"] == "cancelled"
+        assert "already ended" in call("cancel", job)["structuredContent"]["message"]
+
+
 def test_a_slow_load_returns_early_and_get_job_returns_its_result(monkeypatch, fast_polls):
     studio = _video_over_image(UNLOADED, delay = 0.5)
     with session(monkeypatch, studio) as call:
@@ -915,7 +968,6 @@ def test_a_speech_to_text_load_never_follows_a_chat_load(monkeypatch, fast_polls
 
 
 def test_unloading_stt_stops_a_load_still_downloading(monkeypatch, fast_polls):
-    # cancel has no load kind, so unload_model is how an agent stops a load it left running.
     downloading = {"downloading": True, "bytes_done": 1, "bytes_total": 10}
     studio = fake_studio(
         {

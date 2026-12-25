@@ -494,7 +494,12 @@ def worker_main() -> None:
     _CURRENT = DistContext(rank, world, store)
     from core.training.diffusion_dit_trainer import run_dit_lora_training
     from core.training.diffusion_train_common import _config_from_dict
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
+    from core._triton_guard import ensure_triton_builds
+
+    ensure_triton_builds()
     cfg = _config_from_dict(json.loads(payload))
     code = 0
     try:

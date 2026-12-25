@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native Windows pins streamed weights within the pin budget (WSL2 keeps its ~1 GiB cap); on Windows the budget
+"""Native Windows pins streamed weights within the pin budget (WSL2: test_wsl2_staged_int8_stream.py); on Windows the budget
 also stays inside the commit headroom. CPU only: the platform and the memory readings are faked."""
 
 from __future__ import annotations
@@ -64,9 +64,13 @@ def test_kill_switch_restores_the_cap(host, monkeypatch, value):
     assert dm._streamed_pin_plan(20 << 10, 8 << 10) == (False, False)
 
 
-def test_wsl_keeps_its_cap_and_linux_stays_uncapped(host, monkeypatch):
+def test_wsl2_is_capped_by_its_own_switch_only_and_linux_never(host, monkeypatch):
     monkeypatch.setattr(dm.sys, "platform", "linux")
+    monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setenv(dm.WINDOWS_PIN_STREAMED_ENV, "0")
     _wsl(monkeypatch, True)
+    assert dm._pinned_memory_capped() is False
+    monkeypatch.setenv(dm.WSL2_PIN_STREAMED_ENV, "0")
     assert dm._pinned_memory_capped() is True
     _wsl(monkeypatch, False)
     assert dm._pinned_memory_capped() is False

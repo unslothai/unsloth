@@ -123,11 +123,14 @@ export interface VideoStatus {
   // nothing is loaded or the backend does not record it.
   // The names are memory_mode, speed_mode, attention_backend, int8_attention and transformer_cache.
   resolved?: Record<string, VideoResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Adapters merged into the denoiser at load (VideoLoadRequest.loras); absent on an older backend.
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
   lora_fuse?: string | null;
+  lora_strength_in_place?: boolean;
   // Multi-card placement and why; null for a one-card load.
   multi_gpu?: MultiGpuStatus | null;
 }
@@ -151,6 +154,7 @@ export interface VideoGenerateProgress {
 export interface VideoLoadProgress {
   phase:
     | "downloading"
+    | "waiting_for_previous_load"
     | "finalizing"
     | "saving_chat_context"
     | "ready"

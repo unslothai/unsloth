@@ -205,6 +205,9 @@ def fold_refusal(model):
             return "multi_device", None
     targets = []
     for module in model.modules():
+        # Its layers can go back to host RAM during the generate, where the weights are not folded.
+        if getattr(module.__dict__.get("_unsloth_block_swap"), "lifted", False) is True:
+            return "offload_layers", None
         if not isinstance(module, BaseTunerLayer):
             continue
         if not isinstance(module, LoraLayer):

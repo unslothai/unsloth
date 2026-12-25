@@ -8,14 +8,17 @@ from __future__ import annotations
 import ast
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from core.inference import diffusion_speed as ds  # noqa: E402
 from core.inference import diffusion_families as fams  # noqa: E402
 from core.inference import diffusion_rocm_tunableop as tunableop  # noqa: E402
 from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
+from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
 
 TABLE_ROWS = [
     (
@@ -44,6 +47,7 @@ TABLE_ROWS = [
 def gfx(monkeypatch, tmp_path):
     """CPU tensors stand in for the card; gfx1151 unless a test says otherwise; no table, no local cache."""
     monkeypatch.delenv(wp.PITCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE", raising = False)
     monkeypatch.delenv(tunableop.TUNABLEOP_ENV, raising = False)
     monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cpu",))
     state = {"arch": "gfx1151"}
@@ -181,6 +185,108 @@ def test_explicit_pitch_uses_the_family_rule(gfx, monkeypatch):
     assert (
         wp.pad_weights(dit, family = "qwen-image-2.1") == 1
     )  # table family keeps its rows either way
+
+
+def _shipped_rows() -> dict:
+    """{(N, K): {M, ...}} of every ``tn_*`` row in the shipped tables."""
+    out: dict = {}
+    for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            got = wp.parse_row(line.split(",")[1]) if line.startswith("Gemm") else None
+            if got is not None:
+                out.setdefault(got[:2], set()).add(got[2])
+    return out
+
+
+class LtxDit(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.time_embed = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
+        block = torch.nn.Module()
+        block.to_q = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
+        block.ff_up = torch.nn.Linear(4096, 16384, bias = False, dtype = torch.bfloat16)
+        block.ff_down = torch.nn.Linear(16384, 4096, bias = False, dtype = torch.bfloat16)
+        self.transformer_blocks = torch.nn.ModuleList([block])
+
+    def forward(self, x):
+        return self.transformer_blocks[0].to_q(self.time_embed(x))
+
+
+LTX_ROWS = [
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_4096_4096_4096_ld_4096_4096_4096",
+        "Gemm_Hipblaslt_547",
+        "4.4",
+    ),
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_16384_2_4096_ld_4096_4096_16384",
+        "Gemm_Hipblaslt_664",
+        "0.7",
+    ),
+]
+
+
+def test_shipped_rows_never_match_the_default_ltx_clip():
+    rows = _shipped_rows()
+    clip = {16 * 11 * 20, 16 * 22 * 40}  # stage 1 / 2 tokens at 1280x704x121
+    for shape in ((4096, 4096), (16384, 4096)):
+        assert shape in rows and not rows[shape] & clip
+    names = {f.name for f in VIDEO_FAMILIES}
+    assert wp.ROW_FREE_FAMILIES <= names and not wp.ROW_FREE_FAMILIES & wp.TABLE_FAMILIES
+
+
+def test_padded_4096_token_clip_keeps_the_tuned_solution():
+    """Else a 1024x1024x121 LTX clip rounds differently than with contiguous weights."""
+    lda = 4096 + wp.DEFAULT_PITCH
+    for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
+        rows = dict(
+            line.split(",")[1:3]
+            for line in path.read_text(encoding = "utf-8").splitlines()
+            if line.startswith("GemmTunableOp_BFloat16_TN,")
+        )
+        tuned = rows["tn_4096_4096_4096_ld_4096_4096_4096"]
+        assert rows[f"tn_4096_4096_4096_ld_{lda}_4096_4096"] == tuned, path.name
+
+
+@pytest.mark.parametrize("family", ["ltx-2.5", "ltx-2"])
+def test_ltx_pads_shapes_only_another_token_count_is_tuned_for(gfx, monkeypatch, family):
+    _table_on(monkeypatch, LTX_ROWS)
+    dit = LtxDit()
+    ref = {k: v.detach().clone() for k, v in dit.state_dict().items()}
+    assert wp.install(dit, family = family) == 1
+    dit(torch.randn(3, 4096, dtype = torch.bfloat16))
+    block = dit.transformer_blocks[0]
+    assert _padded(block.to_q) and _padded(block.ff_up) and _padded(block.ff_down)
+    assert dit.time_embed.weight.is_contiguous()  # runs the tuned 2-token row under CFG
+    assert wp.STATS["padded"] == 3 and wp.STATS["skipped_table"] == 1
+    assert all(torch.equal(v, ref[k]) for k, v in dit.state_dict().items())
+
+
+def test_ltx_kill_switch_and_user_rows_keep_the_shapes(gfx, monkeypatch, tmp_path):
+    _table_on(monkeypatch, LTX_ROWS)
+    monkeypatch.setenv(wp.ROW_FREE_ENV, "0")
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 1
+    monkeypatch.delenv(wp.ROW_FREE_ENV)
+    # rows tuned on this machine may hold the clip's own token counts
+    cache = tmp_path / "gfx1151_local.csv"
+    cache.write_text("Validator,PT_VERSION,2.11.0\n", encoding = "utf-8")
+    monkeypatch.setattr(tunableop, "results_file", lambda arch: cache)
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 1
+
+
+def test_ltx_unreadable_table_still_pads_nothing(gfx, monkeypatch):
+    monkeypatch.setattr(wp, "table_shapes", lambda: {"*"})
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 0
+
+
+def test_replaced_storage_is_released_in_steps(gfx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wp, "_release_old_storage", lambda _t: calls.append(wp.STATS["bytes"]))
+    monkeypatch.setattr(wp, "RELEASE_EVERY_BYTES", 3072 * 3072 * 2, raising = False)
+    assert wp.pad_weights(Dit()) == 2
+    assert len(calls) == 3 and calls[0] < calls[1] == calls[2]
 
 
 def test_no_table_pads_table_families(gfx):
@@ -515,3 +621,89 @@ def test_child_hooks_keep_cfg_parallel_replica_eligible(gfx):
     assert wp.install(model, logging.getLogger("t"), family = "moss-image") == 1
     assert model.text_embedder._forward_pre_hooks
     assert mg._hooks_present(model) is None
+
+
+def _rocm_target():
+    return SimpleNamespace(
+        backend = "rocm", device = "cuda", dtype = torch.bfloat16, ordinal = 0, vendor = "amd"
+    )
+
+
+def _deferred_unet(monkeypatch):
+    """A tiny SDXL U-Net padded at picture 1 of a deferred load (small widths, so the floor is lowered)."""
+    diffusers = pytest.importorskip("diffusers")
+    from core.inference import diffusion_rocm_miopen_db as miopen_db
+
+    monkeypatch.setattr(tunableop, "_arch", lambda device = None: "gfx1151")
+    for mod in (tunableop, miopen_db):
+        monkeypatch.setattr(mod, "install_for_pipe", lambda *a, **k: False)
+        monkeypatch.setattr(mod, "uninstall", lambda *a, **k: None)
+    monkeypatch.setattr(ds, "compile_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(ds, "_compile_repeated_blocks", lambda *a, **k: True)
+    monkeypatch.setattr(wp, "MIN_IN_FEATURES", 32)
+    torch.manual_seed(0)
+    unet = diffusers.UNet2DConditionModel(
+        sample_size = 8,
+        in_channels = 4,
+        out_channels = 4,
+        layers_per_block = 1,
+        block_out_channels = (32, 64),
+        down_block_types = ("DownBlock2D", "CrossAttnDownBlock2D"),
+        up_block_types = ("CrossAttnUpBlock2D", "UpBlock2D"),
+        cross_attention_dim = 32,
+        attention_head_dim = 8,
+        norm_num_groups = 8,
+    ).to(torch.bfloat16)
+    pipe = SimpleNamespace(unet = unet, vae = None, fuse_qkv_projections = unet.fuse_qkv_projections)
+    applied = ds.apply_speed_optims(
+        pipe, _rocm_target(), is_gguf = False, family = None, speed_mode = "off", deferred = True
+    )
+    assert applied["rocm_weight_pitch"] == 1
+    args = (
+        torch.randn(1, 4, 8, 8, dtype = torch.bfloat16),
+        torch.tensor(1),
+        torch.randn(1, 4, 32, dtype = torch.bfloat16),
+    )
+    return pipe, args
+
+
+def test_deferred_unet_pads_the_projections_fused_at_picture_3(gfx, monkeypatch):
+    pipe, args = _deferred_unet(monkeypatch)
+    with torch.no_grad():
+        pipe.unet(*args)
+        kept = {n: p.data_ptr() for n, p in pipe.unet.named_parameters()}
+        applied = ds.apply_speed_optims(
+            pipe, _rocm_target(), is_gguf = False, family = None, speed_mode = "default"
+        )
+        assert applied["fused_qkv"]
+        before = pipe.unet(*args).sample
+    fused = [m for n, m in pipe.unet.named_modules() if n.endswith((".to_qkv", ".to_kv"))]
+    assert fused and all(_padded(m) for m in fused)
+    after = {n: p.data_ptr() for n, p in pipe.unet.named_parameters()}
+    assert all(after[n] == ptr for n, ptr in kept.items() if n in after)  # nothing stored twice
+    assert pipe.unet.__dict__[wp._HOOK_ATTR] is False
+    for m in fused:
+        m.weight.data = m.weight.data.contiguous()
+    with torch.no_grad():
+        torch.testing.assert_close(pipe.unet(*args).sample, before)
+
+
+@pytest.mark.parametrize("before_picture_1", [True, False])
+def test_lora_on_a_padded_denoiser(gfx, before_picture_1):
+    peft = pytest.importorskip("peft")
+    x = torch.randn(2, 3072, dtype = torch.bfloat16)
+    dit = Dit()
+    plain = dit.attn.weight.detach().clone()
+    assert wp.install(dit, family = "wan2.2-ti2v-5b") == 1
+    if not before_picture_1:
+        dit(x)
+    config = peft.LoraConfig(r = 2, target_modules = ["attn"], init_lora_weights = False)
+    model = peft.inject_adapter_in_model(config, dit)
+    model(x)
+    layer = model.attn
+    assert _padded(layer.base_layer) and torch.equal(layer.base_layer.weight, plain)
+    layer.merge(safe_merge = True)
+    assert torch.equal(layer.base_layer.weight, plain + layer.get_delta_weight("default"))
+    model(x)
+    layer.unmerge()
+    torch.testing.assert_close(layer.base_layer.weight.detach(), plain, rtol = 0, atol = 2e-2)

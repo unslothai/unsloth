@@ -211,7 +211,10 @@ class GraphedForward:
             if self.pool is None:
                 self.pool = torch.cuda.graph_pool_handle()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool = self.pool, stream = stream):
+            # thread_local: the default mode also refuses allocations and copies of every other thread meanwhile.
+            with torch.cuda.graph(
+                graph, pool = self.pool, stream = stream, capture_error_mode = "thread_local"
+            ):
                 static_out = self.function(static_x)
         return graph, static_x, static_out
 

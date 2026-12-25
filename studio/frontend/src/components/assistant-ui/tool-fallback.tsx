@@ -18,6 +18,7 @@ import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import {
+  autoMatchedMcpTools,
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
@@ -35,10 +36,14 @@ import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
+  folderSession,
   isSandboxToolResult,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
+import { viewsPictureBelowCard } from "@/components/assistant-ui/tool-pictures";
+import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
 import { openImageViewer } from "@/components/image-viewer";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
 import { withTypeExtension } from "@/features/browser/download-safety";
@@ -60,7 +65,7 @@ import {
   describeComputerCall,
   plainComputerResult,
 } from "@/features/computer-use/summary";
-import { Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
 import { LoaderIcon } from "lucide-react";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -181,9 +186,14 @@ function ToolFallbackRoot({
 
 type ToolStatus = ToolCallMessagePartStatus["type"];
 
+function EditGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} {...props} />;
+}
+
 // Not a tick: "Used tool" already says it finished.
 function completeToolIcon(name: string): ElementType {
   if (name === COMPUTER_USE_TOOL) return ComputerGlyph;
+  if (name === "edit_file") return EditGlyph;
   return name.startsWith("browser_") ? InternetGlyph : WrenchGlyph;
 }
 
@@ -218,12 +228,14 @@ function ToolFallbackTrigger({
   status,
   icon: ToolIcon,
   singleLine = false,
+  autoMatched,
   detail,
   suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  autoMatched?: string | null;
   /** Muted text after the name, e.g. a background task's state. */
   suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
@@ -241,8 +253,10 @@ function ToolFallbackTrigger({
   const isRunning = isToolCallRunning(status);
   const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
   const isCancelled =
-    isToolCallCancelled(status) || approvalOutcome === "cancelled";
-  const label = toolFallbackLabel(status, approvalOutcome);
+    isToolCallCancelled(status) ||
+    approvalOutcome === "cancelled" ||
+    approvalOutcome === "connection_changed";
+  const label = autoMatched ? "Unsloth found tools" : toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
@@ -253,7 +267,7 @@ function ToolFallbackTrigger({
       ? unapprovedName
       : name === COMPUTER_USE_TOOL
         ? `Computer use${detail ? ` · ${detail}` : ""}`
-        : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
+        : (autoMatched ?? formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger
@@ -618,7 +632,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
-      ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
+      ? (result as typeof result & { files?: SandboxFile[] })
       : null;
   const shown = created
     ? created.text
@@ -628,11 +642,18 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         ? plainBrowserResult(result)
         : toolName === COMPUTER_USE_TOOL
           ? plainComputerResult(result)
-          : (widget?.text ?? result);
+          : toolName === "search_conversation"
+            ? withoutRagSources(result)
+            : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
+  const originalShown = useMessageMemo(
+    (message) => toolName === "view_image" && viewsPictureBelowCard(message.parts, toolCallId),
+    [toolName, toolCallId],
+  );
   const picture =
     !isCancelled &&
+    !originalShown &&
     !widget &&
     (toolName === "view_image" || toolName.startsWith("mcp__")) &&
     isMcpImageResult(shown)
@@ -649,7 +670,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
-      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
+      data-chat-tool-call={toolCallId}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
     >
@@ -657,6 +678,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         toolName={toolName}
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
+        autoMatched={autoMatchedMcpTools(provenance, result)}
         status={status}
         detail={
           computerSteps.length > 0
@@ -698,7 +720,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       {created && (
         <SandboxFiles
           className="ml-5"
-          sessionId={created.sessionId}
+          sessionId={folderSession(created)}
           files={created.files ?? []}
         />
       )}

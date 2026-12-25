@@ -178,13 +178,13 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
-    return {
-        "ids": [
-            _for_caller(item_id, via_api_key)
-            for item_id, entry in library_db.list_entries().items()
-            if entry["favorite"] and _still_there(item_id, entry["fingerprint"])
-        ]
-    }
+    ids: dict[str, None] = {}
+    for item_id, entry in library_db.list_entries().items():
+        if not entry["favorite"] or item_id in ids:
+            continue
+        if _still_there(item_id, entry["fingerprint"]):
+            ids.update(dict.fromkeys(library.attachment_versions(item_id) or [item_id]))
+    return {"ids": [_for_caller(item_id, via_api_key) for item_id in ids]}
 
 
 def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
@@ -226,10 +226,12 @@ def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_s
 
 @router.post("/items/delete")
 async def delete_item(
-    body: ItemDelete, current_subject: str = Depends(get_current_subject)
+    body: ItemDelete,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> dict:
     try:
-        deleted = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
+        removed = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     except library.DeleteIncomplete as exc:
@@ -246,9 +248,9 @@ async def delete_item(
         ) from exc
     except OSError as exc:
         raise _file_error(exc, "library.delete_failed", "Could not delete the file.") from exc
-    if not deleted:
+    if not removed:
         raise HTTPException(status_code = 404, detail = "Item not found")
-    return {"ok": True}
+    return {"ok": True, "versions": [_for_caller(item_id, via_api_key) for item_id in removed]}
 
 
 def _file_error(exc: OSError, event: str, detail: str) -> HTTPException:
@@ -267,10 +269,18 @@ async def add_item_to_project(
 ) -> dict:
     """Copy an item's file into a chat project's folder. The Library keeps its item."""
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     def _copy() -> dict:
         with library.project_item(body.id) as item:
-            copied = copy_into_project(item.handle, body.projectId, item.folder, item.project_name)
+            copied = copy_into_project(
+                item.handle,
+                body.projectId,
+                item.folder,
+                item.project_name,
+                # Uploads, notes and chat files can change after they were added; gallery items cannot.
+                new_versions = item.folder == "files",
+            )
         library.invalidate_listing()
         return copied
 
@@ -282,6 +292,8 @@ async def add_item_to_project(
         raise HTTPException(status_code = 404, detail = "Item not found")
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("library.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the file into the project.")

@@ -141,6 +141,7 @@ PLAIN_HELPERS = {
     "_MarkovTreeDrafter": type(
         "_MarkovTreeDrafter", (), {"__init__": lambda self, *_args, **_kwargs: None}
     ),
+    "_AttentionTreeUnavailable": type("_AttentionTreeUnavailable", (RuntimeError,), {}),
     "_VERIFY_GDN_MAX_ROWS": 16,
     "_FIRST_USE_WORK": [0],
     # Read by zoo's speculative.py head replay (unsloth_zoo #2474); the stub holds no QSA cache trims.
@@ -224,7 +225,14 @@ NEUTRAL_PLAIN_HELPERS = {
     # unsloth_zoo #3839: speculative.py's sharded greedy draw needs Fast Verify held and a Metal kernel;
     # None sends it back to the plain argmax.
     "_fast_verify_held": lambda *_args, **_kwargs: False,
+    # unsloth_zoo #4095: the switch _fast_verify_held rests on, so it has the same answer.
+    "_fast_verify_decision": lambda *_args, **_kwargs: False,
+    "attention_tree_fits": lambda *_args, **_kwargs: False,
+    "split_tree_widths": lambda *_args, **_kwargs: (),
     "_normalized_tree_argmax": _no_replay,
+    # unsloth_zoo #4028: attention.py keeps mlx's own attention when the arrays are inside a function
+    # transform. True is that answer, so the split verify kernel, which needs Metal, stays out.
+    "_transformed": lambda *_args, **_kwargs: True,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
@@ -2594,6 +2602,146 @@ def test_mlx_audio_turns_start_at_the_first_user_turn():
     assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
 
 
+def _clips_the_model_gets(
+    processor,
+    turns,
+    clips,
+    model_type = None,
+):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, seen = MLXInferenceBackend(), []
+    backend._model = SimpleNamespace(config = SimpleNamespace(model_type = model_type))
+    backend._is_vlm, backend._reads_audio = True, lambda: True
+    backend._processor = processor
+    backend._generate_vlm = (
+        lambda messages, *_a, audios, **_kw: seen.append((messages, audios)) or ()
+    )
+    backend._render_vlm_prompt = lambda messages, _i, audios, **_kw: (
+        seen.append((messages, audios)) or ("p", None, None)
+    )
+    backend._count_prompt_tokens = lambda *_a, **_k: 1
+    list(backend.generate_chat_response(turns, audios = clips))
+    backend.count_chat_tokens(turns, audios = clips)
+    return seen
+
+
+def _cuts_at_30_s(
+    raw_speech,
+    max_length = 480_000,
+    truncation = True,
+): ...
+
+
+def _reads_it_all(
+    raw_speech,
+    max_length = None,
+    truncation = True,
+): ...
+
+
+@pytest.mark.parametrize(
+    "processor",
+    [
+        dict(feature_extractor = _cuts_at_30_s, audio_seq_length = 750, audio_ms_per_token = 40),
+        dict(feature_extractor = _reads_it_all, audio_seq_length = 750, audio_ms_per_token = 40),
+    ],
+    ids = ["gemma4", "gemma4_unified"],
+)
+def test_a_long_clip_reaches_the_model_whole_on_its_own_turn(processor):
+    import numpy as np
+
+    second = 16_000
+    speech = np.sin(np.arange(75 * second, dtype = np.float32))
+    speech[29 * second : 29 * second + second // 2] = 0
+    short, tiny = np.ones(3 * second + 100, np.float32), np.ones(320, np.float32)
+    clip, text = {"type": "audio"}, {"type": "text", "text": "listen"}
+    turns = [
+        {"role": "user", "content": [text, clip]},
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": [text, {"type": "image"}, clip, clip]},
+    ]
+
+    seen = _clips_the_model_gets(SimpleNamespace(**processor), turns, [speech, short, tiny])
+    assert len(seen) == 2
+    for messages, parts in seen:
+        *of_speech, heard_short, heard_tiny = parts
+        assert messages[0]["content"] == [text] + [clip] * len(of_speech)
+        assert messages[1:] == turns[1:]
+        assert max(map(len, parts)) <= 30 * second
+        assert all(len(part) % 640 == 639 for part in parts)
+        starts = np.cumsum([0] + [len(part) + 1 for part in of_speech])
+        assert starts[-1] == len(speech)
+        assert all(np.array_equal(p, speech[s : s + len(p)]) for s, p in zip(starts, of_speech))
+        assert 29 * second < len(of_speech[0]) < 29.5 * second
+        assert np.array_equal(heard_short[: len(short)], short)
+        assert len(heard_tiny) == 639 and heard_tiny.sum() == 320
+
+
+def test_a_clip_gets_one_placeholder_a_step_at_every_length():
+    import math
+
+    import numpy as np
+
+    from core.inference.mlx_inference import _clip_parts
+
+    for steps in range(1, 751):
+        (part,) = _clip_parts(np.ones(steps * 640, np.float32), 480_000)
+        # mlx-vlm's _compute_audio_num_tokens, which counts 404 for 403 whole steps.
+        assert math.ceil(len(part) / 16_000 * 1000.0 / 40) == steps
+
+
+def test_gemma3n_gets_a_long_clip_as_sent_and_a_tiny_one_padded():
+    import numpy as np
+
+    processor = SimpleNamespace(feature_extractor = _cuts_at_30_s, audio_seq_length = 188)
+    turns = [
+        {"role": "user", "content": [{"type": "text", "text": "listen"}] + [{"type": "audio"}] * 2}
+    ]
+    speech, tiny = np.ones(75 * 16_000 + 100, np.float32), np.ones(320, np.float32)
+    for messages, clips in _clips_the_model_gets(processor, turns, [speech, tiny], "gemma3n"):
+        assert messages == turns
+        assert np.array_equal(clips[0], speech)
+        assert len(clips[1]) == 639 and clips[1].sum() == 320
+
+
+def test_gemma4_reads_each_clip_of_a_turn_from_its_own_rows():
+    mx = pytest.importorskip("mlx.core")
+    audio = pytest.importorskip("mlx_vlm.models.gemma4.audio")
+    from mlx_vlm.models.gemma4.config import AudioConfig
+
+    from core.inference.mlx_inference import _drop_clip_padding
+
+    config = AudioConfig(hidden_size = 32, num_hidden_layers = 1, output_proj_dims = 16)
+    tower = audio.AudioEncoder(config)
+    frames = mx.random.normal((3, 40, 128))
+    padded = mx.arange(40)[None] >= mx.array([[8], [40], [20]])
+    each, _ = tower(frames, padded)
+
+    _drop_clip_padding(SimpleNamespace(audio_tower = tower))
+    rows, still_padded = tower(frames, padded)
+    assert rows.shape == (1, 2 + 10 + 5, 16) and not still_padded.any()
+    assert mx.allclose(rows[0], mx.concatenate([each[0, :2], each[1], each[2, :5]]))
+
+
+def test_a_loaded_gemma4_reads_each_clip_from_its_own_rows(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    _install_fake_mlx(monkeypatch)
+    _install_fake_fast_mlx(monkeypatch, [])
+    tower = type("AudioEncoder", (), {"__module__": "mlx_vlm.models.gemma4.audio"})
+    monkeypatch.setattr(_DummyModel, "audio_tower", tower(), raising = False)
+    config = SimpleNamespace(identifier = "fake/gemma4", is_vision = True, is_lora = False)
+    assert MLXInferenceBackend().load_model(config)
+    assert type(_DummyModel.audio_tower) is not tower
+
+
+def test_a_model_that_reads_a_long_clip_whole_gets_it_as_sent():
+    turns, clips = [{"role": "user", "content": [{"type": "audio"}]}], [[0.0] * 600_000]
+    for processor in (SimpleNamespace(feature_extractor = _reads_it_all), SimpleNamespace()):
+        assert _clips_the_model_gets(processor, turns, clips) == [(turns, clips)] * 2
+
+
 def test_mlx_vlm_model_config_prefers_config_with_model_type():
     from core.inference.mlx_inference import _mlx_vlm_model_config
 
@@ -4620,7 +4768,9 @@ def test_mlx_batch_rows_plan_a_raw_completion_prompt_untemplated(monkeypatch):
     backend._make_row_cache = lambda: None
     assert backend._batch_prompt_row(plan.prompt, None)[1] == [1, 2, 3]
     kwargs = []
-    monkeypatch.setattr(type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw))
+    monkeypatch.setattr(
+        type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw) or ""
+    )
     plan.stream._decode([7])
     assert kwargs[-1]["clean_up_tokenization_spaces"] is False
     monkeypatch.setattr(backend, "_render_vlm_prompt", lambda *_a, **_k: pytest.fail("templated"))
@@ -8761,6 +8911,57 @@ def _drive_vlm_generation(
     return seen
 
 
+@pytest.mark.parametrize(
+    "partial", [{"content": "for cell"}, {"content": "", "reasoning_content": "for"}]
+)
+@pytest.mark.parametrize("vision", [False, True])
+def test_a_continued_reply_or_thought_keeps_its_first_space(monkeypatch, vision, partial):
+    from core.inference import mlx_inference
+
+    pieces = {1: "a", 2: " in", 3: " rows", 9: "<end>"}
+
+    class _Pieces:
+        eos_token_id = 9
+        chat_template = "x"
+        bos_token = None
+        all_special_tokens = ()
+
+        def encode(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return [1]
+
+        def decode(self, ids, **_kwargs):
+            return "".join(pieces[int(i)] for i in ids).removeprefix(" ")
+
+    def reply(messages, **request):
+        if vision:
+            backend = mlx_inference.MLXInferenceBackend()
+            _drive_vlm_generation(backend, monkeypatch)
+            backend._tokenizer = _Pieces()
+            stream = [
+                SimpleNamespace(text = text, token = token, generation_tokens = n, prompt_tokens = 3)
+                for n, (token, text) in enumerate([(2, "in"), (3, " rows"), (9, "")], 1)
+            ]
+            monkeypatch.setattr(
+                sys.modules["mlx_vlm"], "stream_generate", lambda *_a, **_k: iter(stream)
+            )
+        else:
+            backend = _install_fake_text_stack(monkeypatch, {"generated": [2, 3], "hi": [1]}, [])
+            backend._tokenizer = _Pieces()
+        monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
+        return list(backend.generate_chat_response(messages = messages, max_new_tokens = 9, **request))[
+            -1
+        ]
+
+    asked = [{"role": "user", "content": "hi"}]
+    assert reply(asked) == "in rows"
+    resumed = [*asked, {"role": "assistant", **partial}]
+    assert reply(resumed, continue_final_message = True) == " in rows"
+
+
 def test_a_speculative_load_drafts_eligible_single_replies(monkeypatch):
     pytest.importorskip("mlx_lm")
     import sys
@@ -9084,6 +9285,19 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     assert calls == [1]
     assert unbudgeted._sized_generation(prompt, 16, images = [object()]) == (16, 4)
     assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
+
+
+def test_a_turn_with_a_clip_is_held_to_the_context_window(monkeypatch):
+    from core.inference import context_refusal
+
+    _stub_prepare_inputs(monkeypatch)
+    backend = _vision_backend(budget = None, window = 1024)
+    prompt = "placeholder describe this recording"
+
+    assert backend._sized_generation(prompt, 16, audio = [[0.0]]) == (16, 524)
+    assert backend._sized_generation(prompt, None, audio = [[0.0]]) == (1024 - 524, 524)
+    with pytest.raises(context_refusal.ContextBudgetExceeded):
+        backend._sized_generation(prompt, 16, images = [object()], audio = [[0.0]])
 
 
 @pytest.mark.parametrize("spliced", [0, 255])
@@ -14972,6 +15186,10 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         {"max_new_tokens": 9, "enable_thinking": False, "continue_final_message": True},
     ):
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
+        if "continue_final_message" in request:
+            with pytest.raises(mlx_inference.RowRefused):
+                vision._plan_vlm_row(resumed, None, **row)
+            continue
         plan = vision._plan_vlm_row(resumed, None, **row)
         assert plan.processors[-1] == "B"
     expected = [
@@ -14979,6 +15197,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
     ]
     expected[0]["resumes_thought"], expected[1]["resumes_thought"] = False, True
+    expected = [dict(kw, goes_on = False) for kw in expected]
     assert seen == (expected if rows_take_processors else [{}, {}])
 
     seen.clear()
@@ -14988,7 +15207,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     plan = text._plan_text_row([], **row)
     assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
     expected = dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     seen.clear()
     row = mlx_inference._row_kwargs({"max_new_tokens": 9, "continue_final_message": True})
     mlx_inference._with_budget(text._plan_text_row(resumed, **row), list(range(30)))
@@ -15032,7 +15251,7 @@ def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monk
     kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
     assert kwargs["logits_processors"][-1] is budget
     expected = dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     pytest.importorskip("mlx.core")
     assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
     assert seen[1]["prompt_n"] is None

@@ -31,6 +31,7 @@ from .os_sandbox import (
     editable_import_roots,
     editable_source_roots,
     model_library_roots,
+    runtime_prefixes,
     scan_workdir_for_host_channels,
     session_package_paths,
     session_script_dirs,
@@ -414,8 +415,8 @@ def runtime_read_paths(workdir: str | None = None) -> tuple[str, ...]:
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]
-    # Subdirectories, never the prefix (``python -m venv .`` would expose .env); all four prefixes for uv.
-    for prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
+    # Subdirectories, never the prefix (``python -m venv .`` would expose .env).
+    for prefix in runtime_prefixes(workdir):
         candidates.extend(
             posixpath.join(prefix, name)
             for name in ("bin", "include", "lib", "lib64", "libexec", "pyvenv.cfg", "ssl")

@@ -62,10 +62,8 @@ except Exception:
 def _unwrap(config):
     """The config behind a forwarding proxy (zoo's Gemma 4 _Gemma4KVSharedSafeProxy keeps it in `_real`)."""
     for _ in range(4):
-        try:
-            real = object.__getattribute__(config, "_real")
-        except Exception:
-            return config
+        # Not object.__getattribute__: torch.compile cannot trace it on the proxy, and the masks are built in a compiled call.
+        real = getattr(config, "_real", None)
         if real is None or real is config:
             return config
         config = real
@@ -221,8 +219,12 @@ def routable(model, config):
         model_type.startswith(t) for t in EXCLUDED_MODEL_TYPES
     ):
         return False
-    if _mode() not in ("1", "true", "on", "yes", "force") and model_type not in MODEL_TYPES:
-        return False
+    if _mode() not in ("1", "true", "on", "yes", "force"):
+        if model_type not in MODEL_TYPES:
+            return False
+        # Gemma 4 without shared KV layers (31B, 26B-A4B): no gain over dense masks on an RTX 4090.
+        if getattr(_unwrap(config), "num_kv_shared_layers", None) == 0:
+            return False
     try:
         impl = getattr(config, "_attn_implementation", None)
     except Exception:

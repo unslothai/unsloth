@@ -264,9 +264,10 @@ def wait_for_settled_shell(
 
 def check_skills_command_draft(page, draft_key):
     composer = page.get_by_label("Message input", exact = True)
-    dialog = page.get_by_role("dialog", name = "Skills", exact = True)
+    dialog = page.locator("[data-connectors-page]")
     user_messages = page.locator('[data-role="user"]')
-    expect(composer).to_be_visible()
+    # App start, not the draft: a slow runner needs over 5 s for it, so wait as long as the other reloads here.
+    expect(composer).to_be_visible(timeout = 30_000)
     expect(user_messages).to_have_count(0)
     composer.fill("/skills")
     wait_until(
@@ -296,7 +297,7 @@ def check_skills_command_draft(page, draft_key):
     expect(user_messages).to_have_count(0)
     saved_at_open = page.evaluate("window.draftAtSkillsOpen")
     page.reload(wait_until = "domcontentloaded")
-    expect(composer).to_be_visible()
+    expect(composer).to_be_visible(timeout = 30_000)
     assert (
         saved_at_open is None
     ), f"{draft_key} still contained {saved_at_open!r} when Skills opened"

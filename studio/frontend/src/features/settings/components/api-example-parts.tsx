@@ -11,9 +11,9 @@ import {
 import { SegmentedPill } from "@/components/segmented-control";
 import { getClientPlatform } from "@/components/tauri/window-titlebar";
 import { usePlatformStore } from "@/config/env";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -252,17 +252,10 @@ export function ExampleCodeBox({
   fitContent?: boolean;
 }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1800);
   const boxRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(null);
   const tall = code.split("\n").length > START_LINES;
-
-  const handleCopy = async () => {
-    if (await copyToClipboard(code)) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    }
-  };
 
   const startResize = (event: ReactPointerEvent<HTMLSpanElement>) => {
     const scroller = boxRef.current?.querySelector("section");
@@ -317,7 +310,7 @@ export function ExampleCodeBox({
         {/* On the first code line, clear of the vertical scrollbar. */}
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={() => void copy(code)}
           className="absolute top-2.5 right-3 z-10 flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           aria-label={
             copied

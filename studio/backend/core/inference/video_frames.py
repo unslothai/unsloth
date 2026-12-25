@@ -5,15 +5,144 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import contextvars
+import functools
 import os
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 _SLICE_BYTES = 64 << 20
 # Elements per finiteness slice: the bool temporary stays at 16 MiB however long the clip.
 _FINITE_SLICE_ELEMS = 16 << 20
 # "0" turns off the in-render NaN / inf refusal (decode output and postprocess input); the encoder's check remains.
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
+# "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
+PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
+_WIDEN_MAX = 4096
+DECODE_THREADS_ENV = "UNSLOTH_VIDEO_DECODE_THREADS"
+# Each frame thread holds about one more decoded frame (12 MB at 4K).
+_DECODE_THREADS_MAX = 8
+# Larger frames (8K) keep the plain decode: 8 more of them could take 800 MB.
+_DECODE_THREADS_MAX_PIXELS = 5120 * 2880
+# Not HEVC: a damaged clip then gives other pixels, and FFmpeg reports nothing.
+_FRAME_THREADED_CODECS = frozenset(("h264", "vp9"))
+_DAMAGED = "damaged clip, decoding it again without frame threads"
+
+
+class _ThreadedDecode:
+    def __init__(self) -> None:
+        from utils.cpu_threads import _usable_cpus
+
+        self.threads = min(_usable_cpus(), _DECODE_THREADS_MAX)
+        self.engaged = False
+        self.damaged = False
+        self.restart()
+
+    def restart(self) -> None:
+        self.started = False
+        self.packets = 0
+        self.waiting: collections.deque = collections.deque(maxlen = 64)
+
+
+_threaded_decode: contextvars.ContextVar[Optional[_ThreadedDecode]] = contextvars.ContextVar(
+    "video_threaded_decode", default = None
+)
+
+
+def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
+    state = _threaded_decode.get()
+    if state is None:
+        yield from container.decode(stream)
+        return
+    state.restart()
+    packets = container.demux(stream)
+    while True:
+        try:
+            packet = next(packets)
+        except StopIteration:
+            return
+        except Exception:
+            # The plain decode had already given the frames still in the frame threads.
+            state.damaged = True
+            raise
+        yield from packet_frames(packet)
+
+
+def packet_frames(packet: Any) -> Iterator[Any]:
+    state = _threaded_decode.get()
+    codec = packet.stream.codec_context
+    if state is None or codec is None:  # PyAV 19: no decoder for this stream, decode() says so
+        yield from packet.decode()
+        return
+    if not codec.is_open:
+        state.engaged = (
+            state.threads > 1
+            and packet.is_keyframe
+            and codec.name in _FRAME_THREADED_CODECS
+            and codec.width * codec.height <= _DECODE_THREADS_MAX_PIXELS
+        )
+    if not state.engaged:
+        yield from packet.decode()
+        return
+    from av.error import FFmpegError
+
+    if not codec.is_open:
+        codec.thread_type = "AUTO"
+        codec.thread_count = state.threads
+        # An error the plain decode hides in the picture ends this one: the hidden pixels differ.
+        codec.options = {**(codec.options or {}), "err_detect": "explode"}
+    # A read from between two keyframes (a seek in a transport stream) starts on pictures it has to make up.
+    if getattr(packet, "is_corrupt", False) or not (state.started or packet.is_keyframe):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+    state.started = True
+    last = not packet.size
+    if not last and not getattr(packet, "is_discard", False):
+        state.packets += 1
+        state.waiting.append((state.packets, packet.pts))
+    try:
+        frames = packet.decode()
+    except (FFmpegError, MemoryError):
+        state.damaged = True
+        raise
+    for frame in frames:
+        if frame.is_corrupt:
+            state.damaged = True
+            raise RuntimeError(_DAMAGED)
+        for index, (_, pts) in enumerate(state.waiting):
+            if pts == frame.pts:
+                del state.waiting[index]
+                break
+        yield frame
+    # FFmpeg drops the errors of packets still in a frame thread at the end: their frames are just missing.
+    if last and any(n > state.packets - state.threads for n, _ in state.waiting):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+
+
+def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run ``fn`` with frame threads, and without them on a damaged clip: they accept or refuse clips differently."""
+
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if os.environ.get(DECODE_THREADS_ENV, "1") == "0":
+            return fn(*args, **kwargs)
+        state = _ThreadedDecode()
+        token = _threaded_decode.set(state)
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            if not state.damaged:
+                raise
+        finally:
+            _threaded_decode.reset(token)
+        if not state.damaged:
+            return result
+        result = None  # not held during the second read
+        return fn(*args, **kwargs)
+
+    return run
 
 
 def default_video_track(container: Any, switch: str) -> int:
@@ -24,6 +153,28 @@ def default_video_track(container: Any, switch: str) -> int:
             if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
                 return index
     return 0
+
+
+def pixel_aspect(stream: Any) -> float:
+    """Shown width over height of one stored pixel (DV, HDV, AVCHD and DVD clips are not square); 1.0 when square,
+    untagged or implausible. Under 1% off counts as square: re-encoded web clips are tagged that way."""
+    ratio = float(getattr(stream, "sample_aspect_ratio", None) or 1.0)
+    if os.environ.get(PIXEL_ASPECT_ENV, "1") == "0" or not 0.25 <= ratio <= 4.0:
+        return 1.0
+    return 1.0 if abs(ratio - 1.0) < 0.01 else ratio
+
+
+def square_pixels(image: Any, stream: Any) -> Any:
+    """A decoded PIL frame in the shape a player shows. Call it before any display rotation."""
+    aspect = pixel_aspect(stream)
+    if aspect == 1.0:
+        return image
+    width, height = image.width * aspect, float(image.height)
+    if aspect > 1.0 and width > _WIDEN_MAX:  # a large frame loses height instead of growing
+        width, height = float(image.width), height / aspect
+    from PIL import Image
+
+    return image.resize((max(1, round(width)), max(1, round(height))), Image.LANCZOS)
 
 
 def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:

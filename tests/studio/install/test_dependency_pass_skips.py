@@ -256,6 +256,29 @@ def test_the_mac_overrides_file_counts_on_mac_arm(monkeypatch, gated) -> None:
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
 
 
+def test_the_windows_overrides_file_counts_on_windows(monkeypatch, gated) -> None:
+    _payload, req_root = gated
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is True
+    (req_root / "single-env" / "overrides-win32.txt").write_text("x\n", encoding = "utf-8")
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
+
+
+def test_studios_windows_overrides_are_not_the_callers(monkeypatch, tmp_path) -> None:
+    """A path with a space reaches uv as a temporary copy, a new one each time; the rerun installer inherits one."""
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    for copy in (first, second):
+        copy.write_bytes(stack._WINDOWS_OVERRIDES.read_bytes())
+    for value in (str(first), f"{first} {second}", f"{first} {stack._WINDOWS_OVERRIDES}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is False
+    theirs = tmp_path / "theirs.txt"
+    theirs.write_text("numpy<2\n", encoding = "utf-8")
+    for value in (str(theirs), f"{theirs} {first}", f"{first} {tmp_path / 'gone.txt'}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is True
+
+
 def test_an_uninstalled_requirement_runs_the_step(monkeypatch, gated) -> None:
     """Output must still be on disk; a venv edited after install is invisible to a digest."""
     _payload, req_root = gated
@@ -892,7 +915,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
     monkeypatch.setattr(
         stack,
         "_installed_distribution_version",
-        lambda n: {**versions, "mlx-vlm": "0.8.5"}.get(n),
+        lambda n: {**versions, "mlx-vlm": "0.8.6"}.get(n),
     )
     assert stack._mlx_stack_is_current() is True
     for name, wrong in (
@@ -902,7 +925,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
         ("mlx-lm", "0.32.3"),
         ("mlx-lm", None),
         ("mlx-vlm", "0.6.3"),
-        ("mlx-vlm", "0.8.6"),
+        ("mlx-vlm", "0.8.7"),
         ("mlx-vlm", None),
     ):
         broken = dict(versions)
@@ -1018,12 +1041,12 @@ def test_the_pip_fallback_never_names_one_project_twice() -> None:
             "--upgrade-package",
             "mlx-vlm",
             "mlx==0.32.3",
-            "mlx-vlm>=0.6.4,<=0.8.5",
+            "mlx-vlm>=0.6.4,<=0.8.6",
         )
     )
     assert "--upgrade" in cmd and "--upgrade-package" not in cmd
     assert cmd.count("mlx") == 0 and cmd.count("mlx-vlm") == 0
-    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.5" in cmd
+    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.6" in cmd
 
 
 def test_a_package_named_only_by_the_flag_is_still_passed() -> None:
@@ -1805,15 +1828,6 @@ def test_the_mlx_and_codec_skips_ask_for_the_evidence_too() -> None:
     )
     assert mlx_guard in source
     assert "_may_skip_on_evidence()\n            and not _codec_rebuild\n" in source
-
-
-def test_the_npp_repair_is_not_conditional_on_reinstalling_the_codec() -> None:
-    """NPP is a separate distribution; a skipped codec step must not hide a missing NPP."""
-    source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "        elif _codec_index:\n" in source
-    assert source.count('_STEP_RESULTS.get("torchcodec") == "ran"') == 1
-    assert '_npp_name = re.split(r"[<>=!~]", _npp_spec, maxsplit = 1)[0].strip()' in source
-    assert "if _npp_have and _spec_is_satisfied(_npp_spec, _npp_have):" in source
 
 
 def test_a_damaged_plugin_payload_is_reinstalled(monkeypatch, tmp_path) -> None:

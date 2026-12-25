@@ -28,6 +28,7 @@ const STUBS = {
     export const onNativeViewsClosed = (callback) => { globalThis.nativeViewsClosed = callback; return () => {}; };
     export const clearNativeBrowsingData = async () => {};
     export const localOriginGranted = (tabId, url) => Boolean(globalThis.nativeViewGranted?.(tabId, url));
+    export const reopenedTabReady = () => globalThis.nativeViewReady;
     export const setLocalViewCloser = (close) => { globalThis.nativeViewCloseLocal = close; };
   `),
   "./favicon": stub("export const proxiedFavicon = async () => null;"),
@@ -52,7 +53,8 @@ const STUBS = {
   "./history-store": stub(
     "const seen = (entry, temporary) => void (globalThis.nativeViewSeen ??= []).push(temporary ? { ...entry, temporary } : entry);" +
       " export const useBrowserHistoryStore = { getState: () => ({" +
-      " recordVisit: (url, _title, temporary) => void (globalThis.nativeViewVisits ??= []).push({ url, temporary: Boolean(temporary) })," +
+      " retitleVisit: (url, title) => { const page = url.split('#')[0]; const titles = (globalThis.nativeViewTitles ??= new Map()); return titles.has(page) && Boolean(titles.set(page, title)); }," +
+      " recordVisit: (url, title, temporary) => { (globalThis.nativeViewTitles ??= new Map()).set(url.split('#')[0], title); (globalThis.nativeViewVisits ??= []).push({ url, temporary: Boolean(temporary) }); }," +
       " recordDownload: (item, temporary) => seen({ level: 'history', message: item.nativeId }, temporary) }) };",
   ),
 };

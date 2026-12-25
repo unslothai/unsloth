@@ -18,6 +18,7 @@ from _node_harness import (
     run_harness,
     slice_between,
     source_path,
+    store_defaults,
 )
 
 REFRESH = source_path("studio/frontend/src/features/chat/utils/refresh-context-usage.ts")
@@ -25,10 +26,11 @@ PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
 STORE = source_path("studio/frontend/src/features/chat/stores/chat-runtime-store.ts")
 RUNTIME = source_path("studio/frontend/src/features/chat/hooks/use-chat-model-runtime.ts")
 MESSAGE_ORDER = source_path("studio/frontend/src/features/chat/utils/message-order.ts")
+DRAFT_PICK = source_path("studio/frontend/src/features/chat/utils/draft-project-pick.ts")
 
 TEMP = WORKDIR / "temp" / "new_chat_context_recount"
 
-SOURCES = (REFRESH, PROVIDER, STORE, RUNTIME, MESSAGE_ORDER)
+SOURCES = (REFRESH, PROVIDER, STORE, RUNTIME, MESSAGE_ORDER, DRAFT_PICK)
 
 BOUND_NAMES = {
     "activeThreadId",
@@ -44,6 +46,7 @@ BOUND_NAMES = {
     "modelLoading",
     "newThreadSwitchStateRef",
     "nonce",
+    "projectId",
     "paused",
     "tipId",
     "tipRunning",
@@ -108,7 +111,7 @@ def _store_reducers() -> str:
     )
     active = slice_between(text, "setActiveThreadId: (activeThreadId", "applyThreadScopedSettings:")
     usage = slice_between(text, "setContextUsage: (contextUsage) =>", "setThreadContextUsage:")
-    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "}));")
+    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "})));")
     return (
         "  "
         + checkpoint.strip()
@@ -180,6 +183,7 @@ const NO_NEW_CHAT_MODEL = {
   nativePathExpiresAtMs: null,
 };
 const state: any = {
+__STORE_DEFAULTS__
   activeThreadId: null,
   contextUsage: null,
   contextUsageByThreadId: {},
@@ -520,7 +524,7 @@ const renderedDeps: any[] = [];
 const newThreadSwitchStateRef: any = {
   // attempt mirrors the real ref: the effect reads `attempt + 1`, so omitting it makes
   // every attempt NaN and NaN !== NaN skips the deferred clear the switch armed.
-  current: { activeNonce: null, hasSwitched: false, attempt: 0, pendingSavedThreadIds: [] },
+  current: { activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, pendingSavedThreadIds: [] },
 };
 
 export function leaveNewChatForSavedThread(): void {
@@ -536,6 +540,7 @@ export function renderNewChatSwitch(props: any): void {
   const aui = auiFixture;
   const isLoading = props.isLoading;
   const nonce = props.nonce;
+  const projectId = props.projectId;
   // Compare keeps the shared provider mounted but stood down; the recount tests are
   // all about the view the user is looking at, so it defaults to on screen.
   const paused = props.paused ?? false;
@@ -556,6 +561,7 @@ export function renderNewChatSwitch(props: any): void {
     mainThreadId,
     newThreadSwitchStateRef,
     nonce,
+    projectId,
     paused,
     checkpoint,
     loadedContextLength,
@@ -716,7 +722,10 @@ __RESTORE__
 
 
 def _harness_source() -> str:
-    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", _store_reducers())
+    reducers = _store_reducers()
+    prelude = HARNESS_PRELUDE.replace("__STORE_REDUCERS__", reducers).replace(
+        "__STORE_DEFAULTS__", store_defaults(read(STORE), reducers)
+    )
     render = (
         HARNESS_RENDER.replace("__EFFECTS__", _rendered_effects(_new_chat_effects()))
         .replace("__RECOUNT_EFFECTS__", _rendered_effects(_thread_recount_effects()))
@@ -736,6 +745,7 @@ def _harness_source() -> str:
         prelude
         + slice_between(read(STORE), "type LocalMediaToolState =", "type MediaStatusSnapshot =")
         + _message_order_body()
+        + read(DRAFT_PICK)
         + _refresh_module_body()
         + render
         + resident
@@ -1041,6 +1051,32 @@ def test_a_count_that_is_not_a_finite_number_never_reaches_the_bar(reply):
         f"a reply of {reply} was published to the bar; it renders as "
         '"undefined / 8.2k" and throws from toLocaleString on hover'
     )
+
+
+def test_a_staged_attachment_follows_the_project_picked_for_the_draft():
+    out = _run(
+        textwrap.dedent(
+            f"""
+            // @ts-nocheck
+            import {{ carryDraftToProject, renderNewChatSwitch, seed, world }} from "./harness.ts";
+            {LOADED_MODEL}
+            const visit = async (nonce, projectId) => {{
+              renderNewChatSwitch({{ isLoading: false, nonce, projectId }});
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              return {{ switched: world.switchedToNewThread, cleared: world.clearedAttachments }};
+            }};
+            await visit("n1");
+            carryDraftToProject("p1", "n2");
+            const picked = await visit("n2", "p1");
+            const next = await visit("n3", "p1");
+            console.log(JSON.stringify({{ picked, next }}));
+            """
+        )
+    )
+    assert out == {
+        "picked": {"switched": 2, "cleared": 0},
+        "next": {"switched": 3, "cleared": 1},
+    }
 
 
 NO_LOCAL_MODEL = """

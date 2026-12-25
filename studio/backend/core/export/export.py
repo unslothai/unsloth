@@ -1323,6 +1323,32 @@ def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
         yield staged
 
 
+def _newer_lora_converter(zoo_llama_cpp, converter: str, base_dir: Optional[str]) -> str:
+    """The latest llama.cpp release's convert_lora_to_gguf.py, from unsloth_zoo's converter cache, when the one at
+    hand does not know the base model; else `converter`. unsloth_zoo keeps a pinned or offline choice."""
+    newer_converter_for = getattr(
+        zoo_llama_cpp, "_newer_converter_for", None
+    )  # absent in an older unsloth_zoo
+    if newer_converter_for is None or not base_dir:
+        return converter
+    if not getattr(zoo_llama_cpp, "_auto_install_enabled", lambda: True)():
+        return converter
+    try:
+        with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
+            architectures = json.load(f).get("architectures")
+    except (OSError, ValueError, AttributeError):
+        return converter
+    if not isinstance(architectures, list) or not architectures:
+        return converter
+    newer = newer_converter_for(
+        architectures[0], os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    )
+    if newer is None:
+        return converter
+    found = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+    return found if os.path.isfile(found) else converter
+
+
 class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
@@ -3425,14 +3451,6 @@ class ExportBackend:
             converter = os.path.join(str(fetched), "convert_lora_to_gguf.py")
             if not os.path.exists(converter):
                 raise RuntimeError(f"convert_lora_to_gguf.py is missing from {fetched}.")
-        if importlib.util.find_spec("gguf") is None and not os.path.isdir(
-            os.path.join(os.path.dirname(converter), "gguf-py")
-        ):
-            raise RuntimeError(
-                "GGUF adapter export needs the 'gguf' Python package (or a "
-                "full llama.cpp checkout with gguf-py); install it and retry."
-            )
-
         base_model_id = peft_cfg.get("base_model_name_or_path") or getattr(
             self.current_model, "_hf_repo", None
         )
@@ -3441,17 +3459,6 @@ class ExportBackend:
                 "Could not determine the adapter's base model for GGUF "
                 "conversion (no base_model_name_or_path)."
             )
-        model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
-        out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
-        cmd = [
-            _sys.executable,
-            converter,
-            save_directory,
-            "--outfile",
-            out_gguf,
-            "--outtype",
-            outtype,
-        ]
         # The snapshot the model was loaded from carries the adapter's pinned base revision.
         loaded_base = next(
             (
@@ -3466,6 +3473,31 @@ class ExportBackend:
             ),
             None,
         )
+        converter = _newer_lora_converter(_zoo_llama_cpp, converter, loaded_base)
+        if importlib.util.find_spec("gguf") is None and not os.path.isdir(
+            os.path.join(os.path.dirname(converter), "gguf-py")
+        ):
+            raise RuntimeError(
+                "GGUF adapter export needs the 'gguf' Python package (or a "
+                "full llama.cpp checkout with gguf-py); install it and retry."
+            )
+
+        # transformers 5 renames Granite hybrid layer_types; unpatched, q_proj / k_proj are written unpermuted.
+        patch_granite = getattr(_zoo_llama_cpp, "_patch_granite_layer_types", None)
+        if patch_granite is not None:
+            patch_granite(os.path.dirname(converter))
+
+        model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
+        out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        cmd = [
+            _sys.executable,
+            converter,
+            save_directory,
+            "--outfile",
+            out_gguf,
+            "--outtype",
+            outtype,
+        ]
         if loaded_base:
             cmd += ["--base", loaded_base]
         else:

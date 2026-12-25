@@ -69,7 +69,7 @@ def test_q8_modes():
 
 def _kind(**kw):
     base = dict(
-        auto_drafter = True,
+        studio_drafter = True,
         effective = None,
         draft_file = False,
         embedded_mtp = False,
@@ -88,8 +88,7 @@ def test_drafter_kind():
     assert _kind(embedded_mtp = True) == "embedded MTP head"
     assert _kind(embedded_mtp = True, mla = True, fast_mla = True) == "embedded MLA MTP head"
     assert _kind(embedded_mtp = True, mla = True) is None
-    # No Auto drafter (forced spec type, CPU drafter, none at all): the projector never moves.
-    assert _kind(auto_drafter = False, effective = "dflash") is None
+    assert _kind(studio_drafter = False, effective = "dflash") is None
     assert _kind() is None
 
 
@@ -176,6 +175,7 @@ def _muse_plans(H, argv, tmp_path_factory):
         "muse_glimmer_q4kxl|v32|g4|r64",
         "dspark|v24|g4|r64|x4_used512",
         "gemma4_26b_a4b_q4kxl|v23|g4|r64|x4_used512",
+        "gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj",
     ):
         data = H.run_matrix(
             jobs = 4,
@@ -202,6 +202,23 @@ def test_default_is_smaller_projector_with_dflash_on_24gb_linux(muse_plans):
     assert "spec=dflash" in summ and reason is None
     assert "--no-mmproj-offload" not in argv
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor_q8")[0]
+
+
+def _ctx(argv):
+    return int(argv[argv.index("-c") + 1])
+
+
+def test_a_picked_dflash_launches_like_auto(muse_plans):
+    picked = _plan(muse_plans, "cuda-linux", 24, "dflash")[0]
+    assert picked == _plan(muse_plans, "cuda-linux", 24, "auto")[0]
+    assert _ctx(picked) > 2 * _ctx(_plan(muse_plans, "cuda-linux", 24, "dflash_mmoff")[0])
+
+
+def test_a_picked_dflash_keeps_the_projector_that_already_fits(muse_plans):
+    assert (
+        _plan(muse_plans, "cuda-linux", 32, "dflash")[0]
+        == _plan(muse_plans, "cuda-linux", 32, "dflash_mmoff")[0]
+    )
 
 
 def test_kill_switch_is_stock(muse_plans):
@@ -235,15 +252,21 @@ def test_cards_where_bf16_fits_are_untouched(muse_plans, group, vram, profile):
     assert _plan(muse_plans, group, vram, profile) == _plan(muse_plans, group, vram, "mmfloor_off")
 
 
-@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
-def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans, group):
+def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans):
     # Inkling-2-Mini ships no Q8_0 projector: the BF16 one runs on the CPU and DSpark stays.
-    cid = f"{group}|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
+    cid = "cuda-win|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     off_argv, off_summ, off_reason = muse_plans[cid + "x4_used512_mmoff"]
     assert "--no-mmproj-offload" in argv and "spec=dspark" in summ and reason is None
     assert "--no-mmproj-offload" not in off_argv
     assert "spec=ngram-mod" in off_summ and off_reason == "drafter_no_vram"
+
+
+def test_non_muse_dspark_fits_beside_the_projector_at_two_slots(muse_plans):
+    cid = "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
+    argv, summ, reason = muse_plans[cid + "x4_used512"]
+    assert "--no-mmproj-offload" not in argv and "spec=dspark" in summ and reason is None
+    assert argv == muse_plans[cid + "x4_used512_mmoff"][0]
 
 
 def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
@@ -252,3 +275,9 @@ def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     assert "--no-mmproj-offload" not in argv and "spec=mtp" in summ and reason is None
     assert argv == muse_plans[cid + "x4_used512_mmoff"][0]
+
+
+def test_a_picked_mtp_drafter_does_not_wait_for_a_slot_rescue(muse_plans):
+    argv, summ, _ = muse_plans["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj"]
+    assert "mmproj=mmproj-Q8_0.gguf" in summ and "np=4" in summ
+    assert _ctx(argv) > 100_000

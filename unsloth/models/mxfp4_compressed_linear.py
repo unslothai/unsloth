@@ -22,6 +22,8 @@ from typing import Optional
 import torch
 from torch import nn
 
+from .packed_weight_metadata import weight_metadata
+
 __all__ = [
     "Mxfp4PackedLinear",
     "Mxfp4PackedState",
@@ -90,10 +92,14 @@ def _dequantize_torch(blocks, scales, dtype):
 
 def _dequantize_torch_impl(blocks, scales, dtype):
     work = torch.float32 if dtype == torch.float16 and _LDEXP_IN_INPUT_DTYPE else dtype
-    key = (blocks.device, work)
-    lut = _LUT_CACHE.get(key)
-    if lut is None:
-        lut = _LUT_CACHE[key] = torch.tensor(_FP4_VALUES, dtype = work, device = blocks.device)
+    if torch.compiler.is_compiling():
+        # Filling the cache fails the guard on it, so a checkpoint recompute would compile another graph.
+        lut = torch.tensor(_FP4_VALUES, dtype = work, device = blocks.device)
+    else:
+        key = (blocks.device, work)
+        lut = _LUT_CACHE.get(key)
+        if lut is None:
+            lut = _LUT_CACHE[key] = torch.tensor(_FP4_VALUES, dtype = work, device = blocks.device)
     *prefix, G, B = blocks.shape
     out = torch.empty(*prefix, G, B * 2, dtype = work, device = blocks.device)
     out[..., 0::2] = lut[(blocks & 0x0F).long()]
@@ -489,7 +495,10 @@ class Mxfp4PackedLinear(nn.Linear):
     @property
     def weight(self):
         # Fresh exact decode per read, never kept: writes are lost (merge densifies first).
-        return self.dequantize_weight()
+        metadata = weight_metadata(
+            self.weight_packed, (self.out_features, self.in_features), self.compute_dtype
+        )
+        return self.dequantize_weight() if metadata is None else metadata
 
     def reset_parameters(self):
         return

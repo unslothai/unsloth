@@ -98,6 +98,7 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "prompt": row["prompt"],
         "schedule": json.loads(row["schedule_json"]),
         "timezone": row["timezone"],
+        "language": row["language"],
         "enabled": bool(row["enabled"]),
         "notify": row["notify"],
         "named": bool(row["named"]),
@@ -187,6 +188,7 @@ _TASK_COLUMNS = (
     "prompt",
     "schedule_json",
     "timezone",
+    "language",
     "enabled",
     "notify",
     "named",
@@ -213,6 +215,7 @@ def _task_values(task: dict) -> tuple:
         task["prompt"],
         json.dumps(task["schedule"]),
         task["timezone"],
+        task.get("language"),
         1 if task["enabled"] else 0,
         task["notify"],
         1 if task["named"] else 0,
@@ -225,7 +228,7 @@ def _task_values(task: dict) -> tuple:
         None if task.get("skills") is None else json.dumps(task["skills"]),
         task.get("access", "sandboxed"),
         task.get("sandboxLevel", "high"),
-        task.get("maxToolCalls", 50),
+        task.get("maxToolCalls", 200),
         task.get("maxRunMinutes", 30),
         json.dumps(task.get("mcpServerIds", [])),
         task.get("threadId"),
@@ -349,6 +352,9 @@ def poll(
             _stale, due = _state(conn, now, None)
         if due is None or due > now:
             return None, due
+        # On the disk before the run loads its model: a claim lost in a power cut would run again.
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA fullfsync=ON")
         conn.execute("BEGIN IMMEDIATE")
         return _claim(conn, now, worker_id, next_run_after), due
 

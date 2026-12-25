@@ -60,7 +60,7 @@
 
   @media (min-width: 2560px) {
     .hub-page {
-      --hub-measure: clamp(1100px, 90%, 2200px);
+      --hub-measure: clamp(1100px, 90%, 2560px);
       --hub-measure-compact: clamp(860px, 90%, 1440px);
       --hub-readme-measure: 1600px;
     }

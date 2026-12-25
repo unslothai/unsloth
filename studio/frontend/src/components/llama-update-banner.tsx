@@ -155,11 +155,14 @@ function VersionLine({
   ];
   const rowSize = bundled ? sizeLabelOf(row.sizeBytes) : null;
   const sizeSuffix = rowSize ? ` · ${rowSize}` : "";
-  // no audio.cpp runtime yet, so the offer is a first install.
   const lead =
-    row.component === "audio.cpp" && row.installedTag === null
-      ? t("runtimeUpdate.installAudio")
-      : null;
+    row.installedTag !== null
+      ? null
+      : row.component === "audio.cpp"
+        ? t("runtimeUpdate.installAudio")
+        : row.component === "whisper.cpp"
+          ? updateComponentName(row.component)
+          : null;
   return (
     <p
       // one row per line keeps the changelog height calculation exact.

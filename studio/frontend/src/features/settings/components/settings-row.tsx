@@ -151,7 +151,7 @@ export function SettingsRow({
         </div>
       ) : null}
       {below ? (
-        <div className="flex basis-full justify-end">{below}</div>
+        <div className="flex min-w-0 basis-full justify-end">{below}</div>
       ) : null}
     </div>
   );

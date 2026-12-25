@@ -613,6 +613,10 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
+    from storage.studio_db import chat_thread_deleted
+
+    if chat_thread_deleted(thread_id):
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     stored_path, filename, content_hash = _resolve_document_upload(
         file, native_path_lease, config.MEDIA_SOURCE_EXTS
     )
@@ -627,6 +631,10 @@ def upload_thread_document(
             caption = caption,
             content_hash = content_hash,
         )
+    # The delete can commit after the check above.
+    if chat_thread_deleted(thread_id):
+        _discard_document(document_id)
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     return {"documentId": document_id, "jobId": job_id, "filename": filename}
 
 
@@ -1279,6 +1287,8 @@ def extract_text(
     max_chars: Annotated[int | None, Form(ge = 1)] = None,
     # Translate draws the translation over an image Tesseract read; a vision model gives no boxes.
     boxes: Annotated[bool, Form()] = False,
+    # Chat asks about pages by number; Translate must not get headings the document never had.
+    page_numbers: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
@@ -1328,6 +1338,8 @@ def extract_text(
         chunk = _page_text(page, scanned_text, raw = raw).encode("utf-8")
         if not chunk:
             continue
+        if page_numbers and ext == ".pdf":
+            chunk = f"## Page {page.page_number}\n\n".encode() + chunk
         if parts:
             chunk = b"\n\n" + chunk
         if len(chunk) > room:
@@ -1343,6 +1355,7 @@ def extract_text(
     result = {"filename": filename, "text": text, "truncated": truncated}
     if warning:
         result["warning"] = warning
+        result["unread_pages"] = unread
     return result
 
 

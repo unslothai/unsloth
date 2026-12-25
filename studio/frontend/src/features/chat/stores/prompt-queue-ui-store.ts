@@ -11,6 +11,9 @@ export type PromptQueueUIEntry = {
   temporary: boolean;
   dispatched: boolean;
   paused: boolean;
+  /** the next prompt is paused; `paused` means any is. */
+  held: boolean;
+  editing: boolean;
 };
 
 export type PromptQueueUIItemStatus =
@@ -31,6 +34,7 @@ export type PromptQueueUIItem = {
   threadIds: string[];
   canEdit: boolean;
   canRemove: boolean;
+  editDraft?: string;
 };
 
 export interface PromptQueueUIState {
@@ -39,6 +43,8 @@ export interface PromptQueueUIState {
   total: number;
   items: PromptQueueUIItem[];
   isRunning: boolean;
+  /** saved by a reload, not opened since. */
+  savedThreadIds: string[];
 }
 
 export const usePromptQueueUI = create<PromptQueueUIState>(() => ({
@@ -47,4 +53,13 @@ export const usePromptQueueUI = create<PromptQueueUIState>(() => ({
   total: 0,
   items: [],
   isRunning: false,
+  savedThreadIds: [],
 }));
+
+export function dropSavedPromptQueueMarks(threadIds?: readonly string[]) {
+  usePromptQueueUI.setState((state) => ({
+    savedThreadIds: threadIds
+      ? state.savedThreadIds.filter((id) => !threadIds.includes(id))
+      : [],
+  }));
+}

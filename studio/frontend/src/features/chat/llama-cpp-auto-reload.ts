@@ -14,6 +14,7 @@ import {
   providerSavesInFlight,
   useExternalProvidersStore,
 } from "./stores/external-providers-store";
+import { refreshServedModelCatalog } from "./served-model-catalog";
 import { learnServedWindows } from "./served-windows";
 
 export function mergeReloadedModels(
@@ -106,6 +107,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
         );
       }
       online.set(provider.id, key);
+      void refreshServedModelCatalog(current);
     } catch {
       online.delete(provider.id);
     } finally {

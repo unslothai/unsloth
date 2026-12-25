@@ -111,6 +111,11 @@ except ValueError as exc:
     configured = os.environ.get("UNSLOTH_CPU_THREADS")
     raise SystemExit(f"Error: Invalid UNSLOTH_CPU_THREADS value {configured!r}: {exc}") from None
 
+# Run as a script, nothing has turned the loader's error boxes off yet; main.py does it only once it is imported.
+if __name__ == "__main__":
+    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+    turn_windows_loader_error_boxes_off()
+
 # Windows ROCm lacks a distributed backend, so torchao/xformers die on import; stubs go first.
 from core._torchao_stub import (
     alias_torchao_fqn_to_config,
@@ -1440,7 +1445,10 @@ def _run_console_shutdown(shutdown) -> None:
         shutdown()
     except Exception as error:
         logger.warning("Console-close cleanup failed: %s", error)
-    # Windows kills the process soon after this returns; land the session log tail now.
+    # Windows kills the process soon after this returns: wait for the server's cleanup and the session log tail.
+    cleanup_done = getattr(_server, "cleanup_done", None)
+    if cleanup_done is not None:
+        cleanup_done.wait(timeout = _CONSOLE_SHUTDOWN_BUDGET)
     _drain_session_log(timeout = 2.0)
 
 
@@ -1492,6 +1500,31 @@ def _note_quit_signal():
     mark_quit_signal_received()
 
 
+def _forget_running_models() -> None:
+    try:
+        guard = sys.modules.get("core.inference.pc_restart_guard")
+        if guard is not None:
+            guard.note_exit()
+    except Exception as e:
+        logger.warning("Could not clear the running models file: %s", e)
+
+
+def _forget_running_models_on_hangup() -> None:
+    """A closed terminal still ends Studio at once; unless nohup already ignores that signal."""
+    import signal
+
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is None or signal.getsignal(hangup) != signal.SIG_DFL:
+        return
+
+    def _handler(signum, frame):
+        _forget_running_models()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(hangup, _handler)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1502,6 +1535,8 @@ def _graceful_shutdown(server = None):
         mark_process_shutting_down()
     except Exception as e:
         logger.warning("Could not latch the process shutdown flag: %s", e)
+    # Early: a logout can end this process before the cleanup below is done.
+    _forget_running_models()
 
     # 0. Drop the LAN listener first: it shares the loop uvicorn is about to stop.
     try:
@@ -1598,6 +1633,36 @@ def _graceful_shutdown(server = None):
 
 # Bound the join so a stuck uvicorn shutdown cannot hang the terminal.
 _SERVER_SHUTDOWN_JOIN_TIMEOUT = 5.0
+# uvicorn cleans up only once every request has ended. Past this the cleanup starts anyway, and the
+# request keeps running until the process exits.
+_OPEN_REQUEST_GRACE = 5.0
+# The desktop app kills its server 5s after asking it to stop, Windows a closed console's as well.
+_OPEN_REQUEST_GRACE_SHORT = 3.0
+_CLEANUP_TIMEOUT = 15.0
+
+
+def _clean_up_past_open_requests(server):
+    """On uvicorn's loop, as it shuts down: run the lifespan's cleanup once, after the grace at the latest."""
+    import asyncio
+
+    run_cleanup = server.lifespan.shutdown
+    cleanup = None
+
+    async def _once() -> None:
+        nonlocal cleanup
+        if cleanup is None:
+            cleanup = asyncio.ensure_future(run_cleanup())
+            cleanup.add_done_callback(lambda _task: server.cleanup_done.set())
+        await asyncio.shield(cleanup)
+
+    async def _after_grace() -> None:
+        await asyncio.sleep(server.open_request_grace)
+        if cleanup is None:
+            logger.info("Cleaning up while a request is still open")
+        await _once()
+
+    server.lifespan.shutdown = _once
+    return asyncio.create_task(_after_grace())
 
 
 def _flush_standard_streams() -> None:
@@ -1619,7 +1684,9 @@ def _wait_for_server_shutdown(timeout: Optional[float] = _SERVER_SHUTDOWN_JOIN_T
         return
     thread.join(timeout = timeout)
     if thread.is_alive():
-        logger.warning("Timed out waiting for uvicorn server thread to stop")
+        cleanup_done = getattr(_server, "cleanup_done", None)
+        if cleanup_done is None or not cleanup_done.wait(timeout = _CLEANUP_TIMEOUT):
+            logger.warning("Timed out waiting for uvicorn server thread to stop")
     _flush_standard_streams()
 
 
@@ -1769,6 +1836,7 @@ class _AsyncLogFile:
     ):
         import collections
         import threading
+        from loggers.config import stdout_file_writers
 
         self._fh = fh
         self._max_chars = max_queued_chars or self._MAX_QUEUED_CHARS
@@ -1778,7 +1846,9 @@ class _AsyncLogFile:
         self._closed = False
         self._dropped = 0
         self._dropped_total = 0
-        self._cond = threading.Condition(threading.Lock())
+        # Condition's default RLock: a finalizer collected under it can write to stderr from this thread.
+        self._cond = threading.Condition()
+        stdout_file_writers.append(self)
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
         self._worker.start()
         if hasattr(os, "register_at_fork"):
@@ -1793,11 +1863,14 @@ class _AsyncLogFile:
 
             os.register_at_fork(after_in_child = _after_fork_in_child)
 
+    def holds_lock(self):
+        return self._cond._is_owned()
+
     def _reset_after_fork(self):
         # The writer thread does not survive a fork; the parent still writes its own queue.
         import threading
 
-        self._cond = threading.Condition(threading.Lock())
+        self._cond = threading.Condition()
         self._queue.clear()
         self._queued_chars = 0
         self._busy = False
@@ -1839,6 +1912,8 @@ class _AsyncLogFile:
 
     def flush(self):
         # Non-blocking by design: logging calls flush() after every record, often on the event loop.
+        if not self._closed:
+            return
         with self._cond:
             if self._direct_locked():
                 try:
@@ -1856,18 +1931,19 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
+                # Busy and taken whole first, so a finalizer that writes from here on lands in the next batch.
+                self._busy = True
+                queue, self._queue = self._queue, type(self._queue)()
+                self._queued_chars = 0
                 try:
-                    batch = "".join(self._queue)
+                    batch = "".join(queue)
                 except TypeError:
                     # Never let one bad item end the thread: every later write would be lost with it.
-                    text = [item for item in self._queue if isinstance(item, str)]
+                    text = [item for item in queue if isinstance(item, str)]
                     batch = "".join(text)
-                    self._dropped += len(self._queue) - len(text)
-                    self._dropped_total += len(self._queue) - len(text)
-                self._queue.clear()
-                self._queued_chars = 0
+                    self._dropped += len(queue) - len(text)
+                    self._dropped_total += len(queue) - len(text)
                 dropped, self._dropped = self._dropped, 0
-                self._busy = True
             try:
                 if dropped:
                     self._fh.write(
@@ -1891,6 +1967,8 @@ class _AsyncLogFile:
         with self._cond:
             if self._closed or not self._worker.is_alive():
                 return not self._queue
+            # A finalizer's write as the writer began to wait had nobody to notify.
+            self._cond.notify_all()
             return self._cond.wait_for(lambda: not self._queue and not self._busy, timeout)
 
     def close(self, timeout = 10.0):
@@ -2854,6 +2932,9 @@ def run_server(
             home = _studio_root()
             if sys.platform == "win32":
                 installer_bin = home / "bin" / "unsloth.exe"
+                if not installer_bin.is_file():
+                    # Only the .cmd where Smart App Control is on, see install.ps1.
+                    installer_bin = installer_bin.with_suffix(".cmd")
             else:
                 installer_bin = home / "unsloth_studio" / "bin" / "unsloth"
             tried_lines = "\n".join(f"  - {p}" for p in attempted) or "  (none)"
@@ -2895,6 +2976,11 @@ def run_server(
     class _ReadyServer(uvicorn.Server):
         loopback_http = None
         loopback_v6 = None
+        open_request_grace = _OPEN_REQUEST_GRACE
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.cleanup_done = Event()
 
         async def startup(self, *args, **kwargs):
             await super().startup(*args, **kwargs)
@@ -2936,7 +3022,11 @@ def run_server(
                 self.loopback_http.close()
             if self.loopback_v6 is not None:
                 self.loopback_v6.close()
-            await super().shutdown(*args, **kwargs)
+            cleanup = _clean_up_past_open_requests(self)
+            try:
+                await super().shutdown(*args, **kwargs)
+            finally:
+                cleanup.cancel()
 
     # server_header=False suppresses uvicorn's "Server: uvicorn"; SecurityHeadersMiddleware sets its own.
     # http=... is uvicorn's own h11 protocol unless we are on the plain-h11 path, where it becomes a subclass
@@ -2970,6 +3060,8 @@ def run_server(
     app.state.studio_tls = tls
     app.state.loopback_http_port = None
     _server = _ReadyServer(config)
+    if _desktop_owner() is not None:
+        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
     _shutdown_event = Event()
 
     # Real bound port for loopback URLs; unset for ephemeral binds (port==0).
@@ -3441,12 +3533,15 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
 
+    _forget_running_models_on_hangup()
+
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _signal_handler)
 
     # Not _signal_handler: Windows runs this off the main thread, where signal.signal() raises.
     def _console_shutdown():
+        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
         _graceful_shutdown(_server)
         _shutdown_event.set()
 

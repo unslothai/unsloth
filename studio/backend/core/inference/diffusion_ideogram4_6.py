@@ -17,8 +17,10 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 import sys
 import types
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -345,26 +347,26 @@ def _load_nf4_transformer(
     hf_token: Optional[str],
     check_cancelled: Callable[[], None],
     local_files_only: bool = False,
+    subfolder: str = "transformer",
+    model_class: Any = None,
 ) -> Any:
-    """The -nf4 DiT as bitsandbytes ``Linear4bit`` layers built from the stored NF4 states (the official loader's
-    ``swap_linears_to_bnb4bit`` + ``Params4bit.from_prequantized``), on the diffusers module layout."""
+    """A vendor-layout -nf4 DiT (Ideogram 4.6, or an Ideogram 4 tower via ``model_class``) as bitsandbytes ``Linear4bit``
+    layers built from the stored NF4 states, as the official loader does, on the diffusers module layout."""
     import bitsandbytes as bnb
     import torch
 
     token = hf_token or None
-    config = _read_transformer_config(
-        repo_id, "transformer", token, local_files_only = local_files_only
-    )
+    config = _read_transformer_config(repo_id, subfolder, token, local_files_only = local_files_only)
     config.pop("quantization_config", None)
     hidden_size = int(config["attention_head_dim"]) * int(config["num_attention_heads"])
     shard_paths = _transformer_shard_paths(
         repo_id,
-        "transformer",
+        subfolder,
         token,
         check_cancelled = check_cancelled,
         local_files_only = local_files_only,
     )
-    cls = transformer_class()
+    cls = model_class or transformer_class()
     default_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)
     try:
@@ -417,7 +419,7 @@ def _load_nf4_transformer(
     )
     if real_missing or unexpected:
         raise RuntimeError(
-            f"ideogram 4.6 nf4 remap left keys unmatched for {repo_id}: "
+            f"ideogram nf4 remap left keys unmatched for {repo_id}/{subfolder}: "
             f"missing={real_missing[:8]} unexpected={unexpected[:8]}"
         )
     # What diffusers' bitsandbytes loader stamps, so pipeline.to() / offload / the quant planner treat it as bnb.
@@ -428,8 +430,9 @@ def _load_nf4_transformer(
     except Exception:  # noqa: BLE001 - only read by diffusers' own .to() guard
         model.quantization_method = "bitsandbytes"
     logger.info(
-        "diffusion.ideogram4_6: %s loads %d NF4 Linears (bitsandbytes), %d dense tensors",
+        "diffusion.ideogram4: %s/%s loads %d NF4 Linears (bitsandbytes), %d dense tensors",
         repo_id,
+        subfolder,
         len(quantized),
         len(dense),
     )
@@ -573,7 +576,83 @@ def load_ideogram46_pipeline(
         transformer = transformer,
     )
     track_packed_scopes(pipe)
+    install_full_segment_mask_drop(pipe)
     return pipe
+
+
+# "0": every call builds the block-diagonal attention mask, all True or not. "1": no card builds an all-True one.
+FULL_SEGMENT_MASK_ENV = "UNSLOTH_IDEOGRAM46_DROP_FULL_MASK"
+# Cards whose images were compared with and without the all-True mask and are the same bit for bit. A T4 has no flash
+# attention, so both run one kernel. An L4 (sm_89) goes to flash without the mask, which changes the image slightly.
+_SAME_IMAGE_WITHOUT_MASK = ("Tesla T4",)
+_FULL_SEGMENT_HOOK = "_unsloth_full_segment_hook"
+_FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
+
+
+def _single_segment(module: Any, segment_ids: Any) -> bool:
+    """Whether every row is one segment (no padding), memoised: reading it syncs the card, and every step passes the
+    same tensor. Weak references, so no render's tensor outlives it or is copied into a multi-GPU replica."""
+    version = "inference" if segment_ids.is_inference() else segment_ids._version
+    memo = module.__dict__.setdefault(_FULL_SEGMENT_MEMO, [])
+    for held, held_version, verdict in memo:
+        if held() is segment_ids and held_version == version:
+            return verdict
+    verdict = bool((segment_ids == segment_ids[:, :1]).all().item())
+    memo.insert(0, (weakref.ref(segment_ids), version, verdict))
+    del memo[2:]  # the prompt and its negative pass
+    return verdict
+
+
+def _full_segment_mask_setting() -> str:
+    return (os.environ.get(FULL_SEGMENT_MASK_ENV) or "").strip().lower()
+
+
+def _same_image_without_mask(device: Any) -> bool:
+    if _full_segment_mask_setting() in ("1", "on", "true", "yes"):
+        return True
+    if device.type != "cuda":
+        return False
+    import torch
+
+    return torch.cuda.get_device_name(device) in _SAME_IMAGE_WITHOUT_MASK
+
+
+def _call_devices(module: Any, device: Any) -> set:
+    """``device`` and every other card holding a block: a denoiser split over two cards runs attention on both."""
+    devices = {device}
+    for block in getattr(module, "layers", None) or ():
+        weight = next(block.parameters(), None)
+        if weight is not None and weight.device.type == "cuda":
+            devices.add(weight.device)
+    return devices
+
+
+def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
+    segment_ids = kwargs.get("segment_ids")
+    if segment_ids is None or segment_ids.dim() != 2:
+        return None
+    if not all(map(_same_image_without_mask, _call_devices(module, segment_ids.device))):
+        return None
+    if not _single_segment(module, segment_ids):
+        return None
+    return args, {**kwargs, "segment_ids": None}
+
+
+def install_full_segment_mask_drop(pipe: Any) -> bool:
+    """Pass no ``segment_ids`` when nothing is padded, on the cards in ``_SAME_IMAGE_WITHOUT_MASK``.
+
+    The mask would be all True, and it costs a packed_length^2 tensor that every attention call reads.
+    A batch of different prompt lengths is padded and keeps it. Outside ``forward``, so the CUDA graph key (which holds
+    the kwargs) separates the two. Vendored class only: diffusers' own reads ``segment_ids`` unconditionally."""
+    transformer = getattr(pipe, "transformer", None)
+    if _full_segment_mask_setting() in ("0", "off", "false", "no"):
+        return False
+    if not getattr(transformer, "_unsloth_optional_segment_ids", False):
+        return False
+    if getattr(transformer, _FULL_SEGMENT_HOOK, None) is None:
+        handle = transformer.register_forward_pre_hook(_full_segment_pre_hook, with_kwargs = True)
+        object.__setattr__(transformer, _FULL_SEGMENT_HOOK, handle)
+    return True
 
 
 def track_packed_scopes(pipe: Any) -> None:

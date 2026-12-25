@@ -84,6 +84,32 @@ def default_openblas_threads() -> int:
     return _threads_that_fit(threads, _OPENBLAS_THREAD_COST)
 
 
+CUDA_BUILD_THREADS_ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
+_CUDA_BUILD_THREADS_MAX = 8
+
+
+def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
+    """Returns the count it set, else None. One thread left RTX 50 (driver 620) with a partial GPU-code cache, so the first three starts were slow."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
+        return None
+    cpus = _usable_cpus()
+    quota = _cpu_quota_cpus()
+    if quota is not None:
+        cpus = min(cpus, quota)
+    if cpus >= 12:
+        threads = min(_CUDA_BUILD_THREADS_MAX, cpus * 2 // 3)
+    else:
+        threads = max(2, cpus * 3 // 8) if cpus >= 4 else 1
+    configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
+    if configured.isdigit():
+        threads = min(threads, int(configured))
+    if threads < 2:
+        return None
+    environ[CUDA_BUILD_THREADS_ENV] = str(threads)
+    return threads
+
+
 def _openblas_memory_headroom() -> Optional[int]:
     """Bytes OpenBLAS's buffers can still claim, None if unbounded. Windows commits them; Linux only reserves them."""
     try:
@@ -295,19 +321,24 @@ def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[in
     return len(cores) or None
 
 
-def _cpu_quota_cpus() -> Optional[int]:
-    """Whole CPUs this process's cgroup CPU quota pays for (v2 cpu.max, else v1 cfs): floored, so a 30.6-CPU
-    quota runs 30 threads that never queue for the fraction, at least 1; None when unlimited or unreadable."""
+def _cpu_quota() -> Optional[float]:
+    """This process's cgroup CPU quota in CPUs, fractional (v2 cpu.max, else v1 cfs); None when unlimited or unreadable."""
     if not sys.platform.startswith("linux"):
         return None
-    quota: Optional[float] = None
     for reader in (_cgroup_v2_cpu_quota, _cgroup_v1_cpu_quota):
         try:
             quota = reader()
         except Exception:  # noqa: BLE001 -- an unreadable quota means no cap
             quota = None
         if quota is not None:
-            break
+            return quota
+    return None
+
+
+def _cpu_quota_cpus() -> Optional[int]:
+    """Whole CPUs ``_cpu_quota`` pays for: floored, so a 30.6-CPU quota runs 30 threads that never queue for the
+    fraction, at least 1; None when unlimited or unreadable."""
+    quota = _cpu_quota()
     return None if quota is None else max(1, int(quota))
 
 

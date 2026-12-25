@@ -529,6 +529,7 @@ def test_slice_identity_fix_keeps_identity_answers():
 def test_slice_identity_fix_is_probe_gated_and_reversible(monkeypatch):
     from torch._dynamo.variables import SliceVariable
 
+    dt.uninstall_slice_identity_fix()  # an earlier test in this process may have left it on
     stock = SliceVariable.__dict__.get("get_real_python_backed_value")
     monkeypatch.setenv(dt.SLICE_IDENTITY_ENV, "0")
     assert dt.install_slice_identity_fix() is False

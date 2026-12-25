@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -440,6 +441,23 @@ _INTERP = textwrap.dedent(
             got = tg._launch(tg._ConfigLaunch(cfg), a, sa, b, sb, bb, torch.bfloat16)
             if bf16_ulps(got, want.to(torch.bfloat16)) > 1:
                 bad.append(("bf16", str(cfg), bb is not None))
+    # 1b. the same through the short fp16 sums, at a K of whole runs
+    k = a.shape[1] // tg._ACC16_K * tg._ACC16_K
+    a16 = a[:, :k].contiguous()
+    b16 = b.t()[:, :k].contiguous().t()
+    want = ((a16.float() * sa) @ (b16.float() * sb)).to(torch.float16)
+    b16, sb16 = tg.acc16_operands(b16, sb)
+    for tile in (tg._TILE16_SMALL, tg._TILE16_LARGE):
+        got = tg._launch16(a16, sa, b16, sb16, None, torch.float16, tile)
+        if not torch.equal(got, want):
+            bad.append(("short", tile))
+        # unshifted codes past fp16's range: noticed and summed again in fp32
+        big = torch.full_like(a16, 448.0)
+        top = torch.full((5, k), 448.0).to(torch.float8_e4m3fn).t()
+        tiny = torch.full((1, 5), 2.0 ** -20)
+        got = tg._launch16(big, torch.ones_like(sa), top, tiny, None, torch.float32, tile)
+        if not torch.equal(got, torch.full_like(got, k * 448.0 * 448.0 * 2.0 ** -20)):
+            bad.append(("repeat", tile, got[0, 0].item()))
     # 2. random e4m3 operands with real scales, odd M, K and N off every block size
     g = torch.Generator().manual_seed(0)
     for m, k, n in ((1, 48, 64), (37, 112, 80), (130, 240, 272)):
@@ -1289,24 +1307,35 @@ _PTX = textwrap.dedent(
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
     from core.inference import diffusion_fp8_triton_gemm as tg
-    k = tg._fp8_rowwise_gemm_kernel
     const = ("HAS_BIAS", "PIN_RN", "BLOCK_M", "BLOCK_N", "BLOCK_K", "GROUP_M")
     ptrs = {"a_ptr": "*fp8e4nv", "b_ptr": "*fp8e4nv", "sa_ptr": "*fp32", "sb_ptr": "*fp32", "bias_ptr": "*bf16",
             "c_ptr": "*bf16"}
-    cfg = tg._fp8_rowwise_gemm.configs[-1]
     bad = []
-    for cap in (89, 120):
+    # short sums: fp16 accumulators, and the fp32 ones of a repeated tile
+    for cap, tile in ((89, None), (120, None), (120, tg._TILE16_SMALL), (120, tg._TILE16_LARGE)):
+        acc16 = tile is not None
+        k = tg._fp8_rowwise_gemm16_kernel if acc16 else tg._fp8_rowwise_gemm_kernel
         sig = {n: ptrs.get(n, "constexpr" if n in const else "i32") for n in k.arg_names}
-        consts = {"HAS_BIAS": True, "PIN_RN": True, **cfg.kwargs}
+        if acc16:
+            bm, bn, gm, warps, stages = tile
+            meta = {"BLOCK_M": bm, "BLOCK_N": bn, "BLOCK_K": tg._ACC16_K, "GROUP_M": gm}
+            for n, rows in (("a_desc", bm), ("w_desc", bn)):
+                sig[n] = f"tensordesc<fp8e4nv[{rows}, {tg._ACC16_K}]>"
+        else:
+            cfg = tg._fp8_rowwise_gemm.configs[-1]
+            meta, warps, stages = cfg.kwargs, cfg.num_warps, cfg.num_stages
+        consts = {"HAS_BIAS": True, "PIN_RN": True, **meta}
         try:
             src = ASTSource(fn=k, signature=sig, constexprs=consts)
         except TypeError:
             src = ASTSource(fn=k, signature=sig, constants=consts)
         ptx = triton.compile(src, target=GPUTarget("cuda", cap, 32),
-                             options={"num_warps": cfg.num_warps, "num_stages": cfg.num_stages}).asm["ptx"]
+                             options={"num_warps": warps, "num_stages": stages}).asm["ptx"]
         ops = set(re.findall(r"\\b(?:mul|add|sub|fma)(?:\\.[a-z]+)*\\.f32\\b", ptx))
-        if ops != {"mul.rn.f32", "add.rn.f32"} or "mma.sync" not in ptx:
-            bad.append((cap, sorted(ops)))
+        mma = set(re.findall(r"mma\\.sync\\S*\\.(f16|f32)\\b", ptx))
+        loads = "cp.async.bulk.tensor" in ptx
+        if ops != {"mul.rn.f32", "add.rn.f32"} or mma != ({"f16", "f32"} if acc16 else {"f32"}) or loads != acc16:
+            bad.append((cap, tile, sorted(ops), sorted(mma), loads))
     print("BAD", bad)
     sys.exit(1 if bad else 0)
     """
@@ -1389,3 +1418,261 @@ def test_capture_key_splits_triton_specializations():
     assert aligned.stride() == offset.stride()
     assert key(aligned, sa_one) != key(offset, sa_one)
     assert key(aligned, sa_one) == key(a, sa_one)
+
+
+def test_no_activation_can_overflow_a_shifted_weight_and_its_values_stay():
+    g = torch.Generator().manual_seed(0)
+    k = 3 * tg._ACC16_K
+    w = torch.randn(7, k, generator = g)
+    w[1] = 1.0  # every code the largest
+    w[2, 5] = 400.0  # one outlier, the others tiny
+    w[3] = 0.0
+    w[4, : tg._ACC16_K] = 50.0  # one heavy run
+    s = w.abs().amax(1, keepdim = True).clamp_min(1e-12) / 448
+    codes = (w / s).to(torch.float8_e4m3fn)
+    down, up = tg.acc16_weight(codes, s)
+    runs = down.float().abs().unflatten(1, (-1, tg._ACC16_K)).sum(2)
+    assert float(runs.max()) * 448 < torch.finfo(torch.float16).max - 1000
+    assert tg._within(down) and not tg._within(codes)
+    old, new = codes.float() * s, down.float() * up
+    # exact but for codes that become subnormal: half a step of 2**-9 at most
+    assert ((new - old).abs() <= 2.0**-10 * up * 1.001).all()
+    assert (new - old).norm() / old.norm() < 1e-3
+    # a row is shifted only as far as its own sum needs, so an outlier does not cost the others their bits
+    assert float(up[2] / s[2]) < float(up[0] / s[0]) < float(up[1] / s[1]) == 512.0
+    again, same = tg.acc16_weight(down, up)
+    assert torch.equal(again.float(), down.float()) and torch.equal(same, up)
+    assert {tg._tile16(m, n) for m, n in ((80, 3072), (4176, 27648))} == {
+        tg._TILE16_SMALL,
+        tg._TILE16_LARGE,
+    }
+
+
+def test_a_lora_written_into_a_prepared_weight_is_shifted_again(monkeypatch):
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    k = 2 * tg._ACC16_K
+    w = torch.randn(6, k, generator = torch.Generator().manual_seed(1))
+    s = w.abs().amax(1, keepdim = True) / 448
+    weight = types.SimpleNamespace(qdata = (w / s).to(torch.float8_e4m3fn), scale = s)
+    backup = {"qdata": weight.qdata.clone(), "scale": weight.scale.clone()}
+    tg._shift_(weight.qdata, weight.scale)
+    layer = types.SimpleNamespace(module = types.SimpleNamespace(weight = weight), backup = backup)
+    monkeypatch.setattr(merge, "_weight_kind", lambda weight: "fp8")
+    merge._requant_(layer.module, "fp8", 0, w * 3, seed = 0)
+    assert tg._within(weight.qdata)
+    assert ((weight.qdata.float() * weight.scale - 3 * w).norm() / (3 * w).norm()) < 0.05
+    merge._restore([layer])
+    assert tg._within(weight.qdata)
+    old = backup["qdata"].float() * backup["scale"]
+    assert ((weight.qdata.float() * weight.scale - old).norm() / old.norm()) < 1e-3
+    # a weight that was never prepared (another card, Linux) is left alone
+    tg._STATE["shifted"].clear()
+    merge._restore([layer])
+    assert torch.equal(weight.qdata.float(), backup["qdata"].float())
+
+
+@pytest.mark.parametrize(
+    "total,codes,want",
+    [
+        (1.015, 1.15, True),  # the RTX 5090: fp8's own error hides the rounding of the short sums
+        (1.0, 1.0, True),
+        (1.06, 1.15, False),  # a visible loss
+        (1.0, 1.26, False),  # a kernel that is slightly wrong, hidden below fp8's own error
+        (float("nan"), 1.0, False),
+        (1.0, float("nan"), False),
+    ],
+)
+def test_short_sums_need_both_accuracy_limits(total, codes, want):
+    row = {"total_fp32": 0.0187, "total_short": 0.0187 * total}
+    row.update(codes_fp32 = 0.0014, codes_short = 0.0014 * codes)
+    assert tg._acc16_close(row) is want
+
+
+def test_unquantised_accuracy_operands_are_the_values_behind_the_codes():
+    codes = tg._accuracy_operands("cpu", 24, 256, 40, 3)
+    plain = tg._accuracy_operands("cpu", 24, 256, 40, 3, unquantised = True)
+    assert torch.equal(codes[4], plain[4])
+    a, b = codes[0].float() * codes[1], codes[2].float() * codes[3]
+    assert 0 < (a - plain[0]).abs().max() <= plain[0].abs().max() / 16
+    assert 0 < (b - plain[2]).abs().max() <= plain[2].abs().max() / 16
+    near, far = tg._fp64_reference(*codes), tg._fp64_reference(*plain)
+    error = float((near - far).abs().sum() / far.abs().sum())
+    assert 0.005 < error < 0.08
+
+
+def test_only_shifted_weights_take_the_short_sums(monkeypatch):
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setitem(tg._STATE, "acc16", {None: {"ok": True}})
+    monkeypatch.setattr(tg, "_capturing", lambda device: capturing[0])
+    seen = []
+    monkeypatch.setattr(
+        tg, "eager_gemm", lambda *a, **k: seen.append(k.get("acc16", False)) or a[0]
+    )
+    capturing = [True]
+    w = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
+    s = torch.ones(4, 1)
+    call = lambda w: tg._run_op(w, s, w, s.t(), None, torch.bfloat16, False, True, True)  # noqa: E731
+    call(w)  # not read inside a capture
+    assert tg._STATE["shifted"] == {}
+    capturing[0] = False
+    call(w)
+    down, _ = tg.acc16_weight(w, s)
+    call(down)
+    assert seen == [False, False, True]
+    tg._STATE["acc16"][None] = {
+        "ok": False
+    }  # a launch failed later: fp32 sums, the shifted weight stays right
+    call(down)
+    assert seen[-1] is False
+
+
+def test_an_address_used_again_is_not_taken_for_the_old_weight(monkeypatch):
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    codes = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
+    old = tg.acc16_weight(codes, torch.ones(4, 1))[0].contiguous()
+    assert tg.weight_shifted(old)
+    # an unload, then other weights in a new storage at the same address
+    new = torch.from_numpy(old.view(torch.uint8).numpy()).view(torch.float8_e4m3fn)
+    assert new.data_ptr() == old.data_ptr()
+    new.copy_(codes)
+    assert not tg.weight_shifted(new)
+    # a load drops only what is gone: another live pipeline keeps its verdicts
+    kept = tg.acc16_weight(codes, torch.ones(4, 1))[0].contiguous()
+    assert tg.weight_shifted(kept)
+    ptr = kept.data_ptr()
+    tg.shift_weights([], {0})
+    assert set(tg._STATE["shifted"]) == {ptr, new.data_ptr()}
+    del kept
+    tg.shift_weights([], {0})
+    assert set(tg._STATE["shifted"]) == {new.data_ptr()}
+
+
+def test_a_streamed_weight_is_read_once_per_address(monkeypatch):
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    reads, within = [], tg._within
+    monkeypatch.setattr(tg, "_within", lambda w: reads.append(1) or within(w))
+    room = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
+    onload = lambda: torch.from_numpy(room.view(torch.uint8).numpy()).view(room.dtype)  # noqa: E731
+    assert not any(tg.weight_shifted(onload()) for _ in range(5)) and len(reads) == 1
+    # weights a load prepares at that address are taken again
+    codes, scale = onload(), torch.ones(4, 1)
+    tg._shift_(codes, scale)
+    assert tg.weight_shifted(codes) and len(reads) == 1
+
+
+def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
+    from core.inference import diffusion_memory as memory
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    streamed = types.SimpleNamespace(cpu_param_dict = {model[0].weight: torch.zeros(4, 4)})
+    dropped = types.SimpleNamespace(cpu_param_dict = {})
+    monkeypatch.setattr(memory, "_offload_groups", lambda module: [streamed, dropped])
+    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({0}))
+    seen = []
+    monkeypatch.setattr(tg, "shift_weights", lambda modules, cards, skip: seen.append(skip) or 0)
+    us.shift_weights_for_short_sums(types.SimpleNamespace(components = {"transformer": model}))
+    assert seen == [{id(model[0].weight)}]
+
+
+def test_each_short_sum_tile_is_compiled_before_a_capture(monkeypatch):
+    if not tg.available():
+        pytest.skip("no triton")
+    monkeypatch.setitem(tg._STATE, "tuned", set())
+    monkeypatch.setitem(tg._STATE, "failed", {})
+    monkeypatch.setattr(tg, "verified", lambda *a: True)
+    monkeypatch.setattr(tg, "_key", lambda *a: ("k",))  # both row counts share a bucket
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(tg, "_launch16", lambda *a: "short")
+    device, b = torch.device("cuda:0"), types.SimpleNamespace(shape = (128, 9216))
+    capturing = [False]
+    monkeypatch.setattr(tg, "_capturing", lambda device: capturing[0])
+
+    def call(m):
+        a = types.SimpleNamespace(device = device, shape = (m, 128))
+        return tg.eager_gemm(a, None, b, None, None, torch.bfloat16, acc16 = True)
+
+    assert tg._tile16(3000, 9216) != tg._tile16(4000, 9216)
+    assert call(3000) == "short"
+    capturing[0] = True
+    assert call(3000) == "short" and call(4000) is None
+
+
+def test_a_failed_short_sum_launch_falls_back_to_the_fp32_sums(monkeypatch):
+    if not tg.available():
+        pytest.skip("no triton")
+    monkeypatch.setitem(tg._STATE, "acc16", {0: {"ok": True}})
+    monkeypatch.setitem(tg._STATE, "failed", {})
+    monkeypatch.setitem(tg._STATE, "tuned", set())
+    monkeypatch.setattr(tg, "verified", lambda *a: True)
+    monkeypatch.setattr(tg, "_key", lambda *a: ("k",))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+
+    def boom(*a, **k):
+        raise RuntimeError("no block loads")
+
+    monkeypatch.setattr(tg, "_launch16", boom)
+    monkeypatch.setattr(tg, "_launch", lambda *a: "fp32 sums")
+    a = types.SimpleNamespace(device = torch.device("cuda:0"), shape = (16, 128))
+    b = types.SimpleNamespace(shape = (128, 16))
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    assert tg.eager_gemm(a, None, b, None, None, torch.bfloat16, acc16 = True) == "fp32 sums"
+    assert tg._STATE["failed"] == {} and tg._STATE["acc16"][0]["ok"] is False
+
+
+@pytest.mark.parametrize(
+    "ok,env,want", [(True, None, True), (False, None, False), (True, "0", False)]
+)
+def test_traced_bf16_calls_take_the_short_sums_only_where_the_check_passed(
+    monkeypatch, ok, env, want
+):
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    k = _Kernel(monkeypatch, precise = True)
+    if env is None:
+        monkeypatch.delenv(tg.ACC16_ENV, raising = False)
+    else:
+        monkeypatch.setenv(tg.ACC16_ENV, env)
+    monkeypatch.setattr(tg, "verify_acc16", lambda index: ok and tg.acc16_enabled())
+    seen = []
+
+    def traced(a, sa, b, sb, bias, dt, **kw):
+        seen.append((dt, kw.get("acc16", False)))
+        return rf._reference(a.t, sa, b, sb, bias).to(dt)
+
+    monkeypatch.setattr(tg, "traced_gemm", traced)
+    tq._make_quant_config(tq.TQ_FP8)
+    assert (":shortw=0-" in str(torch.compiler.config.cache_key_tag)) is want
+    monkeypatch.setattr(us, "_traced", lambda a: True)
+    monkeypatch.setattr(tg, "acc16_eligible", lambda a: True)
+    _call()
+    monkeypatch.setattr(tg, "acc16_eligible", lambda a: False)
+    _call()
+    assert seen == [(torch.bfloat16, want), (torch.bfloat16, False)]
+    # eager calls (MiniMax-H3 runs uncompiled) likewise, for a weight that is prepared
+    monkeypatch.setattr(us, "_traced", lambda a: False)
+    monkeypatch.setattr(tg, "acc16_eligible", lambda a: True)
+    kinds = []
+    monkeypatch.setattr(
+        tg,
+        "eager_gemm",
+        lambda a, sa, b, sb, bias, dt, **kw: kinds.append(kw.get("acc16", False))
+        or rf._reference(a.t, sa, b, sb, bias).to(dt),
+    )
+    for ready in (True, False):
+        monkeypatch.setattr(tg, "acc16_ready", lambda a, w, r = ready: r)
+        _call()
+    assert kinds == [want, False]
+
+
+@pytest.mark.parametrize(
+    "env,cap,want",
+    [("", (12, 0), True), ("", (12, 1), False), ("1", (12, 1), True), ("0", (12, 0), False)],
+)
+def test_unmeasured_cards_take_the_short_sums_only_when_asked(monkeypatch, env, cap, want):
+    monkeypatch.setenv(tg.ACC16_ENV, env)
+    assert tg.acc16_enabled(cap) is want

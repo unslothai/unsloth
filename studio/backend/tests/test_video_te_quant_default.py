@@ -286,6 +286,25 @@ def test_a_umt5_int8_convrot_file_builds_and_matches_its_dequantized_weights(kee
     torch.testing.assert_close(_hidden(encoder, ids), expected, rtol = 1e-4, atol = 1e-4)
 
 
+def test_fp32_compute_doubles_the_dense_tensors_of_an_int8_convrot_file():
+    """Why the GPU residency price leaves a pre-cast encoder unpriced on a Mac without bf16."""
+    from transformers import UMT5EncoderModel
+
+    def loaded(dtype):
+        state = _int8_state(_umt5(), keep_wo = False)
+        encoder = tpq._build_int8_convrot_encoder(
+            UMT5EncoderModel, _umt5_config(), state, dtype = dtype, trim = False
+        )
+        sizes = {torch.int8: 0, dtype: 0}
+        for tensor in {id(t): t for t in encoder.parameters()}.values():
+            sizes[tensor.dtype] = sizes.get(tensor.dtype, 0) + tensor.nbytes
+        return sizes[torch.int8], sizes[dtype]
+
+    int8, dense = loaded(torch.bfloat16)
+    assert dense > 0
+    assert loaded(torch.float32) == (int8, 2 * dense)
+
+
 def test_a_dense_kept_umt5_wo_stays_float32_under_a_bf16_load():
     """T5's ``wo`` is in _keep_in_fp32_modules (it overflows in low precision); a dense one keeps float32 storage."""
     from transformers import UMT5EncoderModel

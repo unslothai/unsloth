@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND = Path(__file__).resolve().parents[1]
 for p in (_BACKEND, Path(__file__).resolve().parent):
     if str(p) not in sys.path:
@@ -1621,7 +1623,7 @@ def test_a_local_dense_encoder_is_refused_before_it_allocates_when_the_host_cann
     folder.mkdir(exist_ok = True)
     (folder / "config.json").write_text("{}")
     with open(folder / "model.safetensors", "wb") as f:  # sparse: 66 GB on paper, no disk used
-        f.truncate(66 * 10**9)
+        extend_sparse(f, 66 * 10**9)
     calls = []
     monkeypatch.setattr(
         transformers.Qwen3VLForConditionalGeneration,

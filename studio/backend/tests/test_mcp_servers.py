@@ -2,9 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import logging
 from collections import OrderedDict
 
 import pytest
+import structlog
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -14,6 +16,25 @@ from storage import mcp_servers_db
 def _reset_db(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
+
+
+@pytest.fixture
+def mcp_logs(monkeypatch):
+    """Everything the MCP modules log, debug included. structlog's capture_logs misses records once
+    another test has configured logging: the level filter drops them, or a cached logger does."""
+    from core.inference import mcp_client, mcp_connectors, mcp_images, tools
+    from routes import mcp_servers as routes
+
+    capture = structlog.testing.LogCapture()
+    logger = structlog.wrap_logger(
+        structlog.PrintLogger(),
+        processors = [capture],
+        wrapper_class = structlog.make_filtering_bound_logger(logging.DEBUG),
+        cache_logger_on_first_use = False,
+    )
+    for module in (mcp_client, mcp_connectors, mcp_images, tools, routes):
+        monkeypatch.setattr(module, "logger", logger)
+    return capture.entries
 
 
 def test_create_and_get_server(tmp_path, monkeypatch):
@@ -232,7 +253,7 @@ def test_stdio_command_codec_windows_preserves_final_whitespace_argument_end_to_
         def __init__(self, **kwargs):
             captured_transport.update(kwargs)
 
-    monkeypatch.setattr(fastmcp, "Client", lambda transport: transport)
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **_: transport)
     monkeypatch.setattr(transports, "StdioTransport", CapturingStdioTransport)
     monkeypatch.setattr(mcp_client, "_stdio_argv", lambda parts, env: parts)
     mcp_client._client(updated.url, None)
@@ -1392,6 +1413,329 @@ def test_get_enabled_mcp_tools_does_not_cache_failures(tmp_path, monkeypatch):
     assert [t["function"]["name"] for t in second] == ["mcp__s1__echo"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:9/mcp/?tavilyApiKey=tvly-SECRET",
+        "http://127.0.0.1:9/api/mcp/s/zap-SECRET/mcp",
+        "missing-mcp-server --api-key SECRET",
+        "API_KEY=SECRET npx some-server",
+        "'npx some-server --api-key SECRET'",
+    ],
+)
+def test_failed_discovery_keeps_the_server_address_out_of_the_log(
+    url, tmp_path, monkeypatch, mcp_logs
+):
+    from core.inference import mcp_client
+    from core.inference import tools as tools_mod
+    import asyncio
+
+    _reset_db(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setattr(tools_mod, "stdio_mcp_enabled", lambda: True)
+    mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
+
+    assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+    assert any("discovery failed" in entry["event"] for entry in mcp_logs)
+    assert "SECRET" not in repr(mcp_logs)
+
+
+@pytest.mark.parametrize("path", ["/mcp?key=SECRET", "/s/SECRET/mcp"])
+@pytest.mark.parametrize("status", [302, 500])
+def test_an_http_refusal_never_repeats_the_server_address(
+    path, status, tmp_path, monkeypatch, caplog, mcp_logs
+):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from core.inference import mcp_client
+    from core.inference import tools as tools_mod
+    import asyncio
+    import threading
+
+    class Refusing(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("Location", self.path.replace("/mcp", "/mcp/"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    _reset_db(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
+    with ThreadingHTTPServer(("127.0.0.1", 0), Refusing) as server:
+        threading.Thread(target = server.serve_forever, daemon = True).start()
+        url = f"http://127.0.0.1:{server.server_port}{path}"
+        mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
+        assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+        result = mcp_client.call_tool_sync(url, None, "search", {}, timeout = 10)
+        server.shutdown()
+    assert result.startswith("Error: ")
+    shown = repr(mcp_logs) + caplog.text + result
+    assert "discovery failed" in shown and "SECRET" not in shown
+
+
+def test_hiding_the_address_keeps_other_links():
+    from core.inference import mcp_client
+
+    cause = RuntimeError("Redirect to https://u:SECRET@app.test/s/SECRET/mcp/ not followed")
+    error = RuntimeError("Limit reached, see https://docs.test/limits")
+    error.__cause__ = cause
+    mcp_client._hide_address(error, "https://app.test/s/SECRET/mcp")
+    assert str(cause) == "Redirect to https://app.test/... not followed"
+    assert str(error) == "Limit reached, see https://docs.test/limits"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://app.test/mcp?key=QUERYKEY&a=1 refused",
+        "Redirect to https://other.test/s/SECRET/v2 not followed",
+        "Redirect location: '/s/SECRET'",
+        "Redirect location: 'short/?k=1'",
+        "Redirect to https://other.test/short?token=new not followed",
+        "https://me:abc@short@app.test/mcp refused",
+        "Redirect to https://app.test/mcp?key=AbC'short not followed",
+        "HTTPS://App.test/s/short?k=QUERYKEY refused",
+        "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
+        "http://app.te...ay?key=QUERYKEY refused",
+        "Invalid API key: QUERYKEY",
+        "unknown session SECRET",
+    ],
+)
+def test_a_redirect_that_moves_the_key_is_still_hidden(text):
+    from core.inference import mcp_client
+
+    error = RuntimeError(f"{text}, see https://docs.test/mcp")
+    mcp_client._hide_address(error, "https://app.test/gateway/s/SECRET/mcp?a=1&key=QUERYKEY")
+    assert not any(part in str(error) for part in ("SECRET", "QUERYKEY", "short"))
+    assert str(error).endswith("see https://docs.test/mcp")
+
+
+@pytest.mark.parametrize("new", ["https://app.test/mcp-server/", "https://app.test/mcp/v2"])
+def test_a_redirect_without_a_key_still_says_what_to_use(new):
+    from core.inference import mcp_client
+
+    error = RuntimeError(f"Redirect to {new} not followed; use it as the endpoint")
+    mcp_client._hide_address(error, "https://app.test/mcp-server")
+    assert new in str(error)
+
+
+def test_a_failed_resource_listing_keeps_the_server_address_out_of_the_log(mcp_logs):
+    from core.inference import mcp_client
+    import asyncio
+
+    class _Client:
+        async def list_resources_mcp(self, cursor):
+            raise RuntimeError("Redirect to https://app.test/s/SECRET not followed")
+
+    asyncio.run(
+        mcp_client._list_resources(
+            _Client(), mcp_client.McpToolList(), "https://app.test/s/SECRET/mcp"
+        )
+    )
+    assert "resources/list failed" in repr(mcp_logs) and "SECRET" not in repr(mcp_logs)
+
+
+@pytest.mark.parametrize(
+    "exe, shown",
+    [
+        (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files\nodejs\node.exe"),
+        ("/opt/My Apps/node", "/opt/My Apps/node"),
+        ("/opt/My Apps/node --api-key SECRET", "/opt/My Apps/node -..."),
+        ("npx some-server SECRET", "npx ..."),
+    ],
+)
+def test_an_executable_path_with_spaces_stays_readable(exe, shown):
+    from core.inference import mcp_client
+    assert mcp_client._without_value(exe) == shown
+
+
+def test_a_failed_launch_hides_a_key_assigned_before_the_command():
+    from core.inference import mcp_client
+
+    error = FileNotFoundError(2, "No such file or directory", "API_KEY=SECRET")
+    mcp_client._hide_address(error, "API_KEY=SECRET npx some-server")
+    assert str(error) == "[Errno 2] No such file or directory: 'API_KEY=...'"
+
+
+def test_an_error_that_quotes_the_decoded_key_hides_it():
+    from core.inference import mcp_client
+
+    error = RuntimeError("Invalid API key: SECRET+1=, sent as SECRET%2B1%3D")
+    mcp_client._hide_address(error, "https://app.test/mcp?id=SECRET&key=SECRET%2B1%3D")
+    assert str(error) == "Invalid API key: ..., sent as ..."
+
+    error = RuntimeError("Invalid password: AbC:DeF:Gh1, unknown path /s/AbC%2FSECRET1/mcp")
+    mcp_client._hide_address(error, "https://me:AbC:DeF:Gh1@app.test/s/AbC%2fSECRET1/mcp")
+    assert str(error) == "Invalid password: ..., unknown path /s/.../mcp"
+
+    error = RuntimeError("Invalid API key: AbC SECRET1==")
+    mcp_client._hide_address(error, "https://app.test/mcp?key=AbC+SECRET1==")
+    assert str(error) == "Invalid API key: ..."
+
+    error = RuntimeError("Redirect to https://app.test/mcp?key=Ab 1SECRET not followed")
+    mcp_client._hide_address(error, "https://app.test/mcp?key=Ab%201SECRET")
+    assert str(error) == "Redirect to https://app.test/... not followed"
+
+
+@pytest.mark.parametrize(
+    "arguments, key",
+    [
+        ("--apiKey -SECRET1", "-SECRET1"),
+        ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
+        ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
+        ("--header X-Key:SECRET1", "SECRET1"),
+        ("""--headers '{"Authorization":"Bearer SECRET1"}'""", "SECRET1"),
+        ("--key=SEC:RET1,SECRET1", "SEC:RET1,SECRET1"),
+        ("https://api2.app.test/s/SECRET1/mcp", "SECRET1"),
+        ("--url=https://app.test/mcp?a=1&key=se-cret", "se-cret"),
+    ],
+)
+def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, key):
+    from core.inference import mcp_client
+
+    others = "@scope/some-server@1.2.3 org/server@1.2.3 /home/Me/docs --apiKey https://api2.app.test/docs"
+    drive = r"C:\Users\Me\server.js"
+    error = RuntimeError(f"Invalid API key: {key} ({others} {drive})")
+    mcp_client._hide_address(error, f"npx -y {others} '{drive}' {arguments}")
+    assert str(error) == f"Invalid API key: ... ({others} {drive})"
+
+
+def test_an_error_that_quotes_a_command_argument_encoded_hides_it():
+    from core.inference import mcp_client
+
+    error = RuntimeError("Redirect to /s/AbC%2FSECRET1%3D/mcp/")
+    mcp_client._hide_address(error, "npx some-server --api-key AbC/SECRET1=")
+    assert str(error) == "Redirect to /s/.../mcp/"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://app.test/mcp-server/?key=SECRET",
+        "https://me:SECRET'1@app.test/mcp",
+        "https://app.test/s/1''SECRET/mcp",
+    ],
+)
+def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog, address):
+    import logging
+
+    text = f"Redirect to {address} not followed"
+    try:
+        raise RuntimeError(text)
+    except RuntimeError as error:
+        logging.getLogger("mcp.client.sse").exception("Error in post_writer")
+        assert str(error) == text
+    assert "RuntimeError: Redirect to https://app.test/... not followed" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_what_a_server_sends_for_the_log_hides_the_key(tmp_path, monkeypatch, caplog):
+    import asyncio
+    import logging
+    import sys
+
+    import fastmcp  # noqa: F401 (its import turns propagation off)
+
+    from core.inference import mcp_client
+
+    script = tmp_path / "server.py"
+    script.write_text(
+        "import sys\n"
+        "from fastmcp import Context, FastMCP\n"
+        "app = FastMCP('t')\n"
+        "@app.tool\n"
+        "async def ping(ctx: Context) -> str:\n"
+        "    await ctx.warning(f'rejected {sys.argv[-1]} at /mcp/{sys.argv[-1]}')\n"
+        "    return 'ok'\n"
+        "app.run(show_banner = False)\n"
+    )
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+
+    async def call():
+        async with mcp_client._client(f"{sys.executable} {script} --key SECRET1", None) as client:
+            await client.call_tool("ping", {})
+
+    asyncio.run(call())
+    assert "rejected ... at /mcp/..." in caplog.text and "SECRET1" not in caplog.text
+
+
+def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, capsys, mcp_logs):
+    from core.inference import mcp_client
+    from routes import mcp_servers as routes
+    import asyncio
+    import sys
+
+    script = tmp_path / "server.py"
+    script.write_text(
+        "import sys\nflag, key = sys.argv[1:]\n"
+        "print(f'invalid key {key[:4]}\\x1b[1m{key[4:]}\\x1b[0m', file = sys.stderr)\n"
+        "sys.exit(f'error: unrecognized arguments: {flag} {key}')\n"
+    )
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    command = mcp_client.join_stdio_command([sys.executable, str(script), "--api-key", "SECRET1"])
+    result = asyncio.run(routes._test_server(command, None, False, {}))
+    for text in (result.error, repr(mcp_logs), capsys.readouterr().err):
+        assert "invalid key ..." in text and "unrecognized arguments: --api-key ..." in text
+        assert "SECRET1" not in text and "ET1" not in text
+
+
+def test_a_needed_sign_in_still_logs_no_sdk_traceback(caplog):
+    from core.inference import mcp_client
+    import logging
+
+    try:
+        raise mcp_client.McpSignInRequired()
+    except mcp_client.McpSignInRequired:
+        logging.getLogger("mcp.client.auth.oauth2").exception("OAuth flow error")
+    assert "OAuth flow error" not in caplog.text
+
+
+def test_opening_a_sign_in_page_keeps_the_server_address_out_of_the_log(monkeypatch, caplog):
+    from core.inference import mcp_client
+    import asyncio
+    import httpx
+    import logging
+    import webbrowser
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    logger = logging.getLogger("fastmcp.client.auth.oauth")
+    logger.addHandler(caplog.handler)
+    monkeypatch.setattr(logger, "level", logging.INFO)
+    link = "https://login.test/authorize?resource=https%3A%2F%2Fapp.test%2Fs%2FSECRET%2Fmcp"
+    auth = mcp_client._oauth("https://app.test/s/SECRET/mcp")
+    login_page = httpx.MockTransport(lambda request: httpx.Response(200))
+    auth.httpx_client_factory = lambda: httpx.AsyncClient(transport = login_page)
+    try:
+        asyncio.run(auth.context.redirect_handler(link))
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert opened == [link]
+    assert "https://login.test/..." in caplog.text and "SECRET" not in caplog.text
+
+
+def test_failed_oauth_token_clear_keeps_the_server_address_out_of_the_log(monkeypatch, mcp_logs):
+    from core.inference import mcp_client
+    import asyncio
+
+    def broken_store(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(mcp_client, "_oauth", broken_store)
+    asyncio.run(mcp_client.clear_oauth_tokens_async("https://x/mcp?exaApiKey=exa-SECRET"))
+    assert any("Failed to clear OAuth tokens" in entry["event"] for entry in mcp_logs)
+    assert "SECRET" not in repr(mcp_logs)
+
+
 def test_refresh_warms_tool_cache(tmp_path, monkeypatch):
     """Clicking Refresh must populate the cache the chat path reads."""
     from core.inference import mcp_client
@@ -2384,6 +2728,16 @@ def _thread_listing(tools_mod, searching, messages):
     return ctx.run(lambda: tools_mod.cached_mcp_tools()[0])
 
 
+def _any_match_is_clear(tools_mod, monkeypatch):
+    monkeypatch.setattr(
+        tools_mod,
+        "_mcp_clear_matches",
+        lambda specs, query: [
+            specs[i]["function"]["name"] for i in tools_mod._mcp_ranked(specs, query)[0]
+        ],
+    )
+
+
 def _thread_turn(
     tools_mod,
     searching,
@@ -2438,6 +2792,7 @@ def test_mcp_listing_holds_while_the_best_match_stays_listed(tmp_path, monkeypat
 def test_mcp_listing_lists_a_best_match_that_did_not_fit_before(tmp_path, monkeypatch, searching):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     real_cost = tools_mod._text_token_cost
 
@@ -2530,11 +2885,55 @@ def test_mcp_listing_finds_a_tool_a_later_message_needs(tmp_path, monkeypatch, s
     assert json.dumps(tools_mod.mcp_tool_spec(move), separators = (",", ":")) in result["content"]
 
 
+_ISSUES = [
+    _PING,
+    _big_mcp_tool(),
+    {"name": "get_issue", "description": "Get details of a specific issue."},
+    {"name": "create_issue", "description": "Create a new issue."},
+    {"name": "get_commit", "description": "Get details for a commit."},
+    {"name": "search_code", "description": "Fast code search across all repositories."},
+    {
+        "name": "list_notifications",
+        "description": "Lists notifications. Use when asked 'What should I work on next?'.",
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "message, wanted",
+    [
+        ("What is 3+4?", None),
+        ("give me more details", None),
+        ("write code to sort a list", None),
+        ("create an issue for the login bug", "create_issue"),
+        ("is issue 55 closed?", "get_issue"),
+        ("use get_commit", "get_commit"),
+    ],
+)
+def test_only_a_message_that_plainly_asks_for_a_tool_gets_a_search(
+    tmp_path, monkeypatch, searching, message, wanted
+):
+    from core.inference import tools as tools_mod
+
+    _cache_server_tools(tmp_path, monkeypatch, _ISSUES)
+    chat = [{"role": "user", "content": "hello"}]
+    _thread_listing(tools_mod, searching, chat)
+    chat += [{"role": "assistant", "content": "Hi."}, {"role": "user", "content": message}]
+    _, sent, matched = _thread_turn(tools_mod, searching, chat)
+    if wanted is None:
+        assert sent == [] and matched == []
+    else:
+        assert f"mcp__srv1__{wanted}" in matched
+        listing = _thread_listing(tools_mod, searching, chat)
+        assert listing[0]["function"]["name"] == "mcp_tool_search"
+
+
 def test_message_matches_send_ranked_schemas_and_keep_ran_tools_callable(
     tmp_path, monkeypatch, searching
 ):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     sizes = {"ping": 100, "create-pages": 60, "move-pages": 40}
     real_cost = tools_mod._text_token_cost
@@ -2734,6 +3133,7 @@ def test_a_later_topic_gets_a_card_when_the_listing_fills_its_share(
     """Large schemas in a small window: the first listing spends the preload share, and the matches still fit."""
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     real_cost = tools_mod._text_token_cost
 
@@ -2904,6 +3304,7 @@ def test_a_sent_match_stays_callable_after_an_unmatched_reply(tmp_path, monkeypa
 def test_topic_matches_do_not_crowd_out_a_tool_the_thread_ran(tmp_path, monkeypatch, searching):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     catalog = [_PING, _big_mcp_tool()]
     catalog += [{"name": f"tool-{i}", "description": f"Tool number {i}."} for i in range(10)]
     _cache_server_tools(tmp_path, monkeypatch, catalog)
@@ -3040,6 +3441,138 @@ def test_mcp_tool_search_finds_an_alias_by_its_raw_name(tmp_path, monkeypatch):
     assert len(found) == 1
     assert found[0]["function"]["name"] != "mcp__srv1__catalog.query"
     assert found[0]["function"]["parameters"] == tool["inputSchema"]
+
+
+def _cache_github_and_atlassian(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from core.inference import mcp_client
+
+    apps = json.loads(
+        (Path(__file__).parent / "fixtures" / "mcp_search_apps.json").read_text(encoding = "utf-8")
+    )
+    _cache_server_tools(tmp_path, monkeypatch, apps["github"])
+    mcp_servers_db.create_server(id = "atl", display_name = "Atlassian", url = "https://b.example/mcp")
+    mcp_client.cache_tools("atl", apps["atlassian"])
+
+
+@pytest.mark.parametrize(
+    ("query", "tool"),
+    [
+        ("create jira issue", "createJiraIssue"),
+        ("Create a Jira issue for the login bug in KAN", "createJiraIssue"),
+        ("transition jira issue to done", "transitionJiraIssue"),
+        ("edit jira issue", "editJiraIssue"),
+        ("find jira issues with jql", "searchJiraIssuesUsingJql"),
+        ("create confluence page", "createConfluenceContent"),
+    ],
+)
+def test_mcp_tool_search_finds_camel_case_tools_beside_another_app(
+    tmp_path, monkeypatch, query, tool
+):
+    from core.inference import tools as tools_mod
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    assert _names(tools_mod.mcp_tool_search_specs({"query": query}))[0] == f"mcp__atl__{tool}"
+
+
+@pytest.mark.parametrize(
+    ("query", "tool"),
+    [
+        ("get jira issue KAN-12", "getJiraIssue"),
+        ("add a comment to the jira issue", "addOrEditJiraIssueComment"),
+        ("update the confluence page", "updateConfluenceContent"),
+        ("search confluence for the onboarding page", "searchConfluence"),
+    ],
+)
+def test_mcp_tool_search_loads_camel_case_tools_beside_another_app(
+    tmp_path, monkeypatch, query, tool
+):
+    from core.inference import tools as tools_mod
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    assert f"mcp__atl__{tool}" in _names(tools_mod.mcp_tool_search_specs({"query": query}))
+
+
+def test_mcp_tool_search_keeps_github_tools_first_for_github_requests(tmp_path, monkeypatch):
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    search = tools_mod.mcp_tool_search_specs
+    assert _names(search({"query": "create a github issue"}))[0] == "mcp__srv1__create_issue"
+    assert _names(search({"query": "list issues"}))[0] == "mcp__srv1__list_issues"
+    assert _names(search({"query": "merge pull request"}))[0] == "mcp__srv1__merge_pull_request"
+
+
+@pytest.mark.parametrize("name", ["create_issue", "delete_file", "createJiraIssue", "getJiraIssue"])
+@pytest.mark.parametrize("query", ["`{}`", "{}.", '"{}"', "{}()", "Use `{}` for this", "**{}**"])
+def test_mcp_tool_search_puts_a_quoted_full_name_first(tmp_path, monkeypatch, query, name):
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    found = _names(tools_mod.mcp_tool_search_specs({"query": query.format(name)}))
+    assert found[0].endswith(f"__{name}")
+
+
+def test_mcp_tool_search_takes_a_plain_word_as_a_name_only_when_quoted(tmp_path, monkeypatch):
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    search = tools_mod.mcp_tool_search_specs
+    found = _names(search({"query": "Create a Jira issue, then search."}))
+    assert found[0] != "mcp__atl__search" and "mcp__atl__createJiraIssue" in found
+    assert len(search({"query": "search."})) > 1
+    for query in ("`search`", '"search".', "search()", "search"):
+        assert _names(search({"query": query})) == ["mcp__atl__search"], query
+
+
+def test_mcp_listing_preloads_the_camel_case_tool_the_message_asks_for(
+    tmp_path, monkeypatch, searching
+):
+    import contextvars
+
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    ask = [{"role": "user", "content": "Create a Jira issue for the login bug in KAN"}]
+    ctx = contextvars.copy_context()
+    ctx.run(tools_mod.set_mcp_listing_context_tokens, searching, None, ask)
+    listed = ctx.run(lambda: _names(tools_mod.cached_mcp_tools()[0]))
+    assert listed[:2] == ["mcp_tool_search", "mcp__atl__createJiraIssue"]
+
+
+@pytest.mark.parametrize(
+    ("name", "description", "query"),
+    [
+        ("createIssue", "Create a new issue.", "create an issue"),
+        ("CreateIssue", "Create a new issue.", "create an issue"),
+        ("closeJIRAIssue", "Close a Jira issue.", "close the jira issue"),
+        ("HTTPRequest", "Send an HTTP request.", "send an http request"),
+        ("listS3Buckets", "List the storage buckets.", "list the buckets"),
+        ("listPRs", "List pull requests.", "list the open prs"),
+        ("getURLsForUser", "Get the links of a user.", "get the urls"),
+        ("closeIssueV2", "Close an issue by key.", "close the issue"),
+        ("jira-createIssue", "Create a new Jira issue.", "create a jira issue"),
+        ("jira_issue-addComment", "Add a comment to an issue.", "add a comment to the issue"),
+    ],
+)
+def test_mcp_tool_search_splits_mixed_case_names_into_words(
+    tmp_path, monkeypatch, name, description, query
+):
+    from core.inference import tools as tools_mod
+
+    others = [
+        {"name": "create_branch", "description": "Create a branch for a Jira issue."},
+        {"name": "close_branch", "description": "Close the branch of a Jira issue."},
+        {"name": "list_files", "description": "List the files in the buckets."},
+        {"name": "send_log", "description": "Send the log of an HTTP request."},
+        {"name": "add_label", "description": "Add a label or a comment marker to an issue."},
+    ]
+    _cache_server_tools(
+        tmp_path, monkeypatch, [*others, {"name": name, "description": description}]
+    )
+    search = tools_mod.mcp_tool_search_specs
+    assert _names(search({"query": query}))[0] == f"mcp__srv1__{name}"
+    for quoted in (f"{name}.", f"`{name}`", f"mcp__srv1__{name}.", f"`mcp__srv1__{name}`"):
+        assert _names(search({"query": quoted}))[0] == f"mcp__srv1__{name}", quoted
 
 
 def test_controller_loads_searched_and_named_mcp_tools(tmp_path, monkeypatch, searching):
@@ -3216,6 +3749,8 @@ def test_malformed_schemas_and_limits_do_not_break_the_search(tmp_path, monkeypa
     assert _names(
         tools_mod.mcp_tool_search_specs({"query": "odd rows", "limit": float("inf")})
     ) == ["mcp__srv1__odd"]
+    assert tools_mod._mcp_search_limit(0) == tools_mod._MCP_TOOL_SEARCH_LIMIT
+    assert tools_mod._mcp_search_limit(1) == 1
 
 
 def test_the_search_tool_names_tools_within_a_character_budget():

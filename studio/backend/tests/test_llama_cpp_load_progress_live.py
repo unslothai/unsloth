@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -100,7 +102,7 @@ def test_live_mapped_pages_count_and_allocations_do_not(tmp_path):
 
         gguf = tmp_path / "model.gguf"
         with open(gguf, "wb") as f:
-            f.truncate(400 * 1024 * 1024)
+            extend_sparse(f, 400 * 1024 * 1024)
 
         inst = _make_backend(proc.pid, str(gguf), healthy = False)
         out = inst.load_progress()
@@ -154,7 +156,7 @@ def test_live_shard_aggregation_counts_real_files(tmp_path):
     for i in range(1, 5):
         f = tmp_path / f"model-{i:05d}-of-00004.gguf"
         with open(f, "wb") as fh:
-            fh.truncate(shard_size)
+            extend_sparse(fh, shard_size)
     with open(tmp_path / "config.json", "wb") as fh:
         fh.truncate(123)
 
@@ -172,7 +174,7 @@ def test_live_repeated_polling_stays_sane(tmp_path):
     """Repeated sampling must not raise or give non-numeric output despite kernel RSS jitter."""
     gguf = tmp_path / "m.gguf"
     with open(gguf, "wb") as f:
-        f.truncate(500 * 1024 * 1024)
+        extend_sparse(f, 500 * 1024 * 1024)
 
     inst = _make_backend(os.getpid(), str(gguf), healthy = False)
     seen = []

@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import io
 import struct
 import sys
 import zipfile
@@ -370,4 +371,104 @@ class TestTheWorkflowUsesTheProcedureTheDesktopReleaseUses:
     def test_the_published_set_is_checked_before_signing(self, text):
         """A short matrix leg would otherwise publish a wheelhouse missing an interpreter,
         which reads downstream as 'no wheel for this Python' rather than as a failed build."""
-        assert "expected 5 wheels" in text
+        assert "expected 9 wheels" in text
+
+
+def test_the_pandas_copy_changes_only_its_version():
+    path = SIGNER_PY.with_name("pandas_for_woa.py")
+    spec = importlib.util.spec_from_file_location("_pandas_for_woa", path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    info, data = "pandas-3.1.2.dist-info", io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("pandas/_libs/indexing.pyd", b"MZ library")
+        z.writestr(f"{info}/METADATA", "Name: pandas\nVersion: 3.1.2\nRequires-Dist: numpy\n")
+        z.writestr(f"{info}/RECORD", "old\n")
+    with zipfile.ZipFile(io.BytesIO(tool.as_post1(data.getvalue(), "3.1.2"))) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    info = "pandas-3.1.2.post1.dist-info"
+    assert set(files) == {"pandas/_libs/indexing.pyd", f"{info}/METADATA", f"{info}/RECORD"}
+    assert files["pandas/_libs/indexing.pyd"] == b"MZ library"
+    assert b"\nVersion: 3.1.2.post1\nRequires-Dist: numpy\n" in files[f"{info}/METADATA"]
+    rows = files[f"{info}/RECORD"].decode().splitlines()
+    assert len(rows) == 3 and rows[-1] == f"{info}/RECORD,," and "indexing.pyd,sha256=" in rows[0]
+
+
+def test_check_names_what_is_still_unsigned(mod, tmp_path, capsys):
+    signed = _wheel(
+        tmp_path / "a-1.0-py3-none-win_amd64.whl", {"a/x.dll": _pe(0x8664, signed = True)}
+    )
+    linux = _wheel(tmp_path / "a-1.0-py3-none-manylinux_2_28_x86_64.whl", {"a/x.so": b"\x7fELF"})
+    assert mod.main(["--check", str(signed), str(linux)]) == 0
+    unsigned = _wheel(tmp_path / "b-1.0-py3-none-win_amd64.whl", {"b/y.dll": _pe(0x8664)})
+    assert mod.main(["--check", str(signed), str(unsigned)]) == 1
+    assert "b-1.0-py3-none-win_amd64.whl: b/y.dll" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name", ["prebuilt-int8-gemm.yml", "prebuilt-cuda-wheels.yml", "prebuilt-triton-helper.yml"]
+)
+def test_the_prebuilt_wheels_are_signed_for_windows_too(name):
+    """Sigstore signs the wheel. Smart App Control refused the unsigned DLL inside it."""
+    import yaml
+
+    jobs = yaml.safe_load((WORKFLOW.parent / name).read_text(encoding = "utf-8"))["jobs"]
+    action = "./.github/actions/sign-windows-wheels"
+    assert [j for j in jobs if "AZURE_" in yaml.safe_dump(jobs[j])] == ["sign-windows"]
+    assert jobs["sign-windows"]["environment"] == "release-signing"
+    assert action in [step.get("uses") for step in jobs["sign-windows"]["steps"]]
+    assert "sign-windows" in jobs["sign"]["needs"]
+    checks = [
+        i for i, s in enumerate(jobs["sign"]["steps"]) if "--check wheels/" in s.get("run", "")
+    ]
+    sigstore = [i for i, s in enumerate(jobs["sign"]["steps"]) if "sigstore" in s.get("uses", "")]
+    assert checks and checks[0] < sigstore[0]
+
+
+@pytest.mark.parametrize(
+    "platforms, windows", [("", True), ("win_arm64", True), ("linux_x86_64", False)]
+)
+def test_windows_signing_follows_the_resolved_platforms(tmp_path, platforms, windows):
+    """An empty input builds the default platforms, win_amd64 among them."""
+    import os
+    import subprocess
+
+    import yaml
+
+    jobs = yaml.safe_load(
+        (WORKFLOW.parent / "prebuilt-cuda-wheels.yml").read_text(encoding = "utf-8")
+    )["jobs"]
+    for job in ("sign-windows", "sign"):
+        assert "contains(needs.plan.outputs.matrix, 'win_')" in jobs[job]["if"]
+    out = tmp_path / "out"
+    torch = "2.15.0" if platforms == "win_arm64" else "2.14.0"
+    env = dict(
+        os.environ,
+        GITHUB_OUTPUT = str(out),
+        UW_PLATFORMS = platforms,
+        UW_PACKAGES = "causal-conv1d",
+        UW_TORCH_VERSIONS = torch,
+        UW_PYTHON_VERSIONS = "3.13",
+    )
+    script = REPO_ROOT / ".github" / "scripts" / "prebuilt_wheels.py"
+    subprocess.run(
+        [sys.executable, str(script), "matrix", "--github"],
+        env = env,
+        check = True,
+        capture_output = True,
+    )
+    [matrix] = [l for l in out.read_text(encoding = "utf-8").splitlines() if l.startswith("matrix=")]
+    assert ("win_" in matrix) is windows
+
+
+def test_every_signing_job_pins_the_same_client():
+    import re
+
+    action = REPO_ROOT / ".github" / "actions" / "sign-windows-wheels" / "action.yml"
+    pins = {
+        re.search(r'TRUSTED_SIGNING_CLI_SHA256:\s*"([0-9a-f]{64})"', f.read_text(encoding = "utf-8"))[
+            1
+        ]
+        for f in (action, WORKFLOW, WORKFLOW.parent / "release-desktop.yml")
+    }
+    assert len(pins) == 1

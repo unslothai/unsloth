@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from .host_pinning import host_pinning_allowed
+from .video_encode import bt709_export_enabled
 
 STREAM_ENCODE_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE"
 # Kill switch: "0" hides the decode below the session's wrapper from chain walkers again (as before).
@@ -128,6 +129,8 @@ class StreamEncode:
         self.audio_sample_rate = int(audio_sample_rate) if audio_sample_rate else None
         # encode_x264's reference=True file (MiniMax-H3): CRF 18, BT.709, float AAC
         self.reference = False
+        # every family's frames are BT.709 and tagged, as encode_x264 writes them
+        self.color = bt709_export_enabled()
         # the last frames may come from the final clip at take() (H3 finishes its tail only when the decode ends)
         self._tail_ok = False
         self._container = None
@@ -308,15 +311,15 @@ class StreamEncode:
                     container = av.open(self.path, mode = "w", format = "mp4")
                     from .video_encode import add_x264_stream, x264_frame, x264_reformatter
 
-                    reformatter = x264_reformatter(av, reference = self.reference)
-
-                    # the flag only for H3, so every other family opens the stream exactly as encode_x264 does
+                    color = self.reference or self.color
+                    reformatter = x264_reformatter(av, reference = color)
                     stream = add_x264_stream(
                         container,
                         self.fps,
                         frames.shape[2],
                         frames.shape[1],
-                        **({"reference": True} if self.reference else {}),
+                        reference = self.reference,
+                        reference_color = color,
                     )
                     if self.audio_sample_rate is not None:
                         from diffusers.utils.export_utils import _prepare_audio_stream
@@ -325,7 +328,7 @@ class StreamEncode:
                         )
                 for frame in frames:
                     for packet in stream.encode(
-                        x264_frame(av, frame, reference = self.reference, reformatter = reformatter)
+                        x264_frame(av, frame, reference = color, reformatter = reformatter)
                     ):
                         container.mux(packet)
                 # the last ``frame`` is a view that would pin the whole chunk
@@ -518,14 +521,18 @@ class StreamEncode:
                 if audio is not None and not self._failed and self.valid:
                     try:
                         import av
-                        from diffusers.utils.export_utils import _write_audio
 
-                        from .video_encode import write_reference_audio
+                        from .video_encode import write_audio
 
                         if self._container is None or self._audio_stream is None:
                             raise RuntimeError("no open container")
-                        (write_reference_audio if self.reference else _write_audio)(
-                            self._container, self._audio_stream, audio, self.audio_sample_rate, av
+                        write_audio(
+                            self._container,
+                            self._audio_stream,
+                            audio,
+                            self.audio_sample_rate,
+                            av,
+                            reference = self.reference,
                         )
                     except Exception as exc:  # noqa: BLE001 - the stock exporter writes the clip instead
                         self.invalidate(f"audio mux failed: {type(exc).__name__}")
@@ -1034,3 +1041,30 @@ def open_h3_stream_encode(
         )
     except Exception:  # noqa: BLE001 - no PyAV, no CUDA or no parameters: encode afterwards
         return None
+
+
+def h3_stream_switches_on() -> bool:
+    """No environment switch keeps the host uint8 decode off. Torch-free: the model list polls it."""
+    from .video_encode import frame_threads_enabled
+    from .video_frames import nonfinite_check_enabled
+    from .video_minimax_h3_vae import h3_vae_u8_sink_enabled
+    from .video_nvenc import nvenc_requested
+
+    return (
+        stream_encode_enabled()
+        and frame_threads_enabled()
+        and nonfinite_check_enabled()
+        and h3_vae_u8_sink_enabled()
+        and not nvenc_requested()
+    )
+
+
+def h3_decode_streams_to_host(pipe: Any, fps: int) -> bool:
+    """Whether a render of ``pipe`` decodes into a host uint8 clip, asked of the session the render itself opens."""
+    session = open_h3_stream_encode(pipe, fps, engage = True)
+    if session is None:
+        return False
+    try:
+        return bool(session._sink) and _h3_sink_ready(session.vae, session.processor)
+    finally:
+        session.close()

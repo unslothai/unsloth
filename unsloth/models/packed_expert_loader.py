@@ -4,7 +4,9 @@
 
 transformers 5 dequantizes them while fusing: NVFP4 comes out multiplied by its global scale (5.18 to 5.23) and
 MXFP8 fails. So fused stacks become packed placeholders, their converters are dropped, and after loading they are
-filled with exact checkpoint bytes. ``UNSLOTH_PACKED_EXPERTS=0`` installs them dequantized to 16 bit instead.
+filled with exact checkpoint bytes. A model may mix NVFP4 and row-scaled FP8 layers (Qwen3.6-35B-A3B-NVFP4 keeps its
+last 8 in FP8), which one transformers converter cannot load. ``UNSLOTH_PACKED_EXPERTS=0`` installs them dequantized
+to 16 bit instead.
 """
 
 import inspect
@@ -41,6 +43,11 @@ _ST_DTYPES = {
 }
 
 
+_FP8_ROW_SCALE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
+# What one model may hold; fp8_row alone is loaded by transformers' own converter.
+_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"})
+
+
 def packed_experts_enabled() -> bool:
     """Packed by default; 0 or full finetuning installs them dequantized to 16 bit."""
     if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
@@ -59,6 +66,15 @@ def _zoo():
     except Exception:
         return None
     return packed_experts
+
+
+def _runs_row_scaled_fp8() -> bool:
+    """An unsloth_zoo whose FP8 grouped GEMM takes one scale per row; else those layers go in dequantized."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_fp8_grouped import FP8_ROW_SCALES
+    except Exception:
+        return False
+    return bool(FP8_ROW_SCALES)
 
 
 def _scan(checkpoint_files) -> dict:
@@ -87,7 +103,8 @@ def _scan(checkpoint_files) -> dict:
 
 
 def _format_of(entries) -> Optional[str]:
-    """nvfp4 (compressed-tensors), nvfp4_modelopt or mxfp8 when every expert projection is packed alike, else None."""
+    """nvfp4 (compressed-tensors), nvfp4_modelopt, mxfp8 or fp8_row (one scale per row) when every expert projection of
+    the layer is packed alike, else None."""
     by_proj: dict = {}
     for (idx, proj, suffix), (_, shape, dtype, _) in entries.items():
         by_proj.setdefault((idx, proj), {})[suffix] = (shape, dtype)
@@ -117,6 +134,12 @@ def _format_of(entries) -> Optional[str]:
                 if len(shape) == 2 and tuple(sshape) == (shape[0], shape[1] // 32)
                 else "other"
             )
+        elif (
+            parts.get("weight", (None, None))[1] == torch.float8_e4m3fn
+            and parts.get("weight_scale", (None, None))[1] in _FP8_ROW_SCALE_DTYPES
+        ):
+            rows, scales = parts["weight"][0], parts["weight_scale"][0]
+            kinds.add("fp8_row" if len(rows) == 2 and tuple(scales) == (rows[0], 1) else "other")
         else:
             kinds.add("other")
     return kinds.pop() if len(kinds) == 1 and "other" not in kinds else None
@@ -169,6 +192,8 @@ def _orientation(module):
 def _placeholder_shapes(fmt, E, N, K, parts):
     if fmt == "mxfp8":
         return {"codes": ((E, N, K), torch.uint8), "scales": ((E, N, K // 32), torch.uint8)}
+    if fmt == "fp8_row":
+        return {"codes": ((E, N, K), torch.uint8), "scales": ((E, N, 1), torch.float32)}
     return {
         "codes": ((E, N, K // 2), torch.uint8),
         "scales": ((E, N, K // 16), torch.uint8),
@@ -177,7 +202,7 @@ def _placeholder_shapes(fmt, E, N, K, parts):
 
 
 def _plan(model, checkpoint_files):
-    """All-or-nothing: every fused experts module maps to a complete packed per-expert set of one format."""
+    """All-or-nothing: every fused experts module maps to a complete packed per-expert set of a known format."""
     if _zoo() is None or not hasattr(_zoo(), "Nvfp4ExpertParam"):
         return None
     experts = _fused_experts(model)
@@ -220,7 +245,7 @@ def _plan(model, checkpoint_files):
         )
     if (
         len({item["prefix"] for item in plan}) != len(plan)
-        or len({item["fmt"] for item in plan}) != 1
+        or {item["fmt"] for item in plan} not in _MODEL_FORMATS
     ):
         return None
     return plan
@@ -362,7 +387,7 @@ class _Shards:
 def _fill(item, shards):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
-    keep = packed_experts_enabled()
+    keep = packed_experts_enabled() and (fmt != "fp8_row" or _runs_row_scaled_fp8())
     transposed = bool(item.get("transposed"))
     cut = item.get("cut")
     lo = cut[0] if cut is not None else 0
@@ -383,7 +408,8 @@ def _fill(item, shards):
             )
         # Fresh buffers in the storage dtypes: a load-time cast of the placeholders must not round the scales.
         codes = torch.empty(tuple(holders["codes"].shape), dtype = torch.uint8, device = device)
-        scales = torch.empty(tuple(holders["scales"].shape), dtype = torch.uint8, device = device)
+        scale_dtype = torch.float32 if fmt == "fp8_row" else torch.uint8
+        scales = torch.empty(tuple(holders["scales"].shape), dtype = scale_dtype, device = device)
         glob = (
             torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = device)
             if "global" in holders
@@ -414,8 +440,9 @@ def _fill(item, shards):
                     codes[i, rs],
                     f"{e}.{proj} codes",
                 )
+                scale = shards.get(entries, e, proj, "weight_scale")
                 _exact(
-                    shards.get(entries, e, proj, "weight_scale").view(torch.uint8),
+                    scale if fmt == "fp8_row" else scale.view(torch.uint8),
                     scales[i, rs],
                     f"{e}.{proj} scales",
                 )
@@ -431,6 +458,14 @@ def _fill(item, shards):
             param = pe.Mxfp8ExpertParam(
                 codes,
                 packed_scales = scales,
+                packed_dtype = dtype,
+                packed_transposed = transposed,
+            )
+        elif fmt == "fp8_row":
+            param = pe.Fp8BlockExpertParam(
+                codes,
+                packed_scales = scales,
+                packed_block = (1, codes.shape[2]),
                 packed_dtype = dtype,
                 packed_transposed = transposed,
             )
@@ -522,8 +557,15 @@ def finalize_packed_experts(model) -> int:
         for item in plan:
             _fill(item, shards)
     _drop_idle_decompress_hook(model)
-    fmt = plan[0]["fmt"]
-    kind = {"nvfp4": "NVFP4", "nvfp4_modelopt": "ModelOpt NVFP4", "mxfp8": "MXFP8"}[fmt]
+    # The merge converters were dropped above: a 16-bit export needs them back.
+    model._unsloth_per_expert_checkpoint = True
+    names = {
+        "nvfp4": "NVFP4",
+        "nvfp4_modelopt": "ModelOpt NVFP4",
+        "mxfp8": "MXFP8",
+        "fp8_row": "FP8",
+    }
+    kind = " and ".join(names[fmt] for fmt in dict.fromkeys(item["fmt"] for item in plan))
     if packed_experts_enabled():
         print(
             f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed ({PACKED_EXPERTS_ENV}=0 dequantizes "

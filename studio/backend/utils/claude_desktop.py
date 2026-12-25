@@ -19,6 +19,8 @@ PROFILE_ID = "00000000-0000-4000-8000-756e736c6f74"
 KEY_NAME = "Claude Desktop"
 # Studio serves its main model under any name; the picker needs a claude- one.
 MODEL_NAME = "claude-unsloth"
+# Claude's own instructions and tools, before any user text.
+PROMPT_TOKENS = 23_000
 CACHE_ENV = {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
@@ -98,19 +100,23 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
-def _library(path: Path) -> dict:
-    # A profile list that is there but unreadable is never written over.
-    try:
-        text = _retry(path.read_text, "utf-8")
-    except FileNotFoundError:
-        return {}
+def _load(path: Path) -> dict:
+    # A file that is there but unreadable is never written over.
+    text = _retry(path.read_text, "utf-8")
     try:
         data = json.loads(text)
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise OSError(f"Claude Desktop's profile list at {path} couldn't be read.")
+        raise OSError(f"Claude Desktop's settings at {path} couldn't be read.")
     return data
+
+
+def _library(path: Path) -> dict:
+    try:
+        return _load(path)
+    except FileNotFoundError:
+        return {}
 
 
 def _others(meta: dict) -> list:
@@ -181,7 +187,8 @@ def connect(
             "inferenceGatewayAuthScheme": "bearer",
             "inferenceModels": [{"name": MODEL_NAME, "labelOverride": label}],
             "modelDiscoveryEnabled": False,
-            "toolSearchEnabled": False,
+            # Off, the Code tab sends every tool up front: 63k tokens before any text, against 29k.
+            "toolSearchEnabled": True,
             "inferenceStreamIdleTimeoutSec": 1800,
         },
     )
@@ -192,7 +199,30 @@ def connect(
 
 
 @_profile_lock()
-def disconnect(expected_digest: Optional[str] = None) -> dict:
+def adopt(expected: dict, studio: dict) -> bool:
+    if state() != expected:
+        return False
+    _write(_paths()[2], {**expected, "studio": studio})
+    return True
+
+
+@_profile_lock()
+def set_model(expected: dict, label: str, window: int) -> None:
+    """For the next launch. The rest of the profile stays: the app may have sealed its key there."""
+    if state() != expected:
+        raise OSError("Claude Desktop session changed. Try again.")
+    profile, _, state_path = _paths()
+    try:
+        current = _load(profile)
+    except FileNotFoundError:
+        raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
+    models = [{"name": MODEL_NAME, "labelOverride": label}]
+    _write(profile, {**current, "inferenceModels": models})
+    _write(state_path, {**expected, "model": label, "window": window})
+
+
+@_profile_lock()
+def disconnect(expected_digest: Optional[str] = None, keep_key: bool = False) -> dict:
     profile, meta_path, state_path = _paths()
     record = state()
     if expected_digest is not None and _session_digest(record) != expected_digest:
@@ -214,7 +244,8 @@ def disconnect(expected_digest: Optional[str] = None) -> dict:
         key = profile_key()
         if key:
             _write(state_path, {**record, "pending_key": key})
-    for path in (profile, state_path):
+    # With keep_key the record stays, so the next Studio start can revoke the key.
+    for path in (profile,) if keep_key else (profile, state_path):
         with contextlib.suppress(FileNotFoundError):
             _retry(path.unlink)
     return record
@@ -363,6 +394,11 @@ def claude_autocompact_pct(window: int) -> str:
     return str((window - headroom) * 100 // window)
 
 
+def compacts_at(window: int) -> int:
+    # Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
+    return min(window * 9 // 10, window - min(window // 4, 20_000) - 3_000)
+
+
 def context_env(window: int) -> dict:
     env = {
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(window),
@@ -397,18 +433,26 @@ def open_app(window: int) -> None:
 
 
 def _session_digest(record: dict) -> str:
-    return hashlib.sha256(json.dumps(record, sort_keys = True).encode()).hexdigest()
+    # Open can change the model within a session, and a waiting restore must still know it.
+    session = {k: v for k, v in record.items() if k not in ("model", "window")}
+    return hashlib.sha256(json.dumps(session, sort_keys = True).encode()).hexdigest()
 
 
-def restore_when_closed(record: dict) -> bool:
+def restore_when_closed(record: dict, keep_key: bool = False) -> bool:
     """The app saves its profile on exit. Never close it during automatic cleanup."""
     if not record or state() != record:
         return False
     if not pids():
-        return bool(disconnect(_session_digest(record)))
+        return bool(disconnect(_session_digest(record), keep_key))
     # A Windows job may reap the helper with Studio. Startup recovery retries in that case.
     subprocess.Popen(
-        [sys.executable, "-I", __file__, _session_digest(record)],
+        [
+            sys.executable,
+            "-I",
+            __file__,
+            *(["--keep-key"] if keep_key else []),
+            _session_digest(record),
+        ],
         stdin = subprocess.DEVNULL,
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,
@@ -418,10 +462,10 @@ def restore_when_closed(record: dict) -> bool:
     return False
 
 
-def _wait_for_close(digest: str) -> None:
+def _wait_for_close(digest: str, keep_key: bool = False) -> None:
     while _session_digest(state()) == digest:
         if not pids():
-            disconnect(digest)
+            disconnect(digest, keep_key)
             return
         time.sleep(2)
 
@@ -475,4 +519,4 @@ def policy_error() -> Optional[str]:
 
 
 if __name__ == "__main__":
-    _wait_for_close(sys.argv[1])
+    _wait_for_close(sys.argv[-1], "--keep-key" in sys.argv)

@@ -130,8 +130,8 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 | vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
-install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
+one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
 (2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
 environment, since no locked release is built on it. Windows hosts install the fallback release
 inside WSL.
@@ -392,14 +392,14 @@ Strata limits:
   cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
-**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
+**Settings > Model providers** as a custom server. Unsloth recognises TabbyAPI, Strata
 and Maya from their `/health` reply, reads the served chat template from `/props`,
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
 
 ### Use a connected chat model from another app
 
-1. In **Settings > Connections**, enable the model on its server or API provider.
+1. In **Settings > Model providers**, enable the model on its server or API provider.
 2. As the installation owner, select **Manage API access**. You can also open
    **API > Connected models**.
 3. Choose an Unsloth API key and turn on just the models that app needs.

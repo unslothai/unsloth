@@ -92,3 +92,10 @@ def with_attachments(message: dict) -> Any:
     if isinstance(content, str) and content:
         return [{"type": "text", "text": content}, *attached]
     return attached
+
+
+def is_injected(message: dict, prefixes: tuple[str, ...] = ("rag_auto_", "conv_recall_")) -> bool:
+    """An automatic search or recall: retrieved passages, so archiving them would self-feed the index."""
+    ids = [message.get("tool_call_id")]
+    ids += [(call or {}).get("id") for call in message.get("tool_calls") or ()]
+    return any(str(value or "").startswith(prefixes) for value in ids)

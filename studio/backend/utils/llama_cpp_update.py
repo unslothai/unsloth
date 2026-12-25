@@ -1720,6 +1720,12 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 (lambda set_progress: _whisper.run_repair_phase(whisper_spec, set_progress))
                 if whisper_spec.get("repair")
                 else (
+                    lambda set_progress: _whisper.run_first_install_phase(
+                        whisper_spec, set_progress
+                    )
+                )
+                if whisper_spec.get("first_install")
+                else (
                     lambda set_progress: _whisper.run_chained_phase_after_llama(
                         whisper_spec, set_progress
                     )
