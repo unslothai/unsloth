@@ -16406,14 +16406,18 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only: Gemma-3-12B or Gemma-4-26B, whole on the card, flash attention, F16 K/V."""
+    """Measured on Linux only: Gemma-3-12B, Gemma-4-12B or 26B, whole on the card, flash attention, F16 K/V."""
     return (
         sys.platform.startswith("linux")
         and _argv_fully_gpu_resident(cmd, env)
         and _cpu_fa_f16_kv_on(cmd, env)
         and any(
             _argv_gguf_ints_match(cmd, env, {key: width})
-            for key, width in (("gemma3.embedding_length", 3840), ("gemma4.embedding_length", 2816))
+            for key, width in (
+                ("gemma3.embedding_length", 3840),
+                ("gemma4.embedding_length", 3840),
+                ("gemma4.embedding_length", 2816),
+            )
         )
     )
 
@@ -17497,7 +17501,7 @@ _PIN_OPT_INS = (
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
     # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
-    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level.
+    # Gemma-3-12B -11%, Gemma-4-12B -8%, Gemma-4-26B -9%; short chats and prompt speed level.
     _PinOptIn(
         "LLAMA_SWA_KV_MAX",
         "UNSLOTH_SWA_KV_MAX",
