@@ -190,7 +190,7 @@ def test_a_short_prompt_takes_it_too(monkeypatch, taken):
     assert len(seen) == count
 
 
-def test_every_layer_of_a_prompt_takes_it_but_not_forward_ad(monkeypatch, taken):
+def test_every_layer_of_a_prompt_takes_it_but_not_transforms(monkeypatch, taken):
     import torch.autograd.forward_ad as fwAD
 
     from unsloth.kernels import utils as U
@@ -214,12 +214,16 @@ def test_every_layer_of_a_prompt_takes_it_but_not_forward_ad(monkeypatch, taken)
             assert h.shape == (1, 24, 256)
         assert len(taken) == len(layers) and L.STATS["refused"] == 0
 
-        monkeypatch.setattr(U, "_gguf_lora_prompt", lambda *a: pytest.fail("drops the tangent"))
+        monkeypatch.setattr(U, "_gguf_lora_prompt", lambda *a: pytest.fail("no transform"))
         layer = layers[0]
         with fwAD.dual_level():
             dual = fwAD.make_dual(X, torch.ones_like(X))
             out = U.matmul_lora(dual, layer.weight_packed, layer.mxfp4_quant_state(), A, B, 1.0)
             assert fwAD.unpack_dual(out).tangent.any()
+        run = lambda x: U.matmul_lora(
+            x, layer.weight_packed, layer.mxfp4_quant_state(), A, B, 1.0, fused = False
+        )
+        assert torch.equal(torch.func.vmap(run)(X.view(2, 12, 256)).view(24, 256), out[0].detach())
 
 
 def test_decode_graphs_know_these_models(monkeypatch):
