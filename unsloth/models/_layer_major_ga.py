@@ -261,8 +261,7 @@ _INSTANCE_OK = (
     "get_train_dataloader",
     # optimizers/auto_fit.py: builds the optimizer; an in-backward step it engages is refused on its own.
     "create_optimizer",
-    # Optimizer state offload and the CPU optimizer step, async checkpoints, and the unpacked evaluation batches of
-    # the padding-free vision collator.
+    # state_offload.py, cpu_offload_step.py, _async_checkpoint.py, trainer.py's unpacked evaluation batches.
     "create_scheduler",
     "_save_checkpoint",
     "_load_best_model",

@@ -1337,7 +1337,6 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     stub._prepare_inputs = types.MethodType(transformers.Trainer._prepare_inputs, stub)
     assert mod._instance_overrides(stub) == "_prepare_inputs"
     del stub._prepare_inputs
-    # The padding-free vision collator builds its evaluation batches unpacked.
     stub.get_eval_dataloader = stub.get_test_dataloader = lambda *a, **k: None
     assert mod._instance_overrides(stub) is None
     # offload_layers' evaluate / predict demotion wrappers (marked) keep the trainer eligible; an unmarked one does not.
