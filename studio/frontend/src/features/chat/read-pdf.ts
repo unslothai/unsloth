@@ -48,6 +48,7 @@ function readInWorker(file: Blob, password?: string, signal?: AbortSignal): Prom
   });
 }
 
+// Each worker holds its own page images.
 const MAX_WORKERS = 2;
 let reading = 0;
 const waiting: (() => void)[] = [];
