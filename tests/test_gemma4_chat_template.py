@@ -18,7 +18,6 @@ CHAT_TEMPLATES_PATH = os.path.join(
 def _extract_template(name):
     with open(CHAT_TEMPLATES_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
-    # gemma4_thinking_template is built from gemma4_template.
     namespace = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in (

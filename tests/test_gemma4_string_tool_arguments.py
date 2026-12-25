@@ -37,7 +37,6 @@ def _load_import_fixes():
 
 def _template(name):
     path = REPO / "unsloth" / "chat_templates.py"
-    # gemma4_thinking_template is built from gemma4_template.
     namespace = {}
     for node in ast.parse(path.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Assign) and any(
