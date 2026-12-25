@@ -33,6 +33,18 @@ def _saved(chat_id: str) -> bool:
     return chat_thread_has_messages(chat_id)
 
 
+def unsaved_chats() -> set[str]:
+    chats: set[str] = set()
+    for gallery in _galleries():
+        try:
+            chats.update(
+                held["chat"] for held in gallery_flags.held(gallery.gallery_dir()).values()
+            )
+        except Exception as exc:  # noqa: BLE001 -- one unavailable gallery must not hide the others' holds
+            logger.warning("temporary_media.holds_unreadable: %s", exc)
+    return {chat_id for chat_id in chats if not _saved(chat_id)}
+
+
 def hold(directory: Path, item_id: str) -> None:
     """Called before the item's file is in place, so no listing sees it first."""
     chat_id = temporary_chat.get()
@@ -55,6 +67,7 @@ def release(chat_id: str) -> None:
 def sweep() -> None:
     """Deletes what temporary chats left behind, a day after it was made."""
     from core.inference import video_gallery
+    from storage.studio_db import get_chat_thread
 
     cutoff = time.time() - _KEEP_S
     for gallery in _galleries():
@@ -72,7 +85,12 @@ def sweep() -> None:
                     # Still on disk: it stays unlisted and the next sweep retries.
                     if not deleted and any(directory.glob(f"{item_id}.*")):
                         continue
-                    gallery_flags.forget(directory, [item_id])
+                    if get_chat_thread(held["chat"]) is None:
+                        gallery_flags.forget(directory, [item_id])
+                    else:
+                        # A failed save left this row: the hold keeps the chat's own copy unlisted.
+                        with gallery_flags.exclusive(directory):
+                            gallery_flags.hold_locked(directory, item_id, held["chat"])
                     if gallery is video_gallery:
                         gallery.forget_job(item_id)
         except Exception as exc:  # noqa: BLE001 -- housekeeping

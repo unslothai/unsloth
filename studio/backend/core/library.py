@@ -781,6 +781,7 @@ class _SandboxSession(NamedTuple):
 
 
 def _sandbox_sessions() -> list[_SandboxSession]:
+    from core.inference import temporary_media
     from storage.studio_db import get_connection
     from utils.paths.storage_roots import project_workspaces_roots
 
@@ -795,9 +796,11 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     thread_ids = {row["id"] for row in threads}
     # A saved owner location lives in the DB; read it once, not once per project.
     project_roots = project_workspaces_roots() if projects else ()
+    unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
         for row in threads
+        if row["id"] not in unsaved
     ] + [
         _SandboxSession(
             f"{_PROJECT_SESSION_PREFIX}{row['id']}", None, row["name"], project_id = row["id"]
@@ -826,12 +829,16 @@ def _studio_project_root(
 
 def _sandbox_session_eligible(session_id: str) -> bool:
     """Whether one session id is among ``_sandbox_sessions``, asked of that row alone."""
-    from storage.studio_db import get_connection
+    from core.inference import temporary_media
+    from storage.studio_db import chat_thread_has_messages, get_connection
 
     conn = get_connection()
     try:
         if conn.execute("SELECT 1 FROM chat_threads WHERE id = ?", (session_id,)).fetchone():
-            return True
+            return (
+                chat_thread_has_messages(session_id)
+                or session_id not in temporary_media.unsaved_chats()
+            )
         if not session_id.startswith(_PROJECT_SESSION_PREFIX):
             return False
         row = conn.execute(

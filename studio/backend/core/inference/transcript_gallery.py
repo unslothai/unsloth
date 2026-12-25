@@ -276,9 +276,11 @@ def list_transcripts(
     archived: bool = False,
 ) -> dict:
     directory = gallery_dir()
+    # Listed before the flags are read: a save in between must not show up without its hold.
+    paths = list(directory.glob("*.json"))
     flags = gallery_flags.read(directory)
     rows = []
-    for path in directory.glob("*.json"):
+    for path in paths:
         # Archive state comes from the flags store, never from a cached row.
         if not gallery_flags.on_shelf(flags, path.stem, archived):
             continue

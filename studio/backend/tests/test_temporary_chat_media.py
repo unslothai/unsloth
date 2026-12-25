@@ -21,6 +21,7 @@ from starlette.requests import Request
 from core import library
 from core.inference import (
     audio_gallery,
+    gallery_flags,
     generate_image_tool,
     generate_video_tool,
     image_gallery,
@@ -348,3 +349,50 @@ def test_temporary_clips_count_towards_the_clip_cap(isolated, monkeypatch):
         os.utime(audio_gallery.audio_path(clip), (n + 1, n + 1))
     assert [path.stem for path in audio_gallery.gallery_dir().glob("*.wav")] == [clip]
     assert on_page("audio") == []
+
+
+def test_a_failed_save_keeps_the_chats_own_copy_out_of_the_library(
+    engine, server_loop, keepwarm, monkeypatch
+):
+    from core.inference.tools import get_sandbox_workdir
+
+    def in_library():
+        library.invalidate_listing()
+        return [item["id"] for item in library.list_items()]
+
+    workdir = get_sandbox_workdir("chat-1")
+    result = in_chat(monkeypatch, lambda: draw(workdir))
+    copy = "chat-1:" + json.loads(result.split("__IMAGES__:")[1])[0]
+    save_thread_row("chat-1")
+    save_thread_row("emptied")
+    assert [session.session_id for session in library._sandbox_sessions()] == ["emptied"]
+    assert library._sandbox_session_eligible("emptied")
+
+    now = time.time()
+    for days in (0, 2, 4):
+        monkeypatch.setattr(temporary_media.time, "time", lambda: now + days * 24 * 3600)
+        temporary_media.sweep()
+        assert in_library() == []
+        with pytest.raises(LookupError):
+            library._sandbox_path(copy)
+    assert not list(image_gallery.gallery_dir().glob("*.png"))
+
+    save_chat()
+    assert in_library() == [f"sandbox:{copy}"]
+    assert gallery_flags.held(image_gallery.gallery_dir()) == {}
+
+
+@pytest.mark.parametrize("kind", ["image", "audio", "transcript"])
+def test_an_item_saved_while_its_page_loads_is_not_shown(isolated, monkeypatch, kind):
+    read, made = gallery_flags.read, []
+
+    def save_after_the_read(directory):
+        flags = read(directory)
+        if not made:
+            made.append(None)
+            made.append(in_chat(monkeypatch, lambda: make(kind)))
+        return flags
+
+    monkeypatch.setattr(gallery_flags, "read", save_after_the_read)
+    assert on_page(kind) == []
+    assert made[1] in gallery_flags.held(GALLERIES[kind][0].gallery_dir())
