@@ -248,6 +248,11 @@ const isFileName = (text: string) => {
   );
 };
 
+// "of the file x.py", "in my other x.py"
+const FILE_AFTER_WORDS = /^(?:\p{L}+ ){1,3}["'`(]*([^\s"'`()<>,;:?!]+)/u;
+// "In the file x.py, what does ..."
+const FILE_AHEAD = /(?<!\p{L})(\p{L}+) (?:\p{L}+ ){0,3}["'`(]*([^\s"'`()<>,;:?!]+)["'`)]*(?: \p{L}+)?, [^.?!;]*$/u;
+
 // `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
 function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): Beside {
   const before = line.slice(Math.max(0, start - 200), start);
@@ -256,6 +261,11 @@ function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): 
   const nextStart = end + gap.length + word.length + quote.length;
   const nextPlace = attached.find((place) => place.start < nextStart + next.length && nextStart < place.end);
   if (IN_FILE.test(word.trim()) && !/[,:]/.test(gap) && (nextPlace || isFileName(next) || /\w\.[a-z]\w+$/.test(trimName(next)))) return nextPlace ? { place: nextPlace, of: true } : { other: true };
+  const later = IN_FILE.test(word.trim()) && !/[,:]/.test(gap) ? FILE_AFTER_WORDS.exec(line.slice(nextStart - quote.length, end + 200)) : null;
+  const laterEnd = nextStart - quote.length + (later?.[0].length ?? 0);
+  if (later && isFileName(later[1]) && !attached.some((place) => place.start < laterEnd && laterEnd - later[1].length < place.end)) return { other: true };
+  const [, ahead = "", earlier = ""] = (attached.length === 0 && FILE_AHEAD.exec(before)) || [];
+  if (IN_FILE.test(ahead) && isFileName(earlier)) return { other: true };
   const quoted = /$(?<=["']([^"']+)(["'], ?))/.exec(before);
   const [, last, tail] = quoted ?? /$(?<=([^\s"'`()<>]+)(["'`)]*[,:]?(?: (?:on|at))? ?))/.exec(before) ?? ["", "", ""];
   const lastEnd = start - tail.length - last.length + trimName(last).length;

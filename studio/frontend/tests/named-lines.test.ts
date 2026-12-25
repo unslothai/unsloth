@@ -335,6 +335,11 @@ test("an error message about another file adds none of its lines", () => {
     "SyntaxError: invalid syntax (other.py, line 12)",
     "died at build.pl line 12.",
     "What does line 12 of other.py do?",
+    "Why does line 12 of the file other.py fail?",
+    "What is line 12 in file `other.py`?",
+    "Was macht Zeile 12 in der Datei other.py?",
+    "In the file other.py, what does line 12 do?",
+    "In my other.py file, what does line 12 do?",
     "other.py:12: error",
     "What does line 12 of app.py.bak do?",
     'File "/srv/app.py.orig", line 12, in run',
@@ -346,6 +351,7 @@ test("an error message about another file adds none of its lines", () => {
   assert.deepEqual(added(user("app.py:12:5: error: bad", code)), lines(row(12)));
   for (const message of [
     "I attached app.py, but why does line 12 of other.py fail?",
+    "I attached app.py, but why does line 12 of the file other.py fail?",
     'app.py fails: File "/usr/lib/other.py", line 12, in run',
     "app.py is fine, yet other.py: line 12: bad",
     "app.pyではなくother.pyの12行目",
