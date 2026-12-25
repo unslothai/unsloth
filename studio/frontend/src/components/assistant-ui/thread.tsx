@@ -381,6 +381,7 @@ import {
   codeToolsOn,
   settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
+  withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
   forkBoundaryAnchor,
@@ -626,7 +627,7 @@ import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/compo
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
-import { draftPasteOf } from "@/features/chat/utils/pasted-text";
+import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
@@ -943,6 +944,9 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   const threadId = item.target.getDocumentThreadId();
   try {
     if (threadId && item.target.usesThreadDocuments) {
+      if (knowledgeBaseUploadCount(threadId) > 0) {
+        return true;
+      }
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
         return true;
@@ -2631,7 +2635,7 @@ export const Thread: FC<{
     [viewportRef, runtimeThreadId],
   );
 
-  // plain-text copy skips styled data that consumes over 99% of long-thread copy time.
+  // our own copy skips styled data that consumes over 99% of long-thread copy time.
   // thread-fast-copy.ts falls back to browser copying unless the substitution is invisible.
   useEffect(() => {
     if (!viewportEl) return;
@@ -3797,6 +3801,7 @@ const Composer: FC<{
       );
       if (event.defaultPrevented) return;
       const markdown = asMarkdown();
+      rememberInlinePaste(markdown ?? pastedText);
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);
@@ -4813,7 +4818,7 @@ const Composer: FC<{
       pendingSettingsIds.delete(settingsId);
       discardQueuedChatRunSettings(settingsId);
     };
-    return {
+    const target: PromptQueueTarget = {
       getDocumentThreadId: () => {
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
@@ -4835,6 +4840,10 @@ const Composer: FC<{
           for (const id of getQueueThreadIds()) {
             markThreadIncognito(id);
           }
+        }
+        // Before the prompt's files are prepared: Python is only given them while Tools is on.
+        if (runSettingsAtQueueStart.deepResearchEnabled && target.researchStarted()) {
+          target.consumeDeepResearch();
         }
         const settingsId = registerQueuedChatRunSettings(
           getQueueThreadIds(),
@@ -5006,9 +5015,10 @@ const Composer: FC<{
       },
       temporary: incognitoAtQueueStart,
       consumeDeepResearch: () => {
-        runSettingsAtQueueStart.deepResearchEnabled = false;
+        Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart));
       },
     };
+    return target;
   }, [aui, referenceThreadId]);
 
   // Whether a pending start will be refused, so a retry replaces it instead of being deduped.
@@ -6627,10 +6637,11 @@ const Composer: FC<{
     () => (
       <ThreadDocumentsBar
         threadId={referenceThreadId}
+        besideProjectId={detached ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -6715,6 +6726,8 @@ const Composer: FC<{
                 onKeyUpCapture={endPlainPasteChord}
                 onBlurCapture={endPlainPasteChord}
                 addAttachmentOnPaste={false}
+                onCopy={(event) => noteComposerCopy(event.currentTarget)}
+                onCut={(event) => noteComposerCopy(event.currentTarget)}
                 onPaste={handleFilePaste}
               />
               {(showWritingToggle || isWritingExpanded) && (
@@ -9843,6 +9856,7 @@ const AssistantActionBar: FC = () => {
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
+  const projectScope = useChatProjectScope();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9954,9 +9968,11 @@ const AssistantActionBar: FC = () => {
                       state.remoteId ||
                       useChatRuntimeStore.getState().activeThreadId;
                     void (async () => {
-                      const thread = remoteId
-                        ? await getStoredChatThread(remoteId).catch(() => null)
-                        : null;
+                      const thread = inSideChat
+                        ? { projectId: projectScope }
+                        : remoteId
+                          ? await getStoredChatThread(remoteId).catch(() => null)
+                          : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
                         return;

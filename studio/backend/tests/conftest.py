@@ -37,6 +37,24 @@ from pathlib import Path
 
 import pytest
 
+_importorskip = pytest.importorskip
+
+
+@functools.wraps(_importorskip)
+def _importorskip_no_stand_in(modname, *args, **kwargs):
+    """On Apple Silicon unsloth_zoo puts a stand-in for Triton into this process; child processes have none."""
+    __tracebackhide__ = True
+    module = _importorskip(modname, *args, **kwargs)
+    held = sys.modules.get("triton") if modname.partition(".")[0] == "triton" else None
+    if getattr(held, "__name__", None) == "unsloth_zoo.stubs.triton_stub":
+        raise pytest.skip.Exception(
+            "needs triton, this is unsloth_zoo's stand-in", allow_module_level = True
+        )
+    return module
+
+
+pytest.importorskip = _importorskip_no_stand_in
+
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
