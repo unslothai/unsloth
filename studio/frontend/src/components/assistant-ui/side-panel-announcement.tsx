@@ -37,6 +37,7 @@ import {
   Cancel01Icon,
   CheckListIcon,
   ComputerTerminal01Icon,
+  Layers01Icon,
   File02Icon,
   FolderLibraryIcon,
   GitBranchIcon,
@@ -168,7 +169,7 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 };
 
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
-  { icon: ComputerTerminal01Icon, label: "browser.surfaces.activity" },
+  { icon: Layers01Icon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
   { icon: PlusMinusSquare01Icon, label: "browser.file.changes" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
@@ -247,30 +248,21 @@ const ActivityScene: FC = () => {
   const t = useT();
   const sections = [
     {
-      title: t("chatFiles.summary.activity"),
+      title: t("browser.file.changes"),
       rows: [
-        [
-          CheckListIcon,
-          t("browser.surfaces.plan"),
-          t("browser.surfaces.tasksProgress", { done: 2, total: 3 }),
-        ],
-        [
-          ComputerTerminal01Icon,
-          t("chatExtras.activity.terminal.running", { subject: "pytest" }),
-          null,
-        ],
-      ],
-    },
-    {
-      title: "Git",
-      rows: [
-        [GitBranchIcon, "monthly-totals", "↑2"],
         [
           PlusMinusSquare01Icon,
-          t("browser.file.changes"),
+          t("chatExtras.edits.uncommitted"),
           <Counts key="counts" added={15} removed={1} />,
         ],
         [GitCommitHorizontalIcon, HISTORY[0].subject, null],
+      ],
+    },
+    {
+      title: t("browser.surfaces.activity"),
+      rows: [
+        [ComputerTerminal01Icon, "pytest", "1m 41s"],
+        [Layers01Icon, t("browser.surfaces.activityFinished", { count: 14 }), null],
       ],
     },
   ] as const;

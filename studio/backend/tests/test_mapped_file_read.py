@@ -7,6 +7,7 @@ import contextlib
 import ctypes
 import os
 import sys
+import weakref
 
 import pytest
 
@@ -313,3 +314,222 @@ def test_only_weights_still_on_the_host_go_up():
     group = SimpleNamespace(modules = [], parameters = [here, there], buffers = [])
     (host,) = dm._uncast_hosts([group], {}, lambda t: t is there)
     assert host is here
+
+
+@pytest.fixture
+def loaders():
+    """Imported before the ``spark`` stubs: a module that copies a stubbed name at import would keep it."""
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion_minimax_h3_image, video
+
+    return diffusion_minimax_h3_image, video
+
+
+@pytest.fixture
+def rtx_spark(monkeypatch):
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 0)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: False)
+    monkeypatch.setattr("core.inference.host_pinning.rocm_is_integrated", lambda *_a: False)
+    monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: True)
+    monkeypatch.delenv(fl.FAST_UPLOAD_ENV, raising = False)
+
+
+@pytest.fixture
+def spark(mapped, rtx_spark, monkeypatch):
+    given: list = []
+
+    def fake(
+        sources,
+        _device,
+        reader = None,
+    ):
+        given.append([id(s) for s in sources])
+        out = []
+        for source in sources:
+            copy = torch.empty_like(source)
+            size = source.numel() * source.element_size()
+            view = memoryview((ctypes.c_char * size).from_address(copy.data_ptr())).cast("B")
+            if reader is None or not reader.fill(view, source.data_ptr(), size):
+                copy.copy_(source)
+            out.append(copy)
+        return out
+
+    monkeypatch.setattr(fl, "_ring_copy", fake)
+    return given
+
+
+def _module(*tensors):
+    module = torch.nn.Module()
+    for index, tensor in enumerate(tensors):
+        module.register_buffer(f"w{index}", tensor)
+    return module
+
+
+def test_an_rtx_spark_reads_the_mapped_weights_from_the_file(mapped, spark):
+    _path, tensors, _ = mapped
+    heap = torch.zeros(2 * MIB)
+    with fl.fast_upload([_module(*tensors, heap)], "cuda") as staged:
+        assert staged == len(tensors)
+    assert spark == [[id(t) for t in tensors]]
+
+
+def test_an_rtx_spark_without_mapped_weights_keeps_the_plain_copy(spark):
+    with fl.fast_upload([_module(torch.zeros(2 * MIB))], "cuda") as staged:
+        assert staged == 0
+    assert spark == []
+
+
+def test_the_spark_ring_has_its_own_switch(mapped, spark, monkeypatch):
+    monkeypatch.setenv(fl.FAST_UPLOAD_SPARK_ENV, "0")
+    with fl.fast_upload([_module(*mapped[1])], "cuda") as staged:
+        assert staged == 0
+    assert spark == []
+
+
+def test_a_quantized_weight_goes_up_whole(mapped, spark):
+    _path, tensors, _ = mapped
+    scale, other = torch.zeros(4), torch.zeros(4)
+    kept = fl._with_mapped_weights([tensors[1], scale, other], [[tensors[1], scale], [other]])
+    assert [id(t) for t in kept] == [id(tensors[1]), id(scale)]
+
+
+@pytest.mark.parametrize("why", ["discrete", "linux", "cpu"])
+def test_loaders_with_a_plain_to_change_only_on_an_rtx_spark(mapped, spark, monkeypatch, why):
+    module = _module(*mapped[1])
+    with fl.mapped_upload([module], "cuda") as staged:
+        assert staged == 2
+    if why == "discrete":
+        monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: True)
+        monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: False)
+    elif why == "linux":
+        monkeypatch.setattr(sys, "platform", "linux")
+    with fl.mapped_upload([module], "cpu" if why == "cpu" else "cuda") as staged:
+        assert staged == 0
+    assert len(spark) == 1
+
+
+def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(loaders, mapped, spark):
+    _h3, video = loaders
+    module = _module(*mapped[1])
+    seen: list = []
+
+    class Pipe:
+        components = {"text_encoder": module, "tokenizer": object(), "vae": None}
+
+        def to(self, device):
+            seen.append((device, len(spark)))
+
+    video._h3_place_whole_set(Pipe(), "cuda")
+    assert seen == [("cuda", 1)]
+
+
+def test_the_h3_image_encoder_goes_up_through_the_ring_on_an_rtx_spark(
+    loaders, mapped, spark, monkeypatch
+):
+    h3, _video = loaders
+    module = _module(*mapped[1])
+    monkeypatch.setattr(h3, "_share_h3_image_mapped_weights", lambda *a, **k: None)
+    module.to = lambda device: spark.append(device)
+    plan = type("Plan", (), {"placement": h3.PLACE_RESIDENT})()
+    h3._place_text_encoder(None, module, plan, "cuda")
+    assert spark == [[id(t) for t in mapped[1]], "cuda"]
+
+
+def test_a_quantized_weight_with_a_mapped_part_is_staged_with_its_other_parts(mapped, spark):
+    two = pytest.importorskip("torch.testing._internal.two_tensor")
+    codes = mapped[1][1]
+    at = codes.storage_offset()  # TwoTensor wants the same offset in both parts
+    scale = torch.zeros(at + codes.numel(), dtype = codes.dtype)[at:]
+    module = torch.nn.Module()
+    module.weight = torch.nn.Parameter(two.TwoTensor(codes, scale), requires_grad = False)
+    module.other = torch.nn.Parameter(
+        two.TwoTensor(torch.zeros(8), torch.zeros(8)), requires_grad = False
+    )
+    with fl.fast_upload([module], "cuda") as staged:
+        assert staged == 2
+    assert spark == [[id(module.weight.a), id(module.weight.b)]]
+
+
+@pytest.mark.parametrize("where", ["device copy", "buffer", "mid copy"])
+def test_a_ring_without_memory_leaves_the_plain_copy_and_no_device_copies(
+    mapped, ring, rtx_spark, monkeypatch, where
+):
+    _path, tensors, _ = mapped
+    want = [t.clone() for t in tensors]
+    copies: list = []
+    calls = {"buffer": 0, "event": 0}
+    real_like, real_empty = torch.empty_like, torch.empty
+
+    def out_of_memory():
+        raise torch.OutOfMemoryError("no memory (test)")
+
+    def empty_like(src, **_k):
+        if where == "device copy" and copies:
+            out_of_memory()
+        out = real_like(src)
+        copies.append(weakref.ref(out))
+        return out
+
+    def empty(*a, **k):
+        calls["buffer"] += 1
+        if where == "buffer" and calls["buffer"] == 2:
+            out_of_memory()
+        return real_empty(*a, **k)
+
+    class Event:
+        def record(self, *_a):
+            calls["event"] += 1
+            if where == "mid copy" and calls["event"] == 4:
+                out_of_memory()
+
+        def synchronize(self):
+            pass
+
+    left: list = []
+    monkeypatch.setattr(torch, "empty_like", empty_like)
+    monkeypatch.setattr(torch, "empty", empty)
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(
+        torch.cuda, "empty_cache", lambda: left.append(sum(c() is not None for c in copies))
+    )
+    module = _module(*tensors)
+    with fl.fast_upload([module], "cuda") as staged:
+        assert staged == 0
+        assert not torch.overrides._get_current_function_mode_stack()
+    assert copies and left == [0]
+    if where == "mid copy":
+        assert calls["event"] == 4
+    assert [module.w0 is tensors[0], module.w1 is tensors[1]] == [True, True]
+    assert _same(tensors, want)
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
+    mapped, spark, monkeypatch, integrated
+):
+    transformers = pytest.importorskip("transformers")
+    from core.inference import video_ltx25_te_worker as worker
+
+    module = _module(*mapped[1])
+    seen: list = []
+    module.to = lambda device: seen.append((device, len(spark)))
+    monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: integrated)
+    for install in (
+        "utils.lean_media_imports.install_lean_media_imports",
+        "utils.torch_native_fallback.install",
+        "core.inference.tokenizer_hub_probe.install",
+    ):
+        monkeypatch.setattr(install, lambda: None)
+    monkeypatch.setattr(
+        transformers, "Gemma4UnifiedForConditionalGeneration", object(), raising = False
+    )
+    monkeypatch.setattr(worker, "_cached_tokenizer_dir", lambda *_a: "tokenizer")
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *_a, **_k: object())
+    monkeypatch.setattr(worker, "_load_dense", lambda *_a: module)
+    monkeypatch.setattr(worker, "_truncate_dead_tail", lambda *_a: None)
+    monkeypatch.setattr(worker, "_widen_shared_table", lambda *_a: None)
+    worker._load({"repo": "tiny", "device": "cuda", "resident": True, "min_transformers": "4.0"})
+    assert seen == [("cuda", int(integrated))]

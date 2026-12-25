@@ -193,6 +193,29 @@ def test_a_carve_out_that_leaves_too_little_ram_for_the_load_is_refused(host, ca
         _gate()
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("floor_switch", ["1", "0"])
+def test_the_model_list_offers_h3_exactly_where_this_load_is_admitted(
+    host, card, monkeypatch, system, floor_switch
+):
+    from core.inference.media_fit_rows import shared_memory_fit_tiers
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(v.platform, "system", lambda: system)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv(vmh3.H3_HOST_RESIDENT_FLOOR_ENV, floor_switch)
+    card(96)
+    for total_gb in (12.0, 16.0, 17.0, 33.4, 39.0, 40.0, 68.0):
+        host(total_gb = total_gb, available_gb = 10.0)
+        try:
+            _gate()
+            admitted = True
+        except RuntimeError:
+            admitted = False
+        offered = shared_memory_fit_tiers(["AMD Radeon(TM) 8060S Graphics"])
+        assert ("minimaxai/minimax-h3" in offered) == admitted, total_gb
+
+
 def test_the_kill_switch_restores_the_refusal(host, card, monkeypatch):
     monkeypatch.setenv(vmh3.H3_HOST_RESIDENT_FLOOR_ENV, "0")
     host(total_gb = 33.4, available_gb = 24.0)

@@ -36,7 +36,8 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from pydantic_core import to_json
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
@@ -1582,6 +1583,18 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     if entry.get("supported", True):
         return None
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+async def _await_core_lora_precision(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Let the checks below see Core's verdict on an explicit pick: nothing may have asked for it before this start."""
+    from core.training import low_precision
+    from utils.hardware import hardware
+
+    picked = request.lora_base_precision == "fp8_lora" or (
+        request.gguf_int8_base == "on" and training_kwargs.get("gguf_file")
+    )
+    if picked and hardware.DEVICE == hardware.DeviceType.CUDA:
+        await asyncio.to_thread(low_precision.wait_for_lora_precision_support)
 
 
 def _validate_regularizers(request: TrainingStartRequest) -> None:
@@ -3174,6 +3187,7 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
+    await _await_core_lora_precision(request, training_kwargs)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
     _validate_lora_init_and_loraplus(request, training_kwargs)
@@ -3204,6 +3218,8 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "optim",
         "gpu_ids",
         "offload_layers",
+        "offload_vram_gb",
+        "offload_vram_gb_per_device",
         "packing",
         "is_dataset_image",
         "is_dataset_audio",
@@ -3289,6 +3305,8 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if "offload_layers" in plan:
+        training_kwargs["offload_layers"] = plan["offload_layers"]
     if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
         from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 
@@ -3979,18 +3997,10 @@ def _build_training_status(
     )
 
 
-@router.get("/status")
 async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status.
-
-    Redacted for an API-key caller like every other route that can name a host path: the
-    worker's own progress line quotes the model it is loading, and for a local model that is
-    an absolute path, which would hand back what the inventory took the trouble to hide.
-    """
     try:
         backend = get_training_backend()
         for _ in range(3):
@@ -4001,7 +4011,9 @@ async def get_training_status(
                 continue
             status = _build_training_status(backend, identity, is_active)
             if _training_status_identity(backend) == identity:
-                return redact_host_paths(status, via_api_key = via_api_key)
+                return await asyncio.to_thread(
+                    lambda: redact_host_paths(status, via_api_key = via_api_key)
+                )
         raise HTTPException(status_code = 409, detail = "Training state changed during status read")
     except HTTPException:
         raise
@@ -4013,6 +4025,18 @@ async def get_training_status(
             event = "training.status_failed",
             log = logger,
         )
+
+
+# name= pins the OpenAPI operation id and summary; the function name does not.
+@router.get("/status", name = "get_training_status")
+async def read_training_status(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Get the current training status; host paths are redacted for API-key callers."""
+    status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
+    body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
+    return Response(body, media_type = "application/json")
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)

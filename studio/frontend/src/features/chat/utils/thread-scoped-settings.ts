@@ -43,17 +43,20 @@ export const THREAD_SAMPLING_EDIT_MARKERS = {
   presencePenalty: "presencePenaltyEdited",
 } as const;
 
-type ThreadSamplingEditMarker =
-  (typeof THREAD_SAMPLING_EDIT_MARKERS)[keyof typeof THREAD_SAMPLING_EDIT_MARKERS];
-const samplingEditMarkerKeys = Object.values(THREAD_SAMPLING_EDIT_MARKERS);
-const samplingEditMarkers: ReadonlySet<string> = new Set(samplingEditMarkerKeys);
+const editMarkerKeys = [
+  ...Object.values(THREAD_SAMPLING_EDIT_MARKERS),
+  // Deep research was switched on here over the chat's tools, which keep their values for afterwards.
+  "researchOverTools",
+] as const;
+type ThreadEditMarker = (typeof editMarkerKeys)[number];
+const editMarkers: ReadonlySet<string> = new Set(editMarkerKeys);
 
-export function isThreadSamplingEditMarker(key: string): key is ThreadSamplingEditMarker {
-  return samplingEditMarkers.has(key);
+export function isThreadEditMarker(key: string): key is ThreadEditMarker {
+  return editMarkers.has(key);
 }
 
 export interface ThreadScopedSettings
-  extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
+  extends Partial<Record<ThreadEditMarker, boolean>> {
   codexFastMode?: boolean;
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
@@ -193,7 +196,7 @@ const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
 export function isThreadOwnedSettingKey(key: string): boolean {
   return (
     THREAD_SCOPED_SETTING_KEY_SET.has(key) ||
-    isThreadSamplingEditMarker(key) ||
+    isThreadEditMarker(key) ||
     THREAD_DERIVED_SETTING_KEYS.has(key)
   );
 }
@@ -220,8 +223,8 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
-  // Kept outside the snapshot keys, so the run carries the sending chat's own Auto-compact explicitly.
-  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId"]) {
+  // Kept outside the snapshot keys, so the run carries the sending chat's own explicitly.
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId", "pillsUnderResearch"]) {
     if (key in source) next[key] = source[key];
   }
   return next as T;
@@ -237,7 +240,7 @@ export function sanitizeThreadScopedSettings(
   for (const key of THREAD_SCOPED_BOOLEAN_KEYS) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
-  for (const key of samplingEditMarkerKeys) {
+  for (const key of editMarkerKeys) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
   for (const [key, allowed] of Object.entries(THREAD_SCOPED_ENUM_VALUES)) {
@@ -277,7 +280,7 @@ export function hasThreadScopedSettings(
   if (!settings) return false;
   return (
     THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined) ||
-    samplingEditMarkerKeys.some((key) => settings[key] !== undefined)
+    editMarkerKeys.some((key) => settings[key] !== undefined)
   );
 }
 

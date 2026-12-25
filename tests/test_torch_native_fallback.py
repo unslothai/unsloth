@@ -132,6 +132,14 @@ def test_a_failed_driver_declines_only_the_conditional_triton_kernel_and_is_aske
     assert len(caplog.records) == 1 and "standard kernel" in caplog.records[0].getMessage()
 
 
+def test_a_refusal_of_the_starting_process_is_not_asked_again(setup, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TRITON_REFUSED", "1")
+    module, registry, driver, _ = setup()
+    module.fix_torch_native_triton_fallback()
+    condition = registry._graphs[("bmm", "CUDA")][0].cond_fn
+    assert condition(1, 1) is False and driver.asked == 0
+
+
 def test_a_working_driver_keeps_the_kernel_and_says_nothing(setup, caplog):
     module, registry, driver, _ = setup()
     module.fix_torch_native_triton_fallback()

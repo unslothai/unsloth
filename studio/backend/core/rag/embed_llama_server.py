@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
@@ -187,6 +187,7 @@ class LlamaServerBackend:
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
+        self._probed: subprocess.Popen | None = None
         self._port: int | None = None
         self._stdout_lines: list[str] = []
         self._stdout_thread: threading.Thread | None = None
@@ -1047,12 +1048,14 @@ class LlamaServerBackend:
             self._spawn(model_name)
 
     @_invalidates_gpu_memory("embedding server stop")
-    def _kill_process(self) -> None:
+    def _kill_process(self, force: bool = False) -> None:
         proc = self._process
         if proc is None:
             return
         try:
-            proc.terminate()
+            # Windows refuses to terminate a process that is already on its way out.
+            with suppress(PermissionError):
+                proc.kill() if force else proc.terminate()
             proc.wait(timeout = 5)
         except subprocess.TimeoutExpired:
             logger.warning("llama-server embedder did not exit on SIGTERM; killing")
@@ -1075,6 +1078,9 @@ class LlamaServerBackend:
     def _shutdown(self) -> None:
         with self._operation_condition:
             self._closed = True
+            if self._probed is not None:
+                with suppress(OSError):
+                    self._probed.kill()
             while self._active_operations:
                 self._operation_condition.wait()
         try:
@@ -1129,12 +1135,50 @@ class LlamaServerBackend:
                     if crashed and self._fall_back_to_cpu():
                         self._restart(model_name)
                         return self._post_active(path, payload, model_name)
+                    if isinstance(e, httpx.TimeoutException):
+                        from .embeddings import EmbedderTimeoutError
+                        raise EmbedderTimeoutError(
+                            f"llama-server embedder POST {path} failed after retry",
+                            stopped = self._stop_if_hung(),
+                        ) from e
                 except httpx.HTTPStatusError as e:
                     body = e.response.text[:500] if e.response is not None else ""
                     raise RuntimeError(
                         f"llama-server embedder POST {path} -> {e.response.status_code}: {body}"
                     ) from e
         raise RuntimeError(f"llama-server embedder POST {path} failed after retry") from last_exc
+
+    def _stop_if_hung(self) -> bool:
+        """Caller holds _serve_lock. Stops only a server that misses a tiny probe; slow ones keep running."""
+        with self._operation_condition:
+            if self._closed:
+                return False
+            self._probed = self._process
+        try:
+            httpx.post(
+                f"{self._base_url}/v1/embeddings",
+                json = {"input": ["x"], "model": "embedding"},
+                headers = self._auth_headers(),
+                timeout = config.EMBED_REQUEST_TIMEOUT_S,
+                trust_env = False,
+            )
+            return False
+        except httpx.HTTPError:
+            pass
+        finally:
+            with self._operation_condition:
+                self._probed = None
+        if self._closed:
+            return False
+        logger.warning(
+            "llama-server embedder stopped responding, also after a restart; stopping it until the "
+            "next embedding. Last output:\n%s",
+            "\n".join(self._stdout_lines[-10:])[:2000],
+        )
+        with self._lifecycle_lock:
+            # Its main loop is stuck, so SIGTERM would only be waited out.
+            self._kill_process(force = True)
+        return True
 
     def _server_exited(self) -> bool:
         """Whether the server died under the request; logs its exit code and output tail."""
@@ -1375,8 +1419,8 @@ class LlamaServerBackend:
                     try:
                         data = self._post_active("/embeddings", payload, model_name)
                         break
-                    except RuntimeError:
-                        if attempt:
+                    except RuntimeError as exc:
+                        if attempt or getattr(exc, "stopped", False):
                             raise
                 if not isinstance(data, list) or len(data) != len(batch):
                     raise RuntimeError("embedder returned a malformed media response")

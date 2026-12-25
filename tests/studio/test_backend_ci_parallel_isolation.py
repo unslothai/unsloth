@@ -431,9 +431,11 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert shards > 2, shards
     whole = ("studio-cross-tests", "studio-contract-tests", "studio-installer-tests")
     shards += len(whole)
+    cells = len(_entries("pytest"))
+    assert cells > 2, cells
     backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]
-    assert len(parallel) == shards + 5 + len(backend_steps) + 1, (
-        f"expected {shards + 6 + len(backend_steps)} parallel pytest runs, five shards of the "
+    assert len(parallel) == shards + cells + len(backend_steps) + 1, (
+        f"expected {shards + cells + 1 + len(backend_steps)} parallel pytest runs, {cells} shards of the "
         f"backend matrix, {len(backend_steps)} backend steps with their own file list, {shards} "
         f"repo-root runs and cp-floor-pins' one, got {parallel}. If a job stopped running in "
         f"parallel, say so here rather than letting this scan quietly cover fewer runs."
@@ -446,8 +448,8 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     backend = [command for command in parallel if _over_the_backend(command)]
     # Two in studio-cross-tests-ci.yml, and the narrowed run of a shard.
     assert len(backend_steps) == 3, backend_steps
-    assert len(backend) == 5, (
-        f"expected the five backend shards, got {backend}. Same reason: the backend "
+    assert len(backend) == cells, (
+        f"expected the {cells} backend shards, got {backend}. Same reason: the backend "
         f"isolation checks apply to those."
     )
     # The two jobs' sets must be disjoint or each job's isolation rules apply to the other.
@@ -467,7 +469,7 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert all("${{" not in command for command in root + backend)
     assert any("--ignore=" in command for command in root)
     assert {command for command in root} == set(root), "a shard selection appears twice"
-    assert len(set(backend)) == 5, "a backend shard selection appears twice"
+    assert len(set(backend)) == cells, "a backend shard selection appears twice"
     assert any(_collects(command, "tests/test_account_contract.py") for command in backend)
     assert any(_collects(command, "tests/test_model_registry.py") for command in root)
     assert len(commands) > 1, "no serial pytest steps found; the ignore checks cannot fail"

@@ -561,9 +561,10 @@ def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
         inner_dim = None
         if fam.name == "flux.2-klein":
             from core.inference.diffusion_compat import flux2_inner_dim_for_pick
+            from core.inference.family_name_match import model_identity
 
             inner_dim = flux2_inner_dim_for_pick(repo_id, filename, allow_network = False)
-            identity = f"{repo_id}/{filename}".lower()
+            identity = f"{model_identity(repo_id)}/{filename}".lower()
             sized = re.search(r"(?<![a-z0-9])(?:4b|9b)(?![a-z0-9])", identity)
             if (
                 inner_dim is None

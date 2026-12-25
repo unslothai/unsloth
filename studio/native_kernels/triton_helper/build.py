@@ -175,7 +175,9 @@ def compile_all(platform, found, cache, work):
                     Path(f"{stem}.o").read_bytes().replace(b"\0", b"\0\0"),
                 )
                 listed = "\n".join(sorted({c.decode() for c in calls}))
-                Path(f"{stem}.def").write_text(f"LIBRARY nvcuda.dll\nEXPORTS\n{listed}\n")
+                Path(f"{stem}.def").write_text(
+                    f"LIBRARY nvcuda.dll\nEXPORTS\n{listed}\n", encoding = "utf-8"
+                )
                 _zig("dlltool", "-m", dlltool, "-d", f"{stem}.def", "-l", f"{stem}.a")
                 link = [f"{stem}.a"]
             out = f"{stem}.pyd"
