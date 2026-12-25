@@ -65,7 +65,7 @@ def test_fsdp2_optimizer_refuses(tmp_path, old_torch):
     p = tmp_path / "optimizer.pt"
     p.write_bytes(b"x")
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m.native_load_optimizer(None, None, str(p))
+        m.native_load_optimizer(torch.nn.Linear(1, 1), None, str(p))
     assert old_torch == []
 
 
@@ -75,11 +75,9 @@ def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch):
     p.write_bytes(b"x")
     monkeypatch.setattr(m, "_ckpt_path", lambda checkpoint, rank: str(p))
 
-    class T:
-        pass
-
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch"))
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m._tp_resume_payload(T(), str(tmp_path))
+        m._tp_resume_payload(trainer, str(tmp_path))
     assert old_torch == []
 
 

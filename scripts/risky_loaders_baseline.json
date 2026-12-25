@@ -781,6 +781,14 @@
     {
       "file": "unsloth/_windows_refused_libraries.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b38d794b22f88040",
+      "count": 1,
+      "reason": "Imports pyarrow._s3fs or pyarrow._gcsfs, two constant names of the installed pyarrow, when one of their classes is first used."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "445f54e7d77abe6c",
       "count": 1,
@@ -1329,6 +1337,14 @@
       "digest": "389adfd9f2911a0a",
       "count": 1,
       "reason": "use_own_studio_package() loads Studio's own studio/__init__.py from a fixed path next to this package (Path(__file__).parents[1]); no user, network or checkpoint input chooses the file."
+    },
+    {
+      "file": "unsloth_cli/commands/eval.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "d8dabdd1dbb5f944",
+      "count": 1,
+      "reason": "_keep_onednn_off_broken_amx() loads Unsloth's own unsloth/_onednn_amx_env.py (standard library only) from a fixed path next to unsloth_cli (Path(__file__).parents[2]), without importing unsloth; no user, network or checkpoint input chooses the file."
     },
     {
       "file": "unsloth_cli/commands/eval.py",
