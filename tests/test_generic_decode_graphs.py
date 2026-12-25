@@ -564,7 +564,6 @@ def test_layers_streamed_from_host_ram_are_not_recorded(host, llama, monkeypatch
     s = _both(llama, *_ids(llama))
     reason = "offload_layers streams layers from host RAM in this step"
     assert s["captures"] == 0 and s["capture_errors"] == [] and not host.graphs, s
-    # Asked once per call, and each step runs eagerly.
     assert len(asked) == 1 and s["refusals"] == {reason: 9} and s["eager_steps"] == 9, s
 
 

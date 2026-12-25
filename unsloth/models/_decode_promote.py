@@ -87,7 +87,6 @@ def cached_experts(model):
 
 
 def streams_layers(model):
-    """offload_layers copies whole layers to the card in each step of the running generate."""
     swapper = _live_swap(model)
     if swapper is None or _lifted(swapper) or _caches_experts(swapper):
         return False
@@ -140,8 +139,7 @@ def _on_cuda(tensor):
 
 
 def _generate_card(ids, swapper):
-    """The card this generate runs on, else None. generate() also takes ids in host RAM, as the tokenizer returns them:
-    they run on the card of the offloaded layers."""
+    """Ids in host RAM (as the tokenizer returns them) run on the card of the offloaded layers."""
     if _on_cuda(ids):
         return ids.device
     if ids.device.type != "cpu":
