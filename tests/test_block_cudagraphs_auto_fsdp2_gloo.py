@@ -137,7 +137,7 @@ def _scenario(
         def forward(self, hidden_states, **kwargs):
             return self.proj(hidden_states) + self.lora_B(self.lora_A(hidden_states))
 
-    AutoDecoderLayer.__name__ = f"AutoDecoderLayer_{name}"
+    AutoDecoderLayer.__name__ = f"{name}_AutoDecoderLayer"  # block discovery reads the suffix
     bc._wrap(AutoDecoderLayer, dict(bc._COMPILE_OPTIONS))
     stack = _Stack(AutoDecoderLayer).train()
     from torch.distributed.device_mesh import init_device_mesh
@@ -279,6 +279,7 @@ def _run_main(rank, res, bc):
         def patch(i, stack, layer_cls):
             if i != 6 or rank not in where:
                 return
+            assert len(bc._layers(stack)) == 2
             looks, supported = torch.cuda.is_available, bc._torch_supported
             torch.cuda.is_available = bc._torch_supported = lambda: True
             try:
