@@ -1703,6 +1703,19 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
+    """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
+    sharded = _fully_shard_class(fully_shard, module, **kwargs)
+    for m in module if isinstance(module, (list, tuple)) else (module,):
+        cls = type(m)
+        if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
+            own = cls.__bases__[1].__module__
+            # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
+            if not own.startswith("torch."):
+                cls.__module__ = own
+    return sharded
+
+
+def _fully_shard_class(fully_shard, module, **kwargs):
     """fully_shard, retrying with an ABC-compatible FSDPModule for ABC-derived models on torch builds where the
     dynamic `FSDP<cls>` subclass hits a metaclass conflict (verl `maybe_patch_fsdp_module`)."""
     try:

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chromium re-uploads every unaccelerated <canvas> on each main-frame commit, drawn or not: with the window-wide
-// snow or ember canvas up, every frame of the page (an animation's follow-up frame, a pending reply's spinner,
-// typing) copied its whole bitmap. A canvas handed to an OffscreenCanvas sends a frame only when it is drawn.
+import { softwareCompositing } from "../chat-background/software-compositing.ts";
+
+// Where the CPU draws the page, Chromium re-uploads every <canvas> on each main-frame commit, drawn or not; one handed
+// to an OffscreenCanvas is sent only when drawn. With a GPU nothing is copied and the hand-off only adds window-sized
+// textures.
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -46,11 +48,13 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  const offscreen = blinkOffscreen(
-    typeof navigator === "undefined" ? "" : navigator.userAgent,
-    typeof canvas.transferControlToOffscreen === "function",
-    typeof OffscreenCanvasRenderingContext2D !== "undefined",
-  );
+  // softwareCompositing() last: it creates a WebGL context.
+  const offscreen =
+    blinkOffscreen(
+      typeof navigator === "undefined" ? "" : navigator.userAgent,
+      typeof canvas.transferControlToOffscreen === "function",
+      typeof OffscreenCanvasRenderingContext2D !== "undefined",
+    ) && softwareCompositing();
   if (offscreen) {
     try {
       const buffer = canvas.transferControlToOffscreen();

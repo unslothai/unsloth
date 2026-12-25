@@ -10,7 +10,6 @@ from typing import Optional
 import torch
 from trl import SFTConfig
 
-from ..context_parallel import _cp_requested
 from ..trainer import UnslothTrainer
 from .diffusion_loss import compile_backbone_layers, diffusion_compile_mode
 from .diffusion_profiles import resolve_diffusion_profile, unwrap_diffusion_model
@@ -111,6 +110,9 @@ class DiffusionTrainer(UnslothTrainer):
                 "Unsloth: DiffusionTrainer needs a text-diffusion model. "
                 f"Got model_type={getattr(_unwrap_config(model), 'model_type', None)!r}."
             )
+        # Not at module level: context_parallel imports unsloth.models before it defines this.
+        from ..context_parallel import _cp_requested
+
         if _cp_requested(kwargs) or (getattr(args, "context_parallel_size", 1) or 1) > 1:
             raise NotImplementedError(
                 "Unsloth: DiffusionTrainer does not support context parallelism: every token attends to the whole "

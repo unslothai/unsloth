@@ -116,6 +116,12 @@ def test_a_few_hertz_sample_rate_still_measures():
     assert report["duration_s"] == 10.0 and report["integrated_lufs"] is not None
 
 
+@pytest.mark.parametrize("rate", (500, 2000, 3000, 3300))
+def test_a_rate_under_the_filter_corner_reads_a_sane_loudness(rate):
+    noise = 0.1 * np.random.default_rng(rate).standard_normal((2 * rate, 1))
+    assert -30 < am.integrated_loudness(noise, rate) < -10
+
+
 def test_24_bit_wav_reads_like_16_bit(tmp_path):
     data = _sine(0.5, 0.25)
     pcm = np.round(data[:, 0] * (1 << 23)).astype("<i4")
@@ -171,3 +177,44 @@ def test_chunked_measures_match_one_pass(monkeypatch):
     for chunk in (4096, 1000, 7):
         monkeypatch.setattr(am, "_CHUNK", chunk)
         assert (am.measure(noise, RATE), am.measure(clipped, RATE)) == whole
+
+
+def _one_transform(signal, kernel):
+    size = 1 << (len(signal) + len(kernel)).bit_length()
+    spectrum = np.fft.rfft(signal.astype(np.float64), size) * np.fft.rfft(kernel, size)
+    yield np.fft.irfft(spectrum, size)[: len(signal)]
+
+
+@pytest.mark.parametrize("taps", (64, 8000, 40000, 1 << 16))
+def test_filter_blocks_join_without_a_seam(taps):
+    rng = np.random.default_rng(taps)
+    kernel = rng.standard_normal(taps) / taps
+    hop = (1 << 17 if taps > 1 << 15 else 1 << 16) - taps + 1
+    for frames in (1, taps - 1, taps, hop - 1, hop, hop + 1, 2 * hop + 5):
+        signal = rng.standard_normal(frames).astype(np.float32)
+        joined = np.concatenate(list(am._fft_convolve(signal, kernel)))
+        np.testing.assert_allclose(joined, *_one_transform(signal, kernel), rtol = 0, atol = 1e-12)
+
+
+@pytest.mark.parametrize("rate", (8000, 32000, 44100, 192000))
+def test_loudness_in_blocks_matches_one_transform_of_a_longer_filter(rate, monkeypatch):
+    rng = np.random.default_rng(rate)
+    data = (0.1 * rng.standard_normal((int(3.3 * rate), 2))).astype(np.float32)
+    data[rate : 2 * rate] *= 0.01
+    blocks = am.integrated_loudness(data, rate)
+    monkeypatch.setattr(am, "_fft_convolve", _one_transform)
+    monkeypatch.setattr(am, "_IR_SECONDS", 1.0)
+    monkeypatch.setattr(am, "_impulse_response", am._impulse_response.__wrapped__)
+    assert blocks == pytest.approx(am.integrated_loudness(data, rate), abs = 1e-9)
+
+
+@pytest.mark.parametrize("rate", (8000, 32000, 48000, 192000))
+def test_filter_transforms_hold_mostly_new_audio(rate, monkeypatch):
+    kernel = am._impulse_response(rate)
+    sizes = []
+    rfft = np.fft.rfft
+    monkeypatch.setattr(np.fft, "rfft", lambda x, n: sizes.append(n) or rfft(x, n))
+    signal = np.zeros(1 << 21, np.float32)
+    assert sum(map(len, am._fft_convolve(signal, kernel))) == len(signal)
+    # sizes[0] is the kernel and sizes[1] the first block; neither is counted.
+    assert sum(sizes[2:]) < 1.7 * len(signal)

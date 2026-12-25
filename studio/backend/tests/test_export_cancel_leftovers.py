@@ -98,9 +98,11 @@ def running_export(tmp_path, monkeypatch):
         proc = context.Process(target = _worker, args = (kind, str(tmp_path), ready), daemon = True)
         proc.start()
         started.append(proc)
-        deadline = time.monotonic() + 240
-        while not ready.wait(0.2):
-            assert proc.is_alive() and time.monotonic() < deadline, "the export never started"
+        for _ in range(1200):
+            if ready.wait(0.2):
+                break
+            assert proc.is_alive(), "the export ended before it was cancelled"
+        assert ready.is_set(), "the export never started"
         assert list(tmp_path.rglob("model.safetensors"))
         orch = orchestrator_module.ExportOrchestrator()
         orch._proc = proc
