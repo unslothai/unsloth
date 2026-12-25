@@ -919,10 +919,16 @@ def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
         monkeypatch.setitem(shape, "qwen35.embedding_length", n_embd)
         assert _run(binary, whole, arch = "qwen35") == want
     monkeypatch.setitem(shape, "qwen35.embedding_length", 4096)
-    # Gemma 4, an MTP drafter, a MoE cache, automatic and partial offload, other models, two cards, no CUDA
-    assert _run(binary, whole) == ([], {})
-    assert _run(binary, [*whole, *MTP]) == ([], {})
+    assert _run(binary, [*whole, "--spec-default"], arch = "qwen35")[0] == [plans]
+    monkeypatch.setitem(shape, "qwen35.block_count", 33)  # an MTP file with MTP off
+    assert _run(binary, whole, arch = "qwen35")[0] == [plans]
     assert _run(binary, [*whole, *MTP], arch = "qwen35") == ([], {})
+    monkeypatch.setitem(shape, "qwen35.block_count", 32)
+    for drafter in (MTP, DSPARK, DFLASH, ["--spec-type", "draft-eagle3"], ["-md", "d.gguf"]):
+        assert _run(binary, [*whole, *drafter], arch = "qwen35") == ([], {}), drafter
+    by_env = {"LLAMA_ARG_SPEC_DRAFT_MODEL": "d.gguf"}
+    assert _run(binary, whole, env = by_env, arch = "qwen35")[0] == []
+    assert _run(binary, whole) == ([], {})  # Gemma 4
     assert _run(binary, [*whole, *CACHE], arch = "qwen35") == ([], {})
     assert _run(binary, whole, env = {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}, arch = "qwen35")[0] == []
     assert _run(binary, ["--fit", "on"], arch = "qwen35") == ([], {})

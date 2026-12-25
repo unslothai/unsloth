@@ -16876,14 +16876,15 @@ def _linux_not_wsl() -> bool:
 
 
 def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Qwen3.5-4B or 9B with every layer and the KV cache on the card, without an MTP drafter."""
-    if not _argv_fully_gpu_resident(cmd, env) or _extra_args_requests_mtp(cmd, env):
+    """Qwen3.5-4B or 9B with every layer and the KV cache on the card, without a drafter (33 blocks: an MTP file)."""
+    if not _argv_fully_gpu_resident(cmd, env) or _args_run_a_draft_context(cmd, env):
         return False
     return any(
         _argv_gguf_ints_match(
-            cmd, env, {"qwen35.embedding_length": n_embd, "qwen35.block_count": 32}
+            cmd, env, {"qwen35.embedding_length": n_embd, "qwen35.block_count": n_layer}
         )
         for n_embd in (2560, 4096)
+        for n_layer in (32, 33)
     )
 
 
@@ -17054,7 +17055,7 @@ _PIN_OPT_INS = (
     ),
     # llama.cpp keeps the buffer plans of the last graphs: without it, each prompt step after the first prompt is planned again.
     # RTX 4090, b13683-mix-ca6b126, 4 slots, prompts of 8K to 32K tokens: Qwen3.5-9B +3%, 4B +5%, decode flat, same text.
-    # Not with an MTP drafter (Gemma-4-26B: prompts +3.6 to +6.7%, but decode -0.4%), not with a MoE cache (no gain, and its
+    # Not with a drafter (Gemma-4-26B MTP: prompts +3.6 to +6.7%, but decode -0.4%), not with a MoE cache (no gain, and its
     # extra CUDA graphs take up to 200 MiB), not on ROCm (+0.4% on an R9700).
     _PinOptIn(
         "GGML_ALLOC_PLANS",
