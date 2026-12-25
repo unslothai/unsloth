@@ -463,7 +463,8 @@ def get_connection() -> sqlite3.Connection:
     ensure_dir(db_path.parent)
     slot = getattr(_reuse_state, "slot", None)
     conn = slot.checkout(db_path) if slot is not None else None
-    if conn is None:
+    opened = conn is None
+    if opened:
         adopt = slot is not None and slot.conn is None
         if adopt:
             conn = sqlite_gate.connect(db_path, factory = _ReusedConnection)
@@ -497,6 +498,12 @@ def get_connection() -> sqlite3.Connection:
                     conn.close()
                     raise
     try:
+        if opened:
+            # As for studio.db: every archived turn is a commit, and each one waited for the disk.
+            sqlite_gate.apply_wal_synchronous(
+                conn,
+                sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None,
+            )
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
