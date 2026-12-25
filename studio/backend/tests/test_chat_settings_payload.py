@@ -82,6 +82,14 @@ def test_research_mcp_sources_round_trip_and_clear():
     ) == {"researchMcpSources": []}
 
 
+def test_mcp_chat_server_ids_round_trip_and_reject_duplicates():
+    ids = ["alpha", "beta"]
+    payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
+    assert payload.model_dump(exclude_unset = True) == {"mcpChatServerIds": ids}
+    with pytest.raises(ValueError):
+        ChatSettingsPayload.model_validate({"mcpChatServerIds": ["dup", "dup"]})
+
+
 def test_rag_source_replaces_rather_than_merges():
     """A thread ragSource replaces a kb pick rather than merging, since the thread variant forbids kbId."""
     merged = _deep_merge_settings(

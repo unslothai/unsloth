@@ -221,6 +221,7 @@ export const CHAT_ALLOW_ARTIFACT_NETWORK_ACCESS_KEY =
   "unsloth_chat_allow_artifact_network_access";
 export const CHAT_SEARCH_IMAGES_KEY = "unsloth_chat_search_images";
 export const CHAT_MCP_ENABLED_KEY = "unsloth_chat_mcp_enabled";
+export const CHAT_MCP_SERVER_IDS_KEY = "unsloth_chat_mcp_server_ids";
 export const UNLIMITED_TOOL_CALLS = 9999;
 export const DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE = UNLIMITED_TOOL_CALLS;
 // The slider value from before MCP lifted it to Max, so turning MCP off can put it back.
@@ -345,6 +346,48 @@ function loadResearchMcpSources(
     );
   } catch {
     return [];
+  }
+}
+
+function loadInstallationMcpChatServerIds(
+  stored = readStorageValue(CHAT_MCP_SERVER_IDS_KEY),
+): string[] | undefined {
+  if (stored === null) return undefined;
+  try {
+    const parsed = JSON.parse(stored) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    return boundedMcpServerIds(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function installationMcpDefaultsReady(): boolean {
+  return threadScopedSettingsThreadId !== null && pendingPairingThreadId === null;
+}
+
+function persistInstallationMcpChatServerIds(ids: readonly string[]): void {
+  const bounded = boundedMcpServerIds(ids);
+  const raw = JSON.stringify(bounded);
+  writeStorageValue(CHAT_MCP_SERVER_IDS_KEY, raw);
+  mirrorSettingToBackend(CHAT_MCP_SERVER_IDS_KEY, raw);
+  if (globalThreadScopedDefaults) {
+    globalThreadScopedDefaults = {
+      ...globalThreadScopedDefaults,
+      mcpChatServerIds: bounded,
+    };
+  }
+}
+
+function persistInstallationMcpEnabled(enabled: boolean): void {
+  const raw = enabled ? "true" : "false";
+  persistGlobalSetting(CHAT_MCP_ENABLED_KEY, raw, true, !savingSideEffect);
+  if (globalThreadScopedDefaults) {
+    globalThreadScopedDefaults = {
+      ...globalThreadScopedDefaults,
+      mcpEnabledForChat: enabled,
+      ...(enabled ? { deepResearchEnabled: false } : {}),
+    };
   }
 }
 
@@ -913,6 +956,19 @@ const MIRRORED_SETTINGS = {
   },
   searchImages: { storageKey: CHAT_SEARCH_IMAGES_KEY, ...BOOLEAN_SETTING },
   mcpEnabledForChat: { storageKey: CHAT_MCP_ENABLED_KEY, ...BOOLEAN_SETTING },
+  mcpChatServerIds: {
+    storageKey: CHAT_MCP_SERVER_IDS_KEY,
+    encode: (value) => JSON.stringify(value),
+    decode: (raw) => {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!Array.isArray(parsed)) return undefined;
+        return boundedMcpServerIds(parsed);
+      } catch {
+        return undefined;
+      }
+    },
+  },
   confirmToolCalls: {
     storageKey: CHAT_CONFIRM_TOOL_CALLS_KEY,
     ...BOOLEAN_SETTING,
@@ -1099,19 +1155,19 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
 }
 
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const checkpoint = state.params.checkpoint;
+  const remembered = loadModelPills()[checkpoint];
+  const defaultEnabled = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+  const defaultIds = loadInstallationMcpChatServerIds();
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
-    mcpChatServerIds: undefined,
+    mcpChatServerIds: defaultIds,
     mcpChatEpoch: state.mcpChatEpoch + 1,
-  };
-  if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
-    const checkpoint = state.params.checkpoint;
-    const remembered = loadModelPills()[checkpoint];
-    cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
-    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+    mcpEnabledForChat: defaultEnabled,
+    deepResearchEnabled: !defaultEnabled && state.permissionMode !== "full" &&
       !isPillClampedOff(state, "deepResearchEnabled") &&
-      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
-  }
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled")),
+  };
   return cleared;
 }
 
@@ -1119,9 +1175,15 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
   settings.codexFastMode = false;
-  if (state.mcpChatServerIds) {
-    settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
-    settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+  const defaultEnabled = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+  settings.mcpEnabledForChat = defaultEnabled;
+  settings.deepResearchEnabled = !defaultEnabled
+    ? loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false)
+    : false;
+  const defaultIds = loadInstallationMcpChatServerIds();
+  if (defaultIds !== undefined) {
+    settings.mcpChatServerIds = defaultIds;
+  } else {
     delete settings.mcpChatServerIds;
   }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
@@ -3815,6 +3877,7 @@ type ScalarSettingKey =
   | "researchMcpSources"
   | "researchModelTimeoutSeconds"
   | "mcpEnabledForChat"
+  | "mcpChatServerIds"
   | "confirmToolCalls"
   | "permissionMode"
   | "sandboxLevel"
@@ -3869,6 +3932,7 @@ const SCALAR_SETTING_KEYS = [
   "researchMcpSources",
   "researchModelTimeoutSeconds",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "permissionMode",
   "sandboxLevel",
@@ -6722,8 +6786,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           continue;
         }
         if (key === "mcpChatServerIds") {
-          nextState.mcpChatServerIds = stored?.mcpChatServerIds;
-          if (stored?.mcpChatServerIds) applied[key] = stored.mcpChatServerIds;
+          const value = firstSetThreadScopedValue(
+            stored?.mcpChatServerIds,
+            globalThreadScopedDefaults?.mcpChatServerIds,
+            loadInstallationMcpChatServerIds(),
+          );
+          nextState.mcpChatServerIds = value as string[] | undefined;
+          if (value !== undefined) applied[key] = value;
           continue;
         }
         // Full access was accepted via a dialog, so a switch must not drop it.
@@ -7208,6 +7277,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("mcpChatServerIds", null, ids);
     captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
     if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
+    if (installationMcpDefaultsReady()) {
+      persistInstallationMcpChatServerIds(ids);
+      persistInstallationMcpEnabled(enabled);
+    }
     set((state) => ({
       ...changedPills("mcpEnabledForChat", enabled),
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
@@ -7216,7 +7289,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
-      saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);
+      if (installationMcpDefaultsReady()) {
+        if (state.mcpChatServerIds?.length) {
+          persistInstallationMcpChatServerIds(state.mcpChatServerIds);
+        }
+        persistInstallationMcpEnabled(mcpEnabledForChat);
+      } else {
+        saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);
+      }
       if (mcpEnabledForChat) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
       if (mcpEnabledForChat && !state.mcpEnabledForChat) {
         saveCapPickedWithMcp(false);

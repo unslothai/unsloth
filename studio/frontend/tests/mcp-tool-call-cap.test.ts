@@ -248,6 +248,18 @@ test("turning MCP off and on again lifts a cap picked while it was on", async (t
   assert.equal(cap(runtime), 10);
 });
 
+test("MCP app picks in one chat carry into the next new chat", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setActiveThreadId("chat-a");
+  state().applyThreadScopedSettings("chat-a", null);
+  state().selectMcpServers(["telegram", "notion"]);
+  state().setActiveThreadId("chat-b");
+  state().applyThreadScopedSettings("chat-b", null);
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram", "notion"]);
+});
+
 test("the first app selected in a draft follows only the chat it creates", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();

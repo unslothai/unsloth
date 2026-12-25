@@ -771,6 +771,9 @@ class ChatSettingsPayload(BaseModel):
     artifactsEnabled: Optional[bool] = None
     showCanvasMenuItem: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    mcpChatServerIds: Optional[list[Annotated[str, Field(min_length = 1, max_length = 256)]]] = Field(
+        default = None, max_length = 64
+    )
     confirmToolCalls: Optional[bool] = None
     # "full" (Full access) is session-only by design and never persisted.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
@@ -815,6 +818,15 @@ class ChatSettingsPayload(BaseModel):
             raise ValueError("pinnedChatIds must contain valid Unicode")
         if len(value) != len(set(value)):
             raise ValueError("pinnedChatIds must not contain duplicate IDs")
+        return value
+
+    @field_validator("mcpChatServerIds")
+    @classmethod
+    def _unique_mcp_chat_server_ids(
+        cls, value: Optional[list[str]]
+    ) -> Optional[list[str]]:
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("mcpChatServerIds must not contain duplicate IDs")
         return value
 
     @field_validator("researchModelTimeoutSeconds", "maxToolCallsPerMessage", mode = "before")

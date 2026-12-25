@@ -26,6 +26,7 @@ import {
 } from "../presets/preset-policy";
 import type { ReasoningEffort } from "../stores/chat-runtime-store";
 import { MAX_SAMPLING_SEED } from "../types/runtime";
+import { boundedMcpServerIds } from "./thread-scoped-settings.ts";
 import {
   assignSanitizedMirroredSettings,
   hasNoMirroredSettings,
@@ -405,6 +406,9 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   }
   if (toolCallTimeout !== undefined) settings.toolCallTimeout = toolCallTimeout;
   assignSanitizedMirroredSettings(value, settings);
+  if (Array.isArray(value.mcpChatServerIds)) {
+    settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
+  }
 
   return settings;
 }
