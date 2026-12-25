@@ -16,6 +16,7 @@ import {
   ToolGroupRoot,
   ToolGroupTrigger,
 } from "@/components/assistant-ui/tool-group";
+import { recallToolIntent } from "@/components/assistant-ui/tool-activity-open-state";
 import { useToolActivityOpen } from "@/components/assistant-ui/use-tool-activity-open";
 // eslint-disable-next-line no-restricted-imports -- a harness entry point, not app code.
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
@@ -83,12 +84,13 @@ function ControlledCard({
   hasText: boolean;
   awaitingApproval: boolean;
 }) {
-  const [open, setOpen] = useToolActivityOpen(isRunning, hasText);
+  const [open, setOpen] = useToolActivityOpen(isRunning, hasText, "harness-controlled");
   return (
     <ToolFallbackRoot
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
+      intentKey="harness-controlled"
     >
       <ToolFallbackTrigger
         data-probe="controlled-trigger"
@@ -105,7 +107,7 @@ function ControlledCard({
 
 function UncontrolledCard({ isRunning }: { isRunning: boolean }) {
   return (
-    <ToolFallbackRoot defaultOpen={isRunning}>
+    <ToolFallbackRoot defaultOpen={isRunning} intentKey="harness-uncontrolled">
       <ToolFallbackTrigger
         data-probe="uncontrolled-trigger"
         toolName="uncontrolled_tool"
@@ -146,11 +148,59 @@ function ApprovalCard({
 
 function GroupCard() {
   return (
-    <ToolGroupRoot data-probe="group-root">
+    <ToolGroupRoot data-probe="group-root" intentKey="harness-group">
       <ToolGroupTrigger data-probe="group-trigger" count={3} />
       <ToolGroupContent data-probe="group-content">
         <Output lines={10} />
       </ToolGroupContent>
+    </ToolGroupRoot>
+  );
+}
+
+function WrapCard({ index, isRunning }: { index: number; isRunning: boolean }) {
+  return (
+    <ToolFallbackRoot
+      intentKey={`harness-wrap-${index}`}
+      defaultOpen={isRunning}
+    >
+      <ToolFallbackTrigger
+        data-probe={`wrap-card-${index}-trigger`}
+        toolName={`wrap_tool_${index}`}
+        status={{ type: isRunning ? "running" : "complete" }}
+        icon={TerminalIcon}
+      />
+      <ToolFallbackContent data-probe={`wrap-card-${index}-content`}>
+        <Output lines={5} />
+      </ToolFallbackContent>
+    </ToolFallbackRoot>
+  );
+}
+
+// Mirrors the app's card->group wrapping: at one call the cards render bare; at two
+// they mount inside a ToolGroupRoot that inherits hand-opened intent from the store.
+function WrapScene({ isRunning }: { isRunning: boolean }) {
+  const [count, setCount] = useState(1);
+  useEffect(() => {
+    (window as unknown as Record<string, unknown>).__setWrapCount = (v: number) =>
+      setCount(v);
+  }, []);
+  const cards = (
+    <>
+      <WrapCard index={0} isRunning={isRunning} />
+      {count >= 2 && <WrapCard index={1} isRunning={isRunning} />}
+    </>
+  );
+  if (count < 2) {
+    return <div data-probe="wrap-host">{cards}</div>;
+  }
+  return (
+    <ToolGroupRoot
+      data-probe="wrap-group-root"
+      intentKey="harness-wrap-group"
+      inheritOpen={recallToolIntent("harness-wrap-0") === true}
+    >
+      <ToolGroupTrigger data-probe="wrap-trigger" count={count} />
+      <ToolGroupContent data-probe="wrap-content">{cards}</ToolGroupContent>
     </ToolGroupRoot>
   );
 }
@@ -222,6 +272,7 @@ function App() {
           />
         )}
         {shows("group") && <GroupCard />}
+        {shows("wrap") && <WrapScene isRunning={isRunning} />}
       </div>
       <div data-probe="answer" className="px-4 py-8 text-lg">
         the assistant answer starts here

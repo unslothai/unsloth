@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Collapse-tool-activity preference in a real browser across 13 scenes; exits non-zero on any miss."""
+"""Collapse-tool-activity preference in a real browser across 16 scenes; exits non-zero on any miss."""
 
 from __future__ import annotations
 
@@ -54,6 +54,9 @@ def probe(page) -> dict:
           const out = {};
           for (const name of cards) out[name] = read(name);
           out.group = read("group");
+          out.wrap_group = read("wrap");
+          out.wrap_card0 = read("wrap-card-0");
+          out.wrap_card1 = read("wrap-card-1");
           const answer = document.querySelector('[data-probe="answer"]');
           const viewport = document.querySelector('[data-probe="viewport"]');
           out.answer_top = answer ? Math.round(answer.getBoundingClientRect().top) : null;
@@ -382,6 +385,51 @@ def run(base_url: str, pw) -> dict:
             p.append(f"13: {label} takes the page down")
         seeded.close()
     s["13_malformed_record"] = malformed
+
+    # --- 14 manual expansion survives the next tool call appending ------------
+    fresh(page, base_url, True)
+    page.evaluate("() => window.__setRunning(true)")
+    settle(page)
+    click_open(page, "controlled")
+    click_open(page, "uncontrolled")
+    settle(page)
+    page.evaluate("() => window.__setRunning(false)")  # the call finishes
+    settle(page)
+    page.evaluate("() => window.__setRunning(true)")  # the next call appends
+    settle(page)
+    round_flip = probe(page)
+    s["14_round_flip"] = round_flip
+    for card in ("controlled", "uncontrolled"):
+        if round_flip[card]["aria_expanded"] != "true":
+            p.append(
+                f"14: {card} collapsed when the next tool call appended "
+                "(hand-set intent must survive activity flips)"
+            )
+
+    # --- 15 a remount re-finds hand-set intent -------------------------------
+    fresh(page, base_url, True)
+    click_open(page, "controlled")
+    page.evaluate("() => window.__remount()")
+    settle(page)
+    remounted = probe(page)
+    s["15_remount"] = remounted
+    if remounted["controlled"]["aria_expanded"] != "true":
+        p.append("15: the hand-set expansion did not survive a remount")
+
+    # --- 16 wrapping into a group inherits hand-opened cards ------------------
+    fresh(page, base_url, True, query = "&only=wrap")
+    page.evaluate("() => window.__setWrapCount(1)")
+    settle(page)
+    click_open(page, "wrap-card-0")
+    settle(page)
+    page.evaluate("() => window.__setWrapCount(2)")
+    settle(page)
+    wrapped = probe(page)
+    s["16_wrap_inherit"] = wrapped
+    if wrapped["wrap_card0"]["aria_expanded"] != "true":
+        p.append("16: the hand-opened card did not stay open across the wrap")
+    if wrapped["wrap_group"]["aria_expanded"] != "true":
+        p.append("16: the group did not inherit the hand-opened card's intent")
 
     # Reported, not asserted: `??` accepts any non-nullish JSON value.
     results["console"] = console
