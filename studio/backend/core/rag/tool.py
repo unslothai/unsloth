@@ -12,7 +12,7 @@ from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
-from . import config, reranker, retrieval, store
+from . import config, embeddings, reranker, retrieval, store
 from .document_query import requested_document_set_size
 from .store import (
     all_chunks_for_scope,
@@ -481,7 +481,10 @@ def _clears_floor(conn, scope, query, hits, floor, model_name, context) -> bool:
     scores = [h.dense_score for h in hits if h.dense_score is not None]
     if hits and (context or not scores):
         # Scores against a blended query, or none at all in keyword mode, need the plain question's own.
-        probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
+        try:
+            probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
+        except embeddings.EmbeddingModelDownloadRequiredError:
+            return False  # the caller's search without a floor can still use the keyword hits
         scores = [h.dense_score for h in probe if h.dense_score is not None]
     return bool(scores) and max(scores) >= floor
 

@@ -215,8 +215,11 @@ export function supportingSentence(
 const NEGATION =
   /(?<!\p{L})(?:not?|never|none|cannot|without|nicht|kein\p{L}*|ohne|pas|jamais|sans|nunca|sin|não|sem|non|senza|не|нет|без)(?!\p{L})|n['’]t(?!\p{L})|[不没沒未無]|ない|ません|않|없|ไม่/iu;
 
-/** Shared words alone would let "is not covered" cite a passage that says it is. */
+/** Shared words alone would let "is not covered" or "99 months" cite a passage that says otherwise. */
 function contradicts(sentence: string, passage: string): boolean {
+  const known = new Set(terms(passage));
+  if (terms(sentence).some((term) => /\p{N}/u.test(term) && !known.has(term)))
+    return true;
   const support = supportingSentence(sentence, passage) ?? "";
   return NEGATION.test(sentence) !== NEGATION.test(support);
 }

@@ -110,6 +110,7 @@ test("a reply without numbers gets only the ones it plainly comes from", () => {
   for (const text of [
     "The documents do not say how long the Falcon speaker is under guarantee.",
     "Faults on the Harbor are not repaired free of charge for 40 months from purchase.",
+    "Faults on the Harbor are repaired free of charge for 99 months from purchase, for 40 months from purchase.",
     "```\nFalcon speaker mass 495 grams strap attached\n```",
     "Run this:\n\n    Falcon speaker mass 495 grams strap attached",
     "| Falcon speaker | mass 495 grams | strap attached |",

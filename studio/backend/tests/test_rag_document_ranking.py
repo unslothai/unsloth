@@ -66,6 +66,21 @@ def test_passages_just_under_the_cutoff_stay_beside_one_above_it(add):
     assert set(_names(found)) == {"basic", "team", "enterprise"}
 
 
+def test_keyword_hits_are_still_used_while_the_search_model_downloads(add, monkeypatch):
+    from core.inference import tools
+
+    add("kb_K", "plans", "price of the basic plan")
+
+    def pending(*_args, **_kwargs):
+        raise embeddings.EmbeddingModelDownloadRequiredError("still downloading")
+
+    monkeypatch.setattr(retrieval, "retrieve_dense", pending)
+    built = tools.build_rag_autoinject(
+        [{"role": "user", "content": "price of the basic plan"}], {"kb_id": "K"}
+    )
+    assert "price of the basic plan" in built["messages"][1]["content"]
+
+
 def _axis(word):
     return [1.0 if axis == word else 0.0 for axis in AXES] + [0.0]
 
