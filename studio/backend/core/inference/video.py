@@ -17691,7 +17691,7 @@ class VideoBackend:
         def make_room(plan: Any = None) -> None:
             """Ryzen AI Max, Windows: a clip takes up to 1.4 times as long when any of the card's memory comes out of a
             full file cache. So pages are freed for the weights, and once the files are read, which uses up what is left
-            of them, for the clip's own memory. LTX-2.5 wins only 6 s per clip and pays 22 s for this: not there."""
+            of them, for the clip's own memory. LTX-2.5 wins only 6 s per clip and pays 26 s for this: not there."""
             part = "model_dense_mib" if plan is not None else "runtime_headroom_mib"
             admitted.extend([plan] if plan is not None else [])
             make_room_for_load(

@@ -303,7 +303,7 @@ def test_a_stopped_load_ends_the_step(pc, monkeypatch):
 
 @pytest.mark.parametrize("shared", [True, False])
 def test_a_minimax_h3_clip_load_makes_room_before_it_reads_weights(pc, monkeypatch, shared):
-    """The real load, up to its first weights: 31 against 39 s per step for as long as the model stays loaded."""
+    """The real load, up to its first weights: 32 against 44 s per step for as long as the model stays loaded."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("diffusers")
     from core.inference import diffusion_prequant, host_pinning, video
