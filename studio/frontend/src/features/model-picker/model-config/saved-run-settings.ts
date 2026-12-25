@@ -5,15 +5,21 @@
 // mirrored into the per-model record, which is what a load (and the API) applies.
 
 import { useSyncExternalStore } from "react";
-import { normalizeModelIdentity } from "./model-identity";
+import {
+  ggufVariantFromStorageKey,
+  modelIdFromStorageKey,
+  normalizeModelIdentity,
+} from "./model-identity";
 import {
   type PerModelConfig,
   type PerModelConfigSnapshot,
+  adoptLegacyConfigKey,
   deletePerModelConfigsForOverrideKeys,
   fromStoredPerModelConfig,
   isChatTemplateWithinLimit,
   modelOverrideKeyOwners,
   perModelConfigChangedSince,
+  perModelConfigSnapshot,
   toStoredPerModelConfig,
 } from "./per-model-config";
 
@@ -122,6 +128,78 @@ const readPins = () =>
   readJson<Record<string, string>>(PINNED_RUN_SETTINGS_STORAGE_KEY);
 const writePins = (map: Record<string, string>) =>
   writeJson(PINNED_RUN_SETTINGS_STORAGE_KEY, map);
+
+export function retargetLocalRunSettings(
+  source: string,
+  destination: string,
+): void {
+  const from = modelKey(source);
+  const to = modelKey(destination);
+  if (!from || !to || from === to) return;
+  function moved(id: string): string | null {
+    const key = modelKey(id);
+    return key === from || key.startsWith(`${from}/`)
+      ? to + key.slice(from.length)
+      : null;
+  }
+
+  for (const key of Object.keys(perModelConfigSnapshot().records)) {
+    const id = modelIdFromStorageKey(key);
+    const target = id && moved(id);
+    if (id && target) {
+      adoptLegacyConfigKey(target, id, ggufVariantFromStorageKey(key));
+    }
+  }
+
+  const sets = readMap();
+  let changed = false;
+  for (const id of Object.keys(sets)) {
+    const target = moved(id);
+    if (!target) continue;
+    const existing = entriesFor(sets, target);
+    const additions = entriesFor(sets, id).filter(
+      (entry) => !existing.some((other) => named(other, entry.name)),
+    );
+    if (existing.length + additions.length > SAVED_RUN_SETTINGS_PER_MODEL_MAX)
+      continue;
+    sets[target] = [...existing, ...additions];
+    delete sets[id];
+    changed = true;
+  }
+  if (changed && !writeMap(sets)) return;
+
+  for (const key of [
+    SELECTED_RUN_SETTINGS_STORAGE_KEY,
+    SELECTED_VARIANTS_STORAGE_KEY,
+    PINNED_RUN_SETTINGS_STORAGE_KEY,
+    LOADED_ONCE_RUN_SETTINGS_STORAGE_KEY,
+  ]) {
+    const map = readJson<Record<string, unknown>>(key);
+    let updated = false;
+    for (const oldKey of Object.keys(map)) {
+      let pair: unknown;
+      try {
+        pair = JSON.parse(oldKey);
+      } catch {
+        continue;
+      }
+      if (
+        !Array.isArray(pair) ||
+        pair.length !== 2 ||
+        typeof pair[0] !== "string" ||
+        typeof pair[1] !== "string"
+      )
+        continue;
+      const target = moved(pair[0]);
+      if (!target || pair[0] in sets) continue;
+      const next = selectionKey(target, pair[1]);
+      if (!(next in map)) map[next] = map[oldKey];
+      delete map[oldKey];
+      updated = true;
+    }
+    if (updated) writeJson(key, map);
+  }
+}
 
 function decode(entries: unknown): SavedRunSettings[] {
   if (!Array.isArray(entries)) {

@@ -2356,9 +2356,24 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
     if not directory.is_dir():
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(directory, onerror = lambda _e: None):
+            dirnames[:] = [d for d in dirnames if not is_move_staging_name(d)]
+            for name in filenames:
+                if is_move_staging_name(name) or not _is_gguf_filename(name):
+                    continue
+                f = Path(dirpath) / name
+                if f.is_file() and not is_appledouble_metadata(f):
+                    yield f
+        return
+
+    for f in directory.iterdir():
+        if (
+            not is_move_staging_name(f.name)
+            and f.is_file()
+            and _is_gguf_filename(f.name)
+            and not is_appledouble_metadata(f)
+        ):
             yield f
 
 
@@ -2519,6 +2534,8 @@ def detect_mmproj_file(
     search_root: Optional[str] = None,
     allow_disjoint_search_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only."""
     p = Path(path)
@@ -2577,6 +2594,8 @@ def detect_mmproj_file(
         except OSError:
             pass
 
+    # Movers need the discoverable GGUF filename even when it links to a blob.
+    entries: dict[Path, Path] = {}
     candidates: list[Path] = []
     seen_resolved: set[Path] = set()
     for d in scan_order:
@@ -2603,13 +2622,15 @@ def detect_mmproj_file(
             if by_meta is True or (by_meta is None and _is_mmproj(f.name)):
                 seen_resolved.add(resolved)
                 candidates.append(resolved)
+                if preserve_entry:
+                    entries[resolved] = f
 
     if not candidates:
         return None
 
     # Directory path: no model name to compare against; legacy behaviour.
     if not p.is_file():
-        return str(candidates[0])
+        return str(entries.get(candidates[0], candidates[0]))
 
     # Stage 1: GGUF metadata. Stage 2: filename family token (#5347).
     model_stem = p.stem.lower()
@@ -2666,7 +2687,7 @@ def detect_mmproj_file(
             -len(sc[1].stem),
         ),
     )
-    return str(best[1])
+    return str(entries.get(best[1], best[1]))
 
 
 # Imported by name, not re-exported: verify_import_hoist.py blocks re-exports outside __init__.
@@ -2684,7 +2705,7 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, is_move_staging_name
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -2697,6 +2718,8 @@ def detect_mtp_file(
     search_root: Optional[str] = None,
     skip_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Pairs by name so a multi-model folder cannot attach a foreign drafter; MTP/ is a fallback; skip_root scans only MTP/; Qwen-style baked heads give None."""
 
@@ -2795,7 +2818,9 @@ def detect_mtp_file(
                 continue
             if accept is not None and not accept(launch):
                 continue
-            return _drafter_stem_rank(c.name, kind = "mtp"), launch
+            return _drafter_stem_rank(c.name, kind = "mtp"), (
+                str(_local_gguf_load_path(c)) if preserve_entry else launch
+            )
         return None
 
     # Ranking is stable, so files of equal specificity keep the scan order.
@@ -2817,6 +2842,8 @@ def detect_dspark_file(
     path: str,
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Requires a published drafter name even in dspark/, so a parked weight never loads as --model-draft."""
 
@@ -2889,7 +2916,7 @@ def detect_dspark_file(
         if accept is not None and not accept(launch):
             continue
         logger.info("Detected DSpark drafter: %s", launch)
-        return launch
+        return str(candidate) if preserve_entry else launch
     return None
 
 
@@ -3224,7 +3251,10 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
 
 
 def _detect_split_quant_root_mmproj(
-    gguf_file: str, accept: Optional[Callable[[str], bool]] = None
+    gguf_file: str,
+    accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Projector beside a named split-quant folder (``X-Q4_K_M/X-Q4_K_M-00001-of-N.gguf``) in a scan
     folder, admitted only when its name or metadata identifies the weight."""
@@ -3278,7 +3308,9 @@ def _detect_split_quant_root_mmproj(
         named = 0 < len(stem) < len(weight) and weight.startswith(stem)
         return named and weight[len(stem)] in _NAME_DELIMS
 
-    return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
+    return detect_mmproj_file(
+        gguf_file, search_root = str(model_dir), accept = _pairs, preserve_entry = preserve_entry
+    )
 
 
 def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:

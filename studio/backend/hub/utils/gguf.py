@@ -24,6 +24,7 @@ from utils.paths.path_utils import (
     file_contents_available_locally,
     has_appledouble_magic,
     is_appledouble_metadata,
+    is_move_staging_name,
 )
 from utils.models.gguf_metadata import mmproj_accepts_image
 from utils.utils import hf_env_offline
@@ -211,7 +212,10 @@ def iter_gguf_files(directory: Path, recursive: bool = False):
         seen = 0
         # os.walk skips unreadable subdirs instead of raising (e.g. /proc).
         for dirpath, dirnames, filenames in os.walk(directory, onerror = lambda _e: None):
+            dirnames[:] = [d for d in dirnames if not is_move_staging_name(d)]
             for name in filenames:
+                if is_move_staging_name(name):
+                    continue
                 if is_gguf_filename(name):
                     path = Path(dirpath) / name
                     if is_appledouble_metadata(path):
@@ -226,6 +230,8 @@ def iter_gguf_files(directory: Path, recursive: bool = False):
     except OSError:
         return
     for file in entries:
+        if is_move_staging_name(file.name):
+            continue
         try:
             if file.is_file() and is_gguf_filename(file.name):
                 if is_appledouble_metadata(file):

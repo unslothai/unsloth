@@ -38,6 +38,8 @@ def detect_dflash_file(
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
     qwen4: Optional[bool] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Root level, or directly under MTP/ for a Qwen4 target (root first; qwen4=None decides by path / search_root name), not dflash/ (a family name for real weights); header checked, since dflash-kquant.gguf names no family; a family-named sidecar ranks first."""
     from utils.models.model_config import _local_gguf_load_path
@@ -144,5 +146,5 @@ def detect_dflash_file(
             )
             continue
         logger.info("Detected DFlash drafter: %s", launch)
-        return launch
+        return str(candidate) if preserve_entry else launch
     return None
