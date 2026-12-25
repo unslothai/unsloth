@@ -32,7 +32,7 @@ def _load_pump():
     backend_dir = str(SOURCE_PATH.parents[1])
     if backend_dir not in sys.path:
         sys.path.append(backend_dir)
-    from core.inference import llama_server_preempt
+    from core.inference import llama_server_preempt as preempt
 
     chunks = []
     for node in _TREE.body:
@@ -50,7 +50,7 @@ def _load_pump():
     assert len(chunks) == len(_WANTED), f"expected {len(_WANTED)} definitions, cut {len(chunks)}"
 
     namespace = {
-        "_llama_server_preempt": llama_server_preempt,
+        "_llama_server_preempt": preempt,
         "asyncio": asyncio,
         "httpx": httpx,
         "time": time,
