@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chromium re-uploads every unaccelerated <canvas> on each main-frame commit, drawn or not: with the window-wide
-// snow or ember canvas up, every frame of the page (an animation's follow-up frame, a pending reply's spinner,
-// typing) copied its whole bitmap. A canvas handed to an OffscreenCanvas sends a frame only when it is drawn.
+import { softwareCompositing } from "../chat-background/software-compositing.ts";
+
+// Where the CPU draws the page, Chromium re-uploads every <canvas> on each main-frame commit, drawn or not: with the
+// window-wide snow or ember canvas up, every frame of the page (an animation's follow-up frame, a pending reply's
+// spinner, typing) copied its whole bitmap. A canvas handed to an OffscreenCanvas sends a frame only when it is drawn.
+// With a GPU the canvas is a texture and is not copied, while the hand-off keeps several more window-sized ones
+// (about 90 MB on a 2880x1800 window), so there the canvas is drawn on directly.
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -24,9 +28,10 @@ export function blinkOffscreen(
   userAgent: string,
   hasTransfer: boolean,
   hasOffscreen2D: boolean,
+  software: boolean,
 ): boolean {
   // WebKit (Safari, WebKitGTK, WKWebView) composites canvases differently; only Blink has the per-commit copy.
-  return hasTransfer && hasOffscreen2D && isBlink(userAgent);
+  return software && hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
 // A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
@@ -50,6 +55,7 @@ function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
     typeof navigator === "undefined" ? "" : navigator.userAgent,
     typeof canvas.transferControlToOffscreen === "function",
     typeof OffscreenCanvasRenderingContext2D !== "undefined",
+    softwareCompositing(),
   );
   if (offscreen) {
     try {

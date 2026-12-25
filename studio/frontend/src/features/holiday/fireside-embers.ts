@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { surface2D } from "./canvas-2d.ts";
+import { type Ctx2D, surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 import { holidayHeld, holidayTime } from "./hold.ts";
 
@@ -159,6 +159,50 @@ export function fadeAlpha(
   return fade[fade.length - 1][1];
 }
 
+const DOT_SHADES = 64;
+const DOT_SIZE_STEP = Math.log(1.05);
+
+/** Draws a dot at `x`, `y` in canvas pixels, `radius` in canvas pixels, in the colour of `age` (0 to 1). */
+export type DotPainter = (
+  x: number,
+  y: number,
+  radius: number,
+  age: number,
+  alpha: number,
+) => void;
+
+/**
+ * Dots with the one-pixel soft edge of `arc()` + `fill()` and the same area. Filling a path makes Chromium keep a
+ * multisampled copy of the whole canvas and its depth buffer (162 MB on a 2880x1800 window); filling a rectangle
+ * does not. The gradients are kept and scaled by up to 2.5 %: one made per dot and frame is memory the browser frees
+ * late (36 MB more after 24 seconds). Sets the transform and `globalAlpha`; the caller puts them back.
+ */
+export function dotPainter(ctx: Ctx2D): DotPainter {
+  const dots = new Map<number, { end: number; fill: CanvasGradient }>();
+  return (x, y, radius, age, alpha) => {
+    const shade = Math.min(DOT_SHADES - 1, Math.floor(age * DOT_SHADES));
+    const step = Math.round(Math.log(radius) / DOT_SIZE_STEP);
+    const size = Math.exp(step * DOT_SIZE_STEP);
+    const key = step * DOT_SHADES + shade;
+    let dot = dots.get(key);
+    if (!dot) {
+      const middle = Math.sqrt(Math.max(1 / 4, size * size - 1 / 12));
+      const end = middle + 1 / 2;
+      const fill = ctx.createRadialGradient(0, 0, middle - 1 / 2, 0, 0, end);
+      const [r, g, b] = color((shade + 0.5) / DOT_SHADES);
+      fill.addColorStop(0, `rgb(${r | 0},${g | 0},${b | 0})`);
+      fill.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
+      dot = { end, fill };
+      dots.set(key, dot);
+    }
+    const scale = radius / size;
+    ctx.setTransform(scale, 0, 0, scale, x, y);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = dot.fill;
+    ctx.fillRect(-dot.end, -dot.end, dot.end * 2, dot.end * 2);
+  };
+}
+
 export function createEmbers(
   host: HTMLElement,
   {
@@ -178,8 +222,9 @@ export function createEmbers(
   const { ctx, buffer } = surface;
   let w = 0;
   let h = 0;
+  let dpr = 1;
   const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     w = host.clientWidth;
     h = host.clientHeight;
     buffer.width = Math.round(w * dpr);
@@ -201,6 +246,7 @@ export function createEmbers(
   const fadeAt = (y: number): number =>
     fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();
+  const paintDot = dotPainter(ctx);
   let flames: Flame[] = [];
   let flameCarry = 0;
   let embers: Ember[] = [];
@@ -316,20 +362,16 @@ export function createEmbers(
       e.x += (e.vx + Math.sin(e.age * 2.2 + e.phase) * e.sway * 0.6) * dt;
       e.y += e.vy * dt;
       const t = e.age / e.life;
-      const [r, g, b] = color(t);
       const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
       const a =
         Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker * fadeAt(e.y);
-      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.size * 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a})`;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2);
-      ctx.fill();
+      const size = e.size * dpr;
+      paintDot(e.x * dpr, e.y * dpr, size * 3.2, t, a * 0.22);
+      paintDot(e.x * dpr, e.y * dpr, size, t, a);
       return e.y > -10;
     });
+    ctx.globalAlpha = 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   const stop = onHolidayFrame(frame);
 
