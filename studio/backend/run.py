@@ -1532,21 +1532,15 @@ def _forget_running_models_on_hangup() -> None:
     signal.signal(hangup, _handler)
 
 
-def _end_running_answers() -> None:
-    """Windows + NVIDIA: a model server ended while it computes can leave the card busy (see utils/gpu_stop.py)."""
+def _end_running_chats() -> None:
+    """Not the API's requests: a cancelled one reads as a complete answer, a cut one as an error."""
     try:
-        from utils.gpu_stop import card_can_stay_busy
-
-        generations = sys.modules.get("state.active_generations")
-        if generations is None or not card_can_stay_busy() or not generations.count():
-            return
         state = getattr(getattr(sys.modules.get("main"), "app", None), "state", None)
         supervisor = getattr(state, "chat_generation_supervisor", None)
         if supervisor is not None:
-            supervisor.note_shutdown()
-        generations.cancel_all()
+            supervisor.end_for_shutdown()
     except Exception as e:
-        logger.warning("Could not end the running answers: %s", e)
+        logger.warning("Could not end the running chats: %s", e)
 
 
 def _graceful_shutdown(server = None):
@@ -1586,7 +1580,7 @@ def _graceful_shutdown(server = None):
     except Exception as e:
         logger.warning("Error stopping the diffusion training run for shutdown: %s", e)
 
-    _end_running_answers()
+    _end_running_chats()
 
     if server is not None:
         server.should_exit = True

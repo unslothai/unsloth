@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -27,7 +28,8 @@ _POLL_S = 0.025
 _WAKE_TIMEOUT_S = 3.0
 
 _system_shutdown = threading.Event()
-_working: "set[object]" = set()
+_closing_until: Optional[float] = None
+_working: "Counter[object]" = Counter()
 _working_lock = threading.Lock()
 
 # On an RTX 5090 a context ends the busy state in about 0.15 s, cuInit alone does not. Every card: the stopped server's
@@ -53,6 +55,14 @@ def card_can_stay_busy() -> bool:
         return False
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     return (Path(root) / "System32" / "nvcuda.dll").is_file()
+
+
+def closing_budget_s() -> float:
+    """One budget for every server a closing Studio ends."""
+    global _closing_until
+    if _closing_until is None:
+        _closing_until = time.monotonic() + IDLE_BUDGET_S
+    return max(0.0, _closing_until - time.monotonic())
 
 
 def wait_until_idle(
@@ -87,13 +97,15 @@ def begin_work(server: object) -> None:
     """``server`` (its pid or port) computes a request on the card until ``end_work``."""
     if server is not None:
         with _working_lock:
-            _working.add(server)
+            _working[server] += 1
 
 
 def end_work(server: object) -> None:
     """The answer is complete. Not for an abandoned request: the server may still compute that one."""
     with _working_lock:
-        _working.discard(server)
+        _working[server] -= 1
+        if _working[server] <= 0:
+            del _working[server]
 
 
 def any_working() -> bool:
@@ -104,8 +116,7 @@ def any_working() -> bool:
 def wake_card_if_it_worked(server: object) -> None:
     """After ``server`` was ended by force."""
     with _working_lock:
-        worked = server in _working
-        _working.discard(server)
+        worked = _working.pop(server, 0)
     if worked:
         wake_card()
 
@@ -114,7 +125,7 @@ def wake_card() -> bool:
     """Open and close the card in a short process of its own. Never raises."""
     if not card_can_stay_busy():
         return False
-    from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+    from .subprocess_compat import windows_hidden_subprocess_kwargs
 
     env = {k: v for k, v in os.environ.items() if k.upper() != "CUDA_VISIBLE_DEVICES"}
     try:

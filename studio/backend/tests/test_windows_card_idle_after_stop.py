@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import types
+from collections import Counter
 
 import pytest
 
@@ -26,7 +27,8 @@ def _windows_nvidia(monkeypatch):
     calls = []
     monkeypatch.setattr(gpu_stop, "card_can_stay_busy", lambda: True)
     monkeypatch.setattr(gpu_stop, "wake_card", lambda: calls.append(time.monotonic()) or True)
-    monkeypatch.setattr(gpu_stop, "_working", set())
+    monkeypatch.setattr(gpu_stop, "_working", Counter())
+    monkeypatch.setattr(gpu_stop, "_closing_until", None)
     return calls
 
 
@@ -152,33 +154,26 @@ def test_a_loading_server_is_not_waited_for(server, _windows_nvidia):
     assert s.asked == 0 and not _windows_nvidia
 
 
-def test_closing_studio_ends_the_answers_as_interrupted(monkeypatch):
-    from state import active_generations
-
-    order = []
-    supervisor = types.SimpleNamespace(note_shutdown = lambda: order.append("interrupted"))
-    app = types.SimpleNamespace(state = types.SimpleNamespace(chat_generation_supervisor = supervisor))
-    monkeypatch.setitem(sys.modules, "main", types.SimpleNamespace(app = app))
-    active_generations.reset_for_tests()
-
-    class _Event(threading.Event):
-        def set(self):
-            order.append("cancelled")
-            super().set()
-
-    event = _Event()
-    with active_generations.ActiveGeneration(event, thread_id = "t"):
-        run._end_running_answers()
-    assert event.is_set() and order == ["interrupted", "cancelled"]
+def test_servers_ended_by_one_close_share_the_wait(server, _windows_nvidia):
+    servers = [server(busy_s = 60) for _ in range(3)]
+    start = time.monotonic()
+    for s in servers:
+        s.llama._kill_process(teardown = True)
+    assert servers[-1].ended_at - start < 2 * gpu_stop.IDLE_BUDGET_S
+    assert len(_windows_nvidia) == 3
 
 
-def test_the_supervisor_marks_its_runs_as_interrupted():
+def test_closing_studio_ends_the_chats_as_interrupted_on_every_system(monkeypatch):
     from core.inference.chat_generation_runs import ChatGenerationSupervisor
 
+    monkeypatch.setattr(gpu_stop, "card_can_stay_busy", lambda: False)
     supervisor = ChatGenerationSupervisor(types.SimpleNamespace(state = types.SimpleNamespace()))
-    supervisor._tasks["r1"] = object()
-    supervisor.note_shutdown()
-    assert supervisor._shutdown_runs == {"r1"} and supervisor._stopping
+    event = threading.Event()
+    supervisor._tasks["r1"], supervisor._cancel_events["r1"] = object(), event
+    app = types.SimpleNamespace(state = types.SimpleNamespace(chat_generation_supervisor = supervisor))
+    monkeypatch.setitem(sys.modules, "main", types.SimpleNamespace(app = app))
+    run._end_running_chats()
+    assert event.is_set() and supervisor._shutdown_runs == {"r1"} and supervisor._stopping
 
 
 def test_a_working_engine_opens_the_card_after_its_end(_windows_nvidia):
@@ -191,6 +186,25 @@ def test_a_working_engine_opens_the_card_after_its_end(_windows_nvidia):
     gpu_stop.end_work(4243)
     gpu_stop.wake_card_if_it_worked(4243)
     assert len(_windows_nvidia) == 1 and not gpu_stop.any_working()
+
+
+def test_one_finished_request_does_not_hide_another(_windows_nvidia):
+    gpu_stop.begin_work("port 1")
+    gpu_stop.begin_work("port 1")
+    gpu_stop.end_work("port 1")
+    gpu_stop.wake_card_if_it_worked("port 1")
+    assert len(_windows_nvidia) == 1
+
+
+def test_an_embedding_server_ended_during_a_request_opens_the_card(_windows_nvidia):
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    embedder = LlamaServerBackend.__new__(LlamaServerBackend)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    embedder._process, embedder._stdout_thread = child, None
+    gpu_stop.begin_work(child.pid)
+    embedder._kill_process()
+    assert child.poll() is not None and len(_windows_nvidia) == 1
 
 
 def test_an_image_server_ended_during_a_job_opens_the_card(_windows_nvidia):

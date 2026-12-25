@@ -65126,7 +65126,8 @@ class LlamaCppBackend:
                         return None
                     return slots if isinstance(slots, list) else None
 
-                return gpu_stop.wait_until_idle(_read_slots, _last_reply_ended)
+                budget_s = gpu_stop.closing_budget_s() if teardown else gpu_stop.IDLE_BUDGET_S
+                return gpu_stop.wait_until_idle(_read_slots, _last_reply_ended, budget_s = budget_s)
         except Exception as exc:
             logger.debug("Could not wait for llama-server to be idle: %s", exc)
             return False
