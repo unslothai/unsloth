@@ -1858,6 +1858,31 @@ def _drop_gguf_int8(bases):
         _restore_gguf_packed(base)
 
 
+def automatic_gguf_int8_bases(model):
+    """The packed LoRA bases Auto runs as int8, their blocks in host RAM or not; none when the user asked for int8."""
+    if model is None or not _gguf_int8_live_mode()[1]:
+        return []
+    return [
+        m
+        for m in model.modules()
+        if isinstance(m, UnslothGGUFLinear)
+        and m.__dict__.get("_unsloth_gguf_int8_ok") is True
+        and "_unsloth_gguf_int8_codes" in m.__dict__
+    ]
+
+
+def leave_gguf_int8(model):
+    """Back to the packed blocks for good: a training step ran out of memory with the automatic int8 base."""
+    bases = automatic_gguf_int8_bases(model)
+    # Every code goes before any block comes back.
+    for base in bases:
+        base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
+        base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+    torch.cuda.empty_cache()
+    _drop_gguf_int8(bases)
+    return len(bases)
+
+
 def _no_storage(t):
     try:
         t.data_ptr()

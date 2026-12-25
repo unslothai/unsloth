@@ -15656,6 +15656,23 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _gguf_int8_after_oom(trainer, marks):
+    """ "int8" when the automatic int8 base of a packed GGUF model can make way: its codes are larger than the blocks."""
+    import sys
+
+    packed = sys.modules.get("unsloth.models.gguf_packed")
+    if (
+        packed is None
+        or marks is None
+        or not packed.automatic_gguf_int8_bases(trainer.model)
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    return "int8"
+
+
 def _checkpoint_calls_start_over(recount):
     import sys
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
@@ -15733,6 +15750,13 @@ def _before_oom_retry(trainer, state, freed):
             "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
             "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
         )
+    elif freed == "int8":
+        from .gguf_packed import leave_gguf_int8
+        leave_gguf_int8(trainer.model)
+        note = (
+            "Out of memory with the automatic int8 base of the packed GGUF model. Retrying this step on the packed "
+            "blocks, and training on that way: less memory, slower steps. UNSLOTH_GGUF_LORA_INT8 = 0 never uses int8."
+        )
     elif freed == "cached":
         note = (
             "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
@@ -15785,6 +15809,7 @@ def _retry_step_on_oom(training_step):
                     if freed == "rows":
                         raise
                     freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _gguf_int8_after_oom(self, marks)
                     freed = freed or _rows_alone_after_oom(self, marks, state)
                     if freed is None:
                         raise

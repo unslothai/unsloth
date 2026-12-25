@@ -1861,3 +1861,43 @@ def test_prepare_reports_once_across_an_inference_switch(monkeypatch, fake, caps
     other = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
     assert gp.prepare_gguf_int8(other) == 1
     assert capsys.readouterr().out.count("runs as int8 in 1 layers") == 1
+
+
+@pytest.mark.parametrize("mode", ["auto", "1", "grpo"])
+def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, capsys):
+    """Auto's codes need more room than the blocks: the step runs again on the blocks, and training stays there."""
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: 1 << 40)
+    base = _packed_linear(prepared = False)
+    _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+    if mode == "1":
+        monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
+    model = nn.ModuleList([_Lora(base)])
+    before = base.dequantize_weight(torch.float32).clone()
+    assert gp.prepare_gguf_int8(model) == 1
+    seen = []
+
+    def step(self):
+        seen.append("_unsloth_gguf_int8_codes" in base.__dict__)
+        if seen[-1]:
+            raise torch.cuda.OutOfMemoryError("no room")
+        return "loss"
+
+    trainer = type("GRPOTrainer" if mode == "grpo" else "SFTTrainer", (), {})()
+    trainer.model = model
+    trainer.state = types.SimpleNamespace(global_step = 3)
+    trainer.args = types.SimpleNamespace(optim = "adamw_8bit", gradient_accumulation_steps = 1)
+    from unsloth.models import _utils
+
+    run = _utils._retry_step_on_oom(step)
+    if mode != "auto":
+        # int8 was asked for, or the step generates and cannot run twice: the error reaches the user.
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            run(trainer)
+        assert seen == [True] and "_unsloth_gguf_int8_codes" in base.__dict__
+        return
+    assert run(trainer) == "loss" and seen == [True, False]
+    assert "Retrying this step on the packed blocks" in capsys.readouterr().out
+    assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
+    assert torch.equal(base.dequantize_weight(torch.float32), before)
+    # Preparing again (after generate) does not bring the codes back.
+    assert gp.prepare_gguf_int8(model) == 0 and "_unsloth_gguf_int8_codes" not in base.__dict__

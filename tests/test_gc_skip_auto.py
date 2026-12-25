@@ -32,6 +32,7 @@ NAMES = (
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
     "_give_back_after_oom",
+    "_gguf_int8_after_oom",
     "_rows_alone_after_oom",
     "_checkpoint_calls_start_over",
     "_step_draws_random",
