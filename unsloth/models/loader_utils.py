@@ -600,8 +600,10 @@ def raise_if_bnb_cpu_spill(
     # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
     if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
         return
+    from .bnb_auto_offload import BnbDoesNotFit
+
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
-    raise ValueError(
+    raise BnbDoesNotFit(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
@@ -1387,6 +1389,23 @@ def expert_lora_rank_cap(plan):
 
 def auto_plan_expert_lora_rank():
     return _LAST_AUTO_PLAN["expert_lora_rank"]
+
+
+def planner_takes_config():
+    """Whether this unsloth_zoo's single GPU offload planner can size a model from a config instead of the repo."""
+    try:
+        from unsloth_zoo.device_map_planner import build_meta_model
+        return "config" in inspect.signature(build_meta_model).parameters
+    except Exception:
+        return False
+
+
+def planner_text_config(config, model_name):
+    """A copy of a text_only decoder's config for the planner, which may write to it. A nested config has no repo name, and the planner needs one to find a decoder class in the repo's code."""
+    config = copy.deepcopy(config)
+    if not getattr(config, "_name_or_path", None):
+        config._name_or_path = model_name
+    return config
 
 
 def auto_block_swap_last_plan():
@@ -3119,7 +3138,8 @@ def _offline_quantize_to_fp8(
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    version = _fp8_source_version(source, revision, token)
+    cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3143,7 +3163,8 @@ def _offline_quantize_to_fp8(
             else "auto"
         )
         load_kwargs = dict(
-            torch_dtype = "auto",
+            # torchao converts while loading: its row mode takes bfloat16 only, and "auto" keeps a float32 / float16 repo.
+            torch_dtype = torch.bfloat16,
             device_map = device_map,
             trust_remote_code = trust_remote_code,
         )
@@ -3197,6 +3218,31 @@ def _offline_quantize_to_fp8(
 
 
 FP8_SOURCE_FILE = "unsloth_fp8_source.json"
+
+
+def _fp8_source_version(
+    source,
+    revision = None,
+    token = None,
+):
+    """Changes with the weights behind `source`: a model saved to the same folder again, or a repo's new commit,
+    must not load the FP8 copy of the old weights."""
+    if not os.path.isdir(source):
+        from transformers.utils import cached_file
+
+        # Not config._commit_hash: Transformers 4.57 leaves it None for Qwen2.5-VL. The cache path names the commit.
+        try:
+            path = cached_file(source, "config.json", revision = revision, token = token)
+        except OSError:
+            return ""
+        commit = re.search(r"[\\/]snapshots[\\/]([^\\/]+)[\\/]", path or "")
+        return f"\n{commit.group(1)}" if commit else ""
+    files = []
+    for entry in os.scandir(source):
+        if entry.name.endswith((".safetensors", ".bin", ".json", ".py")) and entry.is_file():
+            info = entry.stat()
+            files.append((entry.name, info.st_size, info.st_mtime_ns))
+    return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
 
 
 def _record_fp8_source(artifact, source, revision):
