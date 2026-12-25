@@ -5,6 +5,8 @@
 each batch are laid out as micro-batches of equal length, and losses, every gradient and the weights equal one
 process. CPU gloo, fp32, tiny random checkpoints."""
 
+from types import SimpleNamespace as NS
+
 import pytest
 import torch
 from tests.pp_gloo_train import checkpoint, same_training, train
@@ -113,18 +115,34 @@ def test_documents_of_a_packed_batch():
     assert [r[0] for r in env._document_rows(ids, labels, want, True, real)] == [5, 4]
 
 
-@pytest.mark.parametrize("rope", ["default", "longrope"])
-def test_longest_document_without_a_target_still_sets_the_rope_length(rope):
-    from types import SimpleNamespace as NS
-
+@pytest.mark.parametrize("scale", ["none", "longrope", "neftune"])
+def test_longest_document_sets_the_length_even_without_a_target(scale):
     env = _env()
-    ids = torch.arange(1, 13)[None]
+    ids = torch.arange(1, 28)[None]
     labels = ids.clone()
-    labels[0, :7] = -100
-    stage = NS(ctx = None, model = NS(config = NS(rope_scaling = {"rope_type": rope})))
-    extra = {"packed_seq_lengths": torch.tensor([7, 5])}
-    rows = env._batch_documents(NS(), stage, ids, labels, extra)
-    assert [r[0] for r in rows] == ([7, 5] if rope == "longrope" else [5])
+    labels[0, :20] = -100
+    rope = {"rope_type": "longrope" if scale == "longrope" else "default"}
+    stage = NS(ctx = None, model = NS(config = NS(rope_scaling = rope)), num_stages = 2)
+    stage.__dict__.update(n_microbatches = 4, schedule = "1f1b", schedule_auto = True)
+    trainer = NS(args = NS(neftune_noise_alpha = 5 if scale == "neftune" else None))
+    extra = {"packed_seq_lengths": torch.tensor([20, 4, 3])}
+    rows = env._batch_documents(trainer, stage, ids, labels, extra)
+    assert [r[0] for r in rows] == ([4, 3] if scale == "none" else [20, 4, 3])
+    if scale != "none":
+        options = env._document_plan(trainer, stage, False)
+        _, per_mb, plan, packed = env._window_rows(stage, [rows], **options)
+        assert packed is None and plan == [(0, 3, 3)] and per_mb == 1
+
+
+def test_filler_rows_of_a_micro_batch_stay_out_of_the_router_loss():
+    env = _env()
+    ids = torch.arange(1, 16)[None]
+    documents = [[(0, 5), (5, 4), (9, 3), (12, 2), (14, 1)]]
+    rows = env._document_rows(ids, ids.clone(), documents, True)
+    input_ids, _, extra = env._stack_group(rows, 0, 5, 3, 2, True)
+    assert input_ids.shape == (6, 5)
+    assert extra[env._REAL_TOKENS].sum(dim = 1).tolist() == [5, 4, 3, 2, 1, 0]
+    assert extra["attention_mask"][-1].tolist() == [1] * 5
 
 
 @pytest.mark.parametrize("pack", [True, False])
@@ -146,4 +164,22 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
         assert all("attention_mask" in s for s in res["seen"]), res["seen"]
     for res in two:
         assert bool(res["fold"].get("packed")) == pack, res["fold"]
+    same_training(two, one)
+
+
+def test_pp2_moe_documents_as_padded_rows_match_one_process(tmp_path):
+    # Five documents in micro-batches of two: the filler row reaches neither the loss nor the router loss.
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
+    checkpoint("qwen3_moe", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(padding_free = True, packing = False, per_device_train_batch_size = 5)
+    args["router_aux_loss_coef"] = 0.5
+    kw = dict(trainer = "sft", rows = 40, args = args, eval = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    if not any("position_ids" in s for s in one["seen"]):
+        pytest.skip("this transformers' model does not keep packed documents apart: Unsloth pads")
+    two = train(str(tmp_path), "two", path, "pp=2", 2, env = {"UNSLOTH_PP_PACK": "0"}, **kw)
+    for res in two:
+        assert not res["fold"]["packed"], res["fold"]
     same_training(two, one)

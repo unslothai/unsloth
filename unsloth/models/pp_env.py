@@ -270,7 +270,8 @@ def _plan_microbatches(
 
 
 def _pad_rows(input_ids, labels, extra, pad):
-    """`pad` copies of the first row with every label ignored (attention on, so no fully masked row)."""
+    """`pad` copies of the first row with every label ignored (attention on, so no fully masked row; the router
+    auxiliary loss counts none of their tokens)."""
     if not pad:
         return input_ids, labels, extra
     rows = input_ids.shape[0]
@@ -281,7 +282,9 @@ def _pad_rows(input_ids, labels, extra, pad):
     out = {}
     for key, value in extra.items():
         if isinstance(value, torch.Tensor) and value.dim() and value.shape[0] == rows:
-            filler = torch.ones_like(take(value)) if key == "attention_mask" else take(value)
+            filler = take(value)
+            if key in ("attention_mask", _REAL_TOKENS):
+                filler = torch.full_like(filler, int(key == "attention_mask"))
             value = torch.cat([value, filler])
         out[key] = value
     labels = torch.cat([labels, torch.full_like(take(labels), -100)])
@@ -1149,7 +1152,7 @@ def _document_rows(
     """Each document of a packed batch as a row of its own, as _window_rows lists them: (length, input_ids [1, n],
     labels [1, n], {"attention_mask"}). Its first token is never a target (the token before it is another
     document's). Documents without any target add nothing to the loss and are left out, unless the router auxiliary
-    loss counts their tokens or RoPE takes its frequencies from the longest document. `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
+    loss counts their tokens or the longest document sets a scale (_batch_length_matters). `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
     collator appended as a document of its own is dropped."""
     if real is not None:
         used = real.sum(dim = 1).tolist()  # padding is a tail
@@ -1877,8 +1880,16 @@ def _stack_packed(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
-def _stack_group(rows, start, end, m, per_mb):
-    """Rows [start, end) padded to their longest, plus fully masked filler rows to m whole micro-batches."""
+def _stack_group(
+    rows,
+    start,
+    end,
+    m,
+    per_mb,
+    real_tokens = False,
+):
+    """Rows [start, end) padded to their longest, plus filler rows to m whole micro-batches. `real_tokens`: as for
+    _stack_packed, here to leave out filler rows that share a micro-batch with real ones."""
     group = rows[start:end]
     if group:
         length = max(r[0] for r in group)
@@ -1899,6 +1910,8 @@ def _stack_group(rows, start, end, m, per_mb):
                 for k, v in rows[0][3].items()
             },
         )
+    if real_tokens and "attention_mask" in extra:
+        extra[_REAL_TOKENS] = extra["attention_mask"].to(torch.int64)
     pad = m * per_mb - input_ids.shape[0]
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
@@ -1968,19 +1981,24 @@ def _pp_window_step(
         for start, end, m in plan:
             if aux:
                 _refuse_split_router_aux(stage, m)
-            input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb)
+            input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
 
 
+def _batch_length_matters(trainer, stage):
+    """Length dependent RoPE and NEFTune's noise both scale with the longest document of the batch."""
+    noise = getattr(getattr(trainer, "args", None), "neftune_noise_alpha", None)
+    return bool(noise) or _length_dependent_rope(stage)
+
+
 def _document_plan(trainer, stage, aux):
     """How a window's rows may be regrouped (_window_rows): the router auxiliary loss is formed over all rows of
-    one schedule step, and length dependent RoPE takes its frequencies from the longest document, so those run as
-    one step; that RoPE and NEFTune's length-scaled noise also keep every document a row of its own."""
-    rope = _length_dependent_rope(stage)
-    noise = bool(getattr(trainer.args, "neftune_noise_alpha", None))
-    return {"one_step": bool(aux or rope), "pack": not (rope or noise)}
+    one schedule step, so it needs one step; what depends on the longest document (_batch_length_matters) needs
+    every document as a row of its own, padded to that length."""
+    whole = _batch_length_matters(trainer, stage)
+    return {"one_step": bool(aux or whole), "pack": not whole}
 
 
 class _pp_step_context:
@@ -2160,7 +2178,7 @@ def _batch_documents(trainer, stage, input_ids, labels, extra):
         input_ids,
         labels,
         found,
-        keep_unlabelled = _router_aux_on(trainer, stage) or _length_dependent_rope(stage),
+        keep_unlabelled = _router_aux_on(trainer, stage) or _batch_length_matters(trainer, stage),
         real = extra.get(_REAL_TOKENS),
     )
 
@@ -2258,7 +2276,8 @@ def _pp_eval_documents(trainer, stage, documents, count):
         batches = [(_stack_packed(rows, m, width, where, floor, moe), max(m, floor), m)]
     else:
         batches = [
-            (_stack_group(rows, start, end, m, per_mb), m, end - start) for start, end, m in plan
+            (_stack_group(rows, start, end, m, per_mb, aux), m, end - start)
+            for start, end, m in plan
         ]
     total = 0
     for (input_ids, labels, extra), m, real in batches:
