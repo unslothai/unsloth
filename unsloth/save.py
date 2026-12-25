@@ -10558,7 +10558,10 @@ def _unsloth_save_torchao_with_given_config(
     staging = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = staging_parent)
     try:
         arguments["save_directory"] = staging
-        if not isinstance(model, PeftModelForCausalLM) and not isinstance(model, PeftModel):
+        from unsloth.models.quantized_base_export import has_bnb_weights
+
+        # A merged and unloaded 4-bit / 8-bit model still holds codes, which torchao cannot quantize: write 16-bit.
+        if not isinstance(model, PeftModel) and not has_bnb_weights(model):
             model.save_pretrained(staging)
             tokenizer.save_pretrained(staging)
         else:
