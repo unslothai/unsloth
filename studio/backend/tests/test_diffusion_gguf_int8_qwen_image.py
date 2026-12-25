@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""4-bit GGUFs of Qwen-Image (2512 too) and Qwen-Image-Edit multiply in INT8 on an NVIDIA card."""
+"""4-bit GGUFs of Qwen-Image 2512 and Qwen-Image-Edit 2511 multiply in INT8 on an NVIDIA card."""
 
 import types
 
