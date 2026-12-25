@@ -518,8 +518,37 @@ class TestThePreserveThinkingLaunchDefault:
         assert kwargs_json["preserve_thinking"] is backend.preserve_thinking_default
         return backend.preserve_thinking_default
 
-    def test_qwen38_keeps_its_on_default_with_its_own_template(self, tmp_path, monkeypatch):
-        assert self._preserve(tmp_path, monkeypatch, template = None, gguf_template = THINKING_TEMPLATE)
+    @pytest.mark.parametrize("model_identifier", [QWEN38, "test"])
+    def test_a_models_own_template_decides_whatever_its_name(
+        self, tmp_path, monkeypatch, model_identifier
+    ):
+        for template, kept in ((KEEPS_TEMPLATE, True), (DROPS_TEMPLATE, False)):
+            assert (
+                self._preserve(
+                    tmp_path,
+                    monkeypatch,
+                    template = None,
+                    gguf_template = template,
+                    model_identifier = model_identifier,
+                )
+                is kept
+            )
+
+    def test_a_template_that_always_thinks_is_launched_with_it_too(self, tmp_path, monkeypatch):
+        backend, cmd = _launched(
+            tmp_path,
+            monkeypatch,
+            os_label = "linux",
+            vendor = "nvidia",
+            modern = True,
+            template = None,
+            gguf_template = "<think></think>" + KEEPS_TEMPLATE.replace("enable_thinking", "false"),
+        )
+        assert backend.reasoning_always_on and backend.preserve_thinking_default
+        assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {
+            "preserve_thinking": True
+        }
+        assert "--reasoning" not in cmd
 
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)
@@ -541,7 +570,7 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = [flag],
         )
 
@@ -559,7 +588,7 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = ["--reasoning-preserve", "--no-reasoning-preserve"],
         )
 
@@ -582,7 +611,7 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = ["--reasoning-preserve"],
         )
 

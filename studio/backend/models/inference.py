@@ -2070,7 +2070,7 @@ class _InferenceRuntimeFields(BaseModel):
     )
     preserve_thinking_default: bool = Field(
         False,
-        description = "Default preserve_thinking value resolved for the active model family",
+        description = "Default preserve_thinking value resolved for the active chat template",
     )
     reasoning_effort_default: Optional[str] = Field(
         None,

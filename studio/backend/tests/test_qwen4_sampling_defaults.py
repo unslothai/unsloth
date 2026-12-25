@@ -36,7 +36,8 @@ QWEN4_IDS = [
 PRESERVE_TEMPLATE = (
     "{%- for message in messages %}{{- message.content }}{%- endfor %}\n"
     "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
-    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+    "{%- for m in messages %}{%- if preserve_thinking is undefined or preserve_thinking %}"
+    "{{- m.reasoning_content }}{%- endif %}{%- endfor %}"
 )
 
 
@@ -101,21 +102,30 @@ def test_qwen4_defaults_preserve_thinking_on(model_id):
     assert flags["preserve_thinking_default"] is True
 
 
-@pytest.mark.parametrize("model_id", ["org/qwen40-test", "org/myqwen4-test", "org/qwen3-4b-test"])
-def test_preserve_thinking_default_stays_family_scoped(model_id):
+def test_preserve_thinking_default_follows_the_template_not_the_name():
     from core.inference.llama_cpp import detect_reasoning_flags
 
-    flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
+    drops = PRESERVE_TEMPLATE.replace(
+        "preserve_thinking is undefined or preserve_thinking", "preserve_thinking"
+    )
+    # Keeps the thoughts whatever the argument says, so there is nothing to turn on.
+    fixed = PRESERVE_TEMPLATE.replace(
+        "preserve_thinking is undefined or preserve_thinking", "true or preserve_thinking"
+    )
+    for model_id in ("org/qwen4-test-gguf", "org/qwen40-test", None):
+        for template, on in ((PRESERVE_TEMPLATE, True), (drops, False), (fixed, False)):
+            flags = detect_reasoning_flags(template, model_id)
+            assert flags["supports_preserve_thinking"] is True
+            assert flags["preserve_thinking_default"] is on, (model_id, template)
 
 
 EFFORT_TEMPLATE = (
     "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\n"
     "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
-    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort not in ['xhigh', 'high', 'low'] %}"
+    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort is defined and reasoning_effort not in ['xhigh', 'high', 'low'] %}"
     "{{- raise_exception('Supported efforts are xhigh, high, low and off.') }}{%- endif %}\n"
-    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+    "{%- for m in messages %}{%- if preserve_thinking is undefined or preserve_thinking %}"
+    "{{- m.reasoning_content }}{%- endif %}{%- endfor %}"
 )
 
 
