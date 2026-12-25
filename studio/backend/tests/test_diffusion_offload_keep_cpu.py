@@ -82,6 +82,9 @@ def test_the_text_encoder_leaves_before_an_input_picture_is_encoded(monkeypatch)
     pipe.vae(torch.ones(1, 8))
     pipe.text_encoder(torch.ones(1, 8))
     assert left == []
+    # a decode: the stock hook alone sends the denoiser away, and keeps the freed memory for the VAE
+    evicted = getattr(pipe.vae._hf_hook, dm._EVICTS_ATTR)
+    assert [h.model for h in evicted] == [pipe.text_encoder]
 
 
 def test_a_device_that_hands_back_new_parameters_takes_the_stock_path():

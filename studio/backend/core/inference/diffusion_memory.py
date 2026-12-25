@@ -279,11 +279,16 @@ def _wrap_cpu_offload_hooks(
                     exc,
                 )
     vae = components.get("vae")
-    if getattr(getattr(vae, "_hf_hook", None), _KEEP_ATTR, False):
-        # The stock VAE hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves
-        # before the denoise anyway.
-        others = [h for h in getattr(pipe, "_all_hooks", None) or () if h.model is not vae]
-        setattr(vae._hf_hook, _EVICTS_ATTR, others)
+    vae_hook = getattr(vae, "_hf_hook", None)
+    if getattr(vae_hook, _KEEP_ATTR, False):
+        # The stock hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves before
+        # the denoise anyway.
+        others = [
+            h
+            for h in getattr(pipe, "_all_hooks", None) or ()
+            if h.model is not vae and h is not vae_hook.prev_module_hook
+        ]
+        setattr(vae_hook, _EVICTS_ATTR, others)
     return wrapped
 
 
