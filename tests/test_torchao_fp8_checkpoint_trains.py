@@ -64,7 +64,8 @@ def _checkpoint(folder, mode):
         dtype = torch.bfloat16,
         quantization_config = TorchAoConfig(loader_utils._get_torchao_fp8_config(mode)),
     )
-    model.save_pretrained(folder / mode)
+    # Transformers 4.57 cannot read the safetensors form newer torchao versions write.
+    model.save_pretrained(folder / mode, safe_serialization = False)
     return str(folder / mode)
 
 
