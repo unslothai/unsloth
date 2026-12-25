@@ -1963,7 +1963,6 @@ def _object_arguments(function):
 
 
 def _with_arguments(conversations, convert):
-    """Returns the input itself when convert changes no call's arguments."""
     changed = False
     result = []
     for conversation in conversations:
@@ -2059,7 +2058,6 @@ def _without_null_keys(schema, names = False):
 
 
 def _with_clean_parameters(tool):
-    """Drops the None parameters; the other fields stay, as a template may read them."""
     if not isinstance(tool, dict):
         return tool
     if isinstance(tool.get("function"), dict):
@@ -2098,7 +2096,7 @@ def _function_and_properties(tool):
 
 
 def _without_dataset_nulls(conversations, tools):
-    """Drops the Nones datasets adds to tools and calls. Other Nones stay: the author may mean them."""
+    """Drops the Nones datasets add to tools and calls; other Nones stay, as the author may mean them."""
     schemas, declared = {}, {}
 
     def convert(function):

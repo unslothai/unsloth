@@ -262,7 +262,7 @@ _WRITTEN_CALLS = [
 @pytest.mark.parametrize("name", ["gemma4_template", "qwen25_template", "qwen3_template"])
 @pytest.mark.parametrize("tools_in_dataset", [True, "as JSON text", False])
 def test_dataset_rows_render_as_they_were_written(fixed, name, tools_in_dataset):
-    # datasets gives every definition and call the parameters of all the tools, None where it had none.
+    # Dataset.from_list fills in None for the keys other rows have.
     lights_off = _tool("lights_off", [])
     if not tools_in_dataset:
         del lights_off["function"]["parameters"]
@@ -305,7 +305,7 @@ _FREE["function"]["parameters"] = {"type": "object", "additionalProperties": Tru
     ],
 )
 def test_nulls_the_author_wrote_stay(fixed, tools):
-    # An SDK export has None in its definitions, and some templates print those fields unchecked.
+    # SDK exports put None in definitions, which some templates print unchecked.
     tools = [{**t, "function": {"description": None, **t["function"]}} for t in tools]
     render = importlib.import_module(_MODULES[0]).render_jinja_template
     template = MISREADS["encodes twice"] + (
@@ -334,7 +334,6 @@ def test_a_tool_without_parameters_stays_without(fixed):
 
 @pytest.mark.parametrize("parameters", [{}, {"parameters": None}, {"parameters": {}}])
 def test_calls_of_a_tool_without_parameters_lose_every_null(fixed, parameters):
-    # The row lists only this tool: nothing in it names the parameters of the other rows' tools.
     lights_off = {"type": "function", "function": {"name": "lights_off", **parameters}}
     render = functools.partial(
         _tokenizer(_template("qwen3_template")).apply_chat_template,
