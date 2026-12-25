@@ -197,5 +197,6 @@ def test_the_advice_without_a_desktop_is_not_another_install(monkeypatch, tmp_pa
     capability = sandbox_windows_mxc.capability_snapshot(
         execution_kind = "python", selected_executable = str(tmp_path / "python.exe")
     )
-    assert "signed-in desktop" in capability.remediation
+    assert capability.reason.startswith("Start Unsloth in a signed-in Windows session")
+    assert "signed-in Windows session" in capability.remediation
     assert "Install the pinned" not in capability.remediation

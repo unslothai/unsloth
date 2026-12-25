@@ -38,8 +38,8 @@ NO_BUILTIN_CONTAINER_REASON = (
     "This Windows has no built-in container (BaseContainer), and the fallback sandbox is off."
 )
 NO_DESKTOP_REASON = (
-    "Unsloth runs without a desktop here (as a service or a scheduled task), and Windows does not let "
-    "this Python start in the sandbox there."
+    "Start Unsloth in a signed-in Windows session: it runs as a service or a scheduled task now, and "
+    "Windows does not let this Python start in the sandbox without a desktop."
 )
 
 

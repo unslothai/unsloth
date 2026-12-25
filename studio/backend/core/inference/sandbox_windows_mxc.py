@@ -113,8 +113,8 @@ def capability_snapshot(
         )
     elif reason == mxc_probe.NO_DESKTOP_REASON:
         remediation = (
-            "Start Unsloth from a signed-in desktop session instead of as a service or a scheduled task. "
-            "Installing the MXC runtime again does not change this."
+            "Start Unsloth in a signed-in Windows session. Installing the MXC runtime again does not "
+            "change this."
         )
     elif not mxc_runtime.selected_pin().has_host_prep:
         remediation = (

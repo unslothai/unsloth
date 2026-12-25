@@ -40,6 +40,10 @@ type CapabilityApi = {
     attempts?: number;
     delayMs?: number;
   }) => Promise<SandboxCapability | null>;
+  watchSandboxCheck: (
+    show: (checking: boolean) => void,
+    delayMs?: number,
+  ) => () => void;
 };
 
 const json = (body: unknown, status = 200) =>
@@ -118,6 +122,36 @@ test("an older server (404) or a failed check leaves the capability unknown", as
     throw new Error("offline");
   });
   assert.equal(await api.loadSandboxCapability(), null);
+});
+
+test("a chat says that the sandbox is being checked only while a slow check runs", async () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  let answer: (response: Response) => void = () => {};
+  const { api } = loadCapabilityApi(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const seen: boolean[] = [];
+  const show = (checking: boolean) => {
+    seen.push(checking);
+  };
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true]);
+  answer(json(LINUX_UNAVAILABLE));
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  // Known now: nothing flashes on the next message.
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  // The run ended first.
+  api.forgetSandboxCapability();
+  api.watchSandboxCheck(show, 5)();
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
 });
 
 test("a setup the server did not name cannot be run, whatever the flag says", async () => {

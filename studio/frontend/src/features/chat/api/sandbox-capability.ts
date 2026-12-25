@@ -184,6 +184,28 @@ export function loadSandboxCapability({
   return request;
 }
 
+/** Tells ``show`` while the backend's sandbox check, which a chat with code tools waits for, takes
+ *  longer than ``delayMs``. Returns a stop function. */
+export function watchSandboxCheck(
+  show: (checking: boolean) => void,
+  delayMs = 1000,
+): () => void {
+  let live = true;
+  let shown = false;
+  const timer = setTimeout(() => {
+    shown = true;
+    show(true);
+  }, delayMs);
+  const stop = () => {
+    if (!live) return;
+    live = false;
+    clearTimeout(timer);
+    if (shown) show(false);
+  };
+  void loadSandboxCapability().then(stop);
+  return stop;
+}
+
 const PENDING_RETRY_MS = 1500;
 
 /** A forced read that retries a few times while the backend is still "unknown". */
