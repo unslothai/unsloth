@@ -17,4 +17,5 @@ self.onmessage = async ({ data: { file, password } }: MessageEvent<{ file: Blob;
 };
 void import("unpdf")
   .then(({ getResolvedPDFJS }) => getResolvedPDFJS())
-  .then(() => self.postMessage({ ready: true }));
+  .then(() => true, () => false)
+  .then((ready) => self.postMessage({ ready }));

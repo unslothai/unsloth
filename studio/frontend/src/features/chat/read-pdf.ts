@@ -5,9 +5,9 @@ import type { PdfText } from "./pdf-text";
 
 const START_TIMEOUT_MS = 10_000;
 
-type Reply = { ready?: true; read?: PdfText; error?: { name: string; message: string; code?: number } };
+type Reply = { ready?: boolean; read?: PdfText; error?: { name: string; message: string; code?: number } };
 
-function readInWorker(file: Blob, password?: string): Promise<PdfText> {
+function readInWorker(file: Blob, password?: string, signal?: AbortSignal): Promise<PdfText> {
   return new Promise((resolve, reject) => {
     let worker: Worker | undefined;
     const end = () => {
@@ -19,6 +19,10 @@ function readInWorker(file: Blob, password?: string): Promise<PdfText> {
       import("./pdf-text").then(({ readPdfText }) => readPdfText(file, password)).then(resolve, reject);
     };
     const timer = setTimeout(readHere, START_TIMEOUT_MS);
+    signal?.addEventListener("abort", () => {
+      end();
+      reject(signal.reason);
+    });
     try {
       worker = new Worker(new URL("./pdf-text.worker.ts", import.meta.url), { type: "module" });
     } catch {
@@ -31,6 +35,8 @@ function readInWorker(file: Blob, password?: string): Promise<PdfText> {
         clearTimeout(timer);
         worker!.onerror = null;
         worker!.postMessage({ file, password });
+      } else if (ready === false) {
+        readHere();
       } else if (read) {
         end();
         resolve(read);
@@ -47,13 +53,13 @@ const MAX_WORKERS = 2;
 let reading = 0;
 const waiting: (() => void)[] = [];
 
-/** Reads a PDF's text in a worker of its own: on this thread a long one freezes the page, and a damaged one that
- *  PDF.js never finishes freezes it for good. Where no worker starts, it is read here. */
-export async function readPdf(file: Blob, password?: string): Promise<PdfText> {
+/** A worker of its own, because PDF.js never finishes some damaged files. Where none starts, the PDF is read here. */
+export async function readPdf(file: Blob, password?: string, signal?: AbortSignal): Promise<PdfText> {
   if (reading < MAX_WORKERS) reading++;
   else await new Promise<void>((next) => waiting.push(next));
   try {
-    return await readInWorker(file, password);
+    signal?.throwIfAborted();
+    return await readInWorker(file, password, signal);
   } finally {
     const next = waiting.shift();
     if (next) next();

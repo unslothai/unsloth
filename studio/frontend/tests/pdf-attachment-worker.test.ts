@@ -9,7 +9,7 @@ import { registerStoreStubResolver } from "./helpers/kit.ts";
 registerStoreStubResolver();
 
 type Reply = (data: unknown) => void;
-type Start = "runs" | "fails" | "refused" | "never finishes";
+type Start = "runs" | "fails" | "refused" | "lacks PDF.js" | "never finishes";
 
 // The worker's module talks through `self`: give it one, and keep the handler it installs.
 const page = globalThis as unknown as Record<string, unknown>;
@@ -35,7 +35,7 @@ function installWorker(start: Start): void {
       if (start === "refused") throw new Error("Refused by the content security policy");
       this.#log.url = String(url);
       made.push(this.#log);
-      setTimeout(() => (start === "fails" ? this.onerror?.() : this.onmessage?.({ data: { ready: true } })));
+      setTimeout(() => (start === "fails" ? this.onerror?.() : this.onmessage?.({ data: { ready: start !== "lacks PDF.js" } })));
     }
     postMessage(data: unknown) {
       this.#log.jobs++;
@@ -106,19 +106,27 @@ test("a locked PDF read in a worker still asks for its password", async () => {
   assert.deepEqual(made.map(({ jobs, ended }) => [jobs, ended]), [[1, true], [1, true]]);
 });
 
-for (const start of ["fails", "refused"] as const) {
-  test(`a worker that ${start === "fails" ? "fails to load" : "is refused"} leaves PDFs readable`, async () => {
+for (const start of ["fails", "refused", "lacks PDF.js"] as const) {
+  test(`PDFs stay readable when the worker ${start}`, async () => {
     installWorker(start);
     assert.equal(await extractPdfAttachmentText(pdf("Sales")), text("Sales"));
-    assert.deepEqual(made.map(({ jobs, ended }) => [jobs, ended]), start === "fails" ? [[0, true]] : []);
+    assert.deepEqual(made.map(({ jobs, ended }) => [jobs, ended]), start === "refused" ? [] : [[0, true]]);
   });
 }
 
-test("a PDF that is never finished does not hold up the next one", async () => {
+test("a PDF that is never finished gives its worker to the next one once removed", async () => {
   installWorker("never finishes");
-  void extractPdfAttachmentText(pdf("Damaged"));
+  const removals = [1, 2, 3].map(() => new AbortController());
+  const reads = removals.map(({ signal }) => assert.rejects(extractPdfAttachmentText(pdf("Damaged"), { signal }), { name: "AbortError" }));
   await new Promise((done) => setTimeout(done, 20));
-  assert.deepEqual(made.map(({ jobs }) => jobs), [1]);
+  assert.deepEqual(made.map(({ jobs, ended }) => [jobs, ended]), [[1, false], [1, false]]);
+  const started = made;
   installWorker("runs");
-  assert.equal(await extractPdfAttachmentText(pdf("Sales")), text("Sales"));
+  removals[2]!.abort();
+  const next = extractPdfAttachmentText(pdf("Sales"));
+  removals[0]!.abort();
+  assert.equal(await next, text("Sales"));
+  removals[1]!.abort();
+  await Promise.all(reads);
+  assert.deepEqual([started.map(({ ended }) => ended), made.length], [[true, true], 1]);
 });

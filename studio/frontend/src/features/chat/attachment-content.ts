@@ -1707,10 +1707,10 @@ const UNREAD_SCANS_NOTE = "[Some scanned pages could not be read, so their text 
 
 export async function extractPdfAttachmentText(
   file: File,
-  { password, onUnread }: { password?: string; onUnread?: (reason: string) => void } = {},
+  { password, onUnread, signal }: { password?: string; onUnread?: (reason: string) => void; signal?: AbortSignal } = {},
 ): Promise<string> {
   assertDocumentAttachmentSize(file, "PDF");
-  const { text, notes, hasScannedPage } = await readPdf(file, password);
+  const { text, notes, hasScannedPage } = await readPdf(file, password, signal);
   const withNotes = (body: string) => [body, notes].filter(Boolean).join("\n\n");
   let unreadScans = false;
   if (hasScannedPage) {
