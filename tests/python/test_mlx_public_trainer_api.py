@@ -1569,6 +1569,7 @@ def test_mlx_torch_cuda_current_memory_never_exceeds_peak():
 
     held = mx.ones((64 * 1024,))
     mx.eval(held)
+    mx.synchronize()  # eval can return before the 4 byte scalar behind mx.ones is freed
     assert 0 < torch.cuda.memory_reserved() <= torch.cuda.max_memory_reserved()
     assert torch.cuda.max_memory_allocated() >= mx.get_peak_memory()
 
