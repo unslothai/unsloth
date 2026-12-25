@@ -1691,6 +1691,7 @@ def test_vk_situ_inkling2_on_strix_halo(tmp_path, monkeypatch, x86, system, lib)
     [
         (["AMD Radeon(TM) 8060S Graphics"], True),
         (["AMD Radeon Graphics (RADV GFX1151)"], True),
+        (["AMD Radeon Graphics (RADV STRIX_HALO)"], True),  # Mesa 26
         (["AMD Radeon(TM) 8050S Graphics"], True),
         (["AMD Radeon 780M Graphics (RADV PHOENIX)"], False),
         (["AMD Radeon AI PRO R9700 (RADV GFX1201)"], False),
