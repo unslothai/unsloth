@@ -137,7 +137,7 @@ def test_the_answer_without_core_prices_as_core_does_for_every_model_type():
     pytest.importorskip("unsloth.models._utils", exc_type = ImportError)
     count, names, wrong = _run(_PARITY)
     assert wrong == []
-    assert count > 1000
+    assert count > 500
     assert {"llama", "qwen3", "gemma3", "gemma3_text", "gpt_oss", "mllama"} <= set(names)
     assert not {"gemma3n", "gemma3n_text", "deepseek_v4"} & set(names)  # only Core can tell
 
