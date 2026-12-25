@@ -604,6 +604,9 @@ def activate_transformers_for_subprocess(model_name: str, hf_token: str | None =
             )
         if _VENV_T4_457_DIR not in sys.path:
             sys.path.insert(0, _VENV_T4_457_DIR)
+        # huggingface_hub 0.x fails every download when an old docker run line or notebook still sets this.
+        if importlib.util.find_spec("hf_transfer") is None:
+            os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
         logger.info(
             "Prepended transformers %s venv to sys.path from %s",
             TRANSFORMERS_457_VERSION,
