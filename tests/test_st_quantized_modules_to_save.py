@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""modules_to_save on a bitsandbytes layer: the layer is trained as a plain linear, since packed codes cannot be."""
 
 import pytest
 import torch
@@ -93,7 +92,6 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
     assert copies and all(p.requires_grad and p.is_floating_point() for p in copies.values())
     trained_in = torch.float32 if dtype == torch.float16 else dtype
     assert {p.dtype for p in copies.values()} == {trained_in}
-    # It starts from the 4-bit values, and hidden states keep their dtype outside autocast.
     torch.testing.assert_close(_encode(model), want, atol = 1e-2, rtol = 0)
 
     encoder = model[0].auto_model
@@ -125,7 +123,6 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
 
 @pytest.mark.parametrize("bits", [4, 8])
 def test_plain_peft_on_a_quantized_decoder(bits):
-    """FastModel hands its models to PEFT the same way; layers without a bias."""
     from peft import LoraConfig, get_peft_model
     from transformers import BitsAndBytesConfig, LlamaConfig, LlamaForCausalLM
     import tempfile

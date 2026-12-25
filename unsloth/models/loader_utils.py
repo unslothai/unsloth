@@ -4603,7 +4603,6 @@ def _become_dense_linear(module, weight):
 
 
 def _dequantize_bnb_linear_(module):
-    """Make a bitsandbytes linear a plain nn.Linear in its compute dtype; it still answers in the dtype it is given."""
     from peft.utils.integrations import dequantize_module_weight
     from .llama import _keep_input_dtype
 

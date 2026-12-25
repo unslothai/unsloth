@@ -490,7 +490,6 @@ def _cast_output_to_input_dtype(module, args, output):
 
 
 def _keep_input_dtype(module) -> None:
-    """`module` takes any floating dtype and answers in it, for the layers after it."""
     if _cast_inputs_to_weight_dtype not in module._forward_pre_hooks.values():
         module.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
     if _cast_output_to_input_dtype not in module._forward_hooks.values():
