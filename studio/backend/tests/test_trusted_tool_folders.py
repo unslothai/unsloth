@@ -356,6 +356,42 @@ class TestSaving:
             trusted.set_trusted_tool_folders([str(folder)])
         assert store == {}
 
+    def test_the_refusal_names_what_to_remove(self, scratch, store):
+        folder = scratch / "tools"
+        (folder / "app").mkdir(parents = True)
+        (folder / "app" / ".env").write_text("x")
+        with pytest.raises(ValueError) as refused:
+            trusted.set_trusted_tool_folders([str(folder)])
+        named = os.path.join("app", ".env")
+        assert str(refused.value) == (
+            f"Folder 1 cannot be trusted: it holds {named} (named like a credential)."
+        )
+        for index in range(trusted._NAMED_ENTRIES):
+            (folder / f"d{index}").mkdir()
+            (folder / f"d{index}" / ".env").write_text("x")
+        with pytest.raises(ValueError, match = r"and more\.$") as refused:
+            trusted.set_trusted_tool_folders([str(folder)])
+        assert str(refused.value).count("named like a credential") == trusted._NAMED_ENTRIES
+        assert store == {}
+
+    def test_the_refusal_of_a_large_folder_says_only_that(self, scratch, store, monkeypatch):
+        monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_LIMIT", 3)
+        for index in range(4):
+            (scratch / f"f{index}.txt").touch()
+        with pytest.raises(ValueError, match = "it holds more than 3 files and folders"):
+            trusted.set_trusted_tool_folders([str(scratch)])
+        assert store == {}
+
+    @pytest.mark.skipif(sys.platform in ("darwin", "win32"), reason = "names there are Unicode")
+    def test_a_name_that_is_not_utf8_can_be_shown(self, scratch):
+        folder = os.fsencode(scratch / "tools")
+        os.makedirs(os.path.join(folder, b"\xff"))
+        with open(os.path.join(folder, b"\xff", b".env"), "w"):
+            pass
+        with pytest.raises(ValueError) as refused:
+            trusted.set_trusted_tool_folders([os.fsdecode(folder)])
+        str(refused.value).encode("utf-8")
+
     @pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason = "case-insensitive volumes")
     def test_refuses_the_studio_home_in_another_case(self, scratch, monkeypatch, store):
         home = scratch / "studio-home"
