@@ -298,9 +298,35 @@ def test_a_chat_deleted_before_its_batch_is_not_embedded(conn, encoded, monkeypa
     archive.note_branch("deleted", turns, early = True)
     archive._start_prewarm()
     _end_gap()
-    assert len(encoded) == (archive._PREWARM_BATCH if when == "batch" else 0)
+    assert len(encoded) == (1 if when == "batch" else 0)
     assert not archive._noted_branches
     assert _rows(conn, "deleted") == ([], [])
+
+
+@pytest.mark.parametrize(
+    "seconds, early, most",
+    [(0.001, True, 4), (0.06, True, 3), (0.15, True, 1), (0.5, False, 1), (0.5, True, 0)],
+)
+def test_a_batch_takes_what_the_embedder_does_in_time(conn, monkeypatch, seconds, early, most):
+    """A new message waits for the batch in flight. Too slow for that: as without the early start."""
+    spent, batches = [0.0], []
+    clock = SimpleNamespace(monotonic = lambda: time.monotonic() + spent[0], sleep = time.sleep)
+    real = embeddings.encode_with_identity
+
+    def encode(texts, **kwargs):
+        batches.append(len(texts))
+        spent[0] += seconds * len(texts)
+        return real(texts, **kwargs)
+
+    monkeypatch.setattr(embeddings, "encode_with_identity", encode)
+    monkeypatch.setattr(archive, "time", clock)
+    turns = _chat(LINE - 600)
+    _save_thread("sized", turns)
+    archive.note_branch("sized", turns, early = early)
+    archive._start_prewarm()
+    _end_gap()
+    assert batches[0] == 1 and max(batches) == max(most, 1)
+    assert sum(batches) == (len(turns) // 2 if most else 2)
 
 
 def test_the_chat_belongs_to_the_account_that_noted_it(conn, monkeypatch):

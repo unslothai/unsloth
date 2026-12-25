@@ -33,8 +33,12 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# Background embedding waits for idle inference; small batches bound a new generation's wait.
+# Background embedding waits for idle inference. A new generation waits for the batch in flight, so a
+# batch takes the chunks the embedder does in about this long: one at first, never more than the cap.
 _PREWARM_BATCH = 4
+_PREWARM_BATCH_S = 0.2
+# Before a chat's first compaction, an embedder this slow for a chunk, twice in a row, is left alone.
+_EARLY_MAX_CHUNK_S = 0.3
 _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
@@ -795,13 +799,17 @@ def _prewarm_thread(
                     return
             finally:
                 _early_loading.clear()
-        _prewarm_turns(thread_id, messages, stopped, model)
+        _prewarm_turns(thread_id, messages, stopped, model, early)
     except embeddings.EmbedderTimeoutError as exc:
         _rest_embedder(exc, model)
 
 
 def _prewarm_turns(
-    thread_id: str, messages: list[dict], stopped: Callable[[], bool], model: str
+    thread_id: str,
+    messages: list[dict],
+    stopped: Callable[[], bool],
+    model: str,
+    early: bool = False,
 ) -> None:
     from core.inference.context_window import group_turns
 
@@ -816,7 +824,20 @@ def _prewarm_turns(
     chunk_limit = embeddings.chunk_tokens(model)
     conn = rag_db.get_connection()
     try:
-        budget, todo, done = _PREWARM_MAX_CHUNKS, [], 0
+        budget, todo, done, size, slow = _PREWARM_MAX_CHUNKS, [], 0, 1, 0
+
+        def embed(least: int) -> None:
+            nonlocal todo, done, size, slow
+            while len(todo) >= least and wanted() and _embedder_free():
+                batch, todo = todo[:size], todo[size:]
+                began = time.monotonic()
+                done += _prewarm_batch(model, identity, batch)
+                each = max(time.monotonic() - began, 1e-3) / len(batch)
+                slow = slow + 1 if each > _EARLY_MAX_CHUNK_S else 0
+                if early and slow == 2:
+                    raise _GapClosed
+                size = min(_PREWARM_BATCH, max(1, int(_PREWARM_BATCH_S / each)))
+
         for group in group_turns(messages):
             if _gap_closed() or stopped() or budget <= 0:
                 break
@@ -831,12 +852,8 @@ def _prewarm_turns(
             misses = [t for t, v in zip(texts, _cached_vectors(identity, texts)) if v is None]
             todo += misses[:budget]
             budget -= len(misses)
-            while len(todo) >= _PREWARM_BATCH and wanted():
-                done += _prewarm_batch(model, identity, todo[:_PREWARM_BATCH])
-                todo = todo[_PREWARM_BATCH:]
-        while todo and wanted():
-            done += _prewarm_batch(model, identity, todo[:_PREWARM_BATCH])
-            todo = todo[_PREWARM_BATCH:]
+            embed(_PREWARM_BATCH)
+        embed(1)
     except _GapClosed:
         pass
     finally:
@@ -885,8 +902,6 @@ def _embedder_free() -> bool:
 
 
 def _prewarm_batch(model: str, identity: str, texts: list[str]) -> int:
-    if not _embedder_free():
-        return 0
     vectors, got = embeddings.encode_with_identity(texts, model_name = model, normalize = True)
     if got != identity:
         # The embedder changed under us; the next request's archive re-embeds in the new space.
