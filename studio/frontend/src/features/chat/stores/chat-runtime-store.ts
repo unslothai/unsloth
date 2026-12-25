@@ -5817,6 +5817,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       forgetUnsentTemporaryChat();
       get().applyThreadScopedSettings(null, null);
     }
+    temporaryPillEdits.clear();
     set(clearDraftChatSettings);
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
