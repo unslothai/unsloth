@@ -517,12 +517,13 @@ def test_block_compile_stays_on_where_it_is_proven(family, monkeypatch, capsys):
 
 
 def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
-    """Qwen3.5-MoE ran over stages without checkpointing and without compiled blocks only: no refusal for its default run."""
+    """gpt-oss ran over stages without compiled blocks only: no refusal for its default run."""
     caps, _ = _query()
     monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
-    model = _compiled_model("qwen3_5_moe")
+    model = _compiled_model("gpt_oss")
+    model.config._attn_implementation = "eager"
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), object, model, None))
