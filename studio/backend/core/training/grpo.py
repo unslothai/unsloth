@@ -103,10 +103,8 @@ def _holds_json_dicts(answer: Any) -> bool:
 
 def _answer_text(value: Any, column: Any = None) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
-    if isinstance(column, _AutoCompletion) and not isinstance(value, str):
-        if isinstance(value, (list, tuple)) and len(value) == 1:
-            return _final_assistant(value) or ""
-        return ""
+    if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
+        return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
     if isinstance(value, dict) and "content" not in value:

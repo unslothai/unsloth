@@ -644,6 +644,10 @@ def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
         explicit, _, _ = g.build_prompt_dataset(labeled, answer_column = "completion")
         assert explicit[0]["answer"] == "#### 14"
 
+    numbers = _dataset([{"prompt": "Double 7", "completion": 14}])
+    mapped, _, _ = g.build_prompt_dataset(numbers, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["14"]
+
     turns = (reply, prompt, reply + prompt)
     rows = _dataset([{"prompt": prompt, "completion": turn} for turn in turns])
     mapped, _, _ = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
