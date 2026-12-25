@@ -28,9 +28,9 @@ MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where whole steps were timed: (with LoRA, the base alone).
-_ROWS = {89: (32, 0)}
+_ROWS = {75: (8, 0), 86: (32, 0), 89: (32, 0), 120: (32, 0)}
 # Fewest rows, where one row is not faster than base and LoRA one by one over a whole step.
-_LEAST = {120: 2}
+_LEAST = {75: 2, 120: 2}
 _FAILED = []
 _KERNELS = {}
 _LAUNCHING = (
@@ -399,8 +399,10 @@ class _Launch:
         with _LAUNCHING:
             if low is not None:
                 last = getattr(self.scratch, "_unsloth_stream", current)
-                if last.cuda_stream != stream:
-                    current.wait_stream(last)  # its launch may still read the scratch
+                # Its launch may still read the scratch. A recorded launch only runs at the replay, and a wait inside the
+                # recording can make it fail.
+                if last.cuda_stream != stream and not torch.cuda.is_current_stream_capturing():
+                    current.wait_stream(last)
                 self.scratch._unsloth_stream = current
                 low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
                 low.rows = blocks
