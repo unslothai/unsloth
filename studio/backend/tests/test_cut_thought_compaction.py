@@ -683,6 +683,58 @@ def test_reset_restores_long_request_without_the_cut_reasoning(
     assert fitted[-1] == messages[-3]
 
 
+def test_a_resumed_thought_keeps_its_request_after_a_respawn(monkeypatch, persisted, archived):
+    import httpx
+
+    from core.inference import llama_cpp
+    from routes import inference
+    from test_llama_cpp_tool_loop import _make_backend
+
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        llama_cpp, "_archive_and_recall", lambda rows, *a, **kw: dict(conversation = rows, counts = {})
+    )
+    task = "Retain the existing CLI.\n" + "\n".join(f"Check invoice {i}." for i in range(60))
+
+    def run(server_died):
+        payload = _continuation()
+        payload.messages[0].content = task
+        _marked(_LONG_THOUGHT)
+        note, _, _ = inference._recover_cut_thought(payload)
+        dead = [httpx.ConnectError("server is down")] if server_died else []
+        sent, respawned = [], []
+        backend = _make_backend(
+            monkeypatch, [*dead, [_sse({"content": "Done"}), _finish("stop"), _done()]], sent
+        )
+        backend._effective_context_length = 2048
+        monkeypatch.setattr(backend, "_respawn_if_dead", lambda: respawned.append(1) or True)
+
+        def count(rows, *a, **kw):
+            if server_died and not respawned:
+                raise httpx.ConnectError("server is down")
+            return len(str(rows)) // 4
+
+        monkeypatch.setattr(backend, "count_chat_tokens", count)
+        list(
+            backend.generate_chat_completion_with_tools(
+                messages = inference._extract_content_parts(payload.messages)[1],
+                tools = [_WEB_SEARCH_TOOL],
+                thread_id = THREAD,
+                context_overflow = payload.context_overflow,
+                compact_context = payload.compact_context,
+                recovering_thought = note,
+                context_policy = "checkpoint",
+            )
+        )
+        assert bool(respawned) == server_died
+        return sent[-1]["messages"]
+
+    fitted = run(server_died = True)
+    assert fitted == run(server_died = False)
+    assert fitted[-1]["content"] == task
+
+
 @pytest.mark.parametrize("run", [_plain, _with_tools])
 def test_two_cuts_resume_without_repeating_the_same_work(
     monkeypatch, persisted, archived, tmp_path, run

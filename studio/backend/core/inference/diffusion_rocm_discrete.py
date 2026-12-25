@@ -14,6 +14,11 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
 # Measured on RX 9060 XT (z-image: int8 resident 13.4-18.9 s/image, bf16 streamed 190-326 s); widen per measurement.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
+# Measured on one chip only (Krea-2: R9700).
+ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {"krea-2": frozenset({"gfx1201"})}
+# With a LoRA the bf16 model stays: Z-Image-Turbo's int8 pictures were further from bf16 with one than without (LPIPS 0.079
+# against 0.044, 8 prompts, paired +0.035 [0.011, 0.057], RX 9060 XT).
+ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
 # The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
 
@@ -27,6 +32,23 @@ def _family_name(family: Any) -> str:
     return str(getattr(family, "name", family) or "").strip().lower()
 
 
+def rocm_discrete_int8_family(family: Any, target: Any) -> bool:
+    """Whether AUTO may weigh int8 against a streamed bf16 for ``family`` on ``target``'s card. Never raises."""
+    name = _family_name(family)
+    if name in ROCM_DISCRETE_MEASURED_FAMILIES:
+        return True
+    archs = ROCM_DISCRETE_ARCH_FAMILIES.get(name)
+    if not archs:
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
+    except Exception:  # noqa: BLE001 - an unreadable card keeps bf16
+        return False
+
+
 def _rocm_target(target: Any) -> bool:
     return (
         getattr(target, "device", None) == "cuda"
@@ -36,8 +58,13 @@ def _rocm_target(target: Any) -> bool:
 
 
 def _card_discrete(target: Any) -> bool:
-    """True only for a card positively classified discrete (not an APU); unreadable is False."""
+    """True only for a card positively classified discrete (not an APU), or an APU whose pool this load treats as a
+    card; unreadable is False."""
     try:
+        from .diffusion_memory import apu_pool_is_card
+
+        if apu_pool_is_card():
+            return True
         from .diffusion_layer_split_plan import _rocm_card_unified
 
         ordinal = getattr(target, "ordinal", None)
@@ -74,7 +101,7 @@ def rocm_discrete_auto_int8_reason(
         if not rocm_discrete_enabled() or not _rocm_target(target):
             return None
         name = _family_name(family)
-        if name not in ROCM_DISCRETE_MEASURED_FAMILIES:
+        if not rocm_discrete_int8_family(name, target):
             return None
         from .diffusion_memory import plan_keeps_transformer_resident
         from .diffusion_transformer_quant import TQ_INT8, native_quant_scheme

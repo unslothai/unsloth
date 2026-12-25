@@ -312,6 +312,7 @@ def _merge_base_model_name():
     assert nodes, "save.py has no _merge_base_model_name"
     namespace = {
         "get_model_name": get_model_name,
+        "get_16bit_model_name": loader_utils.get_16bit_model_name,
         "prequantized_snapshot_original": loader_utils.prequantized_snapshot_original,
     }
     exec(compile(ast.Module(nodes, []), str(source), "exec"), namespace)

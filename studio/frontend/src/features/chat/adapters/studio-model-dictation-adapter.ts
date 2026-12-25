@@ -162,12 +162,12 @@ export async function transcribeAudioBlob(
     const providersState = useExternalProvidersStore.getState();
     if (!providersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Enable connections before using custom transcription.",
+        "Model providers are turned off. Enable them before using custom transcription.",
       );
     }
     if (!providerId || !model) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
     const form = new FormData();
@@ -292,8 +292,15 @@ export interface SttDownloadStatus {
   bytes_done: number | null;
 }
 
+export type WhisperCppProblem =
+  | "pending"
+  | "not_installed"
+  | "incomplete"
+  | "failed";
+
 export interface SttEngineStatus {
   available: boolean;
+  unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
   /** resident audiocpp quant; absent for other engines */
   loaded_variant?: string | null;
@@ -362,6 +369,16 @@ export function sttEngineStatusFor(
   if (engine === "audiocpp") return status.audiocpp;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
+}
+
+export function whisperCppFallbackReason(
+  status: SttStatus,
+  model: string,
+): WhisperCppProblem | null {
+  if (sttEngineFor(model) !== "gguf" || !status.transformers?.available) {
+    return null;
+  }
+  return status.gguf?.unavailable_reason ?? null;
 }
 
 export async function validateSttModel(
@@ -594,7 +611,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       : settings.sttModel;
     if (usesExternalEndpoint && (!sessionProviderId || !sessionModel)) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
     const outcome = beginDictationSession();

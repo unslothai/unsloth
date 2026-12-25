@@ -28,6 +28,8 @@ from unsloth_cli.commands.start import (
     _SUBAGENT_INSTRUCTIONS,
     _SUBAGENT_PLAN_DESCRIPTION,
     _SUBAGENT_PLAN_INSTRUCTIONS,
+    _SUBAGENT_READ_ONLY_NOTE,
+    _SUBAGENT_REFUSED_NOTE,
     _agent_config_path,
     _claude_flags,
     _claude_local_env,
@@ -330,21 +332,19 @@ def run_local_agent(
     read_only = read_only or (
         not bypass and os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX") != "workspace-write"
     )
-    tools = (
-        "Read,Grep,Glob,ExitPlanMode"
-        if read_only
-        else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
-    )
+    tools = "Read,Grep,Glob" if read_only else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
     allowed = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_TOOLS", "default").split(",")
     if "default" not in allowed:
         tools = ",".join(t for t in tools.split(",") if t in allowed)
+    note = _SUBAGENT_READ_ONLY_NOTE if read_only else "" if bypass else _SUBAGENT_REFUSED_NOTE
     command = [
         "claude",
         "--model",
         model,
         *_claude_flags(model, settings),
         "--permission-mode",
-        "plan" if read_only else "bypassPermissions" if bypass else "acceptEdits",
+        # Not plan: it asks for a plan file these tools cannot write, and small models retry it for minutes.
+        "default" if read_only else "bypassPermissions" if bypass else "acceptEdits",
         "--print",
         "--verbose",
         "--output-format",
@@ -353,6 +353,8 @@ def run_local_agent(
         "--strict-mcp-config",
         "--tools",
         tools,
+        # As in plan mode, reads outside the project need no approval; the user's deny rules still win.
+        *([f"--allowedTools={tools}"] if read_only and tools else []),
         "--append-system-prompt",
         _SUBAGENT_PLAN_INSTRUCTIONS if read_only else _SUBAGENT_INSTRUCTIONS,
     ]
@@ -361,7 +363,7 @@ def run_local_agent(
         command,
         local_env,
         _CLAUDE_ENV_UNSET,
-        f"Task: {task}",
+        f"Task: {task}\n\n{note}" if note else f"Task: {task}",
         cancel_event,
         os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
     )

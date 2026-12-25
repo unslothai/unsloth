@@ -11,9 +11,10 @@ steps and guidance) at the batch sizes the engine admits, the on-device quality 
 
 It never runs on a user's request: any non-GET request (``diffusion_gc_settle`` work tracking) or generation-slot
 entry preempts it. Its render in flight is cancelled at the next denoise step, the size under way stores nothing, and
-it resumes in a later idle spell at the sizes still unmeasured. Verdicts persist in the race's own store, keyed by card,
-driver, toolchain and kernel sources, so later loads skip it and a version change races again. A batch call that
-would stream resident weights, release CUDA graphs or tile the VAE is refused before it runs (``memory_guard``).
+it resumes in a later idle spell at the sizes still unmeasured, from the repeats that had finished. Verdicts persist in
+the race's own store, keyed by card, driver, toolchain and kernel sources, so later loads skip it and a version change
+races again. A batch call that would stream resident weights, release CUDA graphs or tile the VAE is refused before it
+runs (``memory_guard``).
 
 Bounded on slow cards: from a measured single-image step (a user's render, else the race's own first one) it estimates
 each batched step and the whole race; a size whose step would exceed ``..._MAX_STEP_S`` is not raced, and a race over
@@ -24,6 +25,7 @@ released whenever it rests between idle spells.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import threading
@@ -81,6 +83,60 @@ def idle_seconds() -> float:
     return max(0.0, min(_IDLE_MAX_S, value))
 
 
+_COMPILES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_idle_render_compiles", default = False
+)
+
+
+def may_compile() -> bool:
+    return bool(_COMPILES.get())
+
+
+_STEPS_LEFT: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "unsloth_idle_render_steps", default = None
+)
+
+
+def step_ended() -> None:
+    left = _STEPS_LEFT.get()
+    if left is not None:
+        left[0] -= 1
+        if left[0] <= 0:
+            raise Preempted()
+
+
+@contextlib.contextmanager
+def idle_render(steps: Optional[list] = None):
+    """An idle render, not the race's: a request stops it, it is no user activity, it may compile.
+    Yields ``stopped()``, or None when busy; ``steps`` is a one-item list, counted down in place."""
+    with _COND:
+        busy = bool(_STATE["active"] or _STATE["running"] or _work_in_flight())
+        if not busy:
+            _PREEMPT.clear()
+            _STATE["running"] = True
+            started = _clock()
+    if busy:
+        yield None
+        return
+
+    def stopped() -> bool:
+        last = _STATE["last_activity"]
+        return _PREEMPT.is_set() or (last is not None and last > started)
+
+    tokens = _RACING.set(True), _COMPILES.set(True), _STEPS_LEFT.set(steps)
+    try:
+        yield stopped
+    finally:
+        _STEPS_LEFT.reset(tokens[2])
+        _COMPILES.reset(tokens[1])
+        _RACING.reset(tokens[0])
+        with _COND:
+            _STATE["running"] = False
+            _PREEMPT.clear()
+            _RENDERS.clear()
+            _COND.notify_all()
+
+
 def racing() -> bool:
     """True on the idle race's own thread: its renders neither preempt it nor count as user activity."""
     return bool(_RACING.get())
@@ -100,6 +156,7 @@ class _Job:
         "budget",
         "replan",
         "leftover",
+        "finished",
     )
 
     def __init__(self, backend: Any, state: Any, logger: Any) -> None:
@@ -119,6 +176,8 @@ class _Job:
         self.replan = False
         # Sizes the time budget left out: reported as not measured when the raced ones finish.
         self.leftover: tuple = ()
+        # Batch size -> the repeats an aborted spell finished (timings and digests, no tensors): ``run_race``.
+        self.finished: dict = {}
 
     def current(self) -> Optional[Any]:
         """The backend while this job's load is still the loaded one, else None."""
@@ -390,6 +449,12 @@ def track(cancel: Any) -> None:
             cancel.set()
 
 
+def tracked(cancel: Any) -> bool:
+    """Whether ``cancel`` is a render Studio started itself, not a user's."""
+    with _COND:
+        return cancel in _RENDERS
+
+
 def untrack(cancel: Any) -> None:
     with _COND:
         _RENDERS.discard(cancel)
@@ -535,7 +600,7 @@ def run_once(job: Any) -> dict:
         if reason is not None:
             return _not_measured(job, plan, reason)
         job.leftover = tuple(k for k in plan.get("sizes") or () if k not in fits)
-        plan = dict(plan, sizes = fits)
+        plan = dict(plan, sizes = fits, finished = job.finished)
         _PREEMPT.clear()
         started = job.decided_at if job.decided_at is not None else _clock()
         _STATE["running"] = True
@@ -651,7 +716,7 @@ def _finish(
             _set_status("pending", "a request arrived; resumes in the next idle spell")
             _log(
                 job,
-                "a request arrived mid-race; the size under way stored nothing and resumes when idle",
+                "a request arrived mid-race; the size under way resumes from its finished repeats when idle",
             )
             return dict(_STATUS)
         if isinstance(failure, RaceRefused):

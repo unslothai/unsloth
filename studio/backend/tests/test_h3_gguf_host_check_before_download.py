@@ -12,8 +12,16 @@ import pytest
 
 import core.inference.video as v
 import utils.hardware as hardware
-from core.inference import gpu_arbiter, gpu_residency, sd_cpp_backend, sd_cpp_engine
+from core.inference import (
+    diffusion_probe_cache,
+    gpu_arbiter,
+    gpu_residency,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_engine,
+)
 from core.inference import video_minimax_h3 as h3
+from core.inference.sd_cpp_args import SD_CPP_MMAP_ENV
 from .test_video_backend import _plan_api, _PlanSibling
 from .test_video_routes import (  # noqa: F401 -- fixtures
     _healthy_diffusers,
@@ -21,6 +29,8 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
     client,
 )
 from utils import host_memory
+
+from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"
@@ -41,6 +51,7 @@ FILES = {
 def host(monkeypatch):
     """An 8 GB NVIDIA card in a 32 GB PC with nothing loaded; keyword arguments change it."""
     monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
     _plan_api(monkeypatch, {REPO: [_PlanSibling(n, s) for n, s in FILES.items()]})
     monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
     monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: a)
@@ -85,6 +96,7 @@ def host(monkeypatch):
         monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: listing)
         monkeypatch.setattr(host_platform, "system", lambda: platform[0])
         monkeypatch.setattr(host_platform, "machine", lambda: platform[1])
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_host_system", lambda: platform[0])
 
     _set()
     return _set
@@ -191,7 +203,7 @@ def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monke
     def cached(repo, name):
         path = tmp_path / name.replace("/", "_")
         with open(path, "wb") as f:
-            f.truncate(FILES[name])  # sparse
+            extend_sparse(f, FILES[name])
         return str(path)
 
     monkeypatch.setattr(gpu_residency, "_cached_pick", cached)
@@ -227,3 +239,81 @@ def test_the_load_route_refuses_before_the_eviction(host, client, monkeypatch): 
     accepted = client.post("/api/inference/video/load", json = {**body, "gguf_filename": Q2})
     assert accepted.status_code == 200, accepted.text
     assert backend.last_load_kwargs["gguf_filename"] == Q2
+
+
+def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    host(total = 15.5, available = 11.0)
+    plan = _plan()
+    assert "incompatible_reason" not in plan and "12.0 GiB" in plan["memory_notice"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    for room in (dict(cards = (48,)), dict(total = 47.0, available = 40.0)):
+        host(**{"total": 15.5, "available": 11.0, **room})
+        assert "memory_notice" not in _plan()
+    host(total = 15.5, available = 1.5)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    host(backend = "rocm", total = 15.5, available = 11.0)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+
+
+def _mac(host, total, available, **room):
+    host(backend = "mps", platform = ("Darwin", "arm64"), total = total, available = available, **room)
+
+
+@pytest.fixture
+def mac(host, monkeypatch):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
+
+    def _chip(name):
+        monkeypatch.setattr(diffusion_probe_cache, "_mac_read", lambda argv, timeout = 5.0: name)
+
+    _chip("Apple M5 Max")
+    return _chip
+
+
+@pytest.mark.parametrize("total, available", [(16, 10.5), (24, 17), (32, 25), (36, 29)])
+def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, available):
+    _mac(host, total, available)
+    for mode in (None, "balanced"):
+        plan = _plan(memory_mode = mode)
+        assert "incompatible_reason" not in plan
+        assert f"{available + 1:.1f} GiB of RAM is available" in plan["memory_notice"]
+        assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) is None
+
+
+def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
+    _mac(host, 16, 8.5)
+    assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
+    _mac(host, 36, 29)
+    assert "34.3 GiB" in _plan()["incompatible_reason"]
+
+
+def test_a_mac_build_of_an_older_pin_counts_as_the_one_the_load_installs(host, mac, monkeypatch):
+    _mac(host, 24, 17, binary = "/managed/sd-cli", managed = True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    monkeypatch.setattr(sd_cpp_backend, "_pin_moved", lambda *a: True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+
+
+def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac, monkeypatch):
+    _mac(host, 48, 42)
+    for chip in ("Apple M5 Max", "Apple M4 Max", "Apple M3 Ultra", "Apple M5 Pro", "Apple M9", ""):
+        mac(chip)
+        assert "memory_notice" not in _plan()
+    for chip in ("Apple M4", "Apple M4 Pro", "Apple M1 Max", "Apple M5"):
+        mac(chip)
+        assert "an hour or more" in _plan()["memory_notice"] and chip in _plan()["memory_notice"]
+    _mac(host, 24, 17)
+    mac("Apple M4")
+    notice = _plan()["memory_notice"]
+    assert "from the disk" in notice and "an hour or more" in notice
+    _mac(host, 48, 42)
+    monkeypatch.setattr(
+        "core.inference.diffusion.DiffusionBackend._hub_file_is_loadable",
+        staticmethod(lambda *a, **k: True),
+    )
+    assert "memory_notice" not in _plan()

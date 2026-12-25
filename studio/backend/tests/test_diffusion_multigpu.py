@@ -2186,6 +2186,10 @@ def test_smi_reading_keys_ordinals_through_the_mask(monkeypatch):
     monkeypatch.setattr(hw, "_smi_visible_utilization", lambda spec: {"devices": rows})
     assert dd.smi_free_total_mib(1) == (23 * 1024, 24 * 1024)
     assert dd.smi_free_total_mib(2) == (None, None)
+    assert dd.smi_free_total_mib(1, unreserved = True) == (None, 24 * 1024)
+    rows[1]["vram_free_bytes"] = 22600 * 2**20
+    assert dd.smi_free_total_mib(1, unreserved = True) == (22600, 24 * 1024)
+    assert dd.smi_free_total_mib(1) == (23 * 1024, 24 * 1024)
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: {5})
     assert dd.smi_free_total_mib(1) == (None, None)
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: set())

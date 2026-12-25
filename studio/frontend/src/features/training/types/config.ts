@@ -201,6 +201,12 @@ export interface TrainingConfigState {
   targetModules: string[];
   maxPositionEmbeddings: number | null;
   trainingGguf: { model: string; file: string; quant: string | null } | null;
+  // The repos Unsloth loads in place of the picked one, per load mode (null: the picked one).
+  modelLoadRepos: {
+    model: string;
+    in4Bit: string | null;
+    in16Bit: string | null;
+  } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
 }

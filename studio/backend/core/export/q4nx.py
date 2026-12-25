@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from loggers import get_logger
+from utils import gguf_dims
 
 logger = get_logger(__name__)
 
@@ -111,10 +112,13 @@ def _checked_unpack(self, target):
 
 GGUFTensor.unpack = _checked_unpack
 """
+# The converter runs in its own process: it needs the padded-shape patch too.
+_READ_PADDED = f"exec(open({str(Path(gguf_dims.__file__))!r}, encoding = 'utf-8').read()); read_padded_ggufs()\n"
 # convert.py's __main__ overwrites sys.argv and importing it first is circular. argv[3] names the
 # family: q4k sizes Qwen3.5 by geometry only when general.name says Qwen3.x, a fine-tune's is "Model".
 _RUN_CONVERTER = (
     "import sys; from q4nx import create_converter; family = ''\n"
+    + _READ_PADDED
     + _GUARD
     + "if len(sys.argv) > 3:\n"
     "    from gguf import GGUFReader; from q4nx.constants import ModelArchNames\n"

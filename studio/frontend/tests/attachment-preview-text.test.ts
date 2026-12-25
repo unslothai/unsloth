@@ -595,7 +595,7 @@ test("extractPdfAttachmentText destroys the PDF proxy after success and failure"
     const file = new File(["%PDF"], "small.pdf", {
       type: "application/pdf",
     });
-    assert.equal(await extractPdfAttachmentText(file), "page one\npage two");
+    assert.equal(await extractPdfAttachmentText(file), "## Page 1\n\npage one\npage two");
     await assert.rejects(
       extractPdfAttachmentText(file),
       /page extraction failed/,
@@ -669,7 +669,7 @@ test("a scanned pdf is refused unless the python tool can open it", async () => 
   const scanText = await extractPdfAttachmentText(scan);
   const typedText = await extractPdfAttachmentText(typed);
   assert.equal(scanText, "");
-  assert.equal(typedText, "quokka invoice");
+  assert.equal(typedText, "## Page 1\n\nquokka invoice");
   assert.equal(
     (await readAttachmentText(scan, scan.name, scan.type)).text,
     "",
@@ -730,10 +730,10 @@ test("a filled pdf form keeps the values typed into its fields", async () => {
 
   assert.equal(
     await extractPdfAttachmentText(filled),
-    "Name:\nname: Oscar Papa Quebec\nagree: Yes\nMarital status: Married",
+    "## Page 1\n\nName:\nname: Oscar Papa Quebec\nagree: Yes\nMarital status: Married",
   );
   const fieldsOnlyText = await extractPdfAttachmentText(fieldsOnly);
-  assert.equal(fieldsOnlyText, "name: Romeo Sierra");
+  assert.equal(fieldsOnlyText, "## Page 1\n\nname: Romeo Sierra");
   assert.equal(
     getPdfAttachmentTextError(fieldsOnly.name, fieldsOnlyText, false),
     null,
@@ -772,7 +772,7 @@ test("a multi-page pdf form keeps each page's values with that page", async () =
 
   assert.equal(
     await extractPdfAttachmentText(form),
-    "Filing status\nform1[0].c1_1[0]: S\n\nSignature\nDate signed: 2026-09-30\nlanguages: English, German\nlights: Off",
+    "## Page 1\n\nFiling status\nform1[0].c1_1[0]: S\n\n## Page 2\n\nSignature\nDate signed: 2026-09-30\nlanguages: English, German\nlights: Off",
   );
 });
 
@@ -794,7 +794,7 @@ test("a pdf with a damaged form field still reads its text", async () => {
     { type: "application/pdf" },
   );
 
-  assert.equal(await extractPdfAttachmentText(damaged), "Budget: 4200");
+  assert.equal(await extractPdfAttachmentText(damaged), "## Page 1\n\nBudget: 4200");
 });
 
 test("readAttachmentText reads a pdf under the ceiling", () => {
@@ -2012,7 +2012,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
         "word/document.xml": strToU8(
           `<w:document ${w}><w:body>${item("a")}` +
             `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:del w:id="1" w:author="x"/></w:rPr></w:pPr><w:del w:id="2" w:author="x"><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>` +
-            `${item("b")}</w:body></w:document>`,
+            `${item("b")}${item("kept, ", '<w:rPr><w:del w:id="3" w:author="x"/></w:rPr>')}${item("joined")}${item("c")}</w:body></w:document>`,
         ),
         "word/numbering.xml": strToU8(
           `<w:numbering ${w}><w:abstractNum w:abstractNumId="1">${levels}</w:abstractNum>` +
@@ -2026,7 +2026,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
       Object.assign(globals, original);
     }
   })();
-  assert.equal(redline, "1. a | 2. b");
+  assert.equal(redline, "1. a | 2. b | 3. kept, joined | 4. c");
   // A fractional override level is ignored rather than aborting the extraction.
   assert.equal(
     await docxListText(levels, '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0.5"><w:startOverride w:val="1"/></w:lvlOverride></w:num>', [["a", 1, 0], ["b", 2, 0]]),
@@ -2531,4 +2531,88 @@ test("a thumbnail repack restores images in the notes its kept paragraphs refer 
   const kept = Object.keys(unzipSync(repackDocxPreviewArchive("a.docx", bytes, 1, { keptImagesOnly: true }).archive));
   assert.ok(kept.includes("word/media/a.png"));
   assert.ok(!kept.includes("word/media/b.png"));
+});
+
+test("an opened Word file shows its own list numbers", async () => {
+  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const lvl = (ilvl: number, format: string, text: string) =>
+    `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${text}"/></w:lvl>`;
+  const p = (text: string, numId = 0, ilvl = 0) =>
+    `<w:p>${numId ? `<w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const bytes = zipSync({
+    "[Content_Types].xml": strToU8("<Types/>"),
+    "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
+    "word/_rels/document.xml.rels": relationships([["numbering", "numbering.xml"], ["footnotes", "footnotes.xml"]]),
+    "word/document.xml": strToU8(
+      `<w:document ${w}><w:body>` +
+        p("Rent", 1) +
+        p("The rent is due monthly.", 1, 1) +
+        p("Deposit", 1) +
+        p("The deposit is returned, less:", 1, 1) +
+        p("unpaid rent", 1, 2) +
+        p("damage", 1, 2) +
+        p("Deductions are listed in writing.") +
+        p("Notice", 1) +
+        p("Either side gives notice.", 1, 1) +
+        p("Name a gas.", 2) +
+        p("Answer:") +
+        p("Name a plant.", 2) +
+        p("Dogs", 3) +
+        '<w:p><w:r><w:t>See the note</w:t><w:footnoteReference w:id="2"/></w:r></w:p>' +
+        "</w:body></w:document>",
+    ),
+    "word/footnotes.xml": strToU8(`<w:footnotes ${w}><w:footnote w:id="2">${p("A cited source.")}</w:footnote></w:footnotes>`),
+    "word/numbering.xml": strToU8(
+      `<w:numbering ${w}>` +
+        `<w:abstractNum w:abstractNumId="1">${lvl(0, "decimal", "%1.")}${lvl(1, "decimal", "%1.%2")}${lvl(2, "lowerLetter", "(%3)")}</w:abstractNum>` +
+        `<w:abstractNum w:abstractNumId="2">${lvl(0, "decimal", "%1.")}</w:abstractNum>` +
+        `<w:abstractNum w:abstractNumId="3">${lvl(0, "bullet", "\u2022")}</w:abstractNum>` +
+        [1, 2, 3].map((id) => `<w:num w:numId="${id}"><w:abstractNumId w:val="${id}"/></w:num>`).join("") +
+        "</w:numbering>",
+    ),
+  });
+  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
+  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
+  globals.DOMParser = XmlDomParser;
+  globals.XMLSerializer = XmlSerializer;
+  try {
+    const { default: mammoth } = await import("mammoth");
+    for (const keptImagesOnly of [false, true]) {
+      const { archive, numbered } = repackDocxPreviewArchive("lease.docx", bytes, 60, { keptImagesOnly });
+      const { value } = await mammoth.convertToHtml({ buffer: Buffer.from(archive) });
+      const [body, notes] = value.split('<ol><li id="footnote-2">');
+      const lines = body.replace(/<sup>.*?<\/sup>/g, "").replace(/<[^>]+>/g, "|").split(/\|+/).filter(Boolean);
+      assert.deepEqual(lines, [
+        "1. Rent",
+        "1.1 The rent is due monthly.",
+        "2. Deposit",
+        "2.1 The deposit is returned, less:",
+        "(a) unpaid rent",
+        "(b) damage",
+        "Deductions are listed in writing.",
+        "3. Notice",
+        "3.1 Either side gives notice.",
+        "1. Name a gas.",
+        "Answer:",
+        "2. Name a plant.",
+        "Dogs",
+        "See the note",
+      ]);
+      assert.match(notes, /A cited source\./);
+      assert.equal(numbered, true);
+    }
+    const withLists = (...levels: string[]) =>
+      zipSync({
+        ...unzipSync(bytes),
+        "word/numbering.xml": strToU8(
+          `<w:numbering ${w}>${levels.map((level, id) => `<w:abstractNum w:abstractNumId="${id}">${level}</w:abstractNum><w:num w:numId="${id + 1}"><w:abstractNumId w:val="${id}"/></w:num>`).join("")}</w:numbering>`,
+        ),
+      });
+    const numbered = (file: Uint8Array) => repackDocxPreviewArchive("lease.docx", file, 60).numbered;
+    assert.equal(numbered(withLists()), false);
+    assert.equal(numbered(withLists(lvl(0, "bullet", "\u2022"))), false);
+    assert.equal(numbered(withLists(lvl(0, "none", ""))), true);
+  } finally {
+    Object.assign(globals, original);
+  }
 });

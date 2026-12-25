@@ -1072,3 +1072,45 @@ def test_the_page_server_holds_every_request_a_page_opens_at_once():
             connection.close()
         server.server_close()
     assert len(waiting) == 40
+
+
+def _quiet_after(per_sample):
+    """Samples wait_quiet took on a page that runs `per_sample` ms of script in each, then none."""
+    clock = {"n": 0}
+
+    def wait(ms):
+        assert ms == am.QUIET_SAMPLE_MS
+        clock["n"] += 1
+
+    quiet = am.wait_quiet(lambda: sum(per_sample[: clock["n"]]), wait)
+    return quiet, clock["n"]
+
+
+def test_a_page_is_measured_only_after_its_startup_work():
+    # Script ms per 250 ms after load, read on main for solid+palette-gingerbread.
+    startup = [2, 4, 5, 134, 158, 33, 80, 33, 15, 0, 0, 5, 2, 5, 25, 3]
+    quiet, taken = _quiet_after(startup)
+    assert quiet and taken == 7 + am.QUIET_SAMPLES
+
+
+def test_a_page_that_never_rests_is_measured_at_the_limit():
+    # A decoration's steady few ms per sample counts as rest; endless work does not.
+    assert _quiet_after([8] * 100) == (True, am.QUIET_SAMPLES)
+    assert _quiet_after([200] * 1000) == (False, am.QUIET_LIMIT_MS // am.QUIET_SAMPLE_MS)
+
+
+def test_a_page_measured_while_busy_is_named_in_the_log():
+    glass = next(m for m in am.app_modes() if m["name"] == "frosted")
+    _LosesData.losses, said = 0, []
+    for quiet in (True, False):
+        factory = type("_Quiet", (_LosesData,), {"quiet": quiet})
+        am._run_jobs(
+            None,
+            [(am.SHORT, glass, ["type"])],
+            "http://x",
+            {},
+            lambda line, **k: said.append(line),
+            0.0,
+            page_factory = factory,
+        )
+    assert ["still busy" in line for line in said] == [False, True]

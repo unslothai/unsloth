@@ -124,9 +124,10 @@ def test_a_comfyui_denoiser_file_is_priced_at_its_own_precision(
 @pytest.mark.parametrize(
     "total_gb, kind, refused",
     [
-        (33.4, "unified_memory", True),
-        (67.4, "unified_memory", False),  # enough RAM for the offload tier: as before
-        (33.4, "discrete_vram", False),  # the load gate alone judges a discrete card, as before
+        (33.4, "unified_memory", "60 GB free on this GPU.*about 40 GB of system RAM"),
+        (67.4, "unified_memory", None),
+        (33.4, "discrete_vram", "about 40 GB of free system RAM with the 60 GB free on this GPU"),
+        (67.4, "discrete_vram", None),
     ],
 )
 def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
@@ -135,6 +136,8 @@ def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
     # Another process holds part of the pool, or a hosted component fell back to bf16.
     host(total_gb = total_gb, available_gb = 24.0)
     card(96, kind)
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: False)
     offloads = []
 
     class Manager:
@@ -165,7 +168,7 @@ def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
         )
 
     if refused:
-        with pytest.raises(RuntimeError, match = "60 GB free on this GPU.*about 40 GB of system RAM"):
+        with pytest.raises(RuntimeError, match = refused):
             load()
         assert not offloads
     else:
@@ -188,6 +191,29 @@ def test_a_carve_out_that_leaves_too_little_ram_for_the_load_is_refused(host, ca
     card(112)
     with pytest.raises(RuntimeError, match = "about 17 GB of system RAM.*builds its video decoder"):
         _gate()
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("floor_switch", ["1", "0"])
+def test_the_model_list_offers_h3_exactly_where_this_load_is_admitted(
+    host, card, monkeypatch, system, floor_switch
+):
+    from core.inference.media_fit_rows import shared_memory_fit_tiers
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(v.platform, "system", lambda: system)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv(vmh3.H3_HOST_RESIDENT_FLOOR_ENV, floor_switch)
+    card(96)
+    for total_gb in (12.0, 16.0, 17.0, 33.4, 39.0, 40.0, 68.0):
+        host(total_gb = total_gb, available_gb = 10.0)
+        try:
+            _gate()
+            admitted = True
+        except RuntimeError:
+            admitted = False
+        offered = shared_memory_fit_tiers(["AMD Radeon(TM) 8060S Graphics"])
+        assert ("minimaxai/minimax-h3" in offered) == admitted, total_gb
 
 
 def test_the_kill_switch_restores_the_refusal(host, card, monkeypatch):

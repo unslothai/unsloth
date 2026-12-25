@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import test from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = {
@@ -497,7 +498,7 @@ test("a backend that is provably gone is reported without sleeping out the ladde
   }
 });
 
-test("a backend that is merely slow still gets every rung and the busy message", async () => {
+test("a backend that is merely slow still gets every rung and the busy message", async (t) => {
   const port = 61821;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -516,12 +517,12 @@ test("a backend that is merely slow still gets every rung and the busy message",
       },
       checkHealth: () => true,
     });
-    const started = performance.now();
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error, elapsedMs: elapsed } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
-    const elapsed = performance.now() - started;
 
     assert.ok(error instanceof Error);
     assert.equal(error.message, authApi.BACKEND_NOT_ANSWERING_MESSAGE);
@@ -544,7 +545,7 @@ test("a backend that is merely slow still gets every rung and the busy message",
   }
 });
 
-test("a shell too old for the command keeps the ladder it has today", async () => {
+test("a shell too old for the command keeps the ladder it has today", async (t) => {
   // The webview ships ahead of its shell; a rejected invoke is not an answer.
   const port = 61822;
   const originalFetch = globalThis.fetch;
@@ -562,9 +563,11 @@ test("a shell too old for the command keeps the ladder it has today", async () =
       },
       checkHealth: () => false,
     });
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
 
     assert.ok(error instanceof Error);

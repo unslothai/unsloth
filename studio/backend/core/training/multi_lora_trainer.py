@@ -869,6 +869,12 @@ def _pack_rows(
     from trl.data_utils import pack_dataset
 
     dataset = Dataset.from_dict({"input_ids": [r[0] for r in rows], "labels": [r[1] for r in rows]})
+    try:
+        from unsloth_zoo.dataset_utils import same_rows_when_packed
+    except ImportError:
+        pass  # an older unsloth_zoo: the single job's rows depend on its workers too
+    else:
+        dataset = same_rows_when_packed(dataset)
     if "strategy" in inspect.signature(pack_dataset).parameters:
         strategy = next(
             (f.default for f in dataclasses.fields(SFTConfig) if f.name == "packing_strategy"),

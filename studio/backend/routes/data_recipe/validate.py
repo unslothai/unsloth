@@ -22,6 +22,7 @@ from core.data_recipe.service import (
 )
 from loggers import get_logger
 from models.data_recipe import RecipePayload, ValidateError, ValidateResponse
+from utils.code_integrity import refused_library_message
 from utils.utils import safe_error_detail, safe_curated_detail, log_and_http_error
 
 from .jobs import _resolve_seed_endpoint
@@ -197,7 +198,9 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
                 error = str(exc),
                 exc_info = True,
             )
-            detail = safe_error_detail(exc, fallback = "Validation failed.")
+            detail = refused_library_message(exc, "Data Recipes") or safe_error_detail(
+                exc, fallback = "Validation failed."
+            )
             return ValidateResponse(
                 valid = False,
                 errors = [ValidateError(message = detail)],
@@ -221,7 +224,9 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
             error = str(exc),
             exc_info = True,
         )
-        detail = safe_curated_detail(exc, fallback = "Validation failed.")
+        detail = refused_library_message(exc, "Data Recipes") or safe_curated_detail(
+            exc, fallback = "Validation failed."
+        )
         try:
             parsed_errors = _collect_validation_errors(recipe)
         except Exception:

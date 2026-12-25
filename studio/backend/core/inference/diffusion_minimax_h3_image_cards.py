@@ -116,6 +116,27 @@ def plan_with_encoder_card(plan: Any, te_gb: float, plan_args: dict, device: Any
     return two
 
 
+def split_card(plan: Any) -> tuple[Optional[int], str]:
+    """(ordinal, why) of the card a streamed DiT may share its steps with: the same model as the first card (same
+    kernels, neither waits for the other) and idle under Automatic. The encoder's card when it has one."""
+    from . import diffusion_minimax_h3_image_split as split
+    from . import diffusion_multigpu as mg
+
+    if not split.enabled():
+        return None, f"{split.SPLIT_ENV}=0"
+    selection = mg.current_selection()
+    if selection is None:
+        return None, "one card selected"
+    if mg._rocm_torch():
+        return None, "not an NVIDIA card"
+    if plan.te_card is not None:
+        if plan.te_card not in mg.same_model_secondaries(selection):
+            return None, f"cuda:{plan.te_card} is another card model"
+        return int(plan.te_card), "beside the text encoder"
+    need = split.SHELLS * float(plan.block_gb or 0.5) * 1e9 + split.working_bytes(4200)
+    return mg._replica_card(selection, int(need / 2**20))
+
+
 def host_copies(sizes: Any, available_gb: Optional[float]) -> int:
     """Leading layers that get host copies while ``HOST_FLOOR_GB`` stays free."""
     if available_gb is None:
@@ -358,6 +379,7 @@ def stream_encoder_layers(
         if pinned is not None:
             streamer = h3i.SplitListStreamer(pinned, streamer)
     streamer._unsloth_role = "text_encoder"
+    streamer._unsloth_host_copies = layers[resident : resident + pins + copies]
     pipe._unsloth_h3_streamers.append(streamer)
     logger.info(
         "diffusion.minimax_h3_image: text encoder on %s: %d layers stay there, %d stream from pinned and %d from plain "
@@ -374,22 +396,31 @@ def stream_encoder_layers(
 
 def record(pipe: Any, plan: Any) -> None:
     """Report the second card's work as this load's placement decision (the UI's multi-GPU line)."""
-    if plan.te_card is None:
+    card = getattr(pipe, "_unsloth_h3_split_card", None)
+    if plan.te_card is None and card is None:
         return
     from . import diffusion_multigpu as mg
 
     selection = mg.current_selection()
     if selection is None:
         return
+    parts = []
+    if plan.te_card is not None:
+        parts.append(
+            f"text encoder on a second card: {plan.te_resident_layers} of its layers stay on cuda:{plan.te_card} "
+            f"between prompts, the denoiser and VAE on cuda:{selection.primary}"
+        )
+    if card is not None:
+        parts.append(f"large images share each denoiser step with cuda:{card}")
     mg._record_decision(
         pipe,
         selection,
-        "encoder_card",
-        f"text encoder on a second card: {plan.te_resident_layers} of its layers stay on cuda:{plan.te_card} between "
-        f"prompts, the denoiser and VAE on cuda:{selection.primary}",
+        "encoder_card" if plan.te_card is not None else "step_split",
+        "; ".join(parts),
     )
 
 
-def forget(pipe: Any) -> None:
+def record_again(pipe: Any) -> None:
     from . import diffusion_multigpu as mg
     mg.forget_placement_decision(pipe)
+    record(pipe, pipe._unsloth_h3_plan)

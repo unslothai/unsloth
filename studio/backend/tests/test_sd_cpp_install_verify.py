@@ -9,6 +9,7 @@ import io
 import os
 import re
 import sys
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -251,6 +252,27 @@ def test_a_bundle_that_starts_still_replaces_the_previous_one(tmp_path, monkeypa
     assert not old_server.exists()
     assert sdmod.read_install_record(root).get("accelerator") == "rocm"
     assert not list(root.parent.glob(".sd-cpp-verify-*"))
+
+
+def test_an_install_removes_day_old_leftovers_of_a_killed_one(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    _working_vulkan_install(root)
+    old_dir, new_dir = (root.parent / f".sd-cpp-verify-{name}" for name in ("killed00", "running0"))
+    old_zip, new_zip = root / "sd-older-release.zip", root / "sd-being-downloaded.zip"
+    for folder in (old_dir, new_dir):
+        folder.mkdir()
+        (folder / _CLI).write_bytes(b"unpacked")
+    for archive in (old_zip, new_zip):
+        archive.write_bytes(b"half a download")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for path in (old_dir, old_zip):
+        os.utime(path, (two_days_ago, two_days_ago))
+    _stub_release(monkeypatch, {"rocm": _bundle(_starting_binary())})
+
+    sdmod.install(install_dir = root, accelerator = "rocm")
+
+    assert not old_dir.exists() and not old_zip.exists()
+    assert new_dir.is_dir() and new_zip.is_file()
 
 
 def test_the_kill_switch_restores_the_unverified_install(tmp_path, monkeypatch):

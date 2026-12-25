@@ -117,7 +117,12 @@ import {
   GgufDownloadStatusCard,
   GgufDownloadingFallbackCard,
 } from "./gguf-status-cards";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import { useDeleteConfirmAction } from "./use-delete-confirm-action";
 import { useDownloadCardState } from "./use-download-card-state";
 import { useGgufVariantFetchState } from "./use-gguf-variant-fetch-state";
@@ -257,7 +262,9 @@ export function QuantBadge({
       <TooltipContent side="top" sideOffset={4}>
         {fit === "marginal" && unifiedBudget
           ? t("picker.unifiedTightFitHint")
-          : meta.tooltip}
+          : fit === "oom" && unifiedBudget
+            ? t("picker.unifiedTooLargeHint")
+            : meta.tooltip}
         {lookupTableBytes > 0 && (
           <span className="mt-1 block text-muted-foreground">
             Lookup tables: {formatFootprintBytes(lookupTableBytes)}
@@ -1052,6 +1059,8 @@ export function GgufDownloadCard({
           deleteTargetVariant?.cache_path ??
           cachePath ??
           undefined,
+        false,
+        listedDependents(deleteImpact),
       );
     },
     successMessage: () =>
@@ -1189,7 +1198,7 @@ export function GgufDownloadCard({
               }}
               title="Delete quantization?"
               deleting={deleting}
-              blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+              {...deleteConfirmGate(deleteImpact)}
               onConfirm={() => void runDelete()}
               description={
                 <>

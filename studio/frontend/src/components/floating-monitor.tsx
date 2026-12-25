@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
   type PanelResizeOptions,
@@ -677,9 +678,11 @@ function FloatingMonitorPanel({
         }
       >
         {(wantsModels || npuActive(npuStatus)) && !suppressed && (
-          <Suspense fallback={null}>
-            <MonitorLoadedModels onEntries={setLoadedModels} />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <MonitorLoadedModels onEntries={setLoadedModels} />
+            </Suspense>
+          </LazyImportBoundary>
         )}
         {RESIZE_HANDLES.map(({ edge, edges, className }) => (
           <div

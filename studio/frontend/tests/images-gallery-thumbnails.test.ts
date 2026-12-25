@@ -106,10 +106,12 @@ test("an image picked during a run takes the stage from the live preview until t
   assert.ok(page.includes("if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);"));
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) refreshLoadedGallery();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
-  const refresh = between(page, "const refreshLoadedGallery = useCallback(() => {", "}, [loadGallery, resyncWindow]);");
+  const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow]);");
   assert.match(
     refresh,
-    /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) return;/,
+    /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
+  // An image the running batch just finished takes the stage unless the user picked another one.
+  assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
   assert.ok(page.includes("selected={!stagePreviewSrc && image.id === selected?.id}"));
 });

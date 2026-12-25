@@ -265,8 +265,10 @@ def test_ppo_rollouts_keep_caller_sampling():
     kwargs = {"input_ids": "ids", "generation_config": trl_config}
     out = NS["_caller_sampling_only"](_Generator(model_config), kwargs)
     if not NS["_generate_accepts_use_model_defaults"]():
-        # transformers 5 only fills fields left unset, and TRL sets its sampling fields explicitly.
-        assert out is kwargs
+        # transformers 5 only fills fields left unset: TRL sets all but min_p here.
+        assert out["generation_config"].min_p == 0.0 and trl_config.min_p is None
+        model_config.min_p = None
+        assert NS["_caller_sampling_only"](_Generator(model_config), kwargs) is kwargs
         return
     assert out["use_model_defaults"] is False and out["input_ids"] == "ids"
     passed = out["generation_config"]

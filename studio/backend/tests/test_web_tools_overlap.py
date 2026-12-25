@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -376,7 +377,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 b"<html><body><main><h1>Page</h1><p>" + b"word " * 80 + b"</p></main></body></html>"
             )
             if host.startswith("pdf"):
-                content_type, body = "application/pdf", b"%PDF-1.4\n" + b"0" * 64
+                content_type, body = "application/pdf", b"%PDF-1.4\n" + host.encode() + b"0" * 64
             if host.startswith("links"):
                 links = b"".join(
                     b'<li><a href="/docs/' + b"section-%d/" % i * 12 + b'">part</a></li>'
@@ -415,6 +416,7 @@ def local_sites(monkeypatch):
 
     monkeypatch.setattr(tools, "_validate_and_resolve_host", resolve)
     monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict(), raising = False)
     yield server.server_address[1]
     server.shutdown()
     server.server_close()
@@ -1022,3 +1024,21 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
     assert slow.peak == 3
     assert slow.running == 0
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "turn, kwargs", [(_local_turn, {}), (_in_process_turn, {"context_length": 8192})]
+)
+def test_an_own_file_as_address_is_not_fetched_early(
+    monkeypatch, local_sites, tmp_path, turn, kwargs
+):
+    (tmp_path / "words.py").write_text("x")
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", lambda session_id = None: str(tmp_path))
+    own = {"function": {"name": "web_search", "arguments": json.dumps({"url": "words.py"})}}
+    slow = _SlowPages(monkeypatch)
+
+    calls = [_local_url(0, "a", local_sites), {"id": "c1", **own}]
+    events = turn(monkeypatch, calls, **kwargs)[0]
+
+    assert slow.fetched == [f"http://a.sites.example:{local_sites}/p"]
+    assert "is a file in your working folder" in events[-1]["result"]

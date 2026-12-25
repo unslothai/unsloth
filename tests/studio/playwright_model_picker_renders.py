@@ -47,6 +47,7 @@ _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
 LOCAL = 300
 CACHED = 150
+GGUF_ROWS = LOCAL // 2 + CACHED
 QUERY = "model-01"
 
 RENDER_COUNTER = r"""
@@ -138,6 +139,24 @@ def _cached(fmt: str) -> dict:
     return {"cached": rows, "scan_confirmed": True}
 
 
+def _variants(repo: str) -> dict:
+    return {
+        "repo_id": repo,
+        "variants": [
+            {
+                "filename": "m-Q4_K_M.gguf",
+                "quant": "Q4_K_M",
+                "size_bytes": 4_000_000_000,
+                "downloaded": True,
+                "cache_path": "/hf/x/m-Q4_K_M.gguf",
+            }
+        ],
+        "has_vision": False,
+        "default_variant": "Q4_K_M",
+        "dependencies_resolved": True,
+    }
+
+
 class MockApi:
     def __init__(self) -> None:
         self.bodies = {
@@ -158,33 +177,40 @@ class MockApi:
             "/api/chat/projects": {"projects": []},
             "/api/settings/pinned-models": {"pinned": []},
         }
-        self.variant_probes = 0
+        # None answers each quant read at once; a list holds them until release_quants().
+        self.held: list | None = None
+        self.batched = 0
+        self.single = 0
+
+    def hold_quants(self) -> None:
+        self.held = []
+        self.batched = self.single = 0
+
+    def release_quants(self) -> None:
+        held, self.held = self.held or [], None
+        for route in held:
+            self._quants(route)
+
+    def _quants(self, route) -> None:
+        if route.request.method == "POST":
+            targets = route.request.post_data_json["targets"]
+            # Models left without an answer make the picker read each on its own.
+            results = [
+                None if i % 2 else _variants(target["repo_id"]) for i, target in enumerate(targets)
+            ]
+            self.batched += len(results) - results.count(None)
+            return self._json(route, {"results": results})
+        self.single += 1
+        repo = parse_qs(urlparse(route.request.url).query).get("repo_id", ["x"])[0]
+        self._json(route, _variants(repo))
 
     def handle(self, route) -> None:
-        parsed = urlparse(route.request.url)
-        path = parsed.path
-        if path == "/api/hub/gguf-variants":
-            # One downloaded quant per repo, so every GGUF row turns into a sole-quant row.
-            self.variant_probes += 1
-            repo = parse_qs(parsed.query).get("repo_id", ["x"])[0]
-            return self._json(
-                route,
-                {
-                    "repo_id": repo,
-                    "variants": [
-                        {
-                            "filename": "m-Q4_K_M.gguf",
-                            "quant": "Q4_K_M",
-                            "size_bytes": 4_000_000_000,
-                            "downloaded": True,
-                            "cache_path": "/hf/x/m-Q4_K_M.gguf",
-                        }
-                    ],
-                    "has_vision": False,
-                    "default_variant": "Q4_K_M",
-                    "dependencies_resolved": True,
-                },
-            )
+        path = urlparse(route.request.url).path
+        if path in ("/api/hub/gguf-variants", "/api/hub/gguf-variants/local"):
+            if self.held is not None:
+                self.held.append(route)
+                return None
+            return self._quants(route)
         if path in self.bodies and route.request.method == "GET":
             return self._json(route, self.bodies[path])
         route.fulfill(status = 404, content_type = "application/json", body = "{}")
@@ -196,8 +222,8 @@ class MockApi:
 
 # One ModelRowMenu per row: the component whose re-renders stand for the row's.
 ROW = "ModelRowMenu"
-# Head 1350; re-rendering every row per probe answer is tens of thousands.
-SETTLE_BOUND = 3000
+# Two passes over the 600 rows; re-rendering every row per quant answer would far exceed it.
+SETTLE_BOUND = 1200
 # Rows that move must re-render (their option id carries the position): at most ~400 here.
 TYPING_BOUND = 1500
 
@@ -304,13 +330,16 @@ def main() -> int:
                         reload(page)
                 open_on_device(page)
                 page.wait_for_timeout(3000)
+                # The page reads the quants ahead of the first open: held, so they all land on open rows.
+                api.hold_quants()
                 reload(page)
                 page.get_by_text("Select model").first.wait_for(timeout = 120_000)
                 page.wait_for_timeout(2000)
-                api.variant_probes = 0
 
-                page.evaluate("() => { window.__renders = {}; }")
                 open_on_device(page)
+                wait_quiet(page)
+                page.evaluate("() => { window.__renders = {}; }")
+                api.release_quants()
                 wait_quiet(page)
                 settle = take_counts(page)
                 rows = page.evaluate(
@@ -337,7 +366,8 @@ def main() -> int:
                     json.dumps(
                         {
                             "rows": rows,
-                            "variant_probes": api.variant_probes,
+                            "batched": api.batched,
+                            "single": api.single,
                             "settle_rows": settle.get(ROW, 0),
                             "typing_rows": typing.get(ROW, 0),
                             "matches": matches,
@@ -347,9 +377,10 @@ def main() -> int:
                 )
                 # Fails the run, not the bound, when nothing was there to measure.
                 assert rows >= 2 * LOCAL, f"only {rows} On Device rows rendered"
-                assert (
-                    api.variant_probes >= CACHED
-                ), f"only {api.variant_probes} quant probes ran, so the settle measured little"
+                assert min(api.batched, api.single) >= GGUF_ROWS // 3, (
+                    f"{api.batched} batched and {api.single} single quant answers for {GGUF_ROWS} "
+                    "GGUF rows, so the settle measured little"
+                )
                 assert chips >= CACHED, f"only {chips} GGUF rows show their sole quant"
                 assert 0 < matches < rows, f"the search left {matches} of {rows} rows"
 
@@ -379,8 +410,8 @@ def main() -> int:
         problems = []
         if settle.get(ROW, 0) > SETTLE_BOUND:
             problems.append(
-                f"{ROW} re-rendered {settle[ROW]} times while {api.variant_probes} "
-                f"quant probes settled (bound {SETTLE_BOUND}): each answer re-renders every row"
+                f"{ROW} re-rendered {settle[ROW]} times while {api.batched + api.single} "
+                f"quant answers settled (bound {SETTLE_BOUND}): each answer re-renders every row"
             )
         if typing.get(ROW, 0) > TYPING_BOUND:
             problems.append(

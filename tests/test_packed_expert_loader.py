@@ -6,6 +6,7 @@ that shows the defect (NVFP4 experts scaled by their global scale, MXFP8 experts
 
 import json
 import os
+import sys
 
 import pytest
 import torch
@@ -179,6 +180,66 @@ def test_kill_switch_installs_the_same_values_in_16_bit(checkpoint, monkeypatch)
         packed = packed_model.model.layers[1].mlp.experts._parameters[stack]
         assert type(dense) is torch.nn.Parameter and dense.dtype == torch.bfloat16
         assert torch.equal(dense, packed.dequantize(torch.bfloat16))
+
+
+def _write_mixed_checkpoint(path):
+    """Layer 0 experts NVFP4, layer 1 experts FP8 with one scale per row, as Qwen3.6-35B-A3B-NVFP4 ships."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _nvfp4_fixtures import _FP8_W, fp8_channel_tensors
+    from safetensors.torch import load_file, save_file
+
+    _write_checkpoint(path, "nvfp4")
+    torch.manual_seed(1)
+    file = os.path.join(path, "model.safetensors")
+    state, want = load_file(file), {}
+    for key in [k for k in state if ".layers.1.mlp.experts." in k]:
+        value = state.pop(key)
+        if key.endswith(".weight_packed"):
+            stem = key[: -len(".weight_packed")]
+            weight = torch.randn(value.shape[0], 2 * value.shape[1])
+            codes, scale = fp8_channel_tensors(weight)
+            state[f"{stem}.weight"], state[f"{stem}.weight_scale"] = codes, scale
+            want[stem] = codes.float() * scale.float()
+    save_file(state, file, metadata = {"format": "pt"})
+    with open(os.path.join(path, "config.json")) as f:
+        config = json.load(f)
+    quant = config["quantization_config"]
+    quant["config_groups"]["group_0"]["format"] = "nvfp4-pack-quantized"
+    quant["config_groups"]["group_1"] = {
+        "targets": [r"re:.*layers\.1\.mlp\.experts\.\d+\.(gate|up|down)_proj$"],
+        "weights": _FP8_W,
+        "format": "float-quantized",
+    }
+    quant["config_groups"]["group_0"]["targets"] = [
+        r"re:.*layers\.0\.mlp\.experts\.\d+\.(gate|up|down)_proj$"
+    ]
+    quant["format"] = "mixed-precision"
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump(config, f)
+    prefix = "model.layers.1.mlp.experts"
+    row = lambda e, *projs: torch.cat([want[f"{prefix}.{e}.{p}"] for p in projs])  # noqa: E731
+    return {
+        "gate_up_proj": torch.stack([row(e, "gate_proj", "up_proj") for e in range(E)]),
+        "down_proj": torch.stack([row(e, "down_proj") for e in range(E)]),
+    }
+
+
+@pytest.mark.parametrize("mode", ["packed", "older_zoo", "dense"])
+def test_nvfp4_and_fp8_expert_layers_in_one_model(tmp_path, monkeypatch, mode):
+    want = _write_mixed_checkpoint(str(tmp_path))
+    monkeypatch.setenv(pel.PACKED_EXPERTS_ENV, "0" if mode == "dense" else "1")
+    if mode != "dense":
+        monkeypatch.setattr(pel, "_runs_row_scaled_fp8", lambda: mode == "packed")
+    assert pel.install_packed_expert_loading()
+    model, info = _load(str(tmp_path))
+    assert not info, info
+    first, second = (layer.mlp.experts._parameters for layer in model.model.layers)
+    for name, stack in want.items():
+        param = second[name]
+        assert (type(param) is pe.Fp8BlockExpertParam) == (mode == "packed")
+        assert (type(first[name]) is pe.Nvfp4ExpertParam) == (mode != "dense")
+        got = param.dequantize(torch.bfloat16) if mode == "packed" else param
+        assert torch.equal(got, stack.to(torch.bfloat16))
 
 
 def test_a_partly_packed_checkpoint_is_left_to_transformers(tmp_path, monkeypatch):

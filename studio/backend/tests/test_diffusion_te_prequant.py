@@ -409,10 +409,11 @@ def test_pipe_kwargs_raises_when_load_fails_and_dense_shards_were_skipped(monkey
             dense_source = dense_source,
         )
 
-    # assembly that can still fetch the shards keeps the dense fallback
-    assert load(None) == {}
-    with pytest.raises(RuntimeError, match = r"text_encoder .*\(os error 1455\).*Dense \(bf16\)"):
-        load(str(tmp_path))
+    for dense_source in (None, str(tmp_path)):
+        with pytest.raises(
+            RuntimeError, match = r"system memory .*ran out .*text encoder.*\(os error 1455\)"
+        ):
+            load(dense_source)
     (encoder / shard).write_bytes(b"")
     assert load(str(tmp_path)) == {}
 

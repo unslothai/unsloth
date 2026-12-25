@@ -4,6 +4,7 @@
 """Static registry of LLM providers, all OpenAI-compatible (/v1/chat/completions, Bearer auth, SSE)."""
 
 import ipaddress
+import json
 import os
 import re
 import threading
@@ -43,6 +44,11 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "OpenAI",
         "api_key_url": "https://platform.openai.com/api-keys",
         "base_url": "https://api.openai.com/v1",
+        "model_capabilities": {
+            "gpt-3.5-turbo": {"vision": False},
+            "gpt-4": {"vision": False},
+            "o3-mini": {"vision": False},
+        },
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,
@@ -667,6 +673,16 @@ def speaks_native_gemini(base_url: str | None) -> bool:
     return is_google_gemini_host(parts.hostname) and "/endpoints/openapi" not in parts.path.lower()
 
 
+def is_deepseek_api(provider_type: str | None, base_url: str | None) -> bool:
+    """The DeepSeek connection, or a custom one pointed at DeepSeek's own API."""
+    if provider_type != "custom":
+        return provider_type == "deepseek"
+    try:
+        return (urlsplit(base_url or "").hostname or "").lower() == "api.deepseek.com"
+    except ValueError:
+        return False
+
+
 def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -> bool:
     """No usable model list, so a connection check has to send a one-token chat."""
     info = PROVIDER_REGISTRY.get(provider_type) or {}
@@ -719,6 +735,26 @@ def provider_hosted_tools(provider_type: str | None) -> frozenset[str]:
 HOSTED_TOOL_NAMES: frozenset[str] = frozenset(
     name for info in PROVIDER_REGISTRY.values() for name in (info.get("hosted_tools") or ())
 )
+
+
+def is_server_builtin_call(tool_call: Any) -> bool:
+    """True for the card of a tool the provider ran itself; a user function of the same name has no marker."""
+    function = tool_call.get("function") if isinstance(tool_call, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    if not isinstance(name, str) or name.lower() not in HOSTED_TOOL_NAMES:
+        return False
+    args = function.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            return False
+    if not isinstance(args, dict):
+        return False
+    google = args.get("google")
+    return args.get("_server_tool") is True or (
+        isinstance(google, dict) and isinstance(google.get("native_part"), dict)
+    )
 
 
 # If a request names both sides the local tool wins. code_execution has no local

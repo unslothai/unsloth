@@ -266,7 +266,7 @@ test("pasted A1111 Clip skip, CFG Rescale and Variation seed restore into the SD
   assert.deepEqual(importNotApplied(weighted, "sdxl", false, SDXL), []);
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /if \(!variationApplies\(merged, sdCaps\)\)/);
-  assert.match(src, /isNativeEngineStatus\(status\)\),\n\s+sdCaps,/);
+  assert.match(src, /engineWeightsPrompt\(status\),\n\s+sdCaps,/);
   // importNotApplied already names the controls a model lacks; the page must not add them again.
   assert.doesNotMatch(src, /notApplied\.unshift\(`CLIP skip|notApplied\.unshift\(`CFG rescale|notApplied\.unshift\("variation seed"\)/);
 });
@@ -295,7 +295,7 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
     "../src/features/images/lib/image-metadata.ts"
   );
   const literal = { prompt: "a (fox:1.5)", prompt_weighting: false };
-  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)";
+  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)";
   assert.equal(literalPromptNotApplied(literal, true, null), note);
   // Diffusers SDXL turns weighting off; diffusers without the control never parsed the syntax anyway.
   assert.equal(literalPromptNotApplied(literal, false, SDXL), null);
@@ -306,7 +306,7 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /via === "restore"\n\s+\? literalPromptNotApplied\(image, Boolean\(status\?\.loaded && isNativeEngineStatus\(status\)\), sdCaps\)/,
+    /via === "restore"\n\s+\? literalPromptNotApplied\(image, engineWeightsPrompt\(status\), sdCaps\)/,
   );
 });
 
@@ -433,8 +433,28 @@ test("pasted A1111 Emphasis: None restores prompt weighting off, and sd.cpp name
   assert.deepEqual(importNotApplied(r, "sdxl", false, SDXL), []);
   assert.deepEqual(importNotApplied(r, "sdxl", false, null), []);
   assert.deepEqual(importNotApplied(r, "sdxl", true, null), [
-    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)",
+    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)",
   ]);
+});
+
+test("sd.cpp weights the prompt only where its status says so, and older backends say nothing", async () => {
+  const { importNotApplied, literalPromptNotApplied } = await import("../src/features/images/lib/image-metadata.ts");
+  const { engineWeightsPrompt } = await import("../src/lib/resolved-precision.ts");
+  const native = { loaded: true, engine: "sd_cpp" };
+  assert.equal(engineWeightsPrompt(native), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: null }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: true }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: false }), false);
+  assert.equal(engineWeightsPrompt({ ...native, loaded: false }), false);
+  assert.equal(engineWeightsPrompt({ loaded: true, engine: "diffusers" }), false);
+  assert.equal(engineWeightsPrompt(null), false);
+  assert.equal(literalPromptNotApplied({ prompt_weighting: false }, false, null), null);
+  const r = { prompt: "a (fox:1.5), \\(x\\)", prompt_emphasis: ["(fox:1.5)"], prompt_escaped_brackets: ["\\("] };
+  assert.deepEqual(importNotApplied(r, "z-image", false, null, true), [
+    "prompt emphasis ((fox:1.5)) is passed as plain text",
+  ]);
+  assert.equal(importNotApplied(r, "z-image", false, null).length, 2);
+  assert.deepEqual(importNotApplied(r, "flux.1", true, null, true), []);
 });
 
 test("a gallery restore names the SD controls the current load drops or clamps", async () => {

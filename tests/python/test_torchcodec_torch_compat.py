@@ -4,6 +4,7 @@
 """torch / torchcodec ABI guardrails (unslothai/unsloth#7225)."""
 
 from __future__ import annotations
+import ast
 import importlib.util
 import re
 import sys
@@ -125,6 +126,9 @@ _GUARD_CASES += [
     (torch_version, codec_version, ("torchcodec>=0.12.0",), ("unsloth[audio-torch",))
     for torch_version in ("2.12.1+cu130", "2.13.0")
     for codec_version in ("0.11.1", "0.10.0")
+] + [
+    # No torchcodec is published on the cu135 index.
+    ("2.16.0+cu135", "0.11.1", ("whl/cu134 ", "torchcodec>=0.12.0"), ("whl/cu135",)),
 ]
 
 
@@ -290,6 +294,7 @@ def test_torchcodec_step_skips_older_torch(version):
     namespace.update(
         NO_TORCH = False,
         PLATFORM_LACKS_TORCHCODEC_WHEEL = False,
+        _torchcodec_blocker = lambda: None,
         _probe_installed_torch_version = lambda: version,
         _progress = Mock(),
         _note = Mock(),
@@ -306,6 +311,142 @@ def test_torchcodec_step_skips_older_torch(version):
         f"torch {version} is below the oldest supported torchcodec pairing "
         f"(torch 2.{ips._TORCHCODEC_MIN_KNOWN_MINOR}) -- leaving torchcodec alone"
     )
+
+
+def _run_codec_step(ips, installed, **fakes):
+    """Run step 13b on a fake environment; returns (progress labels, install specs, still installed)."""
+    from textwrap import dedent
+
+    labels, installs = [], []
+
+    def install(label, *args, **_kwargs):
+        installs.append(args[-1])
+        installed["torchcodec"] = "0.17.0+cu130"
+        return True
+
+    namespace = vars(ips).copy()
+    namespace.update(
+        NO_TORCH = False,
+        PLATFORM_LACKS_TORCHCODEC_WHEEL = False,
+        _probe_installed_torch_version = lambda: "2.14.0+cu130",
+        _installed_distribution_version = installed.get,
+        _uninstall_distribution = lambda name: installed.pop(name) is not None,
+        _torchcodec_spec_is_installable = lambda spec: True,
+        _may_skip_on_evidence = lambda: False,
+        _progress = labels.append,
+        _note = lambda text: None,
+        _safe_print = lambda *a: None,
+        pip_install_try = install,
+    )
+    namespace.update(fakes)
+    source = Path(ips.__file__).read_text(encoding = "utf-8")
+    step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
+    exec(dedent(step[step.index("    _codec_torch_ver = None") :]), namespace)
+    return labels, installs, "torchcodec" in installed
+
+
+@pytest.mark.parametrize(
+    "system, ffmpeg, policy, blocker",
+    [
+        ("win32", True, False, None),
+        ("win32", False, False, "no FFmpeg"),
+        ("win32", True, True, "Smart App Control"),
+        ("win32", False, True, "Smart App Control"),
+        ("linux", True, False, None),
+        ("linux", False, False, "no FFmpeg"),
+        ("darwin", False, False, None),
+    ],
+)
+def test_torchcodec_is_installed_only_where_it_can_load(
+    monkeypatch, system, ffmpeg, policy, blocker
+):
+    ips = _load_install_python_stack()
+    monkeypatch.setattr(ips, "IS_MACOS", system == "darwin")
+    monkeypatch.setattr(ips, "_ffmpeg_on_loader_path", lambda: ffmpeg)
+    monkeypatch.setattr(ips, "_smart_app_control_on", lambda: policy)
+    monkeypatch.setattr(ips, "_installed_torchcodec_loads", lambda: False)
+    installed = {}
+    monkeypatch.setattr(ips, "_installed_distribution_version", installed.get)
+    assert ips._torchcodec_blocker() == blocker
+    labels, installs, present = _run_codec_step(ips, installed)
+    if blocker is None:
+        assert labels == ["torchcodec"] and present
+        assert any(spec.startswith("nvidia-npp") for spec in installs)
+        return
+    # A copy from an earlier version goes, and the next run finds nothing to do.
+    assert (labels, installs) == ([f"torchcodec (skipped, {blocker})"], [])
+    installed["torchcodec"] = "0.12.0"
+    removed = []
+    for _ in range(2):
+        _run_codec_step(
+            ips,
+            installed,
+            _uninstall_distribution = lambda name: removed.append(installed.pop(name)) or True,
+        )
+    assert removed == ["0.12.0"] and not installed
+
+
+def test_the_arm_wheelhouse_copy_follows_the_same_rule():
+    ips = _load_install_python_stack()
+    arm = dict(
+        PLATFORM_LACKS_TORCHCODEC_WHEEL = True,
+        _wheelhouse_hosts = lambda name: True,
+        _wheelhouse_torchcodec_version = lambda version: "0.17.0",
+    )
+    assert _run_codec_step(ips, {}, _torchcodec_blocker = lambda: "no FFmpeg", **arm) == (
+        ["torchcodec (skipped, no FFmpeg)"],
+        [],
+        False,
+    )
+    assert _run_codec_step(ips, {}, _torchcodec_blocker = lambda: None, **arm)[1:] == (
+        ["torchcodec==0.17.0"],
+        True,
+    )
+
+
+def test_a_torchcodec_that_loads_is_kept(monkeypatch):
+    """FFmpeg inside a conda env is on no path, yet the loader finds it."""
+    ips = _load_install_python_stack()
+    monkeypatch.setattr(ips, "IS_MACOS", False)
+    monkeypatch.setattr(ips, "_ffmpeg_on_loader_path", lambda: False)
+    monkeypatch.setattr(ips, "_smart_app_control_on", lambda: False)
+    monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: "0.17.0")
+    for loads, blocker in ((True, None), (False, "no FFmpeg")):
+        monkeypatch.setattr(ips, "_installed_torchcodec_loads", lambda loads = loads: loads)
+        assert ips._torchcodec_blocker() == blocker
+
+
+@pytest.mark.parametrize("state, blocked", [(1, True), (0, False), (2, False), (None, False)])
+def test_smart_app_control_is_read_from_the_registry(monkeypatch, state, blocked):
+    import contextlib
+    import types
+
+    def query(key, name):
+        if state is None:
+            raise FileNotFoundError(name)
+        return state, 4
+
+    ips = _load_install_python_stack()
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = query,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(ips, "IS_WINDOWS", True)
+    assert ips._smart_app_control_on() is blocked
+    monkeypatch.setattr(ips, "IS_WINDOWS", False)
+    assert ips._smart_app_control_on() is False
+
+
+def test_both_ffmpeg_checks_are_the_same():
+    def body(path):
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        check = next(n for n in tree.body if getattr(n, "name", "") == "_ffmpeg_on_loader_path")
+        return [ast.dump(node) for node in check.body[1:]]
+
+    installer = REPO_ROOT / "studio" / "install_python_stack.py"
+    assert body(installer) == body(IMPORT_FIXES_PATH)
 
 
 def test_select_torchcodec_spec_matches_pyproject_audio_extras():
@@ -356,6 +497,8 @@ def test_torchcodec_index_follows_the_resident_torch_build():
     assert ips._torchcodec_index_url("2.11.0+cu128") == base + "cu128"
     assert ips._torchcodec_index_url("2.11.0+cu126") == base + "cu126"
     assert ips._torchcodec_index_url("2.14.0+cu130") == base + "cu130"
+    assert ips._torchcodec_index_url("2.16.0+cu135") == base + "cu134"
+    assert ips._torchcodec_index_tag("2.16.0+cu135") == "cu134"
     assert ips._torchcodec_index_url("2.11.0+cpu") == base + "cpu"
 
     assert ips._torchcodec_index_url("2.14.0+xpu") == base + "cpu"
@@ -411,7 +554,7 @@ def test_the_installer_retries_without_the_index_when_the_pin_finds_nothing():
 def test_an_accelerator_with_no_codec_build_of_its_own_takes_the_cpu_one():
     """torchcodec has no XPU build, so every XPU torch is served the `+cpu` wheel."""
     ips = _load_install_python_stack()
-    assert ips._TORCHCODEC_INDEX_TAGS == {"xpu": "cpu"}
+    assert ips._TORCHCODEC_INDEX_TAGS == {"xpu": "cpu", "cu135": "cu134"}
     for minor in (7, 8, 9, 10, 11, 12, 13, 14):
         version = f"2.{minor}.0+xpu"
         spec = ips._select_torchcodec_spec(version)
@@ -944,6 +1087,11 @@ def test_a_mismatched_accelerator_build_is_named_when_the_codec_cannot_load(monk
 
     codec.__version__ = "0.11.0+cu128"
     assert fixes._torchcodec_provenance_hint() is None
+    _stub_torch(monkeypatch, "2.16.0+cu135")
+    codec.__version__ = "1.0.0+cu134"
+    assert fixes._torchcodec_provenance_hint() is None
+    codec.__version__ = "1.0.0+cu132"
+    assert "https://download.pytorch.org/whl/cu134" in fixes._torchcodec_provenance_hint()
     codec.__version__ = "0.11.0"
     _stub_torch(monkeypatch, "2.11.0+rocm7.0")
     assert fixes._torchcodec_provenance_hint() is None

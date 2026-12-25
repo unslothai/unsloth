@@ -28,6 +28,8 @@ START_S = 30.0
 
 
 def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tuple:
+    # The base pull asserted here is the released one, whatever this machine has cached.
+    monkeypatch.setenv("UNSLOTH_H3_HOSTED_VAE", "0")
     backend = VideoBackend()
     backend._load_token = 7
     backend._loading = video_mod._VideoLoadingState(repo_id = H3_BASE, base_repo = H3_BASE)

@@ -7,6 +7,7 @@ unfreeze on exit unless caller already froze; UNSLOTH_GC_FREEZE=0 / UNSLOTH_GC_F
 import functools
 import gc
 import os
+import sys
 import threading
 import weakref
 
@@ -19,6 +20,8 @@ __all__ = [
 _lock = threading.Lock()
 _depth = 0
 _owns_freeze = False
+# Python 3.12 parks its ~375 static immortal objects in the permanent generation on every collection.
+_PERMANENT_FLOOR = 2048 if sys.version_info[:2] == (3, 12) else 0
 # The innermost Trainer.train in progress (weak), for code that sizes work to the steps left.
 _ACTIVE_TRAINERS = []
 
@@ -50,7 +53,7 @@ def _enter():
             return
         _owns_freeze = False
         try:
-            if not _gc_freeze_enabled() or gc.get_freeze_count() > 0:
+            if not _gc_freeze_enabled() or gc.get_freeze_count() > _PERMANENT_FLOOR:
                 return
             gc.collect()
             gc.freeze()

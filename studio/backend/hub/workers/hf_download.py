@@ -28,9 +28,11 @@ if str(_BACKEND) not in sys.path:
 # Fresh interpreter: main.py's process-wide network injections do not survive the spawn.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
+from utils.subprocess_compat import survive_refused_windows_libraries
 
 activate_native_tls()
 activate_happy_eyeballs()
+survive_refused_windows_libraries()
 
 from hub.utils.snapshot_filters import (
     SNAPSHOT_IGNORE_PATTERNS,

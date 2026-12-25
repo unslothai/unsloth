@@ -156,8 +156,13 @@ def test_kill_switch():
         ("1", "gfx1100", False),
         ("1", "gfx1150", False),
         ("1", "gfx942", False),
-        ("1", "gfx1201", False),
+        ("1", "gfx1201", True),
+        ("1", "gfx1200", True),
+        ("1", "gfx1030", False),
+        ("0", "gfx1201", False),
         ("all", "gfx1100", True),
+        ("all", "gfx1200", True),
+        ("all", "gfx1030", True),
         ("all", "gfx942", False),
     ],
 )
@@ -215,6 +220,29 @@ def test_routing_rule_matches_measurements():
     }
     for (N, K), want in measured.items():
         assert mod.routed(N, K) is want, (N, K)
+        assert mod.routed(N, K, rdna4 = True) is True
+
+
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+def test_rdna4_settings_and_who_gets_them(monkeypatch):
+    mod = _load()
+    for (N, K), split in {
+        (1024, 1024): 4,
+        (1024, 3072): 8,
+        (2048, 2048): 8,
+        (2560, 2560): 4,
+        (4096, 4096): 4,
+        (2560, 9728): 4,
+        (8192, 2048): 1,
+        (14336, 4096): 1,
+    }.items():
+        assert mod.pick_config(N, K, rdna4 = True) == (64, 64, 2, split, 2), (N, K)
+    for arch, want in (("gfx1200", True), ("gfx1201:xnack-", True), ("gfx1151", False)):
+        monkeypatch.setattr(mod, "_RDNA4", {})
+        props = type("P", (), {"gcnArchName": arch})()
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index, p = props: p)
+        assert mod._rdna4(torch.device("cuda", 0)) is want
+    assert mod._rdna4(torch.device("cpu")) is False
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -469,7 +497,7 @@ def _cuda_skinny_gpu():
     return mod.skinny_linear_supported(torch.device("cuda"))
 
 
-gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled gfx1151 ROCm GPU")
+gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled ROCm GPU")
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -492,7 +520,7 @@ def test_gpu_selectors_honour_the_kill_switches(monkeypatch, hip, mode, want):
 
 @pytest.mark.skipif(
     not (_rocm_skinny_gpu() or _cuda_skinny_gpu()),
-    reason = "needs an enabled gfx1151 ROCm GPU or an NVIDIA card the CUDA gate takes",
+    reason = "needs an enabled ROCm GPU or an NVIDIA card the CUDA gate takes",
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("M", [1, 2, 4, 8, 16])
@@ -605,7 +633,7 @@ def test_wrapper_subclass_weights_keep_their_own_matmul(monkeypatch):
     mod = _load()
     ran = []
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
-    monkeypatch.setattr(mod, "routed", lambda n, k: True)
+    monkeypatch.setattr(mod, "routed", lambda n, k, rdna4 = False: True)
     for name in ("skinny_linear", "_launch"):
         monkeypatch.setattr(mod, name, lambda *a, **k: ran.append(1), raising = False)
     if mod.triton is None:

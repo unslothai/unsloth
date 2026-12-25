@@ -80,7 +80,7 @@ export function CharacterCard({
             flat
               ? "group-hover/char:bg-neutral-100 dark:group-hover/char:bg-accent/60"
               : "group-hover/char:brightness-[1.08]",
-            square ? "aspect-square" : "aspect-[2/3]",
+            square ? "aspect-square max-[24rem]:aspect-[4/5]" : "aspect-[2/3]",
           )}
         />
         {flat ? null : (

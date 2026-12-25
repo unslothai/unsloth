@@ -136,14 +136,19 @@ def _tool_results(events: list[dict]) -> list[str]:
     return [e.get("result", "") for e in events if e.get("type") == "tool_end"]
 
 
-def test_a_tool_repeating_one_answer_is_told_so(monkeypatch):
+@pytest.mark.parametrize("seconds", [0, 60])
+def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, tool_clock, seconds):
     """The arguments vary every time, so only the RESULT can reveal the dead end."""
+
+    def search(*_args, **_kwargs):
+        tool_clock[0] += seconds
+        return _TRUNCATION_NOTICE
 
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS)]
     streams.append([_sse({"content": "I will work from what I have."}), _done()])
     payloads: list[dict] = []
     backend = _make_backend(monkeypatch, streams, payloads)
-    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: _TRUNCATION_NOTICE)
+    monkeypatch.setattr("core.inference.tools.execute_tool", search)
 
     results = _tool_results(_run(backend))
 
@@ -323,7 +328,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
 
     def fake_count(messages, *_args, **_kwargs):
         counted.append(list(messages))
-        # Under the prompt budget but prices below _MIN_USEFUL_RESULT_TOKENS, triggering rescue.
+        # Under the fit target; the bar raised below makes this room too small, so rescue runs.
         return 3050
 
     payloads: list[dict] = []
@@ -334,6 +339,8 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     )
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "contents")
+    # Results may cross the fit target (#25533), leaving 751 tokens here; raise the bar above it.
+    monkeypatch.setattr(llama_cpp_module, "_MIN_USEFUL_RESULT_TOKENS", 800)
 
     rescued: list[int] = []
     real_compact = llama_cpp_module.compact_completed_tool_arguments
@@ -357,7 +364,6 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
             messages = [_thread[0], *_older, *_thread[1:]],
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 4,
-            # The fit target the rescue defends; compaction off prices to the reply floor.
             context_overflow = "truncate_oldest",
         )
     )
@@ -460,7 +466,8 @@ def _starved_run(
             messages = thread,
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 4,
-            context_overflow = "truncate_oldest",
+            # Auto-compaction off: with it on, the next fit makes the room (#25533).
+            context_overflow = "error",
         )
     )
     sent = {

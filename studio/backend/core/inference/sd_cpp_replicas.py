@@ -325,11 +325,14 @@ def split_size(kwargs: dict[str, Any]) -> int:
 class _Split:
     """One request's pictures, each its own part on whichever server is free: one Stop and one progress count."""
 
-    def __init__(self, total: int, account: Optional[str]) -> None:
+    def __init__(self, total: int, account: Optional[str], seed: int) -> None:
+        from core.inference import finished_images
         from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
 
         self.total = total
         self.account = account
+        self.seed = seed
+        self.finished = finished_images.current()
         self.ticket = GenerationTicket()
         self.stop = TicketStopEvent(self.ticket)
         self.lock = threading.Lock()
@@ -366,10 +369,32 @@ class _Split:
             self.running.pop(part, None)
             if error is None:
                 self.results[part] = result
+                # In order: picture 3 waits for picture 2 on the other card. The request itself saves the last one.
+                done = next((i for i, r in enumerate(self.results) if r is None), self.total - 1)
+                if self.finished is not None and done:
+                    self._offer(self.results[:done])
             elif self.error is None:
                 self.error = error
         if error is not None:
             self.ticket.stop()
+
+    def _offer(self, parts: list) -> None:
+        ready = self.merged(parts)
+        self.finished.offer(ready["images"], lambda: ready)
+
+    def offer_rest(self) -> None:
+        """After a Stop or an error: also the pictures that waited for an earlier one."""
+        if self.finished is not None and any(self.results):
+            self._offer(self.results)
+
+    def merged(self, parts: list) -> dict[str, Any]:
+        """``parts`` as one server returns them; None in place of the pictures of a missing one."""
+        out = dict(next(r for r in parts if r is not None))
+        gap = [None] * len(out["images"])
+        out["images"] = [image for r in parts for image in (r["images"] if r else gap)]
+        out["seeds"] = [s for r in parts for s in (r["seeds"] if r else gap)]
+        out["seed"] = self.seed
+        return out
 
     def progress(self) -> tuple[int, int, float]:
         """(steps done, steps in all, when the first one ran) over every part; it never goes back."""
@@ -490,7 +515,7 @@ class ReplicaPool:
             return self.run(kwargs)
         seed = kwargs.get("seed")
         seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1) if seed is None else int(seed)
-        split = _Split(total, current_account_id())
+        split = _Split(total, current_account_id(), seed)
         bind_generation_cancel(split.stop)
         with self._cond:
             self._splits.append(split)
@@ -549,15 +574,10 @@ class ReplicaPool:
             with self._cond:
                 self._splits.remove(split)
                 stopped = split.stop.is_set()
-        if split.error is not None:
-            raise split.error
-        if stopped or any(r is None for r in split.results):
-            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
-        merged = dict(split.results[0])
-        merged["images"] = [image for r in split.results for image in r["images"]]
-        merged["seeds"] = [s for r in split.results for s in r["seeds"]]
-        merged["seed"] = seed
-        return merged
+        if split.error is not None or stopped or any(r is None for r in split.results):
+            split.offer_rest()
+            raise split.error or RuntimeError(DIFFUSION_CANCELLED_MSG)
+        return split.merged(split.results)
 
     def split_progress(self) -> Optional[tuple[int, int, float]]:
         """``_Split.progress`` of the caller's oldest split request; None without one (never another account's)."""

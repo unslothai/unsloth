@@ -267,10 +267,18 @@ async def add_item_to_project(
 ) -> dict:
     """Copy an item's file into a chat project's folder. The Library keeps its item."""
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     def _copy() -> dict:
         with library.project_item(body.id) as item:
-            copied = copy_into_project(item.handle, body.projectId, item.folder, item.project_name)
+            copied = copy_into_project(
+                item.handle,
+                body.projectId,
+                item.folder,
+                item.project_name,
+                # Uploads, notes and chat files can change after they were added; gallery items cannot.
+                new_versions = item.folder == "files",
+            )
         library.invalidate_listing()
         return copied
 
@@ -282,6 +290,8 @@ async def add_item_to_project(
         raise HTTPException(status_code = 404, detail = "Item not found")
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("library.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the file into the project.")

@@ -3,14 +3,15 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
 });
 
 after(async () => {
@@ -177,6 +178,92 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
   } finally {
     globalThis.fetch = realFetch;
     catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
+  }
+});
+
+test("a Custom connection offers the levels its server lists for each model", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const { ensureServedModelControls } = await vite.ssrLoadModule(
+    "/src/features/chat/served-model-catalog.ts",
+  );
+  const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
+    "/src/features/chat/provider-capabilities.ts",
+  );
+  const { useExternalProvidersStore: store } = await vite.ssrLoadModule(
+    "/src/features/chat/stores/external-providers-store.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
+  const custom = (id: string, style = "reasoning_effort", extra = {}) => ({
+    id,
+    providerType: "custom",
+    baseUrl: "http://127.0.0.1:8083/v1",
+    reasoningConfig: { enabled: true, style },
+    ...extra,
+  });
+  const splash = custom("splash");
+  const other = custom("other", "reasoning");
+  const caps = (model: string, connection: object = splash) =>
+    getExternalReasoningCapabilities("custom", model, connection);
+  const fixed = caps("muse");
+  assert.deepEqual([...fixed.reasoningEffortLevels], ["none", "low", "medium", "high"]);
+  let served: object[] = [
+    { id: "muse", reasoning: { supported_efforts: ["low", "xhigh"], default_effort: "xhigh" } },
+    { id: "always", reasoning: { supported_efforts: ["low", "max"], mandatory: true } },
+  ];
+  const asked: string[] = [];
+  let up = true;
+  const before = store.getState();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const id = JSON.parse(String(init?.body)).provider_id;
+    asked.push(id);
+    if (!up) return new Response("{}", { status: 502 });
+    return Response.json(id === "splash" ? served : []);
+  }) as typeof fetch;
+  const open = async (now: number) => {
+    ensureServedModelControls("external::splash::muse", now);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  try {
+    store.setState({ providers: [splash], connectionsEnabled: true });
+    up = false;
+    const start = Date.now();
+    await open(start);
+    assert.deepEqual(caps("muse"), fixed, "a server that is down keeps the usual levels");
+    up = true;
+    await open(start + 6_000);
+    assert.deepEqual([...caps("muse").reasoningEffortLevels], ["none", "low", "xhigh"]);
+    assert.deepEqual([caps("muse").defaultEffort, caps("muse").fallbackEffort], ["xhigh", "xhigh"]);
+    assert.deepEqual([...caps("always").reasoningEffortLevels], ["low", "max"]);
+    assert.equal(caps("always").reasoningAlwaysOn, true);
+    assert.deepEqual(caps("unlisted"), fixed);
+    assert.deepEqual(caps("muse", other), fixed, "another connection to the same server keeps its own");
+    assert.equal(caps("muse", custom("splash", "thinking")).reasoningStyle, "enable_thinking");
+
+    served = [];
+    asked.length = 0;
+    await refreshProviderModelCatalogs([
+      splash,
+      other,
+      custom("toggle", "thinking"),
+      custom("off", "reasoning_effort", { reasoningConfig: { enabled: false, style: "reasoning_effort" } }),
+      custom("responses", "reasoning_effort", { apiType: "responses" }),
+    ]);
+    assert.deepEqual(asked, ["splash", "other"], "only connections that send an effort are read");
+    assert.deepEqual(caps("muse"), fixed, "levels the server no longer lists are dropped");
+    await open(start + 30_000);
+    assert.equal(asked.length, 2, "an empty answer is still an answer");
+    await open(start + 120_000);
+    assert.equal(asked.length, 3, "an old answer is read again, since the server may have restarted");
+  } finally {
+    store.setState(before, true);
+    globalThis.fetch = realFetch;
+    for (const connection of [splash, other]) {
+      catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("custom", connection));
+    }
   }
 });
 

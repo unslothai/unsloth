@@ -888,7 +888,7 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
     def fake_av(n):
         return types.SimpleNamespace(
             AudioResampler = lambda **kw: _Resampler(),
-            open = lambda path: _Container(n),
+            open = lambda path, **_kw: _Container(n),
         )
 
     short_tail = target - int(0.002 * clips.H3_AUDIO_SAMPLING_RATE)
@@ -932,7 +932,7 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
     def fake_av(fill):
         return types.SimpleNamespace(
             AudioResampler = lambda **kw: _Resampler(),
-            open = lambda path, _f = fill: container_of(_f),
+            open = lambda path, _f = fill, **_kw: container_of(_f),
         )
 
     def silent(n):
@@ -1068,13 +1068,16 @@ def test_an_over_long_clip_says_that_only_its_opening_trains(tmp_path, monkeypat
         def __exit__(self, *a):
             return False
 
-        def decode(self, video = 0):
+        def decode(self, stream):
             return [_Frame() for _ in range(10 * clips.H3_FPS)]
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in has frames, not packets
     monkeypatch.setattr(
-        clips, "av", types.SimpleNamespace(open = lambda p: _Container()), raising = False
+        clips, "av", types.SimpleNamespace(open = lambda p, **_kw: _Container()), raising = False
     )
-    monkeypatch.setitem(sys.modules, "av", types.SimpleNamespace(open = lambda p: _Container()))
+    monkeypatch.setitem(
+        sys.modules, "av", types.SimpleNamespace(open = lambda p, **_kw: _Container())
+    )
     monkeypatch.setattr(
         clips,
         "_decode_clip_audio",
@@ -1422,7 +1425,7 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
                 )
 
     av = types.SimpleNamespace(
-        AudioResampler = lambda **_kw: _Resampler(), open = lambda _p: _Container()
+        AudioResampler = lambda **_kw: _Resampler(), open = lambda _p, **_kw: _Container()
     )
     out = clips._decode_clip_audio(tmp_path / "a.mp4", target, av, np)
 

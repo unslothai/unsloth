@@ -283,7 +283,7 @@ def _validate_share_request(
         return
     if account_access.managed_account():
         raise HTTPException(
-            status_code = 403, detail = "Only the installation owner can share connections."
+            status_code = 403, detail = "Only the installation owner can share providers."
         )
     if provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
@@ -295,7 +295,7 @@ def _validate_share_request(
             ),
         )
     if provider_type == "claude_agent":
-        raise HTTPException(status_code = 400, detail = "A Claude Agent connection cannot be shared.")
+        raise HTTPException(status_code = 400, detail = "A Claude Agent provider cannot be shared.")
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
         raise HTTPException(
@@ -1392,7 +1392,7 @@ async def test_provider(
         except Exception:
             return ProviderTestResult(
                 success = False,
-                message = "Connection failed. Ask the owner to check this connection.",
+                message = "Connection failed. Ask the owner to check this provider.",
                 models_count = None,
             )
         finally:
@@ -1707,7 +1707,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    if capabilities:
+    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
+    if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [
             key

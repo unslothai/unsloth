@@ -87,6 +87,7 @@ def test_a_path_goes_through_the_browser_allowlist_and_the_folder_checks(
         with pytest.raises(HTTPException) as exc_info:
             chat_history._resolve_server_working_folder(str(reserved))
         assert exc_info.value.status_code == 400
+        assert "Unsloth's own" in exc_info.value.detail
     (home / ".ssh").mkdir()
     with pytest.raises(HTTPException) as exc_info:
         chat_history._resolve_server_working_folder(str(home / ".ssh"))
@@ -158,3 +159,30 @@ def test_server_path_protects_saved_project_homes_and_live_or_orphaned_roots(
         assert caught.value.status_code == 400
         assert "Unsloth's own" in caught.value.detail
     assert studio_db.get_chat_project("p1")["workingFolder"] is None
+
+
+@pytest.mark.parametrize(
+    "name, data",
+    [
+        (".DS_Store", b"\x00\x00\x00\x01Bud1\x80"),
+        ("._project-0", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\xb0"),
+        ("Thumbs.db", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+        ("desktop.ini", "[.ShellClassInfo]\r\n".encode("utf-16")),
+    ],
+)
+def test_a_foreign_file_beside_the_kept_folder_records_does_not_block_a_new_home(
+    saved_project_home, name, data
+):
+    from core.inference import tools
+
+    kept = saved_project_home / "kept"
+    kept.mkdir()
+    tools.record_orphaned_project("kept", str(kept))
+    (Path(tools._orphan_records_dir()) / name).write_bytes(data)
+    home = saved_project_home.parent / "new-projects"
+    home.mkdir()
+
+    status = project_workspace_settings.set_projects_home(str(home))
+
+    assert status["projects_home"] == str(home)
+    assert [record_id for record_id, *_ in tools.list_orphaned_projects()] == ["kept"]

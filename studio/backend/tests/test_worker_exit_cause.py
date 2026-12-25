@@ -17,6 +17,9 @@ if _BACKEND_DIR not in sys.path:
 from utils import worker_exit_cause as wec  # noqa: E402
 from utils.worker_stderr import unexpected_exit_message  # noqa: E402
 
+if sys.platform == "win32":
+    pytest.skip("reads Linux cgroups and kernel logs", allow_module_level = True)
+
 SIGKILL = -signal.SIGKILL
 
 

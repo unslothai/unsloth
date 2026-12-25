@@ -20,7 +20,6 @@ import install_sd_cpp_prebuilt as sdmod  # noqa: E402
 from core.inference import sd_cpp_args  # noqa: E402
 
 TAG = sdmod.DEFAULT_TAG
-_UNSLOTH_TAG = re.compile(r"^master-\d+-[0-9a-f]+-u[0-9a-f]+$")
 
 # The CUDA rows of the pinned release's sd-prebuilt-manifest.json (its sha256 is in
 # PINNED_RELEASE_ASSETS): (os, runtime_line, coverage_class) -> (rank, supported_sms, min, max, ptx).
@@ -76,39 +75,37 @@ def _manifest() -> dict:
     return {"schema": 1, "tag": TAG, "assets": assets}
 
 
-def _tag_allowlists() -> dict[str, frozenset]:
-    """Every module-level set / tuple in sd_cpp_args whose members include an Unsloth prebuilt tag."""
-    out = {}
-    for name, value in vars(sd_cpp_args).items():
-        if isinstance(value, (set, frozenset, tuple, list)) and any(
-            isinstance(v, str) and _UNSLOTH_TAG.match(v) for v in value
-        ):
-            out[name] = frozenset(value)
-    return out
+_FEATURES = {
+    "metal_implicit_gemm_conv": "9455ee1",
+    "vulkan_pageable_offload": "6bc0f39",
+    "vae_attn_chunked": "e027360",
+}
 
 
-def test_the_known_tag_allowlists_are_found():
-    found = _tag_allowlists()
-    assert {"METAL_IMPLICIT_GEMM_CONV_TAGS", "VULKAN_PAGEABLE_OFFLOAD_TAGS"} <= set(found)
+@pytest.mark.parametrize("feature", sorted(_FEATURES))
+def test_release_features_hold_for_the_pin_and_every_later_release(tmp_path, feature):
+    def has(tag):
+        d = tmp_path / (tag or "bare")
+        d.mkdir()
+        if tag:
+            (d / sd_cpp_args._INSTALL_RECORD).write_text(f'{{"tag": "{tag}"}}', encoding = "utf-8")
+        (d / "sd-cli").write_text("", encoding = "utf-8")
+        return getattr(sd_cpp_args, feature)(str(d / "sd-cli"))
 
-
-@pytest.mark.parametrize("name", sorted(_tag_allowlists()))
-def test_every_tag_allowlist_names_the_pinned_prebuilt(name):
-    assert TAG in _tag_allowlists()[name], (
-        f"sd_cpp_args.{name} does not list DEFAULT_TAG {TAG}: add it when the pin moves to a build "
-        "that still carries the feature, or the feature turns off on every fresh install"
-    )
-
-
-def test_the_pinned_prebuilt_turns_on_what_its_allowlists_gate(tmp_path, monkeypatch):
-    d = tmp_path / "sd"
-    d.mkdir()
-    (d / sd_cpp_args._INSTALL_RECORD).write_text(f'{{"tag": "{TAG}"}}', encoding = "utf-8")
-    (d / "sd-cli").write_text("", encoding = "utf-8")
+    first, releases = _FEATURES[feature], sd_cpp_args._FORK_982_RELEASES
     sd_cpp_args._installed_sd_cpp_tag.cache_clear()
     try:
-        assert sd_cpp_args.vulkan_pageable_offload(str(d / "sd-cli")) is True
-        assert sd_cpp_args.metal_implicit_gemm_conv(str(d / "sd-cli")) is True
+        assert has(TAG) is True
+        assert has("master-982-0518b34-u1cffa3d") is True
+        assert has("master-982-0518b34-u0123456") is True
+        assert has("master-1100-0123456-u0123456") is True
+        assert [r for r in releases if has(f"master-982-0518b34-u{r}")] == list(
+            releases[releases.index(first) :]
+        )
+        assert has("master-968-8cd731e-ubdb47d1") is False
+        assert has("master-1100-0123456") is False
+        assert has(None) is False
+        assert getattr(sd_cpp_args, feature)(None) is False
     finally:
         sd_cpp_args._installed_sd_cpp_tag.cache_clear()
 

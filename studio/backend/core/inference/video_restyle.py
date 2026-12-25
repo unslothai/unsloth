@@ -23,7 +23,12 @@ from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
 from .video_color import sdr_image, tagged_rgb_kwargs
-from .video_frames import default_video_track, square_pixels
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
 
 logger = get_logger(__name__)
 
@@ -130,13 +135,22 @@ def fit_frame(
     )
 
 
+def _open_upload(data: bytes) -> Any:
+    import av
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(data)
+    return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
+
+
+@frame_threads_first
 def frames_from_video(
     data: bytes,
     limit: int = MAX_FRAMES,
     fps: int = FPS,
 ) -> list[Any]:
     """Frames at ``fps`` by presentation time (held when the source is slower), up to ``limit``."""
-    import av
     from PIL import Image
 
     from .video_cosmos3_timing import frame_interval
@@ -144,7 +158,7 @@ def frames_from_video(
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
@@ -166,7 +180,7 @@ def frames_from_video(
                     fitted = sdr_image(fitted, stream)
                 return fitted
 
-            for index, frame in enumerate(container.decode(stream)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
@@ -196,9 +210,8 @@ def frames_from_video(
 
 
 def video_seconds(data: bytes) -> Optional[float]:
-    import av
     try:
-        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if container.duration:
                 return container.duration / 1_000_000
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]

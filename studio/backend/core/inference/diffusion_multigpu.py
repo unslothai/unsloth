@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import functools
 import math
 import os
 import queue
@@ -5005,6 +5006,7 @@ class CfgParallelRouter:
         self.warm_primary: set = set()
         self.warm_replica: set = set()
         self._pair_job: Optional[dict] = None
+        self.load_cards = 2
         self._pair_sig: Optional[tuple] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
@@ -6381,6 +6383,43 @@ def _batch_split_disabled() -> bool:
 FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
 
 
+# "0": concurrent FLUX.2 Klein requests render one after the other, a multi-image request as one batched call.
+FLUX2_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX2_REQUEST_PAIRS"
+_FLUX2_PAIR_TAG = "flux2 pair"
+
+
+def flux2_pair_key(prompt_key: Any) -> tuple:
+    return (_FLUX2_PAIR_TAG, prompt_key)
+
+
+def is_flux2_pair_key(prompt_key: Any) -> bool:
+    return (
+        isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _FLUX2_PAIR_TAG
+    )
+
+
+def flux2_rows_pair_refusal(
+    pipe: Any,
+    width: Any = None,
+    height: Any = None,
+) -> Optional[str]:
+    if (os.environ.get(FLUX2_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{FLUX2_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    if router.load_cards != 2:
+        return f"{router.load_cards} cards: pairs are measured on two"
+    tokens = None
+    if width and height:
+        from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+        tokens = (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+    return router.rows_pair_refusal(tokens = tokens)
+
+
 def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     """Why a multi-image FLUX.3 request on this load cannot send its rows to the denoiser two at a time, one image per
     card at batch 1 (the batch split), or None. One card, the kill switches, per-call activation scaling, a disabled
@@ -6517,9 +6556,37 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
 
 
 @contextlib.contextmanager
+def _flux2_encodes_alone(pipe: Any):
+    """Two prompts encoded in one batch round differently from one: each picture of a FLUX.2 pair gets the encoding of
+    its own single render, so its seed gives the same picture again."""
+    encode = getattr(pipe, "encode_prompt", None)
+    if not type(pipe).__name__.startswith("Flux2Klein") or not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if type(prompts) is not list or len(prompts) < 2 or kwargs.get("prompt_embeds") is not None:
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": prompt}) for prompt in prompts]
+        return tuple(_torch().cat(parts) for parts in zip(*rows))
+
+    had_own = "encode_prompt" in pipe.__dict__
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
+@contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
-    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 pair), so the router splits
-    them one per card from the first step, and runs them one by one on the source if it cannot."""
+    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 or FLUX.2 pair), so the
+    router splits them one per card from the first step, and runs them one by one on the source if it cannot."""
     try:
         router = _CFG_ROUTERS.get(pipe) if (paired and pipe is not None) else None
     except TypeError:
@@ -6529,7 +6596,8 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
         return
     router.rows_paired = True
     try:
-        yield
+        with _flux2_encodes_alone(pipe):
+            yield
     finally:
         router.rows_paired = False
 
@@ -6801,6 +6869,7 @@ def install_cfg_parallel(
                 )
                 router.inner = graph
                 router.automatic_idle_only = automatic
+                router.load_cards = 1 + len(selection.secondaries)
                 # this load's own encoders on the replica card: not another process's use at the build's idle check
                 router.own_mib = int(own.get(best, 0))
                 router.encoder_card = best in own

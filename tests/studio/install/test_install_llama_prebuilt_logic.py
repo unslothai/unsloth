@@ -2478,6 +2478,7 @@ def test_install_prebuilt_falls_back_to_older_release_plan(
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append((llama_tag, initial_fallback_used))
         if llama_tag == "b9002":
@@ -3790,6 +3791,7 @@ def test_install_prebuilt_skips_when_older_release_fallback_matches_existing_ins
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append(llama_tag)
         raise PrebuiltFallback("validation failed for latest release")
@@ -4005,6 +4007,7 @@ def test_install_prebuilt_same_tag_upstream_failure_uses_older_unsloth_release_p
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         attempted.append((llama_tag, release_tag, attempts[0].source_label))
         if llama_tag == "b9002":
@@ -6720,6 +6723,7 @@ _VALIDATOR_KEYWORD_ONLY = {
         "backend_request",
         "rocm_gfx",
         "walk_back",
+        "failed_downloads",
     ),
     "validate_prebuilt_choice": (
         "requested_tag",

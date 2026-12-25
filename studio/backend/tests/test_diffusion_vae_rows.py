@@ -272,3 +272,82 @@ def test_free_memory_dropping_mid_batch_keeps_the_chosen_chunks(monkeypatch):
     assert torch.equal(out, _expect(z))
     assert vae.calls == [2, 2]
     assert vae.__dict__["_unsloth_vae_rows_stats"] == {"calls": 1, "rows": 4, "chunks": 2}
+
+
+def _strix(
+    monkeypatch,
+    integrated = True,
+    arch = "gfx1151",
+    prop = "gcnArchName",
+):
+    from core.inference import host_pinning
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: integrated)
+    props = types.SimpleNamespace(**{prop: arch})
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    real = R._one_per_call
+
+    class _Z:
+        device = types.SimpleNamespace(type = "cuda", index = 0)
+
+    monkeypatch.setattr(R, "_one_per_call", lambda vae, z: real(vae, _Z))
+
+
+@pytest.mark.parametrize("name", sorted(R.SHARED_MEMORY_CLASSES))
+def test_shared_memory_card_decodes_one_picture_per_call_with_room_to_spare(monkeypatch, name):
+    _strix(monkeypatch)
+    _set_free(monkeypatch, 100)
+    vae = _vae(name)
+    z = _z(4)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "name,kw,env",
+    [
+        ("AutoencoderKLFlux2", {"integrated": False}, None),
+        ("AutoencoderKLFlux2", {"arch": "gfx1150"}, None),  # another APU: not measured
+        ("AutoencoderKLFlux2", {}, "batch"),
+        ("AutoencoderKLFlux2", {}, "0"),
+        ("AutoencoderKLHunyuanImage", {}, None),  # not measured on such a card
+    ],
+)
+def test_everything_else_keeps_one_call_while_the_batch_fits(monkeypatch, name, kw, env):
+    _strix(monkeypatch, **kw)
+    _set_free(monkeypatch, 100)
+    if env is not None:
+        monkeypatch.setenv(ENV, env)
+    vae = _vae(name)
+    z = _z(4)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [4]
+
+
+def test_batch_switch_still_splits_what_does_not_fit(monkeypatch):
+    _strix(monkeypatch)
+    monkeypatch.setenv(ENV, "batch")
+    vae = _vae("AutoencoderKLQwenImage")
+    vae.decode(_z(4, side = 32))
+    assert vae.calls == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("name", sorted(R.SHARED_MEMORY_CLASSES))
+def test_shared_memory_card_recovers_an_oom_on_the_third_picture(monkeypatch, name):
+    _strix(monkeypatch)
+    _set_free(monkeypatch, 100)
+    vae = _vae(name)
+    vae.oom_on_call = 3
+    z = _z(4)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [1] * 5
+    assert vae.use_tiling is False
+
+
+@pytest.mark.parametrize("prop", ["gcn_arch_name", "arch_name", "gfx_arch_name"])
+def test_other_rocm_wheels_name_the_card_differently(monkeypatch, prop):
+    _strix(monkeypatch, arch = "gfx1151:sramecc-:xnack-", prop = prop)
+    _set_free(monkeypatch, 100)
+    vae = _vae("AutoencoderKLFlux2")
+    vae.decode(_z(4))
+    assert vae.calls == [1, 1, 1, 1]

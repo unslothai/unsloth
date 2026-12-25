@@ -139,18 +139,23 @@ def pipeline_parallel_env_apply(model, layout):
     text_only = None
     for level in _model_levels(model):
         text_only = level.__dict__.get(_TEXT_ONLY, text_only)
+    from .layout_offload import shaped
+
     try:
-        stage = apply_pipeline_parallel(
-            model,
-            layout.pp_mesh,
-            n_microbatches = default,
-            schedule = schedule,
-            config = PPConfig(
-                keep_replica = keep,
-                text_only = text_only,
-                stages_per_rank = getattr(layout, "stages_per_rank", None),
-            ),
-        )
+        with shaped(
+            model
+        ):  # layers a stage read into host RAM still weigh what they do in the split
+            stage = apply_pipeline_parallel(
+                model,
+                layout.pp_mesh,
+                n_microbatches = default,
+                schedule = schedule,
+                config = PPConfig(
+                    keep_replica = keep,
+                    text_only = text_only,
+                    stages_per_rank = getattr(layout, "stages_per_rank", None),
+                ),
+            )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
         from .tp_env import _reraise_with_hint
         _reraise_with_hint(exc)
@@ -1947,7 +1952,8 @@ def _eval_items(trainer, inputs, labels):
         try:
             if flag:
                 args.average_tokens_across_devices = False
-            value = getter([inputs], args.device)
+            from ._utils import eval_count_batch
+            value = getter([eval_count_batch(trainer, inputs)], args.device)
         except Exception:
             value = None
         finally:
@@ -2092,7 +2098,12 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     from .tp_native import _tp_load_from_checkpoint
 
     release_replica(self.model)
-    return _tp_load_from_checkpoint(self, *args, **kwargs)
+    out = _tp_load_from_checkpoint(self, *args, **kwargs)
+    stage = self.__dict__.get("_unsloth_pipeline_parallel")
+    checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
+    if stage is not None and checkpoint is not None and stage._tower_trainables:
+        stage.restore_tower_adapter(checkpoint)
+    return out
 
 
 def pp_trainer_setup(trainer):

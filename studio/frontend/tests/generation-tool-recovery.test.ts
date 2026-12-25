@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { CarriedPart as Carried } from "../src/features/chat/utils/chat-generation-recovery.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -47,6 +47,21 @@ const end = (id = "call_0") => ({
   type: "tool_end",
   tool_call_id: id,
   result: "ok",
+});
+
+test("a replayed result keeps the folder its call ran in", () => {
+  const carried: Carried[] = [];
+  const { apply } = createGenerationToolRecovery(carried, "run");
+  let seq = 0;
+  const finish = (id: string, tool_name: string, result: string) => {
+    apply({ type: "tool_start", tool_call_id: id, tool_name, arguments: {} }, 0, ++seq, "project-p1");
+    apply({ type: "tool_end", tool_call_id: id, result }, 0, ++seq, "project-p1");
+    return (carried.at(-1)!.part as { result?: unknown }).result as { text: string; folder?: number };
+  };
+  const plot = finish("a", "python", 'ok\n__FOLDER__:1\n__FILES__:[{"name":"a.png","size":1}]\n__IMAGES__:["a.png"]');
+  assert.deepEqual(plot, { text: "ok", images: ["a.png"], sessionId: "project-p1", files: [{ name: "a.png", size: 1 }], folder: 1 });
+  assert.equal(finish("b", "edit_file", "Edited ./a.md (1 replacement)\n__FOLDER__:2").folder, 2);
+  assert.deepEqual(finish("c", "terminal", "hi"), { text: "hi", images: [], sessionId: "project-p1", files: [] });
 });
 
 test("replay adds new cards and applies their results", () => {

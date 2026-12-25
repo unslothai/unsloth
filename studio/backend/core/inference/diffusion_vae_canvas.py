@@ -9,7 +9,7 @@ The stock stitch blends every tile with its RAW upper and left neighbours, so wh
 are overwritten (a constant 0 / 1 / 2 / 3 grid reads 2.0 at an interior corner pixel that belongs to tile 0). Here
 every tile is added into one preallocated output with the separable stock ramps (same formula, same dtype as
 ``_blend``): a normalised overlap-add. Outside the four-tile corners that is bit-identical to the stock stitch; in
-them it is the overlap-add the ramps describe. It also drops the per-row and final concatenations.
+them it is the overlap-add the ramps describe.
 
 Levers, each with its own switch (``0`` turns it off):
 - canvas: ``UNSLOTH_DIFFUSION_VAE_CANVAS`` (off = the stock stitch);
@@ -132,7 +132,7 @@ def stock_tiling(vae: Any) -> bool:
 
 def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int) -> bool:
     """The layout the canvas handles: latent-aligned tiles from 0 to ``total``, each next tile starting where the
-    previous one's trailing overlap begins, overlaps > 0 and never three tiles over one pixel."""
+    previous one's trailing overlap begins and all overlaps positive."""
     n = len(starts)
     if n == 0 or len(lengths) != n or len(overlaps) != n - 1:
         return False
@@ -145,8 +145,6 @@ def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int)
         if e <= 0:
             return False
         if e > min(lengths[k], lengths[k + 1]) or starts[k + 1] != starts[k] + lengths[k] - e:
-            return False
-        if k > 0 and overlaps[k - 1] + e > lengths[k]:
             return False
     return True
 
@@ -173,19 +171,31 @@ def axis_ramps(lengths: list, overlaps: list, dtype: Any, device: Any) -> list:
 
 
 class Canvas:
-    """One preallocated output; ``add`` accumulates a tile with its separable ramp weights."""
+    """Add tiles in row-major order."""
 
-    __slots__ = ("out", "ys", "xs", "wy", "wx", "_w", "ylen", "xlen")
+    __slots__ = ("out", "ys", "xs", "wy", "wx", "_w", "ylen", "xlen", "ordered", "left")
 
     def __init__(self, like: Any, height: int, width: int, y: tuple, x: tuple) -> None:
         import torch
 
         ys, ylen, yov = y
         xs, xlen, xov = x
-        self.out = torch.zeros(
-            (*like.shape[:-2], height, width), dtype = like.dtype, device = like.device
-        )
         self.ys, self.xs, self.ylen, self.xlen = ys, xs, ylen, xlen
+        self.ordered = any(
+            ov[k - 1] + ov[k] > lengths[k]
+            for lengths, ov in ((ylen, yov), (xlen, xov))
+            for k in range(1, len(ov))
+        )
+        shape = (*like.shape[:-2], height, width)
+        if self.ordered:
+            self.out = like.new_empty(shape)
+            self.left = None
+            self.wy = [
+                (torch.arange(e, device = like.device, dtype = like.dtype) / e)[:, None] for e in yov
+            ]
+            self.wx = [torch.arange(e, device = like.device, dtype = like.dtype) / e for e in xov]
+            return
+        self.out = torch.zeros(shape, dtype = like.dtype, device = like.device)
         self.wy = axis_ramps(ylen, yov, like.dtype, like.device)
         self.wx = axis_ramps(xlen, xov, like.dtype, like.device)
         self._w: dict = {}
@@ -199,7 +209,27 @@ class Canvas:
     def add(self, i: int, j: int, tile: Any) -> None:
         y, x = self.ys[i], self.xs[j]
         view = self.out[..., y : y + self.ylen[i], x : x + self.xlen[j]]
-        view.add_(tile * self.weight(i, j))
+        if not self.ordered:
+            view.add_(tile * self.weight(i, j))
+            return
+
+        # The top blend reads the previous row already in the canvas; never edit decoder output.
+        if i or j:
+            tile = tile.clone()
+        if i:
+            w = self.wy[i - 1]
+            top = tile[..., : w.shape[0], :]
+            top.copy_(view[..., : w.shape[0], :] * (1 - w) + top * w)
+        if j:
+            w = self.wx[j - 1]
+            side = tile[..., : w.shape[0]]
+            side.copy_(self.left * (1 - w) + side * w)
+        self.left = None
+        if j < len(self.wx):
+            overlap = self.wx[j].shape[0]
+            self.left = tile[..., -overlap:].clone()
+            tile = tile[..., :-overlap]
+        view[..., : tile.shape[-1]].copy_(tile)
 
 
 def oracle_stitch(tiles: list, y: tuple, x: tuple) -> Any:
@@ -260,7 +290,9 @@ def tile_batch_size(vae: Any, tile: Any, count: int) -> int:
         return 1
     try:
         from .diffusion_memory import user_budget_reserve_bytes
-        free, total = torch.cuda.mem_get_info(tile.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(tile.device)
         free = max(0, int(free) - user_budget_reserve_bytes(tile.device, total))
     except Exception:  # noqa: BLE001
         return 1

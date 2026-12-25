@@ -40,6 +40,10 @@ type CapabilityApi = {
     attempts?: number;
     delayMs?: number;
   }) => Promise<SandboxCapability | null>;
+  watchSandboxCheck: (
+    show: (checking: boolean) => void,
+    delayMs?: number,
+  ) => () => void;
 };
 
 const json = (body: unknown, status = 200) =>
@@ -118,6 +122,34 @@ test("an older server (404) or a failed check leaves the capability unknown", as
     throw new Error("offline");
   });
   assert.equal(await api.loadSandboxCapability(), null);
+});
+
+test("a chat says that the sandbox is being checked only while a slow check runs", async () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  let answer: (response: Response) => void = () => {};
+  const { api } = loadCapabilityApi(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const seen: boolean[] = [];
+  const show = (checking: boolean) => {
+    seen.push(checking);
+  };
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true]);
+  answer(json(LINUX_UNAVAILABLE));
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  api.forgetSandboxCapability();
+  api.watchSandboxCheck(show, 5)();
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
 });
 
 test("a setup the server did not name cannot be run, whatever the flag says", async () => {
@@ -715,7 +747,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
       // The capability read has answered.
       useState: (initial: unknown) => {
         const call = stateCalls++;
-        if (call === 4) return [stepsOpen, () => {}];
+        if (call === 3) return [stepsOpen, () => {}];
         return [initial === null ? capabilityNow : initial, () => {}];
       },
       useRef: (current: unknown) => ({ current }),
@@ -757,7 +789,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
         }),
     },
     "@/i18n": { useT: () => (key: string) => key },
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false }) },
     "./api/sandbox-capability": {
       forgetSandboxCapability() {},
       loadSandboxSetup: async () => setupJob({ state: "idle" as never }),

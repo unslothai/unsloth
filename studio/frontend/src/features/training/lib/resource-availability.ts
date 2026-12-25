@@ -16,6 +16,8 @@ export interface TrainingResourceNoticeInput {
   isLocal: boolean;
   knownCached: boolean;
   localPath: string | null;
+  // The repo that is loaded in place of `id`, when it is another one.
+  loadedAs?: string | null;
   completeSet: ReadonlySet<string>;
   partialSet: ReadonlySet<string>;
 }
@@ -44,11 +46,16 @@ export function resolveTrainingResourceNotice({
   isLocal,
   knownCached,
   localPath,
+  loadedAs = null,
   completeSet,
   partialSet,
 }: TrainingResourceNoticeInput): TrainingResourceNotice | null {
   const resourceId = id?.trim();
   if (!resourceId || isLocal) {
+    return null;
+  }
+
+  if (loadedAs && completeSet.has(loadedAs.toLowerCase())) {
     return null;
   }
 

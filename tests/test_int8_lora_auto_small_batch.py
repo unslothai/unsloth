@@ -188,7 +188,7 @@ def test_trainer_settles_once_at_the_first_step(monkeypatch):
         pass
     assert getattr(Trainer, "_unsloth_settles_int8_lora_auto", False)
     trainer = Trainer()
-    trainer.model = object()
+    trainer.model = torch.nn.Module()
     first, second = _ids(1, 8), _ids(1, 16)
     assert trainer.training_step(trainer.model, first) == "stepped"
     assert trainer.training_step(trainer.model, second) == "stepped"
@@ -446,7 +446,7 @@ def _patched_trainer(monkeypatch, settle):
             return "stepped"
 
         def call_model_init(self, trial = None):
-            return "new model"
+            return torch.nn.Module()
 
     try:
         _utils.patch_gradient_accumulation_fix(Trainer)
@@ -461,7 +461,7 @@ def test_trainer_does_not_swallow_an_oom_from_the_settle(monkeypatch):
         raise torch.cuda.OutOfMemoryError("CUDA out of memory")
 
     trainer = _patched_trainer(monkeypatch, _oom)()
-    trainer.model = object()
+    trainer.model = torch.nn.Module()
     with pytest.raises(torch.cuda.OutOfMemoryError):
         trainer.training_step(trainer.model, _ids(1, 8))
 
@@ -477,11 +477,11 @@ def test_model_init_gets_its_own_settle(monkeypatch):
         "unsloth.models._utils._tensor_subclass_weights_for_ddp", lambda *a, **k: None
     )
     trainer = Trainer()
-    trainer.model = "trial 1"
+    first = trainer.model = torch.nn.Module()
     trainer.training_step(trainer.model, _ids(1, 8))
-    trainer.model = trainer.call_model_init()
+    second = trainer.model = trainer.call_model_init()
     trainer.training_step(trainer.model, _ids(1, 8))
-    assert calls == ["trial 1", "new model"]
+    assert calls == [first, second] and first is not second
 
 
 def test_peft_owner_flag_and_zero_token_batch():

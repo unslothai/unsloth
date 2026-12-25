@@ -100,9 +100,12 @@ setup_fail() {
 
 # ── Helper: can the controlling terminal actually be opened for reading? ──
 # `test -r` passes in containers where open() fails with ENXIO; probe with a real open.
-# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process).
+# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process). Not this script's own
+# input: install.sh always gives it /dev/null, and says here whether its own input was that too.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "$_UNATTENDED" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _is_verbose() {
@@ -465,6 +468,9 @@ _mirror_configured() {
         python)
             [ -n "${UV_PYTHON_INSTALL_MIRROR:-}" ] && return 0
             _mic_key='python-install-mirror[[:space:]]*=' ;;
+        python-preference)
+            [ -n "${UV_PYTHON_PREFERENCE:-}${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ] && return 0
+            _mic_key='python-preference[[:space:]]*=' ;;
         pip)
             [ -n "${PIP_INDEX_URL:-}${PIP_EXTRA_INDEX_URL:-}${PIP_NO_INDEX:-}" ] && return 0
             _mic_key='(index[-_]url|extra[-_]index[-_]url|no[-_]index)[[:space:]]*[=:]' ;;
@@ -5503,7 +5509,10 @@ if [ -n "${WHISPER_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_WHISPER_CPP_PATH:-}" ]; 
     verbose_substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 elif [ "${UNSLOTH_SKIP_WHISPER_INSTALL:-0}" = "1" ]; then
     verbose_substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    printf 'skipped\n' > "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
 else
+    rm -f "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
     if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
         _assert_studio_owned_or_absent "$WHISPER_CPP_DIR" "whisper.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
     fi

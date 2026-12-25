@@ -60,7 +60,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { formatRelativeTime, useLocale, useT, type Locale, type TranslationKey } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildProjectsTourSteps } from "./tour";
-import { EditProjectDialog } from "./components/edit-project-dialog";
+import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { NewProjectDialog } from "./components/new-project-dialog";
 import { PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
@@ -249,7 +249,6 @@ export function ProjectsPage({
   const pinnedChatIdSet = useMemo(() => new Set(pinnedChatIds), [pinnedChatIds]);
 
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [sectionFor, setSectionFor] = useState<ProjectRecord | null>(null);
   const createCustomSection = useSidebarOrganizationStore((s) => s.createCustomSection);
   const fileProjectInSection = useFileProjectInSection();
@@ -782,7 +781,7 @@ export function ProjectsPage({
     <Shell
       className={cn(
         "font-heading",
-        !embedded && "mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-10 pt-8 max-sm:px-4 sm:px-10",
+        !embedded && "mx-auto w-full max-w-5xl 4xl:max-w-6xl page-top px-6 pb-10 max-sm:px-4 sm:px-10",
       )}
     >
       {!embedded && <GuidedTour {...tour.tourProps} />}
@@ -801,12 +800,12 @@ export function ProjectsPage({
         }}
       />
       {!embedded && (
-      <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+      <div className="flex flex-wrap items-center justify-between gap-4 max-sm:gap-x-2 max-sm:gap-y-3">
+          <h1 className="page-title min-w-0 max-sm:flex-1 max-sm:truncate">
             {t("projectsPage.title")}
           </h1>
-        <div className="flex w-full min-w-0 items-center justify-end gap-3 sm:w-auto sm:flex-1">
-          <div className="relative min-w-0 flex-1 sm:max-w-md">
+        <div className="flex min-w-0 items-center justify-end gap-3 max-sm:contents sm:flex-1">
+          <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-md">
             <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
             </span>
@@ -856,7 +855,7 @@ export function ProjectsPage({
               </DropdownMenuSub>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button variant="dark" data-tour="projects-new" onClick={() => setCreating(true)}>
+          <Button variant="dark" className="phone-icon-action" data-tour="projects-new" onClick={() => setCreating(true)}>
             <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
             {t("projectsPage.newProject")}
           </Button>
@@ -865,18 +864,18 @@ export function ProjectsPage({
       )}
 
       {!hasLoaded || isLoading ? (
-        <div className="mt-16">
-          <div className="mb-1 flex items-center gap-3 px-5 pb-1 text-ui-13 font-medium text-muted-foreground">
+        <div className="mt-16 max-sm:mt-6">
+          <div className="mb-1 flex items-center gap-3 px-5 max-sm:px-1 pb-1 text-ui-13 font-medium text-muted-foreground">
             <span className="flex-1">{t("projectsPage.name")}</span>
             <span className="shrink-0 sm:w-40">{t("projectsPage.updated")}</span>
-            <span className="size-7 shrink-0" />
-            <span className="size-7 shrink-0" />
-            <span className="w-8 shrink-0" />
+            <span className="size-7 shrink-0 max-sm:hidden" />
+            <span className="size-7 shrink-0 max-sm:hidden" />
+            <span className="w-8 shrink-0 max-sm:hidden" />
           </div>
           {Array.from({ length: 6 }).map((_, index) => (
             <div
               key={index}
-              className="flex items-center gap-3 rounded-md px-5 py-4"
+              className="flex items-center gap-3 rounded-md px-5 py-4 max-sm:px-1 max-sm:py-3"
             >
               <Skeleton className="mr-1 size-9 shrink-0 rounded-md" />
               <Skeleton className="h-4 w-40 rounded-full" />
@@ -920,8 +919,8 @@ export function ProjectsPage({
         </div>
       ) : (
         <>
-        <div className={embedded ? "mt-6" : "mt-16"}>
-          <div className="mb-1 flex items-center gap-3 px-5 pb-1 text-ui-13 font-medium text-muted-foreground">
+        <div className={embedded ? "mt-6" : "mt-16 max-sm:mt-6"}>
+          <div className="mb-1 flex items-center gap-3 px-5 max-sm:px-1 pb-1 text-ui-13 font-medium text-muted-foreground">
             <span className="flex-1">{t("projectsPage.name")}</span>
             <button
               type="button"
@@ -940,9 +939,9 @@ export function ProjectsPage({
                 )}
               />
             </button>
-            <span className="size-7 shrink-0" />
-            <span className="size-7 shrink-0" />
-            <span className="w-8 shrink-0" />
+            <span className="size-7 shrink-0 max-sm:hidden" />
+            <span className="size-7 shrink-0 max-sm:hidden" />
+            <span className="w-8 shrink-0 max-sm:hidden" />
           </div>
           <div ref={listRef} data-tour="projects-list">
           {visibleProjects.map((project) => {
@@ -954,7 +953,7 @@ export function ProjectsPage({
             <div key={`wrap-${project.id}`}>
             <div
               key={project.id}
-              className="group/project-row relative flex items-center gap-3 rounded-md px-5 py-4 text-left transition-colors duration-150 hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]"
+              className="group/project-row relative flex items-center gap-3 rounded-md px-5 py-4 max-sm:gap-1 max-sm:px-1 max-sm:py-3 text-left transition-colors duration-150 hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 {/* A real button holding only text. Giving the whole row the button role made
@@ -971,8 +970,11 @@ export function ProjectsPage({
                       className="size-5"
                     />
                   </span>
-                  <span className="min-w-0 truncate text-ui-15 font-semibold text-foreground">
-                    {project.name}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate text-ui-15 font-semibold text-foreground">{project.name}</span>
+                    <span className="truncate text-ui-13 text-muted-foreground sm:hidden">
+                      {formatUpdated(projectActivityAt(project), t, locale)}
+                    </span>
                   </span>
                 </button>
                 <button
@@ -1014,7 +1016,7 @@ export function ProjectsPage({
                   e.stopPropagation();
                   togglePinProject(project.id);
                 }}
-                className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
+                className="flex max-sm:hidden size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
               >
                 <HugeiconsIcon
                   icon={pinned ? PinSolidIcon : PinIcon}
@@ -1031,7 +1033,7 @@ export function ProjectsPage({
                   e.stopPropagation();
                   newChatInProject(project.id);
                 }}
-                className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
+                className="flex max-sm:hidden size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
               >
                 <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
               </button>
@@ -1058,7 +1060,7 @@ export function ProjectsPage({
                     <ProjectMenuItems
                       project={project}
                       onNewChat={() => newChatInProject(project.id)}
-                      onEdit={() => setEditing(project)}
+                      onEdit={() => openProjectSettings(project.id)}
                       onDelete={() => openProjectDelete(project)}
                       onNewSection={() => setSectionFor(project)}
                     />
@@ -1067,7 +1069,7 @@ export function ProjectsPage({
               </div>
             </div>
             {chatsOpen && (
-              <div className="mb-2 flex flex-col gap-0.5 pl-[calc(52px*var(--ui-space-scale,1))]">
+              <div className="mb-2 flex flex-col gap-0.5 pl-[calc(52px*var(--ui-space-scale,1))] max-sm:pl-8">
                 {chats === undefined || chats === "loading" ? (
                   <Skeleton className="ml-5 h-6 w-48 rounded-full" />
                 ) : chats === "error" ? (
@@ -1153,7 +1155,7 @@ export function ProjectsPage({
                           />
                         </button>
                         {/* Stands in for the project row's New chat, keeping pin and menu in line. */}
-                        <span className="size-7 shrink-0" />
+                        <span className="size-7 shrink-0 max-sm:hidden" />
                         <div className="relative flex w-8 shrink-0 items-center justify-end">
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
@@ -1326,15 +1328,6 @@ export function ProjectsPage({
           }
         }}
       />
-      {/* Edit project (name + instructions + source folders), the sidebar's dialog. */}
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => {
-          if (!open) setEditing(null);
-        }}
-        onDelete={(project) => openProjectDelete(project)}
-      />
-
       <Dialog
         open={renamingChat !== null}
         onOpenChange={(open) => {

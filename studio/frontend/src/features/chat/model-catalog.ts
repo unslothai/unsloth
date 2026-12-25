@@ -33,6 +33,8 @@ export interface ModelCatalogEntry {
   efforts: readonly ReasoningEffortLevel[];
   mandatory: boolean;
   defaultEffort: ReasoningEffortLevel | null;
+  /** The served template keeps earlier thoughts unless told otherwise. */
+  preserveThinking?: boolean;
   inputModalities: readonly string[] | null;
   maxOutputTokens: number | null;
   contextLength: number | null;
@@ -210,6 +212,7 @@ function fromLiveModel(model: ProviderModelCapabilityInfo): ModelCatalogEntry {
     efforts: sortReasoningEfforts(reasoning?.supported_efforts ?? []),
     mandatory: reasoning?.mandatory === true,
     defaultEffort: isEffortLevel(defaultEffort) ? defaultEffort : null,
+    preserveThinking: reasoning?.preserve_thinking_default === true,
     inputModalities: Array.isArray(model.input_modalities)
       ? model.input_modalities
       : null,
@@ -240,7 +243,7 @@ type CatalogConnection = { id?: ExternalProviderConfig["id"]; baseUrl?: string |
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
   const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
-  if (providerType === "llama_cpp" && connection?.id) {
+  if ((providerType === "llama_cpp" || providerType === "custom") && connection?.id) {
     return JSON.stringify([providerType, connection.id, baseUrl]);
   }
   if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {

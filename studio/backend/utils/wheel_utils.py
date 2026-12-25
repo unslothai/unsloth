@@ -171,7 +171,7 @@ MAMBA_SSM_PURE_WHEEL = f"mamba_ssm-{MAMBA_SSM_PURE_VERSION}-py3-none-any.whl"
 
 # studio/native_kernels/int8_gemm: C ABI + static cudart, so one py3-none wheel per platform fits every torch and CUDA 12/13.
 I8GEMM_DISTRIBUTION = "unsloth-studio-i8gemm"
-I8GEMM_VERSION = "1.0.0"
+I8GEMM_VERSION = "1.0.2"
 _I8GEMM_PLATFORMS = {"linux_x86_64": "manylinux_2_28_x86_64", "win_amd64": "win_amd64"}
 
 
@@ -193,6 +193,20 @@ def int8_gemm_wheel_url(env: dict[str, str] | None) -> str | None:
     )
 
 
+TRITON_HELPER_DISTRIBUTION = "unsloth-triton-helper"
+TRITON_HELPER_VERSION = "1.0.0"
+
+
+def triton_helper_wheel_url() -> str | None:
+    platform = wheel_platform_tag()
+    if platform not in ("win_amd64", "win_arm64"):
+        return None
+    return (
+        f"{UNSLOTH_PREBUILT_RELEASE_BASE_URL}/{UNSLOTH_PREBUILT_RELEASE_TAG}/"
+        f"unsloth_triton_helper-{TRITON_HELPER_VERSION}-py3-none-{platform}.whl"
+    )
+
+
 def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
     """The extension-free mamba_ssm wheel (the same file for every environment)."""
     return (
@@ -206,8 +220,11 @@ _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 # Reuse only where measured on a GPU; measure a platform before adding its row.
 _UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
     ("linux_x86_64", "2.15"): "2.14",
+    ("linux_x86_64", "2.16"): "2.14",
     ("win_amd64", "2.15"): "2.14",
+    ("win_amd64", "2.16"): "2.14",
     ("linux_aarch64", "2.15"): "2.14",
+    ("linux_aarch64", "2.16"): "2.14",
 }
 
 # The package version published on that tag, which is not the version the upstream branches resolve: the builds are newer because they had to be cut from a source revision that compiles against torch 2.13 at all. flash-attn 2.8.4 in particular exists only as a commit upstream, carrying the c++20 switch from Dao-AILab/flash-attention#2899.

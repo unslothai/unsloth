@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { triggerShortcut } from "@/features/settings/hooks/use-shortcut";
+import { LlamaCppImportDialog } from "@/features/settings/components/llamacpp-import-dialog";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { TOUR_OPEN_EVENT, isTourListening } from "@/features/tour";
 import { useT } from "@/i18n";
@@ -34,6 +35,7 @@ import {
   stepIndex,
 } from "../lib/pages";
 import { useOnboardingStore } from "../store";
+import { useChatImport } from "../use-chat-import";
 import { useDeviceSummary } from "../use-device-summary";
 import { LookStep } from "./look-steps";
 import { DoneStep, WelcomeStep } from "./onboarding-steps";
@@ -119,6 +121,9 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     void saveOnboarding([...seen.current], completed).catch(() => {});
   }, []);
 
+  // Recorded first: imported chats look like an existing user's, whose setup is skipped on a reload.
+  const chatImport = useChatImport(() => record("welcome"));
+
   const skipAll = useCallback(() => {
     void saveOnboarding([...ONBOARDING_PAGES], true).catch(() => {});
     armPlusMenuHint();
@@ -184,7 +189,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
 
   const renderStep = (id: OnboardingPageId) =>
     id === "welcome" ? (
-      <WelcomeStep onSubmit={next} />
+      <WelcomeStep onSubmit={next} chatImport={chatImport} />
     ) : id === "look" ? (
       <LookStep />
     ) : (
@@ -246,8 +251,13 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
           e.preventDefault();
           primaryRef.current?.focus();
         }}
-        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
+        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden not-dark:bg-white p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
       >
+        <LlamaCppImportDialog
+          open={chatImport.guideOpen}
+          onOpenChange={chatImport.setGuideOpen}
+          onChooseFile={chatImport.chooseFile}
+        />
         <DialogTitle className="sr-only">
           {t("onboarding.dialogTitle")}
         </DialogTitle>
@@ -275,7 +285,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 py-12 [mask-image:linear-gradient(to_bottom,transparent,black_calc(2.5rem*var(--ui-space-scale,1)),black_calc(100%-2.5rem*var(--ui-space-scale,1)),transparent)] sm:px-14">
           {/* One grid cell for every step: the card keeps the tallest step's height. */}
-          <div className="mx-auto my-auto grid w-full max-w-[calc(33rem*var(--ui-space-scale,1))]">
+          <div className="mx-auto my-auto grid w-full grid-cols-1 max-w-[calc(33rem*var(--ui-space-scale,1))]">
           <AnimatePresence
             mode="wait"
             initial={false}
@@ -360,7 +370,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
             variant="primary"
             className={cn(
               PILL,
-              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6",
+              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6 max-sm:min-w-0 max-sm:pr-4 max-sm:pl-5",
             )}
             onClick={next}
           >
