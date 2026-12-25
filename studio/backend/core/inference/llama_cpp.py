@@ -15480,6 +15480,23 @@ def _qwen4_long_context(
     return (want, start) if start <= now < want else None
 
 
+def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -> dict[str, str]:
+    """Measured on an RTX 3060 only. Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or "--cache-type-k" in cmd
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        or not _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_KEEP_MARKER)
+        or not _kv_lend_saves_logits_first(lib_dir)
+    ):
+        return {}
+    return dict(_KV_LEND_KEEP_SETS)
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16718,11 +16735,15 @@ def _argv_gguf_ints_match(
 # Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
 # checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
+_CKPT_MIN_SPAN_ARCHS = {
+    "linux": _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
+    "win32": _INKLING2_ARCHS | frozenset({"qwen35"}),
+}
 
 
-def _hip_ckpt_min_span_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only, with the whole model on the GPU."""
-    return sys.platform.startswith("linux") and _argv_fully_gpu_resident(cmd, env)
+def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on the GPU."""
+    return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -17578,16 +17599,19 @@ _PIN_OPT_INS = (
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
-    _PinOptIn(
-        _CKPT_MIN_SPAN_ENV,
-        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
-        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
-        _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
-        backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_ckpt_min_span_ok,
-        value = "64",
-        gpu_only = True,
-        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    *(
+        _PinOptIn(
+            _CKPT_MIN_SPAN_ENV,
+            "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+            ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+            archs,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            when = functools.partial(_hip_ckpt_min_span_ok, system),
+            value = "64",
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
@@ -59897,6 +59921,7 @@ class LlamaCppBackend:
                         if _lend_now:
                             _attempt_env = {
                                 **env,
+                                **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
@@ -69480,6 +69505,8 @@ class LlamaCppBackend:
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
+            ROOM_FOR_MOST,
+            LaterRoom,
             StartedUrlRead,
             build_rag_autoinject,
             document_excerpt,
@@ -73662,18 +73689,29 @@ class LlamaCppBackend:
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
-                                    _price = _after_next_fit(_size_probe)
-                                    if _price is not None:
-                                        _spent = min(_spent, _price)
-                                        _result_budget = max(
-                                            _result_budget,
-                                            tool_result_budget(
-                                                self._effective_context_length,
-                                                _iteration_max_tokens,
-                                                _spent + _pending_args,
-                                            )
-                                            // (len(_pending) + 1),
+
+                                    @functools.cache
+                                    def _price_after(spent = _spent):
+                                        price = _after_next_fit(_size_probe)
+                                        return spent if price is None else min(spent, price)
+
+                                    def _grown(budget = _result_budget):
+                                        return max(
+                                            budget, _room(_iteration_max_tokens, _price_after())
                                         )
+
+                                    # The recall tools read the price itself.
+                                    if (
+                                        _result_budget >= ROOM_FOR_MOST
+                                        and decision.tool_name
+                                        not in (
+                                            "search_conversation",
+                                            "search_knowledge_base",
+                                        )
+                                    ):
+                                        _result_budget = LaterRoom(_result_budget, _grown)
+                                    else:
+                                        _result_budget, _spent = _grown(), _price_after()
                                 if (
                                     _result_budget < _SHORT_RESULT_TOKENS
                                     and decision.tool_call_id
