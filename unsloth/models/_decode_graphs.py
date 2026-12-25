@@ -136,6 +136,14 @@ def _rocm_nf4_ok(index):
         return False
 
 
+def _rocm_gguf_ok(index):
+    try:
+        from ..kernels import gguf_lora_rows_hip
+        return gguf_lora_rows_hip.runs_on(index)
+    except Exception:
+        return False
+
+
 def _rocm_16bit_ok(index):
     if os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") == "0":
         return False
@@ -187,8 +195,8 @@ def _fma_gguf_experts(model):
 
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm that is a model whose
-    projections run as one launch each: 16-bit weights (rocm_skinny_linear), or NF4 weights with LoRA, where a few
-    layers may be 16-bit (nf4_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
+    projections run as one launch each: 16-bit weights (rocm_skinny_linear), NF4 weights with LoRA, where a few layers
+    may be 16-bit (nf4_lora_rows_hip), or packed GGUF ones (gguf_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
     On NVIDIA CUDA a packed GGUF MoE below sm80 decodes eagerly too (_fma_gguf_experts)."""
     if ENABLED is not None:
         return True
@@ -206,7 +214,7 @@ def default_covers(model):
             _projection_kind(model),
             {_card(m) for m in _projections(model)} - {None},
         )
-    ok = {"16bit": _rocm_16bit_ok, "nf4": _rocm_nf4_ok}.get(kind)
+    ok = {"16bit": _rocm_16bit_ok, "nf4": _rocm_nf4_ok, "gguf": _rocm_gguf_ok}.get(kind)
     if ok is None or (kind == "nf4" and not hasattr(first, "base_layer")):
         return False
     return bool(cards) and all(ok(index) for index in cards)
@@ -225,27 +233,31 @@ def _projections(model):
 
 
 def _projection_kind(model):
-    """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "other": anything else."""
-    kind = "16bit"
-    for base in _projections(model):
-        while hasattr(base, "base_layer"):
-            base = base.base_layer
-        # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
-        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
-            getattr(type(base), "weight", None), property
-        ):
-            return "other"
-        weight = getattr(base, "weight", None)
-        state = getattr(weight, "quant_state", None)
-        if state is not None and getattr(state, "quant_type", None) == "nf4":
-            kind = "nf4"
-        elif (
-            type(weight) not in (torch.Tensor, torch.nn.Parameter)
-            or weight.dtype not in (torch.float16, torch.bfloat16)
-            or state is not None
-        ):
-            return "other"
-    return kind
+    """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "gguf": all are packed GGUF
+    ones of a type with a one-launch kernel on Radeon, "other": anything else."""
+    kinds = {_weight_kind(base) for base in _projections(model)} or {"16bit"}
+    if kinds == {"16bit", "nf4"}:
+        return "nf4"
+    return kinds.pop() if len(kinds) == 1 else "other"
+
+
+def _weight_kind(base):
+    while hasattr(base, "base_layer"):
+        base = base.base_layer
+    # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
+    if getattr(type(base), "_unsloth_gguf_packed_linear", False):
+        from ..kernels.gguf_lora_rows_hip import TYPES
+        return "gguf" if base.ggml_type in TYPES and base.input_permutation is None else "other"
+    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
+        getattr(type(base), "weight", None), property
+    ):
+        return "other"
+    weight = getattr(base, "weight", None)
+    state = getattr(weight, "quant_state", None)
+    if state is not None and getattr(state, "quant_type", None) == "nf4":
+        return "nf4"
+    plain = type(weight) in (torch.Tensor, torch.nn.Parameter) and state is None
+    return "16bit" if plain and weight.dtype in (torch.float16, torch.bfloat16) else "other"
 
 
 class rl_generation:
