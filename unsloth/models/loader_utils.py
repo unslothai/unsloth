@@ -7006,6 +7006,12 @@ def _allow_torchao_perblock_safetensors():
         allowed.setdefault("PerBlock", PerBlock)
 
 
+def _allow_perblock_checkpoint(config):
+    """The same for a block FP8 checkpoint that torchao already converted and that is loaded by name."""
+    if _loaded_quant_method(config) == "torchao":
+        _allow_torchao_perblock_safetensors()
+
+
 def _get_fp8_mode_and_check_settings(
     load_in_fp8: Union[bool, str],
     fast_inference: bool,

@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A checkpoint torchao already converted to FP8, loaded by its own name (no `load_in_fp8`). Per-block weights failed at
+load ("Failed to find class PerBlock") and per-row weights at the first backward (_scaled_mm has no derivative): only a
+`load_in_fp8` load prepared both. Block FP8 layers on the CPU also reached a Triton kernel."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+import torch
+
+pytest.importorskip("torchao")
+loader = pytest.importorskip("unsloth.models.loader")
+loader_utils = pytest.importorskip("unsloth.models.loader_utils")
+
+from unsloth.kernels import fp8 as F8  # noqa: E402
+from unsloth.kernels import utils as U  # noqa: E402
+
+if U.Float8Tensor is type(None):
+    pytest.skip("this torchao has no Float8Tensor", allow_module_level = True)
+
+MODES = pytest.mark.parametrize("mode", ["row", "block"])
+
+
+@pytest.fixture
+def no_hardware_check(monkeypatch):
+    import torchao.float8.inference as hardware
+    import torchao.quantization.quant_api as api
+    for module in (hardware, api):
+        for name in ("is_sm_at_least_89", "is_MI300", "is_MI350"):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, lambda: True)
+
+
+@pytest.fixture
+def fresh_allow_list(monkeypatch):
+    """As in a session that never loaded with `load_in_fp8`."""
+    from torchao.prototype.safetensors import safetensors_utils
+
+    names = dict(safetensors_utils.ALLOWED_CLASSES)
+    names.pop("PerBlock", None)
+    monkeypatch.setattr(safetensors_utils, "ALLOWED_CLASSES", names)
+    return safetensors_utils
+
+
+def _checkpoint(folder, mode):
+    from transformers import Qwen3Config, Qwen3ForCausalLM, TorchAoConfig
+
+    config = Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 128,
+        intermediate_size = 256,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 64,
+        tie_word_embeddings = False,
+    )
+    torch.manual_seed(0)
+    Qwen3ForCausalLM(config).to(torch.bfloat16).save_pretrained(folder / "dense")
+    model = Qwen3ForCausalLM.from_pretrained(
+        folder / "dense",
+        dtype = torch.bfloat16,
+        quantization_config = TorchAoConfig(loader_utils._get_torchao_fp8_config(mode)),
+    )
+    model.save_pretrained(folder / mode)
+    return str(folder / mode)
+
+
+@MODES
+@pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+def test_both_loaders_prepare_the_checkpoint(
+    monkeypatch, tmp_path, no_hardware_check, fresh_allow_list, entry, mode
+):
+    from transformers import Qwen3ForCausalLM
+
+    checkpoint = _checkpoint(tmp_path, mode)
+    fresh_allow_list.ALLOWED_CLASSES.pop("PerBlock", None)
+
+    # The part that needs an accelerator, reduced to what it does to the weights.
+    def load(model_name, **_kwargs):
+        model = Qwen3ForCausalLM.from_pretrained(model_name, dtype = torch.bfloat16)
+        return model, types.SimpleNamespace()
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(loader.FastQwen3Model, "from_pretrained", staticmethod(load))
+    monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", staticmethod(load))
+    model, _ = getattr(loader, entry).from_pretrained(
+        checkpoint, max_seq_length = 32, dtype = None, load_in_4bit = False
+    )
+    layer = model.model.layers[0].self_attn.q_proj
+    assert isinstance(layer.weight.data, U.Float8Tensor)
+    layer.weight.requires_grad_(False)
+    x = torch.randn(3, 128, dtype = torch.bfloat16, requires_grad = True)
+    grad = torch.randn(3, 128, dtype = torch.bfloat16)
+    layer(x).backward(grad)
+    want = grad @ layer.weight.dequantize().to(torch.bfloat16)
+    torch.testing.assert_close(x.grad.float(), want.float(), rtol = 0.02, atol = 0.02)
+
+
+def test_other_checkpoints_do_not_touch_torchao(fresh_allow_list):
+    for quant in (None, {"quant_method": "bitsandbytes"}, {"quant_method": "fp8"}):
+        loader_utils._allow_perblock_checkpoint(types.SimpleNamespace(quantization_config = quant))
+        assert "PerBlock" not in fresh_allow_list.ALLOWED_CLASSES
+    config = types.SimpleNamespace(quantization_config = {"quant_method": "torchao"})
+    loader_utils._allow_perblock_checkpoint(config)
+    assert "PerBlock" in fresh_allow_list.ALLOWED_CLASSES
+
+
+@pytest.mark.parametrize("function", ["FP8BlockQuantLinear", "FP8_fbgemm_block_linear"])
+def test_a_block_layer_on_the_cpu_runs_without_triton(function):
+    torch.manual_seed(0)
+    codes = torch.randn(256, 512).to(torch.float8_e4m3fn)
+    scale = torch.rand(2, 4) + 0.5
+    x = torch.randn(3, 512, requires_grad = True)
+    weight = codes.float() * scale.repeat_interleave(128, 0).repeat_interleave(128, 1)
+    tail = (None, [128, 128]) if function == "FP8_fbgemm_block_linear" else ([128, 128],)
+    out = getattr(F8, function).apply(x, codes, scale, *tail)
+    torch.testing.assert_close(out, x.detach() @ weight.t(), rtol = 1e-4, atol = 1e-3)
+    grad = torch.randn_like(out)
+    out.backward(grad)
+    torch.testing.assert_close(x.grad, grad @ weight, rtol = 1e-4, atol = 1e-3)
