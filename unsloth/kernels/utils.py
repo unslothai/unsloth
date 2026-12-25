@@ -863,6 +863,10 @@ elif torch.version.cuda is not None:
         )
     except Exception:
         pass
+# Our own NF4 kernel on NVIDIA: LoRA first, then the base onto it (_nf4_onto_lora). Calls that took it.
+_LORA_FIRST_DECODE = torch.version.cuda is not None and not _is_rocm_torch(torch)
+LORA_FIRST_STATS = {"calls": 0}
+_NF4_LORA_ROWS = 16
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2091,15 +2095,19 @@ def _gemv_rows(
     out,
     max_rows = None,
     bias = None,
+    add_out = False,
 ):
     """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize.
     bias (_fusable_bias): added to the fp32 sums in the kernel, before the cast.
     max_rows (the bitsandbytes stand-in, _shim_rows_linear): that row cap instead of the per-arch one, and
-    programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program)."""
+    programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program).
+    add_out (eager only, also for 1 row): what out holds is added to the fp32 sums too."""
     M = X.shape[0]
+    least = 1 if add_out else 2
+    key = -M if add_out else M
     # First, so rows above the cap cost the dequantize path nothing.
     if max_rows is None:
-        if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
+        if not least <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
             return None
         if not _is_compiling() and _shim_rows_declined(X, W):
             return None
@@ -2113,7 +2121,7 @@ def _gemv_rows(
             return None
         program_rows = None
     else:
-        if not 2 <= M <= max_rows or W.device != X.device:
+        if not least <= M <= max_rows or W.device != X.device:
             return None
         program_rows = max_rows
     eager = (
@@ -2124,7 +2132,7 @@ def _gemv_rows(
     )
     if eager:
         plans = getattr(quant_state, "_unsloth_gemv_rows", None)
-        plan = plans.get(M) if plans is not None else None
+        plan = plans.get(key) if plans is not None else None
         if (
             plan
             and plan[0] == W.data_ptr()
@@ -2153,7 +2161,7 @@ def _gemv_rows(
                     return out
             except Exception:
                 pass
-            plans.pop(M, None)
+            plans.pop(key, None)
     absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = _unpack_quant_state(
         quant_state
     )
@@ -2179,10 +2187,14 @@ def _gemv_rows(
         if out is None:
             out = torch_empty((M, 1, shape[0]), dtype = X.dtype, device = X.device)
         if not eager or out.data_ptr() & 15:
-            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows, bias = bias)
-        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows, bias = bias)
+            return gemv_nf4_rows(
+                X, W, *args, out, max_rows = program_rows, bias = bias, add_out = add_out
+            )
+        rerun = gemv_nf4_rows_planned(
+            X, W, *args, out, max_rows = program_rows, bias = bias, add_out = add_out
+        )
         if rerun is not None:
-            _rows_plans(quant_state)[M] = _NF4Plan(
+            _rows_plans(quant_state)[key] = _NF4Plan(
                 [
                     W.data_ptr(),
                     _plan_inputs(quant_state),
@@ -2200,6 +2212,61 @@ def _gemv_rows(
         if not _nf4_kernels_failed(error):
             raise
         return None
+
+
+def _nf4_onto_lora(
+    X,
+    W,
+    quant_state,
+    A,
+    B,
+    scale,
+    bias = None,
+    out = None,
+    temp_lora = None,
+):
+    """X (M, 1, K) @ dequant(W).T + scale * X @ A.T @ B.T + bias as (M, 1, N), or None (out is then undefined).
+    The LoRA part is written first and our NF4 kernel adds it to its fp32 sums: as many launches as adding it to a
+    base output already rounded to 16 bits, which loses updates smaller than half a step of that output."""
+    M, _, in_dim = X.shape
+    if (
+        not _LORA_FIRST_DECODE
+        or not _USE_NF4_KERNELS
+        or not _TRITON_GEMV_EAGER
+        or M > _gemv_rows_cap(X.device)
+        or W.device != X.device
+        or type(X) is not torch_Tensor
+        or X.dtype not in (torch.float16, torch.bfloat16)
+        or A.dtype is not X.dtype
+        or B.dtype is not X.dtype
+        or in_dim % quant_state.blocksize != 0
+        or X.data_ptr() & 15
+    ):
+        return None
+    N = int(quant_state.shape[0])
+    if out is None:
+        out = torch_empty((M, 1, N), dtype = X.dtype, device = X.device)
+    elif out.dtype is not X.dtype or out.shape != (M, 1, N) or out.stride(-1) != 1:
+        return None
+    if M == 1:
+        temp_lora = torch_mv(A, X.ravel(), out = temp_lora)
+        # Without out=, mv / mm follow a different autocast dtype; the in-place update does not.
+        if temp_lora.dtype is not X.dtype:
+            temp_lora = temp_lora.to(X.dtype)
+        out.view(N).addmv_(B, temp_lora, beta = 0, alpha = scale)
+    else:
+        temp_lora = torch_mm(X.view(M, in_dim), A.t(), out = temp_lora)
+        if temp_lora.dtype is not X.dtype:
+            temp_lora = temp_lora.to(X.dtype)
+        out.view(M, N).addmm_(temp_lora, B.t(), beta = 0, alpha = scale)
+    kernel_bias = _fusable_bias(X, bias, N)
+    out = _gemv_rows(X, W, quant_state, out, bias = kernel_bias, add_out = True)
+    if out is None:
+        return None
+    if bias is not None and kernel_bias is None:
+        out += bias
+    LORA_FIRST_STATS["calls"] += 1
+    return out
 
 
 # Unsloth's bitsandbytes stand-in has no fused small batch 4-bit GEMM (bitsandbytes >= 0.50 runs gemm_4bit for
@@ -2573,21 +2640,30 @@ def fast_linear_forward(
                 fused += bias
             return fused
     if (
-        _nf4_lora_linear is not None
-        and lora_A is not None
+        lora_A is not None
         and lora_B is not None
-        and temp_lora is None
+        and bsz <= _NF4_LORA_ROWS
         and not _is_compiling()
-        and bsz <= (_nf4_lora_most_rows(X.device.index) if X.is_cuda else 0)
+        and X.is_cuda
         and _dequant_cache._is_bnb_nf4(W_quant)
         and not (
             torch.is_grad_enabled()
             and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
         )
     ):
-        # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
-        A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
-        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        fused = None
+        if (
+            _nf4_lora_linear is not None
+            and temp_lora is None
+            and bsz <= _nf4_lora_most_rows(X.device.index)
+        ):
+            # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+            fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        if fused is None and _LORA_FIRST_DECODE and _USE_NF4_KERNELS and bsz <= _GEMV_MAX_ROWS:
+            # LoRA first, then the base onto it: one rounding, with the launches of the path below.
+            A, B = lora_cast = lora_cast or _fast_lora_weights(lora_A, lora_B, X.dtype)
+            fused = _nf4_onto_lora(X, W, W_quant, A, B, lora_S, bias, out, temp_lora)
         if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():

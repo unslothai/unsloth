@@ -87,10 +87,13 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
 
 
 def _with_lora(layer, x):
-    """One token per row through PEFT's 4-bit LoRA layer in one launch, or None: PEFT's forward runs."""
-    if x.dim() != 3 or x.shape[1] != 1 or K._nf4_lora_linear is None or not x.is_cuda:
+    """One token per row through PEFT's 4-bit LoRA layer with one rounding, or None: PEFT's forward runs."""
+    if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
         return None
-    if not x.shape[0] <= K._nf4_lora_most_rows(x.device.index) or x.dtype not in _DTYPES:
+    rows = x.shape[0]
+    one_launch = K._nf4_lora_linear is not None and rows <= K._nf4_lora_most_rows(x.device.index)
+    least_rows, least_elements = _own_from(x.device)
+    if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
         return None
     adapters = layer.active_adapters
     if len(adapters) != 1 or layer.disable_adapters or layer.merged:
@@ -116,7 +119,10 @@ def _with_lora(layer, x):
     ):
         return None
     A, B = K._fast_lora_weights(lora_A.weight, lora_B.weight, x.dtype)
-    out = K._nf4_lora_linear(x, weight, quant_state, A, B, layer.scaling[adapter], bias)
+    args = (x, weight, quant_state, A, B, layer.scaling[adapter], bias)
+    out = K._nf4_lora_linear(*args) if one_launch else None
+    if out is None and least_rows <= rows and _elements(quant_state) >= least_elements:
+        out = K._nf4_onto_lora(*args)
     if out is not None:
         GENERIC_NF4_DECODE_STATS["lora"] += 1
     return out
@@ -124,7 +130,7 @@ def _with_lora(layer, x):
 
 def install_lora_decode():
     """PEFT's 4-bit LoRA layer (as unsloth_zoo last left it) asks _with_lora first."""
-    if K._nf4_lora_linear is None or os.environ.get("UNSLOTH_GENERIC_NF4_DECODE", "1") == "0":
+    if os.environ.get("UNSLOTH_GENERIC_NF4_DECODE", "1") == "0":
         return False
     try:
         from peft.tuners.lora.bnb import Linear4bit
