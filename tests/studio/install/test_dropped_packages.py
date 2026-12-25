@@ -319,7 +319,6 @@ def test_a_package_in_a_folder_that_may_not_be_changed_stays_whole(venv):
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("uv"), reason = "needs uv and links")
 def test_a_package_whose_folder_is_linked_to_another_environment_stays(tmp_path, monkeypatch):
-    """docker/Dockerfile.studio links Studio's nvidia/*/lib to the notebooks' environment."""
     wheel = tmp_path / "jiwer-1.0-py3-none-any.whl"
     library, info = "nvidia/npp/lib/libnppc.so.12", "jiwer-1.0.dist-info"
     with zipfile.ZipFile(wheel, "w") as archive:
@@ -344,7 +343,6 @@ def test_a_package_whose_folder_is_linked_to_another_environment_stays(tmp_path,
 
     _, notebooks = environment("notebooks")
     python, studio = environment("studio")
-    # Studio's own folder under another name, as a home that is itself a link.
     (tmp_path / "home").symlink_to(tmp_path / "studio")
     monkeypatch.setattr(im, "venv_root", lambda: tmp_path / "home")
     monkeypatch.setattr(im, "_metadata_scan_paths", lambda: [str(studio)])
@@ -354,7 +352,6 @@ def test_a_package_whose_folder_is_linked_to_another_environment_stays(tmp_path,
     shutil.rmtree(folder)
     folder.symlink_to(notebooks / "nvidia/npp/lib")
     assert im._unsafe_to_remove("jiwer")
-    # Why: uv deletes the other environment's library, then fails on the link and leaves half a package.
     assert (notebooks / library).is_file()
     uv("pip", "uninstall", "--python", python, "jiwer", check = False)
     assert not (notebooks / library).exists(), "uv no longer follows links: the guard can go"

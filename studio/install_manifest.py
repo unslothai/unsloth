@@ -1102,10 +1102,7 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
 
 
 def _unsafe_to_remove(name: str) -> bool:
-    """uv deletes the metadata first, so a file in use (Windows) or an unwritable folder would strand the package.
-
-    It also follows linked folders: in our Docker image that would delete the notebooks' CUDA libraries.
-    """
+    """uv deletes metadata first; a locked file, an unwritable folder, or a link out of the venv strands the package."""
     from importlib.metadata import distributions
 
     folders: set = set()
