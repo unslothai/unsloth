@@ -74,9 +74,10 @@ DROPPED_PACKAGES: Tuple[str, ...] = (
     *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
     *("scikit-learn", "scipy", "joblib", "threadpoolctl", "cloudpickle", "numba", "llvmlite"),
     *("librosa", "audioread", "audioop-lts", "decorator", "lazy-loader", "msgpack", "pooch"),
+    *("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12"),
     *("standard-aifc", "standard-chunk", "standard-sunau"),
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
-    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer"),
+    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer", "pywin32"),
 )
 # Installed with --no-deps, so what these declare does not keep a dropped package.
 NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
@@ -1168,6 +1169,16 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
     return needed_by
 
 
+def _torchcodec_needs_npp(version: str) -> bool:
+    """A CUDA build below 0.13 does not load without nvidia-npp, which its metadata does not say."""
+    release, _, build = version.partition("+")
+    # PyPI's own, without a tag, is a CUDA build on ARM64 only.
+    cuda = build.startswith("cu") or (
+        not build and platform.machine().lower() in ("aarch64", "arm64")
+    )
+    return cuda and not _version_satisfies(release, ">=0.13")
+
+
 def dropped_packages(
     last_pass_ms: Optional[float],
     req_root: Path,
@@ -1195,6 +1206,9 @@ def dropped_packages(
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
     needed_by = _needed_by(index, wanted | studio, alone)
+    if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
+        for name in ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12"):
+            needed_by.setdefault(name, set()).add("torchcodec")
     remove: List[str] = []
     stuck: set = set()
     while True:
