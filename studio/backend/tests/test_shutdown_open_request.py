@@ -123,6 +123,13 @@ def test_without_an_open_request_nobody_waits_for_the_grace(serve):
     assert time.monotonic() - started < 5
 
 
+def test_a_closed_console_window_waits_for_the_cleanup(serve):
+    app = _App(slow = 60)
+    server, _thread, _client = serve(app)
+    run._run_console_shutdown(lambda: setattr(server, "should_exit", True))
+    assert app.events == ["cleanup"]  # Windows ends the process as soon as this returns
+
+
 def test_a_cleanup_that_hangs_does_not_hold_the_exit_for_good(monkeypatch, caplog):
     forever = threading.Event()
     thread = threading.Thread(target = forever.wait, daemon = True)

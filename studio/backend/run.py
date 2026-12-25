@@ -1445,7 +1445,10 @@ def _run_console_shutdown(shutdown) -> None:
         shutdown()
     except Exception as error:
         logger.warning("Console-close cleanup failed: %s", error)
-    # Windows kills the process soon after this returns; land the session log tail now.
+    # Windows kills the process soon after this returns: wait for the server's cleanup and the session log tail.
+    cleanup_done = getattr(_server, "cleanup_done", None)
+    if cleanup_done is not None:
+        cleanup_done.wait(timeout = _CONSOLE_SHUTDOWN_BUDGET)
     _drain_session_log(timeout = 2.0)
 
 
