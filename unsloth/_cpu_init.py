@@ -776,6 +776,8 @@ def _cpu_packed_experts(config):
     quant = config.get("quantization_config") or (config.get("text_config") or {}).get(
         "quantization_config"
     )
+    if (quant or {}).get("quant_method") == "fp8":
+        _import_without_triton("models._fp8_turned_experts").install_fp8_turned_experts()
     if (quant or {}).get("quant_method") not in ("compressed-tensors", "compressed_tensors"):
         yield
         return

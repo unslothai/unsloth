@@ -6433,6 +6433,10 @@ def check_and_disable_bitsandbytes_loading(
         if arm_modelopt_fp8_loading(model_config, verbose = verbose) is not None:
             quant_method = "fp8"
 
+    if str(quant_method).lower() == "fp8":
+        from ._fp8_turned_experts import install_fp8_turned_experts
+        install_fp8_turned_experts()
+
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
     if allow_fp8_to_nf4 and str(quant_method).lower() == "fp8":
         from .fp8_to_nf4 import maybe_arm_fp8_to_nf4
