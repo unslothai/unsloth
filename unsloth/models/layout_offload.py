@@ -220,10 +220,27 @@ def install(model):
         _utils._check_block_swap(model)
         swapper = _utils._attach_block_swap(model, count, depth)
         model.__dict__[INSTALLED] = True
+        _keep_unswapped_layers(model)
         return _report(model, swapper)
     swapper = _utils.install_block_swap(model, "auto", prefetch_depth = depth)
     model.__dict__[INSTALLED] = True
+    _keep_unswapped_layers(model)
     return _report(model, swapper)
+
+
+def _keep_unswapped_layers(model):
+    """checkpoint_skip_layers = K chose its layers before the swap. A swapped layer must recompute in backward, else
+    its weights stay on the card: choose as many again among the layers that stay."""
+    from . import _utils
+
+    kept = getattr(model, "_unsloth_kept_layers", None)
+    if not kept:
+        return
+    layers = _utils.find_decoder_layers(model)
+    mine = [i for i in kept if not _utils._pipeline_stand_in(layers[i])]
+    for i in mine:
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    model._unsloth_kept_layers = list(_utils._mark_checkpoint_skips(model, len(mine)))
 
 
 def _report(model, swapper):

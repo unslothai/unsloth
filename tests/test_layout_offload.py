@@ -127,6 +127,39 @@ def test_a_second_request_keeps_the_swap_of_the_stage_load(launch, monkeypatch):
         assert layout_offload.asked(model) is None
 
 
+@pytest.mark.parametrize("keep, owned", [(4, 8), ("max", 8), ("max", 4)])
+def test_swapped_layers_recompute_whatever_checkpoint_skip_layers_chose(
+    launch, monkeypatch, keep, owned
+):
+    from unsloth.models import _utils
+
+    class Block(Layer):
+        def __init__(self):
+            super().__init__()
+            self.gradient_checkpointing = True
+
+    def attach(model, indices, depth):
+        swapper = types.SimpleNamespace(indices = indices, host_bytes = lambda: 0)
+        model._unsloth_block_swap = swapper
+        return swapper
+
+    _installs(monkeypatch)
+    monkeypatch.setattr(_utils, "_attach_block_swap", attach)
+    model = Model()
+    layers = model.model.layers = torch.nn.ModuleList(Block() for _ in range(8))
+    _utils.skip_checkpointing(model, keep)
+    before = [i for i in range(owned) if not layers[i].gradient_checkpointing]
+    for i in range(owned, 8):
+        layers[i]._unsloth_pipeline_stand_in = True
+    layout_offload.note(model, (4, 2))
+    layout_offload.install(model)
+    swapped = set(model._unsloth_block_swap.indices)
+    assert swapped & set(before)
+    kept = [i for i in range(owned) if not layers[i].gradient_checkpointing]
+    assert kept == [i for i in range(owned) if i not in swapped]
+    assert not any(layers[i].gradient_checkpointing for i in range(owned, 8))  # stand-ins untouched
+
+
 def test_install_needs_checkpointing(launch, monkeypatch):
     calls = _installs(monkeypatch)
     model = Model()
