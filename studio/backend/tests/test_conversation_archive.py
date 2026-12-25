@@ -1784,7 +1784,9 @@ def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
     assert len(calls) == 1 and 0 < calls[0] <= 4
     waiting = found_only_by_words()
     assert 0 < waiting < 10
-    found = conversation_archive.recall(thread_id, "cap question 9 unique token 9", branch_messages = evicted)
+    found = conversation_archive.recall(
+        thread_id, "cap question 9 unique token 9", branch_messages = evicted
+    )
     assert "cap answer 9" in found[0]
     while waiting:
         conversation_archive.archive_turns(thread_id, evicted)
