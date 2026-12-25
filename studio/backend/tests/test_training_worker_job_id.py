@@ -3,15 +3,12 @@
 
 """The worker files activation records under the run, so its config has to carry the run id."""
 
-import importlib
 import queue
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import torch
 
 from core.training.training import TrainingBackend
 
@@ -79,12 +76,11 @@ def test_a_multi_lora_batch_runs_without_capture():
     assert all(m["config"]["enable_activation_capture"] is False for m in seen["batch_members"])
 
 
-def _load_capture():
-    """The real capture module without the unsloth package import, which needs unsloth_zoo."""
-    package = ModuleType("_capture_under_test")
-    package.__path__ = [str(Path(__file__).resolve().parents[3] / "unsloth")]
-    sys.modules.setdefault(package.__name__, package)
-    return importlib.import_module("_capture_under_test.activation_capture")
+def _capture_callback(model, on_capture):
+    """Like the real one, which tests/test_activation_capture.py covers, it refuses a model without decoder layers."""
+    if not hasattr(model, "layers"):
+        raise ValueError("no decoder layers")
+    return object()
 
 
 def _attach(
@@ -96,14 +92,14 @@ def _attach(
     from core.training import worker
 
     if model is None:
-        model = torch.nn.Module()
-        model.layers = torch.nn.ModuleList([torch.nn.Sequential(torch.nn.Linear(2, 2))])
+        model = SimpleNamespace(layers = [])
     trainer = SimpleNamespace(
         is_audio = is_audio, is_audio_vlm = False, model = model, extra_hf_callbacks = []
     )
     events = queue.Queue()
     config = {"enable_activation_capture": True, "job_id": "run-123", **config}
-    modules = {"unsloth": ModuleType("unsloth"), "unsloth.activation_capture": _load_capture()}
+    capture = SimpleNamespace(ActivationCaptureCallback = _capture_callback)
+    modules = {"unsloth": ModuleType("unsloth"), "unsloth.activation_capture": capture}
     with (
         patch.dict(sys.modules, modules),
         patch("core.training.parallel_launch.rank", return_value = rank),
@@ -142,6 +138,6 @@ def test_a_run_whose_main_rank_sees_only_part_of_the_model_or_text_records_nothi
 
 
 def test_an_audio_model_or_one_without_decoder_layers_is_told_too():
-    for kwargs in ({"is_audio": True}, {"model": torch.nn.Linear(2, 2)}):
+    for kwargs in ({"is_audio": True}, {"model": SimpleNamespace()}):
         attached, (message,) = _attach(**kwargs)
         assert attached == 0 and "Interpretability" in message
