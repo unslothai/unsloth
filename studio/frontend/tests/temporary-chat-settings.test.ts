@@ -252,6 +252,29 @@ test("loading a model does not turn Deep Research on over Create image", async (
   }
 });
 
+test("no way back to the defaults turns Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    // The settings answer after the chat has stopped being temporary.
+    const late = await launchTemporary("research-late-settings", { deepResearchEnabled: true });
+    useCreateImageStore.getState().setEnabled(true);
+    late.state().setIncognito(false);
+    await late.state().hydratePersistedSettings();
+    assert.equal(late.state().deepResearchEnabled, false, "settings load");
+    late.state().clearCheckpoint();
+    assert.equal(late.state().deepResearchEnabled, false, "unload");
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // A page opened again with both saved.
+    const again = await import(`${STORE}?scenario=research-image-reload`);
+    assert.equal(again.useChatRuntimeStore.getState().deepResearchEnabled, false, "first paint");
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+  const plain = await import(`${STORE}?scenario=research-plain-reload`);
+  assert.equal(plain.useChatRuntimeStore.getState().deepResearchEnabled, true);
+});
+
 test("a saved temporary chat keeps Deep Research off when the default has it on", async () => {
   const { mod, state } = await launchTemporary("temporary-research-saved", { deepResearchEnabled: true });
   await state().hydratePersistedSettings();

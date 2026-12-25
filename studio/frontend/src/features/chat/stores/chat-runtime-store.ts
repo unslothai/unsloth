@@ -1111,6 +1111,7 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
     cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
     cleared.deepResearchEnabled = state.permissionMode !== "full" &&
       !isPillClampedOff(state, "deepResearchEnabled") &&
+      !createImageHoldsResearch() &&
       (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
   }
   return cleared;
@@ -1518,9 +1519,15 @@ function pillDefault(key: ClampedPillKey): boolean {
   return key === "toolsEnabled" || key === "codeToolsEnabled";
 }
 
+/** The saved Deep Research choice stays saved under Create image, but does not switch itself on. */
+function createImageHoldsResearch(): boolean {
+  return useCreateImageStore.getState().enabled;
+}
+
 function pillPreference(key: ClampedPillKey): boolean {
   return (
     pillOnRecord(key) ??
+    (key === "deepResearchEnabled" && createImageHoldsResearch() ? false : undefined) ??
     loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
     pillDefault(key)
   );
@@ -2796,7 +2803,7 @@ export function resolveToolsEnabledOnLoad(
       !hasPinnedResearchConflict() &&
       (pillOverride("deepResearchEnabled") ??
         // A new chat's default yields to Create image; a chat's own Research does not.
-        (!useCreateImageStore.getState().enabled &&
+        (!createImageHoldsResearch() &&
           (remembered?.deepResearchEnabled ?? pillPreference("deepResearchEnabled")))),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
@@ -2808,7 +2815,7 @@ function restoredDeepResearch(state: ChatRuntimeStore): boolean {
   return (
     state.permissionMode !== "full" &&
     !isPillClampedOff(state, "deepResearchEnabled") &&
-    !useCreateImageStore.getState().enabled &&
+    !createImageHoldsResearch() &&
     !hasPinnedResearchConflict() &&
     pillPreference("deepResearchEnabled")
   );
@@ -4910,7 +4917,9 @@ function getHydratedSettingsState(
     ) {
       if (
         key === "deepResearchEnabled" &&
-        (state.permissionMode === "full" || isPillClampedOff(state, "deepResearchEnabled"))
+        (state.permissionMode === "full" ||
+          isPillClampedOff(state, "deepResearchEnabled") ||
+          createImageHoldsResearch())
       ) {
         nextState.deepResearchEnabled = false;
         continue;
@@ -5735,7 +5744,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   localVideoModelReady: false,
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
-  deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
+  deepResearchEnabled:
+    !INITIAL_FULL_ACCESS &&
+    !createImageHoldsResearch() &&
+    loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   pillsUnderResearch: null,
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
@@ -6879,7 +6891,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         (state.permissionMode === "full" ||
           // Create image is not a chat's own setting, so it is still on after a temporary chat.
           (threadId === null && !state.incognito && !state.deepResearchEnabled &&
-            useCreateImageStore.getState().enabled) ||
+            createImageHoldsResearch()) ||
           (!chatPicksResearchOverTools() &&
             MODEL_PILL_KEYS.some(
               (key) =>
@@ -8576,7 +8588,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
-    if (key === "deepResearchEnabled" && value && useCreateImageStore.getState().enabled) continue;
+    if (key === "deepResearchEnabled" && value && createImageHoldsResearch()) continue;
     if (typeof value === "boolean" && ownPill(state, key) !== value) {
       patch[key] = value;
       if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {
