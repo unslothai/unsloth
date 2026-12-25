@@ -289,8 +289,7 @@ def _fresh_bitsandbytes_overrides():
 
 @pytest.fixture(autouse = True)
 def _mode_switch_env_restored():
-    """for_inference and for_training write these process-wide on purpose; the next test in the worker must not
-    inherit them (UNSLOTH_RETURN_LOGITS=1 turns packing off)."""
+    """Undo the env writes of for_inference / for_training so the next test in the worker does not inherit them."""
     names = ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_RETURN_HIDDEN_STATES")
     before = {name: os.environ.get(name) for name in names}
     yield
