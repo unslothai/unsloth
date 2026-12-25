@@ -387,6 +387,8 @@ Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt 
 
 #### Uninstall
 
+> **Back up first:** uninstalling Unsloth Studio also deletes your chat history, training checkpoints and exports stored in the install folder (`~/.unsloth/studio` by default, `%USERPROFILE%\.unsloth\studio` on Windows).
+
 **MacOS, WSL, Linux:** `curl -fsSL https://raw.githubusercontent.com/unslothai/unsloth/main/scripts/uninstall.sh | sh`
 
 **Windows (PowerShell):** `irm https://raw.githubusercontent.com/unslothai/unsloth/main/scripts/uninstall.ps1 | iex`
