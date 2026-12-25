@@ -16876,7 +16876,7 @@ def _linux_not_wsl() -> bool:
 
 
 def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Qwen3.5-4B or 9B with every layer and the KV cache on the card, without a drafter (33 blocks: an MTP file)."""
+    """Qwen3.5 4B/9B, fully GPU-resident, no drafter (33 blocks: an MTP file)."""
     if not _argv_fully_gpu_resident(cmd, env) or _args_run_a_draft_context(cmd, env):
         return False
     return any(
@@ -17053,8 +17053,8 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # unslothai/llama.cpp#941. RTX 4090 prompts: 9B +3%, 4B +5%. Not with a drafter (Gemma 4 MTP: decode -0.4%) or on ROCm (+0.4%).
-    # b13683-mix-ca6b126 without it misreads every image after a server's first (Qwen3.5, checked against the CPU).
+    # unslothai/llama.cpp#941. Not with a drafter (Gemma 4 MTP: -0.4%) or on ROCm (+0.4%).
+    # Without it, b13683-mix-ca6b126 misreads every image after a server's first.
     _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
