@@ -374,6 +374,7 @@ import {
   reconcilePersistedGpuIds,
   resolveSpeculativeSettingsForLoad,
   persistGpuMemoryModeOnLoad,
+  localPreserveThinkingField,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   saveSpeculativeType,
@@ -2611,8 +2612,6 @@ export function buildLocalTokenCountReasoning(
     reasoningEffort,
     reasoningEffortLevels,
     reasoningEffortDefault,
-    supportsPreserveThinking,
-    preserveThinking,
   } = state;
   // Same clamp the request build applies: a level the loaded template does not offer is dropped by the backend.
   const localReasoningEffort = clampReasoningEffortToLevels(
@@ -2632,9 +2631,7 @@ export function buildLocalTokenCountReasoning(
             : {}
           : { enable_thinking: reasoningEnabled }
       : {}),
-    ...(supportsPreserveThinking
-      ? { preserve_thinking: preserveThinking }
-      : {}),
+    ...localPreserveThinkingField(state),
   };
 }
 
@@ -7305,9 +7302,7 @@ export function createOpenAIStreamAdapter(
         ? undefined
         : contextUsageReasoningKey({
             ...localReasoningFields,
-            ...(runtime.supportsPreserveThinking
-              ? { preserve_thinking: runtime.preserveThinking }
-              : {}),
+            ...localPreserveThinkingField(runtime),
           });
       // Decided before the continuation yield below, which an abort during load saves as is.
       // A carried thought is reasoning whatever this request's thinking setting says.
@@ -7504,7 +7499,6 @@ export function createOpenAIStreamAdapter(
           runSignal.addEventListener("abort", onAbortCancel, { once: true });
         }
 
-        const { supportsPreserveThinking, preserveThinking } = runtime;
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
@@ -7975,9 +7969,7 @@ export function createOpenAIStreamAdapter(
             ...userMessageIdField,
             ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
             ...localReasoningFields,
-            ...(supportsPreserveThinking
-              ? { preserve_thinking: preserveThinking }
-              : {}),
+            ...localPreserveThinkingField(runtime),
             // Sent for every local chat, since `unsloth run --enable-tools` can open the tool loop with
             // no pill lit. "auto" OMITS confirm_tool_calls (an explicit true would force a stream and
             // defeat the safe-only exception); "off" omits it too, since an explicit false opts out of

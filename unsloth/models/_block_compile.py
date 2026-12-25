@@ -7985,6 +7985,25 @@ def _rebind_hooked_instances(model, cls, before):
     return rebound
 
 
+# Multi-card hooks make dynamo break on the per-batch packed max_length_q/k, so the layer compiles again and again.
+_HOOK_SKIPPED_NUMBERS = ("max_length_q", "max_length_k")
+
+
+def _hooks_leave_packed_numbers(layers):
+    for layer in layers:
+        for module in layer.modules():
+            hook = module.__dict__.get("_hf_hook")
+            if type(hook).__name__ != "AlignDevicesHook":
+                continue
+            keys = (
+                [hook.skip_keys] if isinstance(hook.skip_keys, str) else [*(hook.skip_keys or ())]
+            )
+            missing = [key for key in _HOOK_SKIPPED_NUMBERS if key not in keys]
+            if missing:
+                # Assign a new list: accelerate may share one skip_keys list across a model's hooks.
+                hook.skip_keys = keys + missing
+
+
 def disable_block_compile(model):
     """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
     count = 0
@@ -8120,6 +8139,7 @@ def patch_block_compile(model):
         if nf4 is not None:
             # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
             _rebind_hooked_instances(model, nf4, before)
+    _hooks_leave_packed_numbers(compiled_layers)
     kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
