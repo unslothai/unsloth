@@ -22,6 +22,7 @@ type CharacterCardProps = {
   selected: boolean;
   onOpen: () => void;
   onChat: () => void;
+  onTemporaryChat: () => void;
   onToggleSelect: () => void;
   onFavorite: () => void;
   onEdit: () => void;
@@ -33,6 +34,7 @@ export function CharacterCard({
   selected,
   onOpen,
   onChat,
+  onTemporaryChat,
   onToggleSelect,
   onFavorite,
   onEdit,
@@ -78,7 +80,7 @@ export function CharacterCard({
             flat
               ? "group-hover/char:bg-neutral-100 dark:group-hover/char:bg-accent/60"
               : "group-hover/char:brightness-[1.08]",
-            square ? "aspect-square" : "aspect-[2/3]",
+            square ? "aspect-square max-[24rem]:aspect-[4/5]" : "aspect-[2/3]",
           )}
         />
         {flat ? null : (
@@ -142,6 +144,7 @@ export function CharacterCard({
             <CharacterActionsMenu
               character={character}
               onChat={onChat}
+              onTemporaryChat={onTemporaryChat}
               onEdit={onEdit}
               trigger={
                 <button

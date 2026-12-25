@@ -115,7 +115,16 @@ def test_torchao_export_derives_trust_from_load_decision():
 
 def test_compressed_and_gguf_lora_paths_drop_auto_map_trust():
     assert 'bool(getattr(model.config, "auto_map", None))' not in _SRC
-    assert "_loaded_via_remote_code(model) or _loaded_via_remote_code(tokenizer)" not in _SRC
+    # Only the GGUF converter's cache guard may take either one: it runs tokenizer code, and gets no trust flag.
+    either = "_loaded_via_remote_code(model) or _loaded_via_remote_code(tokenizer)"
+    guard = _SRC.split("def _gguf_remote_code_approved(")[1].split("\n@contextmanager\n")[0]
+    assert either in guard and _SRC.count(either) == 1
+    uses = [line.strip() for line in _SRC.splitlines() if "_gguf_remote_code_approved(" in line]
+    assert uses == [
+        "def _gguf_remote_code_approved(model, tokenizer = None):",
+        "remote_code_approved = _gguf_remote_code_approved(self, tokenizer)",
+        "with _gguf_converter_remote_code(_gguf_remote_code_approved(model, tokenizer)):",
+    ]
     assert "if _loaded_via_remote_code(model):" in _SRC
 
 

@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Render JSON-string tool arguments like dicts in Gemma 4 (#18847), Llama 3.x and Qwen 2.5."""
 
 import ast
 import copy
+import functools
 import importlib
 import importlib.util
 import json
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -155,13 +156,165 @@ def test_other_templates_are_not_touched(fixed):
     assert _render(template, '{"city": "Paris"}') == 'True|{"city": "Paris"}'
 
 
-def test_tojson_alone_does_not_opt_in(fixed):
-    template = (
-        "{% set tool_call = messages[1].tool_calls[0].function %}"
-        "{{ tool_call.arguments | tojson }}"
-    )
-    arguments = '{"city":"Paris"}'
-    assert json.loads(_render(template, arguments)) == arguments
+_CALLS = (
+    "{% for m in messages %}{% for c in m.tool_calls or [] %}"
+    "{% set c = c.function if c.function is defined else c %}<{{ c.name }}"
+)
+_END = ">{% endfor %}{% endfor %}"
+_PAIRS = "{% for k, v in c.arguments|items %} {{ k }}={{ v }}{% endfor %}"
+MISREADS = {
+    "drops": _CALLS + "{% if c.arguments is mapping %}" + _PAIRS + "{% endif %}" + _END,
+    "raises": _CALLS
+    + "{% if c.arguments is string %}{{ raise_exception('not an object') }}{% endif %}"
+    + _PAIRS
+    + _END,
+    "iterates": _CALLS + _PAIRS + _END,
+    "encodes twice": _CALLS + " {{ c.arguments | tojson }}" + _END,
+}
+
+
+@pytest.mark.parametrize("how", MISREADS)
+def test_any_template_that_expects_an_object_gets_one(fixed, how):
+    template = MISREADS[how]
+    arguments = {"city": "Paris", "days": 3}
+    expected = _render(template, arguments)
+    assert "Paris" in expected
+    assert _render(template, json.dumps(arguments)) == expected
+
+
+def test_a_call_without_the_function_level(fixed):
+    template = MISREADS["drops"]
+    messages = _messages(None)
+    messages[1]["tool_calls"] = [{"name": "get_weather", "arguments": '{"city": "Paris"}'}]
+    before = copy.deepcopy(messages)
+    rendered = _tokenizer(template).apply_chat_template(messages, tokenize = False)
+    assert rendered == "<get_weather city=Paris>"
+    assert messages == before
+
+
+def test_conversation_objects_render(fixed):
+    render = importlib.import_module(_MODULES[0]).render_jinja_template
+    conversation = types.SimpleNamespace(messages = _messages('{"city": "Paris"}'))
+    rendered = render([conversation], chat_template = MISREADS["drops"])
+    assert (rendered[0] if isinstance(rendered, tuple) else rendered) == [
+        "<get_weather city=Paris>"
+    ]
+    assert conversation.messages == _messages('{"city": "Paris"}')
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        _CALLS + " {{ c.arguments if c.arguments is string else c.arguments | tojson }}" + _END,
+        _CALLS + "{{ ' ' + c.arguments }}" + _END,
+    ],
+)
+def test_a_template_that_reads_strings_keeps_them(fixed, template):
+    assert _render(template, '{"city":"Paris"}') == '<get_weather {"city":"Paris"}>'
+
+
+def test_only_string_arguments_are_looked_at(fixed, monkeypatch):
+    def fail(*args):
+        raise AssertionError("rendered a sample call without need")
+
+    monkeypatch.setattr(fixed, "_template_misreads_string_arguments", fail)
+    template = MISREADS["drops"]
+    assert _render(template, {"city": "Paris"}) == "<get_weather city=Paris>"
+    assert _render(template, "not-json") == "<get_weather>"
+    plain = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    assert _tokenizer(template).apply_chat_template(plain, tokenize = False) == ""
+
+
+def _weather_schema():
+    return {
+        "name": "weather",
+        "description": "The forecast",
+        "parameters": {"type": "object", "properties": {"unit": {"default": None}}},
+    }
+
+
+@pytest.mark.parametrize("form", ["flat", "typed", "function", "wrapped"])
+def test_individually_serialized_tools(fixed, form):
+    schema = _weather_schema()
+    wrapped = {"type": "function", "function": schema}
+    second = {"type": "function", "function": {"name": "forecast"}}
+    serialized = {
+        "flat": schema,
+        "typed": {"type": "function", **schema},
+        "function": {"function": schema},
+        "wrapped": wrapped,
+    }
+    tools = [json.dumps(serialized[form]), json.dumps(second)]
+    before = list(tools)
+    tokenizer = _tokenizer("{{ tools | tojson }}")
+    messages = [{"role": "user", "content": "Weather?"}]
+    results = tokenizer.apply_chat_template([messages, messages], tools = tools, tokenize = False)
+    assert [json.loads(s) for s in results] == [[wrapped, second]] * 2
+    assert tools == before
+
+
+def test_serialized_schema_positional_tools_and_mixed_list(fixed):
+    render = importlib.import_module(_MODULES[0]).render_jinja_template
+    existing = {"type": "function", "function": {"name": "existing"}}
+    tools = [existing, json.dumps(_weather_schema())]
+    before = copy.deepcopy(tools)
+    result = render([[{"role": "user", "content": "Test"}]], tools, None, "{{ tools | tojson }}")
+    text = (result[0] if isinstance(result, tuple) else result)[0]
+    assert json.loads(text) == [existing, {"type": "function", "function": _weather_schema()}]
+    assert tools == before
+
+
+@pytest.mark.parametrize("bad", ["no", "null", "[]", "{}", '{"function": null}', "[" * 5000])
+def test_invalid_serialized_tool_still_raises(fixed, bad):
+    tokenizer = _tokenizer("{{ tools | tojson }}")
+    with pytest.raises(ValueError, match = "Tools should either"):
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": "Test"}],
+            tools = [json.dumps(_weather_schema()), bad],
+            tokenize = False,
+        )
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_flat_tools_render_where_the_template_reads_function(fixed, encoded):
+    # {"name", "parameters"} without the function wrapper, as many datasets store their tools.
+    tools = [_weather_schema(), {"name": "forecast"}]
+    wrapped = [{"type": "function", "function": tool} for tool in tools]
+    given = [json.dumps(tool) for tool in tools] if encoded else tools
+    before = copy.deepcopy(given)
+    tokenizer = _tokenizer("{% for tool in tools %}{{ tool.function.name.upper() }} {% endfor %}")
+    messages = [{"role": "user", "content": "Test"}]
+    render = functools.partial(tokenizer.apply_chat_template, messages, tokenize = False)
+    assert render(tools = given) == render(tools = wrapped) == "WEATHER FORECAST "
+    assert given == before
+
+
+def test_other_template_errors_stay(fixed):
+    from jinja2.exceptions import UndefinedError
+
+    tokenizer = _tokenizer("{{ tools[0].missing.field }}")
+    messages = [{"role": "user", "content": "Test"}]
+    for tools in ([_weather_schema()], [{"type": "function", "function": _weather_schema()}]):
+        with pytest.raises(UndefinedError):
+            tokenizer.apply_chat_template(messages, tools = tools, tokenize = False)
+
+
+def test_native_tools_are_not_rewritten(fixed):
+    def weather(city: str):
+        """Get the forecast.
+
+        Args:
+            city: The city name.
+        """
+        return city
+
+    tokenizer = _tokenizer("{{ tools | tojson }}")
+    tools = [_weather_schema(), weather]
+    messages = [{"role": "user", "content": "Test"}]
+    rendered = json.loads(tokenizer.apply_chat_template(messages, tools = tools, tokenize = False))
+    assert rendered[0] == _weather_schema()
+    assert rendered[1]["function"]["name"] == "weather"
+    assert tools == [_weather_schema(), weather]
 
 
 def test_every_import_site_patched_once(fixed):

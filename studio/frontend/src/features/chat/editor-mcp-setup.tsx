@@ -208,7 +208,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
           <Button size="sm" variant="outline" disabled={locked} onClick={() => openInstallGuide(copy.guide, onClose)}>Guide to Install</Button>
         </div>
       )}
-      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom {copy.name} server also exists. Disable it in Manage MCP servers if you prefer Unsloth’s managed setup.</p>}
+      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom {copy.name} server also exists. Turn it off in Settings &gt; Apps &amp; skills if you prefer Unsloth’s managed setup.</p>}
       {copy.sandboxWarning && (
         <p
           id={`${editorId}-mcp-sandbox-warning`}

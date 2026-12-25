@@ -214,7 +214,7 @@ def sft_trainer_fix_untrained_tokens(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_tokenizer = (
             "IGNORED_TOKENIZER_NAMES = os.environ.get('UNSLOTH_IGNORED_TOKENIZER_NAMES', '').split('\\n')\n"
-            "from unsloth_zoo.tokenizer_utils import fix_untrained_tokens\n"
+            "from unsloth.tokenizer_utils import fix_untrained_tokens\n"
             "from unsloth_zoo.training_utils  import fix_zero_training_loss\n"
             "if 'tokenizer' not in locals(): tokenizer = processing_class\n"
             "fix_untrained_tokens(model, tokenizer, train_dataset, IGNORED_TOKENIZER_NAMES, eps = 1e-16)\n"
@@ -591,6 +591,49 @@ def rloo_trainer_fused_logprobs(function_name, function):
     return dispatcher + stock
 
 
+def _unsloth_drop_empty_images(
+    model_inputs,
+    num_images = None,
+    start = 0,
+):
+    pixel_values = model_inputs.get("pixel_values", None)
+    if pixel_values is None:
+        return model_inputs
+    if num_images is not None:
+        if sum(num_images[start : start + model_inputs["input_ids"].shape[0]]) > 0:
+            return model_inputs
+    # Idefics / SmolVLM pad text rows with all-zero images, 5-D.
+    elif pixel_values.any() if pixel_values.ndim == 5 else len(pixel_values) > 0:
+        return model_inputs
+    image_keys = (
+        "pixel_values",
+        "image_grid_thw",
+        "image_position_ids",
+        "pixel_position_ids",
+        "pixel_attention_mask",
+        "spatial_shapes",
+        "image_sizes",
+    )
+    return {key: value for key, value in model_inputs.items() if key not in image_keys}
+
+
+def rl_trainer_text_only_micro_batches(function_name, function):
+    if function_name == "_get_per_token_logps_and_entropies" and "num_images" in function:
+        call, extra = "model(**model_inputs", ", num_images, start"
+    elif function_name == "_get_last_hidden_state":
+        call, extra = "backbone(**model_inputs", ""
+    else:
+        return function
+    return function.replace(
+        call, call.replace("model_inputs", f"_unsloth_drop_empty_images(model_inputs{extra})")
+    )
+
+
+# Before rloo_trainer_fused_logprobs, which renames TRL's body.
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_text_only_micro_batches)
+RL_FUNCTIONS["distillation_trainer"].append(rl_trainer_text_only_micro_batches)
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_drop_empty_images))
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_drop_empty_images))
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
@@ -852,10 +895,29 @@ def _dpo_trainer_extend_vision_model_kwargs(function):
     )
 
 
+def _unsloth_dpo_set_token_types(config, model_kwargs, input_ids, loss_mask):
+    # Gemma 3 (1 = image) and PaliGemma (0 = prefix, 1 = completion) build their attention mask from token_type_ids.
+    # TRL < 0.24 drops them and TRL 0.24 - 0.28 marks PaliGemma's completion as prefix, so label the final ids here.
+    if "pixel_values" not in model_kwargs:
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type == "gemma3":
+        model_kwargs["token_type_ids"] = (input_ids == config.image_token_id).to(input_ids.dtype)
+    elif model_type == "paligemma":
+        model_kwargs["token_type_ids"] = loss_mask.to(input_ids.dtype)
+
+
 def dpo_trainer_concatenated_forward(function_name, function):
     if function_name != "concatenated_forward":
         return function
-    return _dpo_trainer_extend_vision_model_kwargs(function)
+    function = _dpo_trainer_extend_vision_model_kwargs(function)
+    anchor = '                model_kwargs["attention_mask"] = attention_mask\n'
+    return function.replace(
+        anchor,
+        anchor
+        + "                _unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)\n",
+        1,
+    )
 
 
 def dpo_trainer_compute_loss_liger(function_name, function):
@@ -1291,6 +1353,7 @@ RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_signature_columns)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_inputs)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_forward)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_align_mm_token_type_ids))
+RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_set_token_types))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_compute_loss_liger)
 RL_EXTRA_ARGS["dpo_trainer"].append(dpo_trainer_data_collator_vision_keys)
 
@@ -2624,11 +2687,16 @@ def _unsloth_grpo_enable_packed_varlen(self, unwrapped):
     if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() in ("0", "false", "no", "off"):
         return
     try:
-        from unsloth.utils.packing import _enable_hf_packed_attention, set_relayout_min_rows
+        from unsloth.utils.packing import (
+            _enable_hf_packed_attention,
+            pack_rows_past_window,
+            set_relayout_min_rows,
+        )
 
         # Packed scorer bins honour a token cap: a per-document relayout must not widen past it.
         set_relayout_min_rows(unwrapped, True)
         _enable_hf_packed_attention(unwrapped, self)
+        pack_rows_past_window(unwrapped, self)
     except Exception as e:
         if UNSLOTH_ENABLE_LOGGING:
             print(f"Unsloth: GRPO packed varlen attention not enabled: {e!r}", flush = True)
@@ -2640,11 +2708,14 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
         if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
             return
+        import contextlib
+
         from unsloth.utils.packing import (
             _hybrid_varlen_dispatched,
             _iter_stateful_mixers,
             packing_boundary_blocker,
             patch_hybrid_linear_attention_varlen,
+            uncompiled,
         )
 
         config = getattr(unwrapped, "config", None)
@@ -2679,7 +2750,9 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
                 _install_packed_mask_position_ids(unwrapped)
             except Exception:
                 pass
-        leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
+        # Compiling these 16 tokens took up to 35 s; a hybrid mixer must show that its compiled code keeps documents apart.
+        with contextlib.nullcontext() if mixers else uncompiled():
+            leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
         if (not mixers and leaks is not True) or (
             leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
         ):
@@ -2837,7 +2910,9 @@ def _unsloth_grpo_refuse_unscored_support(self):
     its own kept set against vLLM's logprobs. When that set cannot be the sampler's (an unsynced
     vLLM sampler, a reference model, reused rollouts), mark the trainer refused, which the zoo loss
     honours by scoring the full vocabulary."""
-    if getattr(self, "_unsloth_truncated_support_refused", False):
+    if getattr(self, "_unsloth_truncated_support_refused", False) or getattr(
+        self, "_unsloth_grpo_sampling_mask", False
+    ):
         return
     try:
         from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
@@ -3429,6 +3504,29 @@ def grpo_trainer__prepare_inputs(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs)
 
 
+_IMAGE_ROWS_ANCHOR = re.compile(
+    r"^([ \t]*)(?:if images is not None and all\(img_list == \[\] for img_list in images\):"
+    r"|num_images = \[len\(img_list\)(?: if img_list else 0)? for img_list in images\] if images is not None else None)$",
+    re.MULTILINE,
+)
+
+
+def rl_trainer_text_rows_in_image_batch(function_name, function):
+    """Text rows: TRL's None becomes [] for the processor, only at the anchors; vLLM in between still gets None."""
+    if function_name != "_generate_and_score_completions":
+        return function
+    return _IMAGE_ROWS_ANCHOR.sub(
+        lambda m: (
+            f"{m.group(1)}images = [img_list or [] for img_list in images] if images is not None else None\n{m.group(0)}"
+        ),
+        function,
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_text_rows_in_image_batch)
+RL_FUNCTIONS["distillation_trainer"].append(rl_trainer_text_rows_in_image_batch)
+
+
 _LENGTH_SORTED_GENERATION_ANCHOR = re.compile(
     r"\n([ \t]+)generation_batch = self\._generate_and_score_completions\(generation_batch\)\n"
 )
@@ -3622,10 +3720,72 @@ def grpo_trainer__tokenize_prompts(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
 RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+
+
+def rl_trainer_row_tools_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        batch = 'prompts = [x["prompt"] for x in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    if function_name != "_tokenize_prompts":
+        return function
+    return re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+
+
+for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
+    RL_PRE_ITEMS[_row_tools_trainer].append(
+        "from unsloth._row_tools import (\n"
+        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+        "    row_tools as _unsloth_row_tools,\n"
+        ")\n"
+    )
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
 RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+
+
+def _unsloth_vision_prompt_kwargs(processing_class, prompts_text):
+    """Lay the second processor call out like prompt_ids: left padded, and a BOS only where apply_chat_template adds one."""
+    bos = getattr(getattr(processing_class, "tokenizer", processing_class), "bos_token", None)
+    return {
+        "padding_side": "left",
+        "add_special_tokens": not (bos is not None and prompts_text[0].startswith(bos)),
+    }
+
+
+def rl_trainer_align_vision_prompts(function_name, function):
+    """TRL >= 0.24 takes token_type_ids (Gemma 3's image attention) and mm_token_type_ids (RLOO's M-RoPE positions) from a
+    second processor call that pads on the tokenizer's side, right under Unsloth, so shorter rows marked the wrong tokens."""
+    if function_name == "_generate_single_turn":
+        # TRL 0.24 only. Its own generate call sets the BOS rule; vLLM and paged generation use the tokenizer's default.
+        layout = 'padding_side="left", '
+        if "add_special_tokens=False" in function:
+            layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+    elif function_name == "_generate_and_score_completions":
+        layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
+    else:
+        return function
+    # TRL after 1.20 spreads the call over lines and passes its own add_special_tokens.
+    return re.sub(
+        r"(prompt_inputs = self\.processing_class\(\s*(?:images=images,\s*)?text=prompts_text,\s*padding=True,\s*)"
+        r"(return_tensors=\"pt\")(?:,\s*add_special_tokens=add_special_tokens)?",
+        rf"\1{layout}\2",
+        function,
+    )
+
+
+for _vision_prompt_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_vision_prompt_trainer].append(rl_trainer_align_vision_prompts)
+    RL_PRE_ITEMS[_vision_prompt_trainer].append(inspect.getsource(_unsloth_vision_prompt_kwargs))
 
 
 def _unsloth_grpo_completion_limit(trainer):
@@ -4134,8 +4294,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "            _kw_ = {}\n"
         "            if isinstance(_inp_, dict):\n"
         "                for _k_ in _inp_.keys() - _sk_:\n"
-        "                    if _k_ in _ct_ and isinstance(_inp_[_k_], str):\n"
+        "                    if _k_ in _ct_ and _k_ != 'tools' and isinstance(_inp_[_k_], str):\n"
         "                        _kw_[_k_] = _inp_[_k_]\n"
+        "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
+        "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4295,7 +4457,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         ),
         (
             'kwargs = {"images": [[img] for img in images]}',
-            'kwargs = {"images": [_unsloth_grpo_image_cell(img) for img in images]}',
+            'kwargs = {"images": [_unsloth_grpo_image_cell(img) or [] for img in images]}',
         ),
     )
     _image_cell_normalised = False
@@ -4465,11 +4627,14 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         _setter = (
             "try:\n"
             "    from unsloth_zoo.vllm_utils import set_vllm_untruncated_logprobs as _unsloth_untruncated\n"
+            "    import unsloth_zoo.rl_replacements as _unsloth_zoo_rl\n"
+            "    _unsloth_needs_mask = getattr(_unsloth_zoo_rl, 'grpo_rollouts_need_sampling_mask', None)\n"
             "    _unsloth_llm = getattr(self, 'llm', None) or getattr(getattr(self, 'vllm_generation', None), 'llm', None)\n"
             "    self._unsloth_vllm_untruncated_logprobs = bool(_unsloth_untruncated(\n"
             "        bool(getattr(self, 'use_vllm', False))\n"
             "        and bool(getattr(self, 'vllm_importance_sampling_correction', False))\n"
-            "        and _unsloth_llm is not None,\n"
+            "        and _unsloth_llm is not None\n"
+            "        and not (_unsloth_needs_mask is not None and _unsloth_needs_mask(self)),\n"
             "        _unsloth_llm,\n"
             "    ))\n"
             "except Exception:\n"
@@ -4515,6 +4680,25 @@ def _unsloth_rank_consistent_image_log(function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_text_rows_in_image_batch)
+
+
+def rl_trainer_single_bos_prompts(function_name, function):
+    """Rewrite TRL's text-prompt call so rendered prompts keep one BOS; TRL 0.26 (RLOO: 0.27) and newer add another."""
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
+        return function
+    return re.sub(
+        r"self\.processing_class\((\s*)text=prompts(?=\)|, (?:padding|return_tensors)=)",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, prompts",
+        function,
+    )
+
+
+for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_single_bos_trainer].append(rl_trainer_single_bos_prompts)
+    RL_PRE_ITEMS[_single_bos_trainer].append(
+        "from unsloth.utils.single_bos import tokenize_prompts as _unsloth_tokenize_prompts\n"
+    )
 
 
 def _unsloth_rollout_copies(self):
@@ -4597,14 +4781,20 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
             _left_keys_ = _example_.keys() - _supported_keys_
             for k in _left_keys_:
                 if k in _chat_template_:
-                    v = _example_[k]
-                    if type(v) is str:
+                    v = _unsloth_row_tools(_example_[k]) if k == "tools" else _example_[k]
+                    if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
                 for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
                     if _bk_ not in _tokenizer_kwargs_:
                         _tokenizer_kwargs_[_bk_] = _bv_
-            _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
+            # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
+            if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
+                _x_ = self.processing_class.apply_chat_template(
+                    _example_["prompt"], tokenize=False, add_generation_prompt=True, **_tokenizer_kwargs_
+                )
+            else:
+                _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
             prompts_text.append(_x_)
     """
     replacement = textwrap.dedent(replacement).strip()
@@ -6714,9 +6904,22 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
             # UNSLOTH_GRPO_TRUNCATED_SUPPORT=1 or zoo's grpo_truncated_support_automatic: score over the kept set
             # like vLLM's processed_logprobs. The zoo loss refuses mixed normalisations without this marker.
+            # sampling_mask (TRL >= 1.18, vLLM >= 0.28) holds the sampler's own sets: nothing to rebuild or refuse.
+            _sampling_support = None
+            if kwargs.get("sampling_mask", None) is not None:
+                try:
+                    from unsloth_zoo.rl_replacements import grpo_sampling_mask_support
+                    _sampling_support = grpo_sampling_mask_support(self, kwargs["sampling_mask"])
+                except ImportError:
+                    pass
+            if _sampling_support is not None:
+                _head_log_softmax = _sampling_support.hidden_logps
+                chunked_selective_log_softmax = _sampling_support.raw_logps
             try:
                 from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
-                _support_kwargs = grpo_truncated_support_kwargs(self)
+                _support_kwargs = (
+                    grpo_truncated_support_kwargs(self) if _sampling_support is None else {}
+                )
             except Exception:
                 _support_kwargs = {}
             _support_mismatch = _unsloth_grpo_support_mismatch(self) if _support_kwargs else []
@@ -6857,6 +7060,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 _batch_left_pad = getattr(self, "_unsloth_grpo_micro_batch_left_pad", None)
                 if _batch_left_pad is not None:
                     max_left_pad = max(int(max_left_pad), int(_batch_left_pad))
+                if _sampling_support is not None:
+                    _sampling_support.starts = max_left_pad - left_pad_tokens_per_prompt
                 if _real is None:
                     input_ids = left_pack_padding(input_ids, self.processing_class.pad_token_id)
                     attention_mask = input_ids != self.processing_class.pad_token_id
@@ -7049,6 +7254,12 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         prefix_seg_info = _pg_layout.prefix_seg_info,
                                         use_cache = False,
                                     ).logits
+                                    if _sampling_support is not None:
+                                        _sampling_support.at(
+                                            _pg_layout.tgt_rows,
+                                            _pg_layout.tgt_cols
+                                            - (_pg_layout.L - logits_to_keep - max_left_pad),
+                                        )
                                     _pg_r = _pg_layout.extract_logps(
                                         _pg_hidden,
                                         lm_head,
@@ -7138,15 +7349,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_L = input_ids.shape[1]
                     _pk_W = logits_to_keep + max_left_pad
                     _pk_maxseg = max(_pk_nz_cpu) if _pk_nz_cpu else 0
-                    # Sliding-window models lose the per-sequence local window in a packed stream, unless the model
-                    # splits packed rows into one row per document itself (DeepSeek-V4.1).
+                    # Rows longer than a sliding window pack only where the packed row keeps it (checked once) or the
+                    # model splits packed rows into one row per document itself (DeepSeek-V4.1).
                     _pk_sw = getattr(
                         getattr(unwrapped_model, "config", None), "sliding_window", None
                     )
-                    _pk_sw_ok = getattr(
-                        unwrapped_model, "_unsloth_packed_rows_per_document", False
-                    ) is True or not (
-                        isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw
+                    _pk_sw_ok = (
+                        getattr(unwrapped_model, "_unsloth_packed_rows_per_document", False) is True
+                        or getattr(unwrapped_model, "_unsloth_packed_rows_keep_window", False)
+                        == getattr(
+                            getattr(unwrapped_model, "config", None), "_attn_implementation", None
+                        )
+                        or not (isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw)
                     )
                     # Skip the packed forward entirely at known-unsafe lengths, avoiding a wasted pass or OOM.
                     _pk_unsafe = getattr(
@@ -7270,6 +7484,12 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                     _pk_out = _pk_hidden[0, :-1, :][_pk_bctgt].unsqueeze(0)
                                     _pk_ids = _pk_bflat[0, 1:][_pk_bctgt].unsqueeze(0)
                                     _pk_chunks = max(1, (_pk_hi - _pk_lo) * multiplier)
+                                    if _sampling_support is not None:
+                                        _sampling_support.at(
+                                            _pk_nz_idx[_pk_s + 1 : _pk_e, 0][_pk_bctgt],
+                                            _pk_nz_idx[_pk_s + 1 : _pk_e, 1][_pk_bctgt]
+                                            - (_pk_L - _pk_W),
+                                        )
                                     # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                                     if _unsloth_grpo_returns_hidden_states(
                                         unwrapped_model, _pk_out, lm_head
@@ -7335,6 +7555,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 model = unwrapped_model,
                             )
                             _pk_ref = torch.zeros_like(_pk_result)
+                            from unsloth.utils.packing import (
+                                packing_reference_forward as _pk_reference,
+                            )
+
                             with torch.no_grad():
                                 with torch.amp.autocast(
                                     device_type = DEVICE_TYPE_TORCH,
@@ -7350,12 +7574,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         _pk_rpos = torch.arange(
                                             _pk_ni, device = input_ids.device
                                         ).unsqueeze(0)
-                                        _pk_rh = unwrapped_model(
+                                        _pk_rh = _pk_reference(
+                                            unwrapped_model,
                                             input_ids = _pk_real,
                                             position_ids = _pk_rpos,
                                             use_cache = False,
                                         ).logits
                                         _pk_rout = _pk_rh[:, :-1, :]
+                                        _pk_rcols = _pk_rmask.nonzero(as_tuple = False).squeeze(1)[
+                                            1:
+                                        ] - (_pk_L - _pk_W)
+                                        if _sampling_support is not None:
+                                            _sampling_support.at(_pk_i, _pk_rcols)
                                         # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                                         if _unsloth_grpo_returns_hidden_states(
                                             unwrapped_model, _pk_rout, lm_head
@@ -7378,9 +7608,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                                 temperature,
                                                 1,
                                             )[0]
-                                        _pk_rcols = _pk_rmask.nonzero(as_tuple = False).squeeze(1)[
-                                            1:
-                                        ] - (_pk_L - _pk_W)
                                         _pk_rkeep = _pk_rcols >= 0
                                         _pk_ref[_pk_i, _pk_rcols[_pk_rkeep]] = _pk_rsel[
                                             _pk_rkeep
@@ -7596,6 +7823,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 :, -(logits_to_keep + max_left_pad + 1) :, :
                             ]
                             logits_chunk = logits_chunk[:, :-1, :]
+                            if _sampling_support is not None:
+                                _sampling_support.grid(
+                                    sum(_x.shape[0] for _x in all_logprobs_list),
+                                    completion_input_ids_chunk.shape,
+                                )
                             # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                             if _unsloth_grpo_returns_hidden_states(
                                 unwrapped_model, logits_chunk, lm_head
@@ -7632,6 +7864,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
                             logits_chunk = logits_chunk[:, :-1, :]
                             completion_input_ids_chunk = input_ids_chunk[:, -logits_to_keep:]
+                            if _sampling_support is not None:
+                                _sampling_support.grid(
+                                    sum(_x.shape[0] for _x in all_logprobs_list),
+                                    completion_input_ids_chunk.shape,
+                                )
                             # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                             if _unsloth_grpo_returns_hidden_states(
                                 unwrapped_model, logits_chunk, lm_head
@@ -7846,6 +8083,9 @@ def _unsloth_grpo_head_hooked(model):
     if not isinstance(head, torch.nn.Module):
         return False
     weight = getattr(head, "weight", None)
+    # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
+    if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
+        return True
     if (
         isinstance(weight, torch.Tensor)
         and weight.dim() == 2
@@ -9687,6 +9927,16 @@ def grpo_trainer_compute_loss(function_name, function):
             )
         )  # logps
 
+        # Dropped when the rollout logprobs are not normalised over the sets, or the zoo is too old to score them.
+        _sampling_mask = inputs.get("sampling_mask", None)
+        if _sampling_mask is not None:
+            try:
+                from unsloth_zoo.rl_replacements import grpo_sampling_mask_support
+                if grpo_sampling_mask_support(self, _sampling_mask) is None:
+                    _sampling_mask = None
+            except ImportError:
+                _sampling_mask = None
+        self._unsloth_grpo_sampling_mask = _sampling_mask is not None
         per_token_logps = get_logps_func(
             model, input_ids, attention_mask, logits_to_keep, compute_efficient = True
         )
@@ -9875,6 +10125,8 @@ def grpo_trainer_compute_loss(function_name, function):
                 _grpo_accumulated_loss_kwargs["sample_weight"] = _sample_weight
             if tool_mask is not None:
                 _grpo_accumulated_loss_kwargs["tool_mask"] = tool_mask
+            if _sampling_mask is not None:
+                _grpo_accumulated_loss_kwargs["sampling_mask"] = _sampling_mask
             if _rollout_logps_as_old:
                 _grpo_accumulated_loss_kwargs["rollout_logps_as_old"] = True
             if _old_logps_from_new:
@@ -11577,13 +11829,16 @@ def _unsloth_stock_logps_hook(
     body would call the override (or it reads the full logits the chunked path replaces with stand-ins)."""
 
     def own(klass, name):
-        # The shared-prefix wrapper (dpo_prefix_share.py) only scopes the call; read through it.
+        # Unsloth's own wrappers only scope the call. Tell them by module: functools.wraps copies a marker attribute
+        # onto a user's override.
         function = vars(klass).get(name)
-        if getattr(function, "_unsloth_dpo_prefix_share", False):
-            function = getattr(function, "__wrapped__", function)
+        while hasattr(function, "__wrapped__") and str(
+            getattr(function, "__globals__", {}).get("__name__")
+        ).startswith("unsloth."):
+            function = function.__wrapped__
         return function
 
-    owner = None
+    owner = None  # the deepest one: a wrapper of the rewritten body may sit on the class a user monkeypatches
     for klass in type(self).__mro__:
         # The rewritten body calls a chunked or fused-pass helper; a subclass method wrapping it via super() does not.
         names = getattr(getattr(own(klass, method), "__code__", None), "co_names", ())
@@ -11592,20 +11847,12 @@ def _unsloth_stock_logps_hook(
             for name in names
         ):
             owner = klass
-            break
     if owner is None:
         return True
     for name in hooks:
-        hook = next(
-            (
-                klass
-                for klass in type(self).__mro__
-                if name in vars(klass)
-                and not getattr(vars(klass)[name], "_unsloth_dpo_prefix_share", False)
-            ),
-            None,
-        )
-        if hook is not None and hook not in owner.__mro__:
+        hook = next((own(k, name) for k in type(self).__mro__ if name in vars(k)), None)
+        stock = next((own(k, name) for k in owner.__mro__ if name in vars(k)), None)
+        if hook is not stock:
             return False
     return True
 
@@ -12304,6 +12551,30 @@ def dpo_trainer_chunked_logprobs(function_name, function):
 
 
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_chunked_logprobs)
+
+
+_ALL_HIDDEN_STATES = re.compile(
+    r"""(\["output_hidden_states"\] = |\boutput_hidden_states=)True\b"""
+)
+_READS_ALL_HIDDEN_STATES = re.compile(
+    r"""\.(?!output_)\w*hidden_states\b|["'](?!output_)\w*hidden_states["']"""
+)
+_RETURNED_HIDDEN_STATES = re.compile(r"(student_outputs = \w+\([^()]*output_hidden_states=)False\b")
+
+
+def rl_trainer_last_hidden_state_only(function_name, function):
+    """TRL < 0.29 DPO (and the Liger DPO / GKD losses) asks for every layer's hidden states but reads only the last
+    output. A body that reads them keeps the request; GKD keeps it when the caller gets the student outputs."""
+    if "output_hidden_states" not in function or _READS_ALL_HIDDEN_STATES.search(function):
+        return function
+    function = _ALL_HIDDEN_STATES.sub(r"\1False", function)
+    if "(loss, student_outputs) if return_outputs" in function:
+        function = _RETURNED_HIDDEN_STATES.sub(r"\1return_outputs", function)
+    return function
+
+
+RL_FUNCTIONS["dpo_trainer"].append(rl_trainer_last_hidden_state_only)
+RL_FUNCTIONS["gkd_trainer"].append(rl_trainer_last_hidden_state_only)
 
 
 # DPO (TRL 0.29 - 1.14, _compute_loss): log-probs, entropy, logits/* means and token accuracy from hidden states.

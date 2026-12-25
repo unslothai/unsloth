@@ -38,6 +38,8 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -777,11 +779,13 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
+   *  load is in flight; "downloading" has bytes while a managed engine downloads the model, or
+   *  while the load fetches the projector or drafter named in `file`. */
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  file?: string | null;
   /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
   warning?: string | null;
 }
@@ -963,6 +967,10 @@ function noteAdvertisedPatchGuards(data: unknown): void {
   if (advertised !== null) advertisedPatchGuards = advertised;
 }
 
+let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
+
+/** Callers asking at once share one answer, only until the current code has run: nobody gets a list older than their
+ *  own change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -979,7 +987,18 @@ export async function listChatThreads(
     params.set("include_archived", String(args.includeArchived));
   }
   const qs = params.toString();
-  const response = await authFetch(`/api/chat/threads${qs ? `?${qs}` : ""}`);
+  const url = `/api/chat/threads${qs ? `?${qs}` : ""}`;
+  if (askedNow?.url !== url) {
+    askedNow = { url, threads: readChatThreads(url) };
+    queueMicrotask(() => {
+      askedNow = null;
+    });
+  }
+  return [...(await askedNow.threads)];
+}
+
+async function readChatThreads(url: string): Promise<ThreadRecord[]> {
+  const response = await authFetch(url);
   const data = await parseJsonOrThrow<{ threads: ThreadRecord[] }>(response);
   noteAdvertisedPatchGuards(data);
   // Always hand back an array: an older or misbehaving backend may omit it or send a non-array.
@@ -1308,11 +1327,13 @@ export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsWriter?: string;
 };
 
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
+
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1333,7 +1354,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }
@@ -1471,7 +1492,14 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    oldPath?: string;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1497,8 +1525,9 @@ export async function searchProjectFiles(
   projectId: string,
   q: string,
   signal?: AbortSignal,
+  limit?: number,
 ): Promise<ProjectFileSearch> {
-  const query = new URLSearchParams({ q });
+  const query = new URLSearchParams({ q, ...(limit ? { limit: String(limit) } : {}) });
   const response = await authFetch(
     `${projectFilesUrl(projectId, "files/search")}?${query}`,
     { signal },
@@ -1506,14 +1535,80 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function searchAllProjectFiles(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectFileSearch> {
+  const query = new URLSearchParams({ q, show_hidden: "true" });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/search")}?${query}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileSearch>(response);
+}
+
+export async function readProjectFile(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/content")}?${query}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(
+      response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+    );
+  }
+  return response.blob();
+}
+
+export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
+
+function changesUrl(
+  projectId: string,
+  scope: ProjectChangeScope | undefined,
+  path?: string,
+): string {
+  const commit = scope?.startsWith("commit:")
+    ? `git/commits/${scope.slice("commit:".length)}`
+    : null;
+  const query = new URLSearchParams({
+    ...(scope && !commit ? { scope } : {}),
+    ...(path === undefined ? (scope && !commit ? { counts: "true" } : {}) : { path }),
+  }).toString();
+  return projectFilesUrl(
+    projectId,
+    `${commit ?? "changes"}${path === undefined ? "" : "/diff"}${query && `?${query}`}`,
+  );
+}
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const response = await authFetch(changesUrl(projectId, counted), { signal });
   return parseJsonOrThrow<ProjectChanges>(response);
+}
+
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(changesUrl(projectId, scope, path), { signal });
+  return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1541,7 +1636,7 @@ export async function saveChatProject(
 
 export async function updateChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   const response = await authFetch(
     `/api/chat/projects/${encodeURIComponent(projectId)}`,
@@ -1591,6 +1686,13 @@ export async function setChatProjectWorkingFolderPath(
   const project = await parseJsonOrThrow<ProjectRecord>(response);
   notifyChatProjectsUpdated();
   return project;
+}
+
+export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
+
+export async function getStudioDevice(): Promise<StudioDevice> {
+  const response = await authFetch("/api/chat/device");
+  return parseJsonOrThrow<StudioDevice>(response);
 }
 
 export async function getProjectFolderAccess(): Promise<{
@@ -1718,6 +1820,7 @@ export async function getChatMessage(
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
+const CONFLICT_KIND_MISSING = "missing";
 
 /** The server owns this message and rejects every save; callers must stop, not back off. */
 export class ChatMessageProtectedError extends Error {
@@ -1730,6 +1833,13 @@ export class ChatMessageProtectedError extends Error {
     this.name = "ChatMessageProtectedError";
     this.threadId = threadId;
     this.messageId = messageId;
+  }
+}
+
+export class ChatMessagesMissingError extends Error {
+  constructor(threadId: string) {
+    super(`Thread ${threadId} lacks messages saved before`);
+    this.name = "ChatMessagesMissingError";
   }
 }
 
@@ -1780,6 +1890,8 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   // Deletes always echo: publishForkBoundary reads the stored rows back.
@@ -1796,10 +1908,17 @@ export async function syncChatMessages(
         messages,
         pruneMissing: options.pruneMissing ?? false,
         deletedMessageIds: options.deletedMessageIds ?? [],
+        storedMessageIds: options.storedMessageIds ?? [],
       }),
     },
     [threadId],
   );
+  if (
+    response.status === 409 &&
+    response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_MISSING
+  ) {
+    throw new ChatMessagesMissingError(threadId);
+  }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.

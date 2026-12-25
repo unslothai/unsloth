@@ -128,3 +128,52 @@ def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) 
         with _ERROR_MODE.lock:
             del _ERROR_MODE.held[token]
             _apply_held_error_mode(kernel32)
+
+
+def turn_windows_loader_error_boxes_off() -> None:
+    """For the rest of this process and the children it starts: a DLL Windows refuses (Smart App Control) or
+    cannot read fails its import instead of opening a box over the app."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+    except Exception:  # noqa: BLE001 -- best effort; the backend still starts
+        return
+    with _ERROR_MODE.lock:
+        # What the last holder restores.
+        _ERROR_MODE.before |= _SEM_FAILCRITICALERRORS
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
+
+
+def survive_refused_windows_libraries() -> None:
+    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
+    if sys.platform != "win32":
+        return
+    try:
+        import importlib.util
+        import os
+        from utils.code_integrity import smart_app_control_is_on
+
+        spec = importlib.util.find_spec("unsloth")
+        for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
+            found = False
+            for name in (
+                "_windows_refused_libraries",
+                "_windows_without_scipy",
+                "_onednn_amx_env",
+                "_windows_clean_exit",
+            ):
+                path = os.path.join(folder, f"{name}.py")
+                if os.path.isfile(path):
+                    found = True
+                    file_spec = importlib.util.spec_from_file_location(f"_unsloth{name}", path)
+                    module = importlib.util.module_from_spec(file_spec)
+                    file_spec.loader.exec_module(module)
+                    module.install()
+                    if name == "_windows_without_scipy" and smart_app_control_is_on():
+                        module.leave_installed_ones_out()
+            if found:
+                return
+    except Exception:  # noqa: BLE001 -- best effort; the process still starts
+        return

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { create } from "zustand";
 
 import * as dropPaths from "../src/features/native-intents/drop-paths.ts";
@@ -155,6 +155,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
       ChatFilesBridge: "chat-files",
+      WorkspaceBridges: "workspace-bridges",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},

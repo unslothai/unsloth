@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -146,6 +147,15 @@ def list_characters() -> list[dict]:
             " ORDER BY COALESCE(NULLIF(last_active, 0), updated_at) DESC, name"
         ).fetchall()
     return [_character_from_row(row, full = False) for row in rows]
+
+
+def library_version() -> str:
+    """Changes with anything list_characters returns, without reading the cards: every edit stamps updated_at."""
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT id, updated_at, avatar_rev, {_ACTIVITY_COLUMNS} FROM characters ORDER BY id"
+        ).fetchall()
+    return hashlib.sha256(repr([tuple(row) for row in rows]).encode("utf-8")).hexdigest()
 
 
 def get_character(character_id: str) -> Optional[dict]:

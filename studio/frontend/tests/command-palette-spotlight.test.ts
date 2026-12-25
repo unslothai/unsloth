@@ -544,7 +544,7 @@ test("command palette lazy-loads Spotlight sections to keep startup bundle lean"
     paletteSource,
     /const CommandPaletteSpotlight = lazy\(\(\) =>\s*import\("\.\/command-palette-spotlight"\)/s,
   );
-  assert.match(paletteSource, /\{hasOpened && \(\s*<Suspense fallback=\{null\}>/s);
+  assert.match(paletteSource, /\{hasOpened && \(\s*<LazyImportBoundary fallback=\{null\}>\s*<Suspense fallback=\{null\}>/s);
 });
 
 test("Spotlight component wires loaded models, MCP, skills, safe permissions, and scheduled tasks", async () => {
@@ -560,7 +560,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.doesNotMatch(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false/);
   assert.doesNotMatch(
     spotlightSource,
-    /const handle(?:UnloadAll|ManageMcpServers|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
+    /const handle(?:UnloadAll|ManageApps|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
   );
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
@@ -581,7 +581,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.match(spotlightSource, /if \(!isDirectPermissionMode\(mode\)\) return;/);
   assert.doesNotMatch(spotlightSource, /setPermissionMode\("full"\)/);
   assert.match(spotlightSource, /setMcpEnabledForChat/);
-  assert.match(spotlightSource, /useMcpServersDialogStore\.getState\(\)\.setOpen\(true\)/);
+  assert.match(spotlightSource, /openAppsPage\(\)/);
   assert.match(spotlightSource, /navigate\(\{ to: "\/chat" \}\)\.then/);
   assert.match(spotlightSource, /useSkillsSwitch\(\)/);
   assert.match(

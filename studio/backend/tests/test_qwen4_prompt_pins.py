@@ -136,9 +136,9 @@ def test_other_models_backends_and_multi_gpu_get_nothing(pinned):
     assert _pin(QWEN4_SPILLED, lib_dir = pinned, single = False) is None
 
 
-def test_golden_cells_wait_for_the_prebuilt():
-    # the launch-plan harness ships fake libraries without these names, so no golden row changes
-    text = GOLDEN.read_text(encoding = "utf-8")
-    assert "|qwen4_" in text
+def test_golden_cells_carry_the_pins():
+    rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
-        assert key not in text
+        got = [r for r in rows if f"{key}=1" in r]
+        assert got, key
+        assert all(r.startswith("cuda-") and "|qwen4_" in r for r in got), key

@@ -180,15 +180,19 @@ def saving(monkeypatch, tmp_path):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
         # Separately trained lm_head: these fixtures train no vocab layers.
         _untied_trained_vocab = lambda model: None,
         # A merged save moves an earlier adapter out of its destination (#23847).
         _move_aside_lora_adapter = _no_adapter_to_move_aside,
+        _refuse_merged_4bit_on_quantized_base = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
+        raise_if_merging_nemochonk = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
+        is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
@@ -222,6 +226,7 @@ def saving(monkeypatch, tmp_path):
         # Real code: a private push into an existing public repo is refused before any upload.
         "_refuse_private_push_to_public_repo",
         "_left_padding_side",
+        "_never_generates",
         # Real code: a non-Gemma model leaves the merged config.json alone.
         "_gemma_live_linear_rope",
         "_gemma_rope_the_zoo_export_drops",

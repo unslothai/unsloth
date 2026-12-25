@@ -6,6 +6,8 @@ import type { VramFitStatus } from "../../../../lib/vram.ts";
 import {
   artifactForRepoId,
   curatedArtifactFit,
+  metOffloadTierRamGb,
+  metSharedMemoryTier,
   type CatalogGroup,
   type DeviceBudget,
 } from "./model-catalog.ts";
@@ -16,7 +18,7 @@ export type PickerFitStatus = GgufFitClass | VramFitStatus | "offload";
 export function curatedPickerFit(
   repoId: string,
   catalog: CatalogGroup[],
-  budget: DeviceBudget & { hostPooledMemory?: boolean },
+  budget: DeviceBudget,
 ) {
   const fit = curatedArtifactFit(repoId, catalog, budget);
   if (!fit) return undefined;
@@ -34,12 +36,15 @@ export function curatedPickerFit(
   // Reserve working memory using the catalog's existing 70% allowance.
   const allowanceGb = deviceGb * 0.7;
   const withinPool = fit.sizeGb <= allowanceGb;
+  const measuredRamGb = hit ? metOffloadTierRamGb(hit.artifact, budget) : undefined;
   const fits = tiered
-    ? fit.fits && (!budget.hostPooledMemory || withinPool)
-    : (!budget.hostPooledMemory && fit.fits) || withinPool;
+    ? fit.fits &&
+      (!budget.hostPooledMemory || withinPool || (hit != null && metSharedMemoryTier(hit.artifact, budget)))
+    : (!budget.hostPooledMemory && (fit.fits || measuredRamGb != null)) || withinPool;
   const offloads = fits && ramGb > 0 && fit.sizeGb > budget.gpuGb * 0.7;
   const status = !fits ? ("exceeds" as const) : offloads ? ("offload" as const) : null;
-  if (tiered) return { ...fit, fits, status };
+  // A tiered row's size is its bf16 download; what an offloaded load asks of this PC is the tier's free RAM.
+  if (tiered) return { ...fit, fits, status, ramGb: status === "offload" ? measuredRamGb : undefined };
   return {
     ...fit,
     fits,

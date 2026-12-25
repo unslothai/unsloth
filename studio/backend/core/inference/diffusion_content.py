@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from utils.gguf_dims import drop_padded_dims
+
 ROLE_DIT = "dit"
 ROLE_TEXT_ENCODER = "text_encoder"
 ROLE_VAE = "vae"
@@ -210,7 +212,7 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
                 meta["general.architecture"] = value.decode("utf-8", "replace")
             elif not _gguf_skip(f, vtype):
                 return None
-        shapes: dict[str, list[int]] = {}
+        shapes: dict[str, tuple] = {}
         for _ in range(n_tensors):
             name = _gguf_read_str(f)
             nd = f.read(4)
@@ -222,10 +224,11 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
             dims_raw = f.read(8 * n_dims + 12)
             if len(dims_raw) < 8 * n_dims + 12:
                 break
-            dims = list(struct.unpack(f"<{n_dims}Q", dims_raw[: 8 * n_dims]))
-            # GGML lists the innermost dimension first; torch order is the reverse.
-            shapes[name.decode("utf-8", "replace")] = [int(d) for d in reversed(dims)]
-    return shapes, meta
+            shapes[name.decode("utf-8", "replace")] = struct.unpack(
+                f"<{n_dims}Q", dims_raw[: 8 * n_dims]
+            )
+    dims = drop_padded_dims(shapes.values())
+    return {name: list(reversed(shape)) for name, shape in zip(shapes, dims)}, meta
 
 
 _DIT_PREFIXES = (

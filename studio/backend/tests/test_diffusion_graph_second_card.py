@@ -114,6 +114,7 @@ def _fake_torch():
 
     torch.Generator = _Gen
     torch.randint = lambda *a, **k: _T(_Dev("cpu"))
+    torch.cat = lambda parts: parts[0]
     torch.randn = lambda *a, **k: _T(_Dev("cpu"))
     torch.full = lambda *a, device = None, **k: _T(_Dev(device))
 

@@ -12,6 +12,7 @@ from typing import Optional
 from dataclasses import asdict
 from unsloth import DEVICE_TYPE
 from unsloth.device_type import cuda_visible_capabilities
+from unsloth.fake_tensors import is_cpp_fake_tensor
 from unsloth.kernels.utils import torch_gpu_device
 
 import torch
@@ -221,6 +222,8 @@ def _is_tracing(*tensors):
     for t in tensors:
         name = type(t).__name__
         if name in ("FakeTensor", "FunctionalTensor", "FunctionalTensorWrapper"):
+            return True
+        if is_cpp_fake_tensor(t):
             return True
     return False
 
@@ -1341,6 +1344,8 @@ class GroupedGemm(torch.autograd.Function):
 
             target = _dW_accumulate_target(ctx, X, autotune)
             if target is not None:
+                # The kernel writes through a raw pointer, which autograd's version counter does not see.
+                torch.autograd.graph.increment_version(target.grad)
                 grouped_gemm_dW_accumulate(
                     X = X,
                     dY = dY,

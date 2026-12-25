@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import gc
 import os
 import re
+import sys
 import threading
 import types
 from typing import Optional
@@ -822,6 +824,13 @@ INT8_LORA_NF4_OFF = "4bit"
 _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 
+# Headroom for the estimate's error and other programs: 1/16 of the card above 8 GB.
+_INT8_LORA_NF4_PART_MARGIN = 512 << 20
+# Measured (RTX 3070, Llama 3.2 3B, half the layers in int8): 18 s more compiles, won back by ~step 36.
+_INT8_LORA_NF4_PART_STEPS = 20
+_LAYER_INDEX = re.compile(r"(?:^|\.)(?:layers|h|blocks)\.(\d+)\.")
+
+
 def int8_lora_from_4bit_disabled() -> bool:
     return os.environ.get("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "").strip().lower() in (
         "0",
@@ -837,8 +846,13 @@ def _nvfp4_linear(module) -> bool:
 
 
 def _nf4_linear(module) -> bool:
+    """A packed base the int8 weights are made from: bitsandbytes NF4, NVFP4, or the FP8 layers beside NVFP4 ones."""
     if type(module).__name__ == "_UnslothNVFP4Linear":
         return _nvfp4_linear(module)
+    from ..kernels.int8_lora import _fp8_row_base
+
+    if _fp8_row_base(module):
+        return isinstance(module, torch.nn.Linear)
     weight = getattr(module, "weight", None)
     return (
         isinstance(module, torch.nn.Linear)
@@ -850,6 +864,8 @@ def _nf4_linear(module) -> bool:
 
 
 def _nf4_base_convertible(model) -> bool:
+    from ..kernels.int8_lora import _fp8_row_base
+
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
@@ -860,7 +876,8 @@ def _nf4_base_convertible(model) -> bool:
         if weight is None:
             continue
         if _nf4_linear(module):
-            seen = True
+            # FP8 layers only follow a 4-bit base: an all-FP8 model keeps its own kernels.
+            seen = seen or not _fp8_row_base(module)
         elif (
             type(weight).__name__ == "Int8Params"
             or getattr(weight, "quant_state", None) is not None
@@ -1240,17 +1257,199 @@ def settle_int8_lora_auto(model, inputs):
     return short
 
 
-def _nf4_int8_candidates(model):
+def _nf4_int8_candidates(model, exact = None):
     from ..kernels import int8_lora
 
     out = []
+    exact = int8_exact_linears(model) if exact is None else exact
     for module in model.modules():
         base = getattr(module, "base_layer", None)
         if base is None or not hasattr(module, "lora_A") or not _nf4_linear(base):
             continue
+        if id(base) in exact:
+            continue
         if int8_lora.nf4_eligible_base(base) is None:
             out.append(base)
     return out
+
+
+_INT8_EXACT = "_unsloth_int8_exact_linears"
+_INT8_EXACT_REPORTED = "_unsloth_int8_exact_reported"
+_INT8_SPIKE_MIN_BLOCKS = 8
+_INT8_SPIKE_RATIO = 30.0
+
+
+def _int8_spike_blocks(rows):
+    """Blocks whose MLP writes the first token's huge activation; the last quarter only takes it out again."""
+    import math
+    import statistics
+
+    votes = {}
+    for peaks in rows:
+        if len(peaks) < _INT8_SPIKE_MIN_BLOCKS or not all(math.isfinite(x) for x in peaks):
+            return []
+        floor = max(statistics.median(peaks) * _INT8_SPIKE_RATIO, max(peaks) / 10)
+        for i, x in enumerate(peaks[: len(peaks) - len(peaks) // 4]):
+            votes[i] = votes.get(i, 0) + (x > floor)
+    return [i for i, n in sorted(votes.items()) if 2 * n > len(rows)]
+
+
+def _first_token_ids(model, vocab):
+    config = getattr(model, "config", None)
+    ids = [100, 300, 1000, 3000, 10000, 30000]
+    for cfg in (config, getattr(config, "text_config", None)):
+        token = getattr(cfg, "bos_token_id", None)
+        if isinstance(token, int) and 0 <= token < vocab:
+            ids[0] = token
+    return [i % vocab for i in ids]
+
+
+def _mlp_output_linear(module, hidden):
+    inp = getattr(module, "in_features", None)
+    return (
+        isinstance(inp, int)
+        and inp > hidden
+        and getattr(module, "out_features", None) == hidden
+        and not hasattr(module, "lora_A")
+    )
+
+
+def _nothing_compiles():
+    # Never import _block_compile here: importing it hooks DDP, and one rank doing so alone hangs the rest.
+    blocks = sys.modules.get(f"{__package__}._block_compile")
+    if blocks is not None:
+        return blocks.graphs_quiet(stock = True)
+    return torch.compiler.set_stance("force_eager")
+
+
+def _probe_first_token(model):
+    _, decoder = _precision.selectors._language_roots(model)
+    prefix, count = _precision.selectors.decoder_layers(model)
+    hidden, embedding = _model_hidden_size(model), model.get_input_embeddings()
+    if prefix is None or hidden is None or embedding is None:
+        return None
+    if getattr(getattr(model, "config", None), "is_encoder_decoder", False):
+        return None
+    if count < _INT8_SPIKE_MIN_BLOCKS:
+        return {}
+    if _parallel_layout_requested() or any(
+        hasattr(p, "placements") or p.is_meta for p in model.parameters()
+    ):
+        return None
+    ids = _first_token_ids(model, embedding.weight.shape[0])
+    names = {id(module): name for name, module in model.named_modules()}
+    blocks, writers, peaks, hooks = model.get_submodule(prefix), {}, {}, []
+    # The blocks' device: a tight GPU keeps the embedding in host RAM.
+    device = next(blocks.parameters()).device
+    dtype = next(
+        (p.dtype for p in blocks.parameters() if p.dtype in (torch.bfloat16, torch.float16)),
+        torch.bfloat16,
+    )
+    cards = sorted({p.get_device() for p in model.parameters() if p.is_cuda})
+    training = [m for m in model.modules() if m.training]
+
+    def watch(i):
+        def hook(module, args, output):
+            output = output[0] if isinstance(output, (tuple, list)) else output
+            if output.shape[0] == len(ids):
+                top = output.detach().abs().reshape(len(ids), -1).amax(1)
+                peaks[i] = top if i not in peaks else torch.maximum(peaks[i], top)
+
+        return hook
+
+    try:
+        for i, block in enumerate(blocks):
+            for child in block.children():
+                found = [m for m in child.modules() if _mlp_output_linear(m, hidden)]
+                if found and "attn" not in names[id(child)].rsplit(".", 1)[-1]:
+                    writers.setdefault(i, []).extend(found)
+                    hooks.append(child.register_forward_hook(watch(i)))
+        if not writers:
+            return {}
+        # No gradient checkpointing: its offload buffers expect a backward.
+        for module in training:
+            module.training = False
+        with (
+            torch.no_grad(),
+            torch.random.fork_rng(devices = cards),
+            torch.autocast(device.type, dtype = dtype),
+            _nothing_compiles(),
+        ):
+            rows = torch.tensor(ids, device = device)[:, None]
+            decoder(input_ids = rows, use_cache = False)
+    finally:
+        for module in training:
+            module.training = True
+        for hook in hooks:
+            hook.remove()
+    if len(peaks) != len(writers):
+        return None
+    order = sorted(writers)
+    rows = torch.stack([peaks[i].float().cpu() for i in order], 1).tolist()
+    return {id(m): names[id(m)] for k in _int8_spike_blocks(rows) for m in writers[order[k]]}
+
+
+def int8_exact_linears(model):
+    """ids of Linears to keep out of int8: MLP outputs writing the first token's huge activation, or all 16-bit MLP outputs when the probe can't run (Qwen3-1.7B: 1.2% loss if rounded)."""
+    if os.environ.get("UNSLOTH_INT8_LORA_EXACT", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return frozenset()
+    owner = _fp8_lora_owner(model).__dict__
+    found = owner.get(_INT8_EXACT)
+    if found is None:
+        try:
+            hidden = _model_hidden_size(model)
+            if hidden is None or not any(
+                hasattr(m, "lora_A") and _mlp_output_linear(getattr(m, "base_layer", None), hidden)
+                for m in model.modules()
+            ):
+                return frozenset()  # not cached: a later adapter may target them
+            try:
+                found = _probe_first_token(model)
+            except Exception:
+                found = None
+            if found is None:
+                found = _kept_16bit_writers(model)
+        except Exception:
+            found = {}
+        owner[_INT8_EXACT] = found
+    return frozenset(found)
+
+
+def report_int8_exact_linears(model, kept):
+    owner = _fp8_lora_owner(model).__dict__
+    found = owner.get(_INT8_EXACT) or {}
+    short = sorted(
+        re.sub(r"^(base_model\.model\.)?|\.base_layer$", "", found[i]) for i in kept if i in found
+    )
+    if not short or owner.get(_INT8_EXACT_REPORTED):
+        return
+    owner[_INT8_EXACT_REPORTED] = True
+    one = len(short) == 1
+    print(
+        f"Unsloth: {', '.join(short)} {'stays' if one else 'stay'} out of int8: {'it writes' if one else 'they write'} "
+        f"the first token's largest activation, where rounding costs accuracy. UNSLOTH_INT8_LORA_EXACT=0 rounds "
+        f"{'it' if one else 'them'} too."
+    )
+
+
+def _kept_16bit_writers(model):
+    hidden = _model_hidden_size(model)
+    modules = list(model.named_modules())
+    if hidden is None or not any(_nf4_linear(m) for _, m in modules):
+        return {}
+    return {
+        id(m): name
+        for name, m in modules
+        if isinstance(m, torch.nn.Linear)
+        and not _nf4_linear(m)
+        and m.out_features == hidden
+        and m.in_features > hidden
+    }
 
 
 def _nf4_int8_16bit_peak(model):
@@ -1272,6 +1471,47 @@ def _nf4_int8_16bit_peak(model):
     return peak
 
 
+def _nf4_int8_16bit_shrink(model):
+    from ..kernels import int8_lora
+
+    try:
+        if not _load_fp8_lora_kernels().offload_supported():
+            return 0
+    except Exception:
+        return 0
+    try:
+        is_hp = _precision.hp_filter(model, _precision.get_recipe(INT8_LORA_RECIPE).hp_layers)
+    except Exception:
+        is_hp = lambda module, fqn: False
+    tower_skips = _int8_tower_skips(model)
+    exact = int8_exact_linears(model)
+    codes = 2 if int8_lora._CACHE_T else 1
+    freed = 0
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        weight = getattr(base, "weight", None)
+        if (
+            base is None
+            or not hasattr(module, "lora_A")
+            or _nf4_linear(base)
+            or not isinstance(weight, torch.Tensor)
+            or weight.dim() != 2
+            or not weight.is_cuda
+            or "_unsloth_fp8_lora" in base.__dict__
+            or id(base) in exact
+            or _has_variant(module)
+            or int8_lora.eligible_base(base) is not None
+            # The same skips as _enable_fp8_lora: those stay in 16 bit.
+            or _name_in(name, tower_skips)
+            or is_hp(base, name + ".base_layer")
+            or is_hp(module, name)
+        ):
+            continue
+        N, K = weight.shape
+        freed += max(0, (weight.element_size() - codes) * N * K - 4 * N)
+    return freed
+
+
 def _nf4_int8_growth(bases):
     from ..kernels import int8_lora
 
@@ -1279,10 +1519,10 @@ def _nf4_int8_growth(bases):
     rows = int8_lora.QUANTIZE_ROWS
     grow = peak = 0
     for base in bases:
-        weight = base.weight
-        N, K = (int(x) for x in weight.quant_state.shape)
+        weight, quant_state = base.weight, int8_lora._packed_quant_state(base)
+        N, K = (int(x) for x in quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, quant_state, rows) else N
         peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak
 
@@ -1336,6 +1576,108 @@ def _nf4_int8_fits(model, bases, reserve):
     return True, None
 
 
+def _longest_row_tokens(
+    dataset,
+    cap,
+    truncates = True,
+):
+    try:
+        import pyarrow.compute as pc
+
+        if "input_ids" not in dataset.column_names or dataset.format.get("type") == "custom":
+            return cap
+        lengths = pc.list_value_length(dataset.data.column("input_ids"))
+        if (
+            getattr(dataset, "_indices", None) is not None
+        ):  # filter() / select() keep the dropped rows
+            lengths = lengths.take(dataset._indices.column(0))
+        longest = pc.max(lengths).as_py()
+        if not longest:
+            return cap
+        longest = -(-int(longest) // 256) * 256
+        return min(cap, longest) if truncates else longest
+    except Exception:
+        return cap
+
+
+def note_longest_int8_batch(trainer):
+    from ._utils import _trainer_batch, _trainer_generates_or_teaches
+
+    model = getattr(trainer, "model", None)
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
+        return
+    if _trainer_generates_or_teaches(trainer):
+        return  # its step also holds a KV cache or a second model
+    _, rows, seq_len, _ = _trainer_batch(trainer)
+    if isinstance(seq_len, int) and seq_len > 0 and isinstance(rows, int) and rows > 0:
+        # A plain Trainer has no length argument: `seq_len` is the model's, and longer rows are not cut.
+        args = getattr(trainer, "args", None)
+        truncates = any(getattr(args, name, None) for name in ("max_length", "max_seq_length"))
+        seq_len = _longest_row_tokens(getattr(trainer, "train_dataset", None), seq_len, truncates)
+        owner = _fp8_lora_owner(model).__dict__
+        owner["_unsloth_int8_lora_longest"] = (rows, seq_len)
+        steps = getattr(getattr(trainer, "state", None), "max_steps", None)
+        owner["_unsloth_int8_lora_steps"] = steps if isinstance(steps, int) and steps > 0 else None
+
+
+def _nf4_int8_part(model, bases, reserve):
+    """Bases of as many whole layers as fit in int8 beside `reserve`; a 16-bit shrink may only come after growth."""
+    device = bases[0].weight.device
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    try:
+        room = _cuda_free_bytes(index)
+        total = int(torch.cuda.get_device_properties(index).total_memory)
+    except Exception:
+        return []
+    room -= max(_INT8_LORA_NF4_PART_MARGIN, total // 16)
+    wanted = {id(base) for base in bases}
+    layers = {}
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        if id(base) in wanted:
+            match = _LAYER_INDEX.search(name + ".")
+            layers.setdefault(int(match.group(1)) if match else name, []).append(base)
+    shrink, peak_16bit = _nf4_int8_16bit_shrink(model), _nf4_int8_16bit_peak(model)
+    part, grown = [], 0
+    for group in layers.values():
+        grow, peak = _nf4_int8_growth(group)
+        grown += max(grow, 0)
+        step = max(grown - shrink, 0) + max(reserve, peak, peak_16bit)
+        if max(step, grown + max(peak, peak_16bit)) > room:
+            break
+        part += group
+    return part
+
+
+def _int8_recompiles_flex_kernels(model):
+    """flex_attention at a large head size on an sm86 / sm89 / sm120 card: a new graph compiles its backward kernels again.
+    A fair first-run comparison is still open, so this keeps the 4-bit path as on main."""
+    from ._utils import _flex_small_smem_device_ok, _flex_small_smem_kernel_options
+
+    config = getattr(model, "config", None)
+    text = getattr(config, "text_config", None) or config
+    if getattr(text, "_attn_implementation", None) != "flex_attention":
+        return False
+    hidden, heads = (getattr(text, k, None) for k in ("hidden_size", "num_attention_heads"))
+    head_dim = getattr(text, "head_dim", None) or (hidden // heads if hidden and heads else None)
+    return _flex_small_smem_kernel_options(head_dim, _flex_small_smem_device_ok()) is not None
+
+
+def _longest_int8_reserve(model, inputs):
+    longest = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_longest")
+    if longest is None or os.environ.get("UNSLOTH_INT8_LORA_PART", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    rows, seq = longest
+    tokens = max(rows * seq, _micro_batch_tokens(inputs) or 0)
+    ids = torch.empty(rows, -(-tokens // rows), device = "meta")
+    return _int8_revert_reserve_bytes(model, {"input_ids": ids})
+
+
 def _settle_int8_lora_nf4(model, inputs):
     owner = _fp8_lora_owner(model)
 
@@ -1352,7 +1694,7 @@ def _settle_int8_lora_nf4(model, inputs):
     tokens = _micro_batch_tokens(inputs)
     if tokens is None:
         return _stay("the micro-batch size is unknown")
-    bases = _nf4_int8_candidates(model)
+    bases = _nf4_int8_candidates(model, exact = ())
     if not bases:
         return _stay(None)
     if _block_swapped_modules(model):
@@ -1367,9 +1709,33 @@ def _settle_int8_lora_nf4(model, inputs):
     reserve = _int8_revert_reserve_bytes(model, inputs)
     if reserve is None:
         return _stay("this step's memory cannot be estimated")
+    bases = _nf4_int8_candidates(model)
+    if not bases:
+        return _stay(None)
     fits, why = _nf4_int8_fits(model, bases, reserve)
     if not fits:
-        return _stay(why)
+        if _int8_recompiles_flex_kernels(model):
+            return _stay(why)
+        reserve = _longest_int8_reserve(model, inputs)
+        part = None if reserve is None else _nf4_int8_part(model, bases, reserve)
+        if not part:
+            return _stay(why)
+        steps = owner.__dict__.get("_unsloth_int8_lora_steps")
+        if (
+            len(part) < len(bases)
+            and steps is not None
+            and steps * len(part) < _INT8_LORA_NF4_PART_STEPS * len(bases)
+        ):
+            return _stay(
+                f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
+                "the extra compile time"
+            )
+        owner.__dict__["_unsloth_int8_lora_nf4_part"] = frozenset(id(base) for base in part)
+        if len(part) < len(bases):
+            print(
+                f"Unsloth: {len(bases) - len(part)} of the {len(bases)} 4-bit Linear layers stay 4-bit, GPU memory "
+                "has no room for more int8 weights. UNSLOTH_INT8_LORA_PART=0 keeps them all 4-bit."
+            )
     owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
     _mark(INT8_LORA_NF4_ON)
     try:
@@ -2588,7 +2954,43 @@ def _int8_rollout_decode(bases) -> bool:
     return bool(bases)
 
 
-def restore_fp8_lora_for_inference(model):
+def _free_training_only_gpu_memory():
+    try:
+        from ..kernels.dequant_cache import clear_dequant_cache
+        clear_dequant_cache()
+    except Exception:
+        pass
+    try:
+        from ._block_compile import free_graph_pool
+        free_graph_pool("the 16-bit weights need its memory after training")
+    except Exception:
+        pass
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+def _masters_short_of_room(bases, drop_codes):
+    """Whether host-RAM base weights are short of GPU room, layer by layer. False if unmeasurable: the OOM path decides."""
+    try:
+        need = {}
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is None or not state.offloaded:
+                continue
+            if state.device.type != "cuda":
+                return False
+            sizes = state.resident_bytes(module)
+            grow, peak = need.get(state.device, (0, 0))
+            peak = max(peak, grow + sizes["master_host"])
+            grow += sizes["master_host"] - (sizes["fp8"] if drop_codes else 0)
+            need[state.device] = grow, peak
+        return any(_cuda_free_bytes(device) < max(both) for device, both in need.items())
+    except Exception:
+        return False
+
+
+def restore_fp8_lora_for_inference(model, keep_if_short = False):
+    """`keep_if_short` (not in a rollout): a layer that does not fit stays int8 / fp8 for a later call, instead of raising."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -2625,17 +3027,49 @@ def restore_fp8_lora_for_inference(model):
             codes_to = "host"
         else:
             codes_to = "drop"
-    for module in bases:
-        kernels.detach_fp8_lora_base(module, park = codes_to is not None, codes_to = codes_to or "drop")
+    how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
+    rollout = mode is not None or _in_rollout()
+    freed = not rollout and _masters_short_of_room(bases, drop_codes = how["codes_to"] != "gpu")
+    if freed:
+        # Before the first weight returns, not after a failure: nothing is recorded into the pool between steps.
+        _free_training_only_gpu_memory()
+    left = list(bases)
+    while left:
+        try:
+            kernels.detach_fp8_lora_base(left[0], **how)
+            left.pop(0)
+            continue
+        except torch.cuda.OutOfMemoryError:
+            if rollout or (freed and not keep_if_short):
+                raise
+        if freed:
+            break
+        freed = True
+        _free_training_only_gpu_memory()
+    if left:
+        owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(left)
+        owner.__dict__[_PARTLY_RESTORED] = True
+        torch.cuda.empty_cache()
+        print(
+            f"Unsloth: {len(left)} of {len(bases)} base layers do not fit back into GPU memory: they stay in int8 / "
+            "fp8, with their original weights in host RAM. The training done so far is kept; generate and every save "
+            "work. For exact 16-bit generation, delete the trainer and call for_inference(model) again, or save the "
+            "adapter and load it in a new process."
+        )
+        return
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
+    owner.__dict__.pop(_PARTLY_RESTORED, None)
 
 
 _REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
+_PARTLY_RESTORED = "_unsloth_fp8_lora_partly_restored"
 
 
 def fp8_lora_attached(model) -> bool:
+    """Whether it trains on its int8 / fp8 base. A partly restored one does not: train() must attach the rest again."""
     try:
-        return bool(_fp8_lora_owner(model).__dict__.get("_unsloth_fp8_lora_bases"))
+        owner = _fp8_lora_owner(model).__dict__
+        return bool(owner.get("_unsloth_fp8_lora_bases")) and not owner.get(_PARTLY_RESTORED)
     except Exception:
         return False
 
@@ -2646,7 +3080,20 @@ def _reattach_fp8_lora(model):
     if nf4:
         bases = _nf4_int8_candidates(model)
         reserve = owner.__dict__.get("_unsloth_int8_lora_nf4_reserve")
-        if bases and reserve is not None:
+        part = owner.__dict__.get("_unsloth_int8_lora_nf4_part")
+        if part is not None:
+            # `reserve` is the longest batch's, as when the part was chosen: keep as many of its bases as fit.
+            bases = [base for base in bases if id(base) in part]
+            if bases:
+                part = frozenset(id(base) for base in _nf4_int8_part(model, bases, reserve))
+                owner.__dict__["_unsloth_int8_lora_nf4_part"] = part
+                if not part:
+                    _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+                    print(
+                        "Unsloth: the 4-bit base keeps its 4-bit kernels for the rest of training."
+                    )
+                    return
+        elif bases and reserve is not None:
             fits, why = _nf4_int8_fits(model, bases, reserve)
             if not fits:
                 _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
@@ -2832,7 +3279,7 @@ def _enable_fp8_lora(
         is_hp = _precision.hp_filter(model, policy)
     except Exception:
         is_hp = lambda module, fqn: False
-    converted, skipped = [], {}
+    converted, skipped, kept = [], {}, []
     if int8:
         hidden = _model_hidden_size(model)
         device = next((p.device for p in model.parameters() if p.is_cuda), None)
@@ -2852,6 +3299,7 @@ def _enable_fp8_lora(
             _require_engagement(recipe, 0, f"hidden size {hidden} below {floor}")
             return []
     tower_skips = _int8_tower_skips(model) if int8 else ()
+    exact = int8_exact_linears(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None
     if int8 and from_fp8 is None:
         # Not every FP8 layer converts: a checkpoint kept for the int8 base goes 16 bit like the copy it replaced.
@@ -2863,6 +3311,7 @@ def _enable_fp8_lora(
     offload = fp8_kernels.offload_supported()
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
+    nf4_part = tracked_bases.get("_unsloth_int8_lora_nf4_part") if nf4 is not None else None
     offloaded = 0
     for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
@@ -2880,6 +3329,13 @@ def _enable_fp8_lora(
             _nf4_linear(base)
             or getattr(type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False)
         )
+        if id(base) in exact:
+            skipped[name] = "it writes the first token's largest activation"
+            kept.append(id(base))
+            continue
+        if base_nf4 and nf4_part is not None and id(base) not in nf4_part:
+            skipped[name] = "no GPU memory left for its int8 weight"
+            continue
         if base_nf4:
             attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
@@ -2942,6 +3398,7 @@ def _enable_fp8_lora(
     _fp8_lora_owner(model).__dict__["_unsloth_fp8_lora_bases"] = tuple(
         module for module in model.modules() if "_unsloth_fp8_lora" in module.__dict__
     )
+    _fp8_lora_owner(model).__dict__.pop(_PARTLY_RESTORED, None)
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded
@@ -2968,6 +3425,7 @@ def _enable_fp8_lora(
     else:
         print(f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on {len(converted)} Linear layers.")
     if converted:
+        report_int8_exact_linears(model, kept)
         _prepare_fp8_lora_loss(model)
         _prepare_fp8_lora_operators(model)
         import types

@@ -34,7 +34,7 @@ _MLX_RUNTIME_IMPORTS = ("mlx.core", "mlx_lm", "mlx_lm.sample_utils", "mlx_vlm")
 _MLX_INSTALL_SPECS = {
     "mlx": "==0.33.0",
     "mlx-lm": ">=0.31.3,<=0.32.2",
-    "mlx-vlm": ">=0.6.4,<=0.8.5",
+    "mlx-vlm": ">=0.6.4,<=0.8.6",
 }
 _MLX_FALLBACK_SPEC = "==0.32.5"
 

@@ -258,6 +258,8 @@ class TestProbe:
             False,
             False,
             False,
+            None,
+            False,
         )
 
     def test_new_cuda_library(self, tmp_path):
@@ -283,6 +285,8 @@ class TestProbe:
             False,
             False,
             False,
+            None,
+            False,
         )
 
     def test_metal_build(self, tmp_path, monkeypatch):
@@ -296,6 +300,8 @@ class TestProbe:
             False,
             False,
             False,
+            False,
+            None,
             False,
         )
 
@@ -319,6 +325,8 @@ class TestProbe:
             True,
             dense,
             build is not None,
+            False,
+            None,
             False,
         )
 

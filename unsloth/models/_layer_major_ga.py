@@ -261,6 +261,13 @@ _INSTANCE_OK = (
     "get_train_dataloader",
     # optimizers/auto_fit.py: builds the optimizer; an in-backward step it engages is refused on its own.
     "create_optimizer",
+    # state_offload.py, cpu_offload_step.py, _async_checkpoint.py, trainer.py's unpacked evaluation batches.
+    "create_scheduler",
+    "_save_checkpoint",
+    "_load_best_model",
+    "_sorted_checkpoints",
+    "get_eval_dataloader",
+    "get_test_dataloader",
 )
 
 
@@ -873,7 +880,7 @@ def _ddp_ineligible(trainer, ddp, layers):
     ):
         return f"over {_BUFFER_SNAPSHOT_MAX >> 20} MiB of DDP-broadcast buffers to snapshot"
     if getattr(ddp.module, "_unsloth_ddp_tower_params", None):
-        return "vision / audio towers averaged outside DDP"
+        return "vision / audio towers or token selectors averaged outside DDP"
     return None
 
 

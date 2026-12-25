@@ -72,7 +72,7 @@ def _gemma_rms_norm():
 class _Scratch(list):
     """_LazyDeviceScratch on the host: index 0 is the CPU."""
 
-    def __init__(self, device_count, make):
+    def __init__(self, device_count, make, layers):
         super().__init__([None] * device_count)
         self._make = make
 
