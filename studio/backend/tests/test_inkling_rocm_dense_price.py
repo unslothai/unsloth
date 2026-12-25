@@ -331,8 +331,7 @@ def test_other_backends_keep_their_launch(plans, cell):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
 def test_the_price_alone_moves_no_picture_model_to_the_card(tmp_path):
-    """The picture model stays on the CPU where it doubles the context, as before the dense graph was priced: an idle
-    RX 7900 XT went from 96,512 to 47,872 tokens. It still goes to the card where the old price sends it."""
+    """An idle RX 7900 XT went from 96,512 to 47,872 tokens."""
     cells = {f: ROCM_CELL.format("v24", f"free_{f}") for f in (19764, 19841, 20164)}
     card = {"ink_banded_lib": "r15", "card": "AMD Radeon RX 7900 XT", "total_mib": 20464}
     profiles = {f"free_{f}": {**card, "free_mib": f} for f in cells}

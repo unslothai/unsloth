@@ -17729,9 +17729,8 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (13 * 1024, 1 << 20),
     ),
-    # hipBLAS with its workspace takes 70 to 80 MiB per context. llama.cpp makes one at every start on ROCm, also for contexts
-    # that never use it; 0 waits for the first use, which is the warm-up here. Lowest free memory on an R9700 with three plans
-    # that Studio sized to the card: 166 -> 203, 216 -> 262, at least 256 MiB. Not with --fit on: it must see that memory.
+    # On ROCm every context takes 70 to 80 MiB for hipBLAS at the start, used or not; 0 waits for the first use. Not with
+    # --fit on, which must see that memory.
     _PinOptIn(
         "GGML_CUDA_BLAS_PREINIT",
         "UNSLOTH_INKLING_ROCM_BLAS_PREINIT",
@@ -36356,7 +36355,7 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
-    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+    def _at_inkling2_mask_price(self, price: Callable[..., Any], *args) -> Any:
         saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
         try:
             return price(*args)
@@ -47199,8 +47198,8 @@ class LlamaCppBackend:
                             def _mm_ctx_cost(proj: int) -> Optional[tuple]:
                                 costs = lambda pair: pair[1] >= max(1, pair[0]) * 2
                                 _pair = _mm_ctx_beside(proj)
-                                # The dense graph of Inkling 2 on ROCm shortens both contexts. That alone must not
-                                # move the projector to the card, where it takes up to half of the context.
+                                # The dense graph on ROCm shortens both contexts; that alone must not move the
+                                # projector to the card.
                                 if costs(_pair) or (
                                     self._architecture in _INKLING2_ARCHS
                                     and costs(self._at_inkling2_mask_price(_mm_ctx_beside, proj))
