@@ -17,6 +17,7 @@ export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise
     modelType: "base",
     messages: aui.thread().export().messages,
   });
+  // The save lists what the chat made, and these pages stay mounted.
   for (const kind of ["images", "videos", "audio"] as const) notifyGalleryChanged(kind);
   if (aui.threadListItem().getState().remoteId !== threadId) return;
   // Patch the current thread rather than import the earlier export, which would undo later edits.

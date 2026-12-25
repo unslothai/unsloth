@@ -741,6 +741,7 @@ export interface OpenAIChatCompletionsRequest {
   image_generator?: string;
   /** Create image is on: the Studio MCP generate_image gets the Create image hint. */
   create_image_server?: string;
+  /** What its tools make is not listed in Images, Video, Audio or the Library until the chat is saved. */
   temporary_chat?: boolean;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;

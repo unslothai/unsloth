@@ -238,6 +238,7 @@ test("a temporary chat's requests say so, which keeps what it makes out of Image
   assert.deepEqual(field(true, { toolScope: "side" }, "side"), {});
   assert.deepEqual(field(false, {}, "side"), {});
   assert.match(adapter, /requestPayload = \{ \.\.\.requestPayload, \.\.\.temporaryChatField \};/);
+  // A speech model's reply has a request of its own.
   const speech = adapter.slice(adapter.indexOf("await generateAudio("));
   assert.match(speech.slice(0, speech.indexOf("runSignal")), /\.\.\.temporaryChatField,/);
 });
