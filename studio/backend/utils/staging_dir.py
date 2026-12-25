@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -25,3 +28,12 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
             continue
         return path
     raise FileExistsError(f"no free staging name under {parent}")
+
+
+@contextmanager
+def staging_dir(parent: Path, prefix: str) -> Iterator[Path]:
+    path = make_staging_dir(parent, prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors = True)

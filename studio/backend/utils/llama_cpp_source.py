@@ -9,14 +9,13 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tarfile
 import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from utils.staging_dir import make_staging_dir
+from utils.staging_dir import staging_dir
 
 FORK_REPO = "unslothai/llama.cpp"
 SHA256_ASSET_NAME = "llama-prebuilt-sha256.json"
@@ -166,8 +165,7 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
         return target
     asset, expected = source_artifact(checksums, release_tag)
     Path(parent).mkdir(parents = True, exist_ok = True)
-    tmp = make_staging_dir(parent, ".llama.cpp-source-")
-    try:
+    with staging_dir(parent, ".llama.cpp-source-") as tmp:
         archive = tmp / asset
         digest = hashlib.sha256()
         with (
@@ -195,6 +193,4 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
             except OSError:
                 if not (target / "convert_lora_to_gguf.py").is_file():
                     raise
-    finally:
-        shutil.rmtree(tmp, ignore_errors = True)
     return target
