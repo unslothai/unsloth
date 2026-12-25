@@ -1162,11 +1162,39 @@ def test_memo_tokenizer_returns_fresh_lists_and_passes_other_calls_through():
         == tokenizer(long, add_special_tokens = False).input_ids
     )
     assert long not in memo.cache
+    assert memo.long[0] == long and memo.mask_token == tokenizer.mask_token
     assert memo("hi").input_ids == tokenizer("hi").input_ids
     assert (
         memo(["a", "b"], add_special_tokens = False).input_ids
         == tokenizer(["a", "b"], add_special_tokens = False).input_ids
     )
+
+
+def test_each_text_is_tokenized_once(checkpoint, monkeypatch):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    long = [{**_row(i), "state": f"row {i} " + "help " * 200} for i in range(4)]
+    rows = [_row(i) for i in range(6)] + long
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(tokenizer, name)
+
+        def __call__(self, text, **kwargs):
+            calls.append(text)
+            return tokenizer(text, **kwargs)
+
+    items, report = FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) == len(set(calls))
+    answers = FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
+    monkeypatch.setattr(decision, "_MemoTokenizer", lambda tokenizer: tokenizer)
+    remembered = len(calls)
+    calls.clear()
+    assert (items, report) == FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) > 3 * remembered
+    assert answers == FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
 
 
 def test_clef_encoding_is_token_identical_to_cloudflares():

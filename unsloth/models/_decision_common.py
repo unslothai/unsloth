@@ -19,6 +19,8 @@ __all__ = [
     "_VENDORED_LAYA",
     "HEAD_TEMPERATURE_RANGE",
     "DecisionDataError",
+    "_TokenIds",
+    "_MemoTokenizer",
     "_laya",
     "is_decision_checkpoint",
     "is_clef_checkpoint",
@@ -342,6 +344,52 @@ def _row_images(row: dict) -> list:
         if image is not None:
             found.append(image)
     return found
+
+
+class _TokenIds(dict):
+    @property
+    def input_ids(self):
+        return self["input_ids"]
+
+
+class _MemoTokenizer:
+    """Decision rows ask for ~70 short, mostly repeated strings each, one call at a time, and for the state once per
+    question. Shared token ints stop every stored id from holding its own int object."""
+
+    MAX_CACHED_CHARS = 512
+    MAX_ENTRIES = 16384
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.cache, self.ints = {}, {}
+        self.long = (
+            None,
+            (),
+        )  # the last text past MAX_CACHED_CHARS: the state of the row being read
+
+    def __getattr__(self, name):
+        return getattr(self.tokenizer, name)
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+        **kwargs,
+    ):
+        if add_special_tokens or kwargs or not isinstance(text, str):
+            return self.tokenizer(text, add_special_tokens = add_special_tokens, **kwargs)
+        ids = self.long[1] if self.long[0] == text else self.cache.get(text)
+        if ids is None:
+            raw = self.tokenizer(text, add_special_tokens = False)["input_ids"]
+            ids = tuple(map(self.ints.setdefault, raw, raw))
+            if len(text) > self.MAX_CACHED_CHARS:
+                self.long = (text, ids)
+            else:
+                if len(self.cache) >= self.MAX_ENTRIES:
+                    self.cache.clear()
+                self.cache[text] = ids
+        # A fresh list every call: encode_record extends the first one it gets.
+        return _TokenIds(input_ids = list(ids))
 
 
 def _internal(question, name = "") -> dict:
