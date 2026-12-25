@@ -24,11 +24,6 @@ INSTALL_PY = STUDIO_DIR / "install_python_stack.py"
 
 DATA_COLLATORS = DATASETS_DIR / "data_collators.py"
 CHAT_TEMPLATES = DATASETS_DIR / "chat_templates.py"
-FORMAT_DETECTION = DATASETS_DIR / "format_detection.py"
-MODEL_MAPPINGS = DATASETS_DIR / "model_mappings.py"
-VLM_PROCESSING = DATASETS_DIR / "vlm_processing.py"
-ITERABLE = DATASETS_DIR / "iterable.py"
-CELLS = DATASETS_DIR / "cells.py"
 HARDWARE_PY = HARDWARE_DIR / "hardware.py"
 
 STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
@@ -200,13 +195,11 @@ class TestBeforeAfterImportChain:
             mm.MODEL_TO_TEMPLATE_MAPPER = {{}}
             sys.modules['model_mappings'] = mm
             source = open({str(before_file)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
             exec(source)
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE chat_templates.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_data_collators_crashes(self, no_torch_venv, sandbox_dir):
         """BEFORE: data_collators.py with top-level 'import torch' crashes."""
@@ -225,7 +218,7 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE data_collators.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_full_import_chain_crashes(self, no_torch_venv, sandbox_dir):
         """BEFORE: full utils/datasets/ package with top-level torch imports crashes."""
@@ -235,9 +228,8 @@ class TestBeforeAfterImportChain:
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        shutil.copy2(FORMAT_DETECTION, pkg_dir / "format_detection.py")
-        shutil.copy2(MODEL_MAPPINGS, pkg_dir / "model_mappings.py")
-        shutil.copy2(VLM_PROCESSING, pkg_dir / "vlm_processing.py")
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         dc_source = DATA_COLLATORS.read_text(encoding = "utf-8")
         (pkg_dir / "data_collators.py").write_text(
@@ -267,7 +259,7 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE full import chain should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_after_chat_templates_imports(self, no_torch_venv):
         """AFTER: PR branch chat_templates.py imports fine without torch."""
@@ -320,17 +312,8 @@ class TestBeforeAfterImportChain:
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        for src in [
-            FORMAT_DETECTION,
-            MODEL_MAPPINGS,
-            VLM_PROCESSING,
-            DATA_COLLATORS,
-            CHAT_TEMPLATES,
-            ITERABLE,
-            CELLS,
-        ]:
-            if src.exists():
-                shutil.copy2(src, pkg_dir / src.name)
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         (pkg_dir / "__init__.py").write_text(
             textwrap.dedent("""\
