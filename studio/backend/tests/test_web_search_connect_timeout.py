@@ -166,10 +166,26 @@ def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
     assert [kwargs["connect_timeout"] for kwargs in seen] == [5, 5]
 
 
-def test_the_installed_primp_takes_the_system_lookup():
+def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
+    """primp 1.2.3, the oldest ddgs 9.14.4 takes, has connect_timeout but no dns_resolver."""
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+
+    def Client(*, timeout, connect_timeout = None):
+        return connect_timeout
+
+    assert tools._PrimpWithConnectTimeout(SimpleNamespace(Client = Client)).Client(timeout = 300) == 10
+
+
+def test_the_installed_primp_leaves_the_lookup_to_the_system(monkeypatch):
+    """primp takes any string as dns_resolver, so look a name up: only its own lookup says "DNS error:"."""
     primp = pytest.importorskip("primp")
     try:
-        primp.Client(connect_timeout = 5)
+        primp.Client(dns_resolver = "system")
     except TypeError:
-        pytest.skip("installed primp has no connect_timeout")
-    primp.Client(connect_timeout = 5, dns_resolver = "system")
+        pytest.skip(reason = "installed primp has no dns_resolver, and no lookup of its own")
+    with monkeypatch.context() as patch:
+        patch.setattr(tools.sys, "platform", "win32")
+        client = tools._PrimpWithConnectTimeout(primp).Client(timeout = 5)
+    with pytest.raises(Exception) as failure:
+        client.get("https://name.invalid/")
+    assert "DNS error:" not in str(failure.value)

@@ -20640,9 +20640,9 @@ def _render_page(
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    return (
-        message.startswith("DNSError:")
-        and " > DNS error: error response: Server Failure" in message
+    # The system lookup on Windows says WSATRY_AGAIN (11002) instead; its text is localized.
+    return message.startswith("DNSError:") and (
+        " > DNS error: error response: Server Failure" in message or "(os error 11002)" in message
     )
 
 
@@ -20697,10 +20697,15 @@ class _PrimpWithConnectTimeout:
         if sys.platform == "win32":
             # primp's own lookup binds a UDP socket on every address, so Windows Firewall asks about python.exe.
             ours["dns_resolver"] = "system"
-        try:
-            return self._module.Client(*args, **{**ours, **kwargs})
-        except TypeError:  # primp 0.15 (ddgs 9.8.0) has no connect_timeout
-            return self._module.Client(*args, **kwargs)
+        while True:
+            try:
+                return self._module.Client(*args, **{**ours, **kwargs})
+            except (
+                TypeError
+            ):  # primp 1.2 has no dns_resolver, 0.15 (ddgs 9.8.0) no connect_timeout either
+                if not ours:
+                    raise
+                ours.popitem()
 
 
 def _ddgs_wait_recording(
