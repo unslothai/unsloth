@@ -78,6 +78,16 @@ def test_gpt_image_requests(wire):
     assert b"response_format" not in sent and b'name="size"' not in sent
 
 
+def test_an_edit_keeps_the_shape_of_the_picture():
+    wide = io.BytesIO()
+    Image.new("RGB", (1200, 800)).save(wide, format = "PNG")
+    images = [wide.getvalue(), _png()]
+    openai = hosted_images.find("openai", OPENAI, "gpt-image-2.6-flare")
+    assert hosted_images.edit_size(openai, images) == (1200, 800)
+    gemini = hosted_images.find("gemini", GEMINI, "gemini-nano-banana-3")
+    assert hosted_images.edit_size(gemini, images) is None
+
+
 def test_a_dated_snapshot_is_the_model_that_runs(wire):
     model = "gpt-image-2.6-flare-2026-09-08"
     wire.reply = {"data": [{"b64_json": _b64(_png())}]}
@@ -207,6 +217,75 @@ def test_chat_draws_and_then_edits_with_a_connected_model(chat):
     edit = calls[1][0]
     assert edit.workflow == "edit" and edit.source_image_id
     assert base64.b64decode(edit.init_image) == (workdir / name).read_bytes()
+
+
+def test_chat_edits_a_picture_the_user_attached(chat):
+    from core.inference import chat_media_swap, generate_image_tool
+
+    run, calls, _workdir = chat
+    described = lambda: generate_image_tool.connected_image_schema("m")["function"]["parameters"][
+        "properties"
+    ][  # noqa: E731
+        "edit_image"
+    ]["description"]
+    assert "attached" not in described()
+    first, second = (f"data:image/png;base64,{_b64(_png(color))}" for color in ("red", "blue"))
+    token = chat_media_swap.attached_pictures.set((first, second))
+    try:
+        assert "attached-1 to attached-2" in described()
+        run({"prompt": "make it night", "edit_image": "attached-2"})
+        assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
+        assert "no picture named" in run({"prompt": "x", "edit_image": "attached-3"})
+    finally:
+        chat_media_swap.attached_pictures.reset(token)
+
+
+def test_a_size_written_as_zero_is_the_default(chat):
+    run, calls, _workdir = chat
+    run({"prompt": "a fox", "width": 0, "height": 1536})
+    run({"prompt": "a fox", "width": 0, "height": 0})
+    assert (calls[0][0].width, calls[0][0].height) == (1024, 1536)
+    assert (calls[1][0].width, calls[1][0].height) == (1024, 1024)
+
+
+@pytest.mark.parametrize("owner,code", [(True, None), (False, 403)])
+def test_a_connected_generator_works_for_the_owner_beside_other_accounts(monkeypatch, owner, code):
+    from fastapi import HTTPException
+
+    from auth import policy
+    from core.inference.chat_media_swap import attached_pictures
+    from models.inference import ChatCompletionRequest
+    from routes import inference as routes
+
+    class Passed(Exception):
+        pass
+
+    async def passed(_payload):
+        raise Passed
+
+    async def connected():
+        return False
+
+    monkeypatch.setattr(routes, "_set_project_skill_scope", passed)
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
+    monkeypatch.setattr(routes, "is_owner_context", lambda: owner)
+    picture = f"data:image/png;base64,{_b64(_png())}"
+    content = [
+        {"type": "text", "text": "draw"},
+        {"type": "image_url", "image_url": {"url": picture}},
+    ]
+    payload = ChatCompletionRequest(
+        model = "m",
+        messages = [{"role": "user", "content": content}],
+        image_generator = "external::p1::gpt-image-2.6-flare",
+    )
+    assert routes._attached_pictures(payload) == (picture,)
+    request = SimpleNamespace(scope = {"type": "http"}, headers = {}, is_disconnected = connected)
+    run = routes.produce_openai_chat_completions(payload, request, "x", cancel_on_disconnect = False)
+    with pytest.raises(Passed if owner else HTTPException) as raised:
+        asyncio.run(run)
+    assert getattr(raised.value, "status_code", None) == code
+    assert attached_pictures.get() == ()
 
 
 @pytest.mark.parametrize("name", ["nope.png", "../secret.png", ".hidden", "/etc/hosts"])

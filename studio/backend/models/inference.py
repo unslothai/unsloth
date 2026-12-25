@@ -6464,7 +6464,9 @@ class GalleryImage(BaseModel):
         None, description = "Localized edit convention used: annotate, paint or mask"
     )
     snapback: Optional[bool] = Field(
-        None, description = "True when unchanged areas were restored from the source image"
+        None,
+        description = "True when unchanged areas were restored from the source image, false when that was asked for "
+        "but the edit left nothing to restore",
     )
     connection_options: Optional[Dict[str, str]] = Field(
         None, description = "Settings a connected image model ran with, such as quality"
@@ -6948,6 +6950,7 @@ class ConnectedImageSizeLimits(BaseModel):
     multiple: int
     max_side: int
     max_pixels: int
+    min_pixels: int = 0
 
 
 class RemoteImageDefaults(BaseModel):

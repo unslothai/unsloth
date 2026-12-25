@@ -1318,7 +1318,7 @@ export function recipeSettings(
     model_kind: isCloudRun({ model_kind: str(r.model_kind), provider_type: str(r.provider_type) }) ? "connection" : undefined,
     provider_id: str(r.provider_id),
     connection_options: optionsOf(r.connection_options),
-    snapback: r.snapback === true ? true : undefined,
+    snapback: typeof r.snapback === "boolean" ? r.snapback : undefined,
     sampler: str(r.sampler),
     schedule_type: str(r.schedule_type),
     prompt_weighting: r.prompt_weighting === false ? false : undefined,

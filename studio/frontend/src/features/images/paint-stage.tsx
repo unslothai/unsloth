@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { EraserIcon, RectangularIcon, Redo03Icon, Undo03Icon } from "@hugeicons/core-free-icons";
+import {
+  EraserIcon,
+  MinusSignIcon,
+  PlusSignIcon,
+  RectangularIcon,
+  Redo03Icon,
+  Undo03Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -12,6 +19,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -21,7 +29,7 @@ import { cn } from "@/lib/utils";
 
 import type { LocalizedEditMode } from "./api";
 import { ANNOTATION_COLORS, TRANSPARENCY_CHECKER } from "./edit-conditioning";
-import { type AppliedMask, MASK_OVERLAY_RGBA, tintMaskPixels } from "./lib/mask-from-text";
+import { type AppliedMask, MASK_OVERLAY_RGBA, maskBelongs, tintMaskPixels } from "./lib/mask-from-text";
 import {
   brushRadius,
   colorsInLayer,
@@ -38,6 +46,8 @@ import {
   undoOp,
   visibleOps,
 } from "./lib/paint-ops";
+
+const MAX_ZOOM = 8;
 
 type Tool = "brush" | "eraser" | "rect";
 type Op = PaintOp<HTMLCanvasElement>;
@@ -179,13 +189,19 @@ export function PaintStage({
   const [brushPct, setBrushPct] = useState(8);
   const [color, setColor] = useState(ANNOTATION_COLORS[0].value);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
-  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [fitted, setFitted] = useState<{ width: number; height: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const box = fitted && { width: Math.floor(fitted.width * zoom), height: Math.floor(fitted.height * zoom) };
   const [steps, setSteps] = useState({ undo: 0, redo: 0 });
   const [pointer, setPointer] = useState<PaintPoint | null>(null);
   const [drag, setDrag] = useState<PaintRect | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
-  const live = useRef<{ op: Extract<Op, { kind: "stroke" }> } | { from: PaintPoint } | null>(null);
+  const live = useRef<
+    ({ pointer: number } & ({ op: Extract<Op, { kind: "stroke" }> } | { from: PaintPoint } | { pan: true })) | null
+  >(null);
+  const touches = useRef(new Map<number, PaintPoint>());
+  const pinch = useRef<{ zoom: number; apart: number; at: PaintPoint } | null>(null);
   const ink = annotate ? color : mode === "paint" ? "#ffffff" : MASK_COLOR;
   const loadedKey = `${mode}|${image}`;
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -254,7 +270,7 @@ export function PaintStage({
 
   useEffect(() => {
     if (!applyMask || !ready || !size) return;
-    if (annotate !== (applyMask.marks === true) || applyMask.image !== image) {
+    if (!maskBelongs(applyMask, image, annotate)) {
       onMaskApplied();
       return;
     }
@@ -287,16 +303,52 @@ export function PaintStage({
     const area = areaRef.current;
     if (!area || !size) return;
     const fit = () => {
-      const { clientWidth, clientHeight } = area;
-      if (!clientWidth || !clientHeight) return;
-      const scale = Math.min(clientWidth / size.width, clientHeight / size.height);
-      setBox({ width: Math.floor(size.width * scale), height: Math.floor(size.height * scale) });
+      // The outer size: a zoomed picture's scrollbars must not shrink the fit.
+      const { offsetWidth, offsetHeight } = area;
+      if (!offsetWidth || !offsetHeight) return;
+      const scale = Math.min(offsetWidth / size.width, offsetHeight / size.height);
+      setFitted({ width: size.width * scale, height: size.height * scale });
     };
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(area);
     return () => observer.disconnect();
   }, [size]);
+
+  /** Where a point on screen lies on the picture, 0 to 1 each way. */
+  const placeOf = useCallback((client: PaintPoint): PaintPoint | null => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return null;
+    return { x: (client.x - rect.left) / rect.width, y: (client.y - rect.top) / rect.height };
+  }, []);
+  /** Zooms so that `place` on the picture sits under `client`. */
+  const zoomTo = useCallback((next: number, place: PaintPoint | null, client: PaintPoint) => {
+    flushSync(() => setZoom(Math.min(MAX_ZOOM, Math.max(1, next))));
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const area = areaRef.current;
+    if (!rect || !area || !place) return;
+    area.scrollLeft += rect.left + place.x * rect.width - client.x;
+    area.scrollTop += rect.top + place.y * rect.height - client.y;
+  }, []);
+  const zoomBy = (factor: number) => {
+    const rect = areaRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const middle = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    zoomTo(zoom * factor, placeOf(middle), middle);
+  };
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    // Not React's onWheel, which is passive and cannot keep the page from zooming. A trackpad pinch arrives as ctrl.
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const client = { x: event.clientX, y: event.clientY };
+      zoomTo(zoom * Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.01)), placeOf(client), client);
+    };
+    area.addEventListener("wheel", onWheel, { passive: false });
+    return () => area.removeEventListener("wheel", onWheel);
+  }, [placeOf, zoom, zoomTo]);
 
   const undo = useCallback(() => {
     if (memoryRef.current && !live.current) setHistory(undoOp(memoryRef.current.history), true);
@@ -327,28 +379,70 @@ export function PaintStage({
   };
   const radius = size ? brushRadius(brushPct, size.width, size.height, annotate) : 0;
 
+  const pinchState = () => {
+    const [a, b] = [...touches.current.values()];
+    return { apart: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), middle: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+  const startPinch = () => {
+    if (live.current) {
+      // The first finger was not painting after all.
+      live.current = null;
+      setDrag(null);
+      if (memoryRef.current) setHistory(memoryRef.current.history, true);
+    }
+    const { apart, middle } = pinchState();
+    const place = placeOf(middle);
+    pinch.current = place && { zoom, apart, at: place };
+  };
+
   const onDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const ctx = canvasRef.current?.getContext("2d");
-    if (!ready || !ctx || event.button !== 0) return;
+    if (!ready || !ctx || (event.button !== 0 && event.button !== 1)) return;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
     }
+    if (event.pointerType === "touch") {
+      touches.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touches.current.size > 1) {
+        startPinch();
+        return;
+      }
+    }
+    if (live.current) return;
+    const pointer = event.pointerId;
+    if (event.button === 1) {
+      event.preventDefault();
+      live.current = { pointer, pan: true };
+      return;
+    }
     const point = at(event);
     if (tool === "rect") {
-      live.current = { from: point };
+      live.current = { pointer, from: point };
       return;
     }
     const op = { kind: "stroke", erase: tool === "eraser", color: ink, radius, points: [point] } as const;
-    live.current = { op: { ...op, points: [point] } };
-    drawStroke(ctx, live.current.op, [point]);
+    const stroke = { ...op, points: [point] };
+    live.current = { pointer, op: stroke };
+    drawStroke(ctx, stroke, [point]);
   };
   const onMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (touches.current.has(event.pointerId)) touches.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch.current) {
+      if (touches.current.size < 2) return;
+      const { apart, middle } = pinchState();
+      zoomTo((pinch.current.zoom * apart) / pinch.current.apart, pinch.current.at, middle);
+      return;
+    }
     const point = at(event);
     setPointer(point);
     const drawing = live.current;
     const ctx = canvasRef.current?.getContext("2d");
-    if (!drawing || !ctx || !size) return;
+    if (!drawing || !ctx || !size || drawing.pointer !== event.pointerId) return;
+    if ("pan" in drawing) {
+      areaRef.current?.scrollBy(-event.movementX, -event.movementY);
+      return;
+    }
     if ("from" in drawing) {
       setDrag(draggedRect(drawing.from, point, size.width, size.height));
       return;
@@ -358,16 +452,24 @@ export function PaintStage({
     drawStroke(ctx, drawing.op, [last, point]);
   };
   const onUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    touches.current.delete(event.pointerId);
+    if (pinch.current) {
+      // Painting starts again once every finger is up.
+      if (touches.current.size === 0) pinch.current = null;
+      return;
+    }
     const drawing = live.current;
     const kept = memoryRef.current;
+    if (!drawing || drawing.pointer !== event.pointerId) return;
     live.current = null;
     setDrag(null);
-    if (!drawing || !kept || !size) return;
+    if (!kept || !size || "pan" in drawing) return;
     if ("op" in drawing) {
       setHistory(pushOp(kept.history, drawing.op), false);
       return;
     }
-    const rect = draggedRect(drawing.from, at(event), size.width, size.height);
+    // A cancelled pointer reports no position.
+    const rect = event.type === "pointercancel" ? null : draggedRect(drawing.from, at(event), size.width, size.height);
     if (rect) setHistory(pushOp(kept.history, { kind: "rect", color: ink, rect, line: annotate ? radius * 2 : 0 }), true);
   };
 
@@ -381,9 +483,15 @@ export function PaintStage({
         hidden && "hidden",
       )}
     >
-      <div ref={areaRef} className="relative flex min-h-[40dvh] w-full min-w-0 flex-1 items-center justify-center overflow-hidden @[50rem]:min-h-0">
+      <div
+        ref={areaRef}
+        className={cn(
+          "relative flex min-h-[40dvh] w-full min-w-0 flex-1 @[50rem]:min-h-0",
+          zoom > 1 ? "overflow-auto" : "overflow-hidden",
+        )}
+      >
         <div
-          className="media-stage-shadow relative overflow-hidden shadow-sm"
+          className="media-stage-shadow relative m-auto shrink-0 overflow-hidden shadow-sm"
           style={{ width: box?.width ?? 0, height: box?.height ?? 0, ...TRANSPARENCY_CHECKER }}
         >
           <img src={image} alt="The image being edited" draggable={false} className="block size-full select-none" />
@@ -508,6 +616,40 @@ export function PaintStage({
           onClick={() => memoryRef.current && setHistory(pushOp(memoryRef.current.history, { kind: "clear" }), true)}
         >
           <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
+        </Button>
+        <span className="mx-1 h-5 w-px bg-border" aria-hidden />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={toolButton}
+          aria-label="Zoom out"
+          title="Zoom out"
+          disabled={zoom <= 1}
+          onClick={() => zoomBy(1 / 1.5)}
+        >
+          <HugeiconsIcon icon={MinusSignIcon} strokeWidth={1.75} className="size-4" />
+        </Button>
+        <button
+          type="button"
+          aria-label="Fit the picture"
+          title="Fit the picture"
+          className="w-11 rounded-full text-center text-xs tabular-nums text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setZoom(1)}
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={toolButton}
+          aria-label="Zoom in"
+          title="Zoom in (or pinch, or Ctrl/Cmd and scroll)"
+          disabled={zoom >= MAX_ZOOM}
+          onClick={() => zoomBy(1.5)}
+        >
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
         </Button>
       </div>
     </div>

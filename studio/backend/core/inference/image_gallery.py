@@ -601,16 +601,25 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
     return _record(image_id, meta)
 
 
-def _all_meta(directory: Path) -> Iterator[tuple[str, dict[str, Any]]]:
+def _all_meta(directory: Path, *, strict: bool = False) -> Iterator[tuple[str, dict[str, Any]]]:
+    """``strict`` raises on a file that cannot be read, instead of leaving it out."""
     try:
         listed = _listed_pngs(directory)
     except OSError:
+        if strict:
+            raise
         return
     for stem, entry in listed:
         path = directory / entry.name
         try:
             meta = _listed_meta(path, os.stat(path))
+            if meta is None and strict:
+                _read_meta(path, strict_io = True)
+        except FileNotFoundError:
+            continue
         except OSError:
+            if strict:
+                raise
             continue
         if meta is not None:
             yield stem, meta
@@ -666,10 +675,15 @@ def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None
     keys: set[str] = set()
     for meta in removed:
         keys |= image_sources.keys_of(meta.get("sources"))
-    if keys:
-        image_sources.release(
-            directory, keys, (meta.get("sources") for _stem, meta in _all_meta(directory))
-        )
+    if not keys:
+        return
+    try:
+        # Read in full first: an upload a file we cannot read may still use must stay.
+        used = [meta.get("sources") for _stem, meta in _all_meta(directory, strict = True)]
+    except OSError as exc:
+        logger.warning("image_gallery: kept the uploads of deleted edits: %s", exc)
+        return
+    image_sources.release(directory, keys, used)
 
 
 def delete(image_id: str) -> bool:

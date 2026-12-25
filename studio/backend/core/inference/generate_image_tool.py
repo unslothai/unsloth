@@ -9,6 +9,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -47,11 +48,22 @@ _CREATE_IMAGE_NOTE = (
     " or changes an image, and answer anything else in text."
 )
 
-_EDIT_IMAGE_PROPERTY = {
-    "type": "string",
-    "description": "To change a picture already in this chat, its file name as reported when it was made or attached; "
-    "the prompt then says what to change. Omit it for a new picture.",
-}
+
+def _edit_image_property() -> dict:
+    from core.inference.chat_media_swap import attached_pictures
+
+    count = len(attached_pictures.get())
+    named = "its file name as reported when it was made"
+    if count:
+        span = "attached-1" if count == 1 else f"attached-1 to attached-{count}, in the order sent"
+        named += f", or for one the user attached {span}"
+    return {
+        "type": "string",
+        "description": f"To change a picture already in this chat, {named}; the prompt then says what to change. "
+        "Omit it for a new picture.",
+    }
+
+
 _CONNECTED_MAX_SIDE = 2048
 
 # Even a no-limit chat gets a ceiling, so a stuck render cannot hold the turn forever.
@@ -335,7 +347,7 @@ def generate_image_schema(status: dict) -> dict:
     if offers:
         properties["loras"] = _loras_property(offers)
     if "edit" in (status.get("workflows") or ()):
-        properties["edit_image"] = _EDIT_IMAGE_PROPERTY
+        properties["edit_image"] = _edit_image_property()
     from core.inference.chat_media_swap import request_image_model, swap_enabled
 
     description = _DESCRIPTION.format(width = default_w, height = default_h)
@@ -373,7 +385,7 @@ def connected_image_schema(model: str) -> dict:
                     "prompt": {"type": "string", "description": "The full image prompt."},
                     "width": {**side, "description": "Width in pixels. Default 1024."},
                     "height": {**side, "description": "Height in pixels. Default 1024."},
-                    "edit_image": _EDIT_IMAGE_PROPERTY,
+                    "edit_image": _edit_image_property(),
                 },
                 "required": ["prompt"],
             },
@@ -387,8 +399,17 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
         return {}
     import base64
 
+    from core.inference.chat_media_swap import attached_pictures
     from core.library import gallery_id_of_chat_copy
 
+    pictures = attached_pictures.get()
+    if match := re.fullmatch(r"attached-(\d{1,3})", name.strip().lower()):
+        at = int(match[1]) - 1
+        if not 0 <= at < len(pictures):
+            raise ValueError(f"there is no picture named '{name.strip()}' in this chat.")
+        if len(pictures[at]) > _MAX_EDIT_SOURCE_BYTES * 4 // 3:
+            raise ValueError(f"'{name.strip()}' is too large to edit.")
+        return {"workflow": "edit", "init_image": pictures[at]}
     # A bare file name only: the tool reads this chat's own folder.
     leaf = os.path.basename(name.strip().replace("\\", "/"))
     source = os.path.join(workdir, leaf)
@@ -648,7 +669,8 @@ def _run_connected(
 
     def side(name: str) -> int:
         value = arguments.get(name)
-        value = 1024 if value is None else int(value)
+        # Some models write 0 for what they leave out.
+        value = int(value or 1024)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 
     sized = arguments.get("width") is not None or arguments.get("height") is not None
