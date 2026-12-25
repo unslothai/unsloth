@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA GGUF export (`save_method = "lora"`) of a Gemma 4 MoE that FSDP2 shards, two gloo ranks on CPU.
-
-The export folds the frozen `router.per_expert_scale` into the experts' down_proj LoRA, so rank 0 needs that weight
-whole although an adapter-only gather skips frozen weights. The adapter handed to llama.cpp's converter must equal
-the one a single process writes, for save_pretrained_gguf and push_to_hub_gguf; no other frozen weight is gathered.
-"""
+"""Sharded LoRA GGUF export matches a single process; rank 0 gathers the frozen router.per_expert_scale whole."""
 
 import multiprocessing
 import os
@@ -14,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib.util  # noqa: E402
 import shutil  # noqa: E402
@@ -26,7 +21,7 @@ import torch  # noqa: E402
 pytestmark = pytest.mark.xdist_group("test_fsdp2_gguf_lora_expert_scale_gloo")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-E, H, I, LAYERS = 5, 64, 48, 2  # 5 experts: the ranks hold 3 and 2 of the scales
+E, H, I, LAYERS = 5, 64, 48, 2
 
 fsdp_mod = pytest.importorskip("torch.distributed.fsdp")
 if not hasattr(fsdp_mod, "fully_shard"):
@@ -41,7 +36,6 @@ pytest.importorskip("transformers.models.gemma4")
 if not hasattr(pytest.importorskip("peft.tuners.lora.layer"), "ParamWrapper"):
     pytest.skip("this PEFT has no LoRA on parameters", allow_module_level = True)
 
-# Stands in for llama.cpp's convert_lora_to_gguf.py: keeps the adapter folder it was given.
 CONVERTER = """
 import os, shutil, sys
 args = sys.argv[1:]
@@ -163,7 +157,7 @@ def _run(rank, world_size, base, out):
 
     huggingface_hub.HfApi = save.HfApi = Hub
     result = {}
-    whole = []  # frozen weights the export saw whole on rank 0
+    whole = []
     real = save._lora_gguf_per_expert_adapter
 
     def rewritten(model, *args):

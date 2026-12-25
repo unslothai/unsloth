@@ -9604,8 +9604,7 @@ def _fsdp2_peft_saved_frozen(model, arguments):
 
 
 def _fsdp2_lora_gguf_frozen(model, arguments):
-    """Frozen parameters a LoRA GGUF export reads: the adapter save's, and the per-expert scale that
-    `_lora_gguf_per_expert_adapter` folds into the experts' LoRA (Gemma 4 MoE)."""
+    """Frozen params a LoRA GGUF export reads: the adapter save's, plus per-expert scales folded into expert LoRA."""
     saved = _fsdp2_peft_saved_frozen(model, arguments)
     config = getattr(model, "config", None)
     scales = tuple(
