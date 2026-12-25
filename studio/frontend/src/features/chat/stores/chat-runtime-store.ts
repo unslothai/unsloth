@@ -488,6 +488,13 @@ export type LoadedPlacement = {
   overflowLayers: number | null;
   gpuWeightsMib: number | null;
   hostWeightsMib: number | null;
+  /** The part of hostWeightsMib mapped from the file (mmap): read on demand, not a resident copy. */
+  hostMappedMib?: number | null;
+  /** The load toast's verdict: layers on the CPU nobody asked for (a Manual split or -ngl is the user's choice),
+   *  a GPU backend that failed to start, or a CPU fallback. */
+  shortfall?: boolean;
+  /** The GPUs holding the weights, after --fit narrowed a pin; read with the figures so the two never disagree. */
+  gpuIds?: number[] | null;
   /** Part of hostWeightsMib: a lookup table read from disk row by row. */
   diskTableMib?: number | null;
   /** Set when every routed expert is in RAM with a GPU cache of the busiest (--moe-cache-mib auto). */

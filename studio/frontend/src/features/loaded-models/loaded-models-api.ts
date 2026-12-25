@@ -22,7 +22,7 @@ import { getVideoStatus, type VideoStatus } from "@/features/video/api";
 import { unloadEmbeddingModel } from "@/features/settings/api/embedding-model";
 import { useEmbeddingModelStore } from "@/features/settings/stores/embedding-model-store";
 import { readFastApiError } from "@/lib/format-fastapi-error";
-import { notifyModelEjected } from "@/lib/model-lifecycle-events";
+import { notifyModelEjected, publishInferenceStatus } from "@/lib/model-lifecycle-events";
 import { ejectChatModel } from "./eject-chat-model";
 import {
   embeddingRowName,
@@ -50,10 +50,13 @@ async function readInferenceStatus(
   signal?: AbortSignal,
   model?: string,
 ): Promise<InferenceStatus | null> {
+  const started = performance.now();
   const query = model ? `?model=${encodeURIComponent(model)}` : "";
   const response = await authFetch(`/api/inference/status${query}`, { signal });
   if (!response.ok) return null;
-  return (await response.json()) as InferenceStatus;
+  const status = (await response.json()) as InferenceStatus;
+  if (status && !signal?.aborted) publishInferenceStatus(status, started);
+  return status;
 }
 
 async function readSttStatus(

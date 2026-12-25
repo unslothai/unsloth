@@ -45,6 +45,7 @@ def test_moe_spill_is_read_from_fit_not_from_the_layer_count():
     assert parse_weight_placement(_MOE_SPILL_LOG) == {
         "gpu_mib": 20709.2,
         "host_mib": 5639.4,
+        "host_mapped_mib": 0.0,
         "disk_table_mib": 0.0,
         "overflow_layers": 7,
         "all_experts_in_ram": False,
@@ -61,6 +62,7 @@ def test_dense_model_fully_on_gpu():
     assert parse_weight_placement(lines) == {
         "gpu_mib": 8161.8,
         "host_mib": 417.3,
+        "host_mapped_mib": 0.0,
         "disk_table_mib": 0.0,
         "overflow_layers": None,
         "all_experts_in_ram": False,
@@ -90,6 +92,7 @@ def test_dry_run_and_drafter_blocks_do_not_count():
     assert parse_weight_placement(lines) == {
         "gpu_mib": 13258.5,
         "host_mib": 13986.8,
+        "host_mapped_mib": 13986.8,
         "disk_table_mib": 0.0,
         "overflow_layers": None,
         "all_experts_in_ram": False,
@@ -586,6 +589,45 @@ def test_an_mmap_span_over_gpu_tensors_is_capped_at_the_file_minus_the_gpu_side(
     assert parse_weight_placement(host, model_bytes)["host_mib"] == 25600.0
 
 
+def test_an_mmap_load_reports_how_much_of_the_ram_side_is_mapped():
+    """The layer count reads as a full offload, but most of the weights are a mapping of the file (issue #24609)."""
+    lines = [
+        "load_tensors: offloading 40 repeating layers to GPU",
+        "load_tensors: offloaded 42/42 layers to GPU",
+        "load_tensors:        CUDA0 model buffer size =  3075.26 MiB",
+        "load_tensors:   CPU_Mapped model buffer size = 20752.42 MiB",
+        "llama_kv_cache:      CUDA0 KV buffer size =  6840.00 MiB",
+    ]
+    out = parse_weight_placement(lines)
+    assert (out["gpu_mib"], out["host_mib"], out["host_mapped_mib"]) == (3075.3, 20752.4, 20752.4)
+
+
+def test_only_the_mapped_buffer_counts_as_mapped_beside_resident_ones():
+    lines = [
+        "load_tensors: offloaded 20/40 layers to GPU",
+        "load_tensors:        CUDA0 model buffer size =  8000.00 MiB",
+        "load_tensors:   CPU_REPACK model buffer size =  6000.00 MiB",
+        "load_tensors:   CPU_Mapped model buffer size =  1500.00 MiB",
+    ]
+    out = parse_weight_placement(lines)
+    assert (out["host_mib"], out["host_mapped_mib"]) == (7500.0, 1500.0)
+    # The file-size cap trims the mapping only: 16000 - 8000 leaves 8000 MiB on the host, 6000 of it resident.
+    capped = parse_weight_placement(lines, 16000 * 1024 * 1024)
+    assert (capped["host_mib"], capped["host_mapped_mib"]) == (7500.0, 1500.0)
+    tighter = parse_weight_placement(lines, 15000 * 1024 * 1024)
+    assert (tighter["host_mib"], tighter["host_mapped_mib"]) == (7000.0, 1000.0)
+
+
+def test_pinned_and_plain_host_buffers_are_not_mapped():
+    lines = [
+        "load_tensors: offloaded 41/41 layers to GPU",
+        "load_tensors:        CUDA0 model buffer size =  8161.75 MiB",
+        "load_tensors:    CUDA_Host model buffer size =   417.30 MiB",
+        "load_tensors:          CPU model buffer size =   100.00 MiB",
+    ]
+    assert parse_weight_placement(lines)["host_mapped_mib"] == 0.0
+
+
 def test_a_lazily_read_table_is_told_apart_from_the_weights_on_the_cpu():
     """DeepSeek-V4.1-Flash-1214 UD-IQ1_S: 103 of the 203 GiB beside the GPU are the Engram table."""
     lines = [
@@ -603,6 +645,8 @@ def test_a_lazily_read_table_is_told_apart_from_the_weights_on_the_cpu():
     out = parse_weight_placement(lines)
     # The drafter's own table is not the main model's.
     assert (out["host_mib"], out["disk_table_mib"]) == (207671.9, 105471.0)
+    # The mapped figure holds the table: the UI takes one out of the other.
+    assert out["host_mapped_mib"] == 207671.9
     # The file size caps the host side, and the table with it.
     capped = parse_weight_placement(lines, 64500 * 1024 * 1024)
     assert (capped["host_mib"], capped["disk_table_mib"]) == (50000.0, 50000.0)

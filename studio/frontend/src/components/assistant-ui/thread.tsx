@@ -147,6 +147,7 @@ import {
   isContextCommand,
   isRewindCommand,
   isSkillsCommand,
+  LoadedPlacementChip,
   askUserDrafts,
   awaitsUserAnswer,
   takeAskUserLiteralReply,
@@ -8309,6 +8310,7 @@ const ComposerRightControls: FC<{
       ref={controlsRef}
       className="aui-composer-action-wrapper flex shrink-0 items-center gap-1.5"
     >
+      <LoadedPlacementChip />
       <ComposerModelPicker side={menuSide} />
       <ComposerPrimitive.If dictation={false}>
         {audioUploadBusy ? (
