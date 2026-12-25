@@ -145,7 +145,7 @@ _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 # Digits, punctuation and non-ASCII letters can take a token each.
 _SPARSE_CHARS = string.ascii_letters + " "
-# So do the letters of embedded base64, such as the images in an exported Markdown file.
+# So do the letters of embedded base64.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -188,7 +188,6 @@ _MODEL_SWITCH_RETRY_SECONDS = 5.0
 _NAMED_MODEL_WAIT_SECONDS = 60.0
 # Transport keepalives prevent HTTP read timeouts without proving that a model is progressing.
 _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS = 120.0
-# Longer prompts get proportionally longer; only llama.cpp reports progress while it reads.
 _FIRST_OUTPUT_PROMPT_TOKENS = 12_000
 _MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS = 120.0
 # FastFlowLM serves one request at a time and Lemonade sends headers at once, so a queued call's wait counts.
@@ -983,13 +982,12 @@ async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
 
 
 async def _published_context_length(run: dict) -> int | None:
-    """A hosted model's catalogued window; a self-hosted server may serve less than it lists."""
     inference = _run_inference_request(run)
     provider_type = inference.get("providerType")
     if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
         return None
     if provider_type == "openrouter":
-        # Its default route can be narrower than the catalog; the listing is cached for an hour.
+        # Its default route can be narrower than the catalog.
         try:
             client = await _guarded_connection_client(run)
             if client is not None and (
@@ -3437,7 +3435,7 @@ class ResearchSupervisor:
         attachments_block = _attachments_block()
 
         def _shorten_attachments(messages: list[dict]) -> bool:
-            """Cut the files to their floor: some scripts, rate limits and slow machines need less than the window."""
+            """Some scripts, rate limits and slow machines need less than the window."""
             nonlocal attachment_text, attachments_block
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
                 return False
