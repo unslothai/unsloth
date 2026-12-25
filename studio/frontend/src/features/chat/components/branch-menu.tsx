@@ -117,11 +117,10 @@ function Branches({
       const chat = chatOnScreen();
       const project = await gitOpenWorktree(projectId, branch);
       const files = await filesAlsoIn(project.id, chat.onScreen() ? unsentChatFiles() : []);
-      if (chat.onScreen()) {
-        moveDraftFiles(files, sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!);
-      }
       refreshChatProjects();
-      await start(project.id, chat);
+      await start(project.id, chat, () =>
+        moveDraftFiles(files, sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!),
+      );
       toast.success(
         t("chatExtras.git.worktreeReady", {
           path: project.workingFolderDisplay ?? project.name,

@@ -22,7 +22,7 @@ function elements(node: unknown): StubElement[] {
   return [element, ...elements(element.props.children)];
 }
 
-function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switchedChat = false) {
+function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves = true) {
   const cleanups: (() => void)[] = [];
   const effects = { useEffect: (run: () => unknown) => void cleanups.push((run() as () => void) ?? (() => {})), useRef: (current: unknown) => ({ current }), createContext: () => ({}) };
   const chat = { thread: { isRunning: false, messages }, threadListItem: { id: "t" } };
@@ -63,8 +63,11 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switc
       "../utils/project-files": projectFiles,
       "./chat-summary": summary,
       "./folder-chooser": {
-        chatOnScreen: () => ({ onScreen: () => !switchedChat }),
-        useStartInProject: () => async (id: string) => void started.push(id),
+        chatOnScreen: () => ({ onScreen: () => true }),
+        useStartInProject: () => async (id: string, _chat: unknown, onUnsentMoved: () => void) => {
+          started.push(id);
+          if (moves) onUnsentMoved();
+        },
       },
       "./git-common": {
         useGitAction: () => ({ busy: false, act: (run: () => Promise<void>) => run() }),
@@ -102,9 +105,9 @@ test("a chat with messages stays in its project, so its files do too", async () 
   assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
 });
 
-test("files of a chat opened while the worktree was being made stay in their project", async () => {
+test("files of a chat that did not move to the new worktree stay in their project", async () => {
   const file = picked();
-  await worktreeMenu([{ file }], [], true).open();
+  await worktreeMenu([{ file }], [], false).open();
   assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
 });
 
