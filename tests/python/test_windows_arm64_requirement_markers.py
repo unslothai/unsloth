@@ -347,7 +347,6 @@ def test_x64_python_on_an_arm64_pc_gets_the_x64_pyarrow(monkeypatch, arm64_pc, n
 
 
 def test_pip_install_unsloth_takes_studios_pyarrow_on_windows():
-    """datasets alone takes the newest one, which Smart App Control may refuse."""
     rows = [Requirement(line) for line in _pyproject()["dependencies"]]
     rows = [row for row in rows if row.name == "pyarrow"]
     for plat, py, env in ENVS:
