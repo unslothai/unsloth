@@ -7039,7 +7039,7 @@ class DiffusionBackend:
         # a render lock held by an idle kernel check is not a request
         if (
             (self._generate_lock.locked() and current_stop() is None)
-            or self._loading is not None
+            or (self._loading is not None and getattr(self._loading, "error", None) is None)
             or getattr(self, "_prelaunch", None)
         ):
             return True
@@ -8608,6 +8608,7 @@ class DiffusionBackend:
     @_account_owned_load
     @pauses_background_embedding
     @vram_budget_scope("image", load = True)
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -9117,6 +9118,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
     @cached_hosted_vae_scope()
+    @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -21030,6 +21032,7 @@ class DiffusionBackend:
     @holds_inference
     @with_hires
     @vram_budget_scope("image")
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
@@ -23555,6 +23558,7 @@ class DiffusionBackend:
         accuracy: bool = True,
         abort: Optional[Callable[[], bool]] = None,
         idle_safe: bool = False,
+        finished: Optional[dict] = None,
     ) -> dict:
         """Race serial against batched on this idle engine and persist the verdicts (an explicit warm-up; never runs
         while a request holds or waits for the slot). ``abort()`` True stops it as a waiting request does."""
@@ -23672,6 +23676,7 @@ class DiffusionBackend:
             held_out = held_out,
             held_out_budget_s = batch_quality.on_device_budget_s(),
             idle_safe = idle_safe,
+            finished = finished,
         )
         from .diffusion_batch_quality import gate
 
@@ -23949,6 +23954,7 @@ class DiffusionBackend:
             accuracy = True,
             abort = abort,
             idle_safe = True,
+            finished = plan.get("finished"),
         )
 
     @contextmanager
