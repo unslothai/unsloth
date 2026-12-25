@@ -15480,6 +15480,23 @@ def _qwen4_long_context(
     return (want, start) if start <= now < want else None
 
 
+def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -> dict[str, str]:
+    """Measured on an RTX 3060 only. Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or "--cache-type-k" in cmd
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        or not _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_KEEP_MARKER)
+        or not _kv_lend_saves_logits_first(lib_dir)
+    ):
+        return {}
+    return dict(_KV_LEND_KEEP_SETS)
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -59874,6 +59891,7 @@ class LlamaCppBackend:
                         if _lend_now:
                             _attempt_env = {
                                 **env,
+                                **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
