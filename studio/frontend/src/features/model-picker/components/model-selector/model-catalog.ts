@@ -1239,8 +1239,7 @@ function curatedPerfSuffix(
   );
 }
 
-/** Images on a PC without a graphics card: the models that finish a picture soonest lead, not the ones pinned for a
- *  graphics card. Same order on 5 machines, e.g. 111, 267, 277 and 347 s (512 px, 4 CPU threads, default steps). */
+/** Lead the image list on a cpu-only host, by measured seconds per picture, quickest first. */
 const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
   "unsloth/FLUX.2-klein-4B",
   "unsloth/Z-Image-Turbo",

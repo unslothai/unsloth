@@ -45,7 +45,6 @@ test("without a graphics card the image list starts with the models that finish 
   const offerable = new Set(catalogToModelOptions(IMAGE_CATALOG, "cpu-only").map((o) => o.id));
   const chat = imageModelChoices(IMAGE_CATALOG, offerable, () => null, "cpu-only").map((c) => c.repoId);
   assert.deepEqual(chat.slice(0, CPU_FIRST.length), CPU_FIRST);
-  // Nothing is dropped, MiniMax-H3-Image only loses the lead.
   assert.ok(chat.includes("unsloth/MiniMax-H3-Image-GGUF"));
   assert.equal(new Set(chat).size, chat.length);
 });
