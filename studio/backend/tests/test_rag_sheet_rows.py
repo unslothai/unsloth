@@ -456,6 +456,25 @@ def test_a_later_table_of_phone_numbers_is_not_given_the_first_names(passage_wit
     assert passage_with("Ann90", "Phone of Ann90?", "s.xlsx", text) in text and row in text
 
 
+@pytest.mark.parametrize("cells", ["{i} kg | 4 m", "1990-01-01 | 2025-01-01"])
+def test_words_below_amounts_or_dates_are_not_given_their_names(passage_with, cells):
+    items = "\n".join(f"item{i} | " + cells.format(i = i + 1) for i in range(150))
+    staff = "\n".join(f"Ann{i} | Paris | Engineer" for i in range(150))
+    text = f"Sheet: S\nItem | First | Second\n{items}\nEmployee | City | Role\n{staff}"
+    passage = passage_with("Ann90", "City of Ann90?", "s.xlsx", text)
+    assert "\nAnn90 | Paris | Engineer\n" in passage
+    named = "Item: item140; First: " + cells.format(i = 141).replace(" | ", "; Second: ")
+    assert named in passage_with("item140", "First of item140?", "s.xlsx", text)
+
+
+def test_a_last_column_filled_now_and_then_is_named(passage_with):
+    rows = [f"shop{i} | {i} | {i * 2}" for i in range(200)]
+    rows[150] += " | 7"
+    text = "\n".join(["Sheet: S", "Shop | Orders | Returns | Refunds", *rows])
+    passage = passage_with("shop150", "Refunds of shop150?", "s.xlsx", text)
+    assert "Shop: shop150; Orders: 150; Returns: 300; Refunds: 7" in passage
+
+
 def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
     rows = "\n".join(f"shop{i} | 2026-03-{i % 28 + 1:02} | {i} | {i * 2}" for i in range(200))
     text = f"Sheet: S\nShop | Opened | 2026-01-01 | 2026-02-01\n{rows}"

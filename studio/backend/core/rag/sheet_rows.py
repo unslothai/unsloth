@@ -57,13 +57,19 @@ def _is_date(cell: str) -> bool:
     return bool(_DATE.match(cell) or _CODE.fullmatch(cell)) and not _is_count(cell)
 
 
+def _kind(cell: str) -> str:
+    if _is_count(_UNIT.sub("", cell.strip("<>~≈≤≥*† "))):
+        return "number"
+    return "date" if _is_date(cell) else ""
+
+
 class _Table(NamedTuple):
     start: int
     body: int
     heading: str
     names: list[str]
     width: int
-    numeric: frozenset[int]
+    kinds: list[str]
 
 
 def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
@@ -78,7 +84,7 @@ def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
 
 def _heading(
     lines: list[str], delimiter: str | None, above: list[list[str]]
-) -> tuple[int, list[str], int, frozenset[int]] | None:
+) -> tuple[int, list[str], int, list[str]] | None:
     rows = [_cells(line, delimiter) for line in lines]
     filled = [[i for i, cell in enumerate(row) if cell] for row in rows]
     wide = median([columns[-1] for columns in filled if len(columns) > 1] or [0])
@@ -123,10 +129,11 @@ def _heading(
     columns = [
         [cell for cell in column if cell] for column in zip_longest(*rows[end:], fillvalue = "")
     ]
-    numeric = frozenset(
-        i for i, cells in enumerate(columns) if sum(map(_is_count, cells)) * 2 > len(cells)
-    )
-    return end, names, width, numeric
+    kinds = []
+    for cells in columns:
+        kind, count = Counter(map(_kind, cells)).most_common(1)[0] if cells else ("", 0)
+        kinds.append(kind if count * 2 > len(cells) else "")
+    return end, names, width, kinds
 
 
 def _shares_name(row: list[str], names: list[str]) -> bool:
@@ -182,7 +189,7 @@ class _Sheet:
         self.broken = self._broken_lines()
         if not self._add_table(0):
             # Its rows still keep near matches in other sheets from being written out.
-            self.tables.append(_Table(0, 0, "", [], 0, frozenset()))
+            self.tables.append(_Table(0, 0, "", [], 0, []))
             return
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
         end = rf" ?(?:{mark}|$)"
@@ -201,9 +208,7 @@ class _Sheet:
             if shared and self._add_table(i):
                 names = self.tables[-1].names
             elif shared or (self.tables[-1].names and self._ends_table(i, row)):
-                self.tables.append(
-                    _Table(self.starts[i], self.starts[i + 1], "", [], 0, frozenset())
-                )
+                self.tables.append(_Table(self.starts[i], self.starts[i + 1], "", [], 0, []))
 
     def _ends_table(self, i: int, row: list[str]) -> bool:
         # The rows below can be broken up by a line break in a cell, or miss their numbers.
@@ -255,12 +260,10 @@ class _Sheet:
         if found and first + found[0] - 1 in self.broken:
             return False
         if found:
-            end, names, width, numeric = found
+            end, names, width, kinds = found
             heading = "\n".join(lines[:end]).strip("\n")
             body = self.starts[first + end]
-            self.tables.append(
-                _Table(body - len(heading) - 1, body, heading, names, width, numeric)
-            )
+            self.tables.append(_Table(body - len(heading) - 1, body, heading, names, width, kinds))
         return bool(found)
 
     def table_at(self, offset: int) -> _Table:
@@ -277,7 +280,7 @@ class _Sheet:
         above = len(self._row(i - 1)) if self.starts[i] > table.body else most
         # A line break in a cell leaves two short lines; " | " in one adds a column.
         # A lone line above can also end a note, the last cell of the row before it.
-        if above == 1 and len(cells) == most and most - 1 not in table.numeric:
+        if above == 1 and len(cells) == most and not any(table.kinds[most - 1 : most]):
             above = most
         part = above < table.width and above + len(cells) - 1 <= most
         return [] if part or len(cells) > most else cells
@@ -352,11 +355,8 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
             continue
         # A word below numbers belongs to another table, or a mark inside a cell moved it there.
         if any(
-            i in table.numeric
-            and cell.lower() not in _MISSING
-            and not _is_count(_UNIT.sub("", cell.strip("<>~≈≤≥*† ")))
-            for i, (_, cell) in enumerate(named)
-            if cell
+            cell and kind and cell.lower() not in _MISSING and _kind(cell) != kind
+            for (_, cell), kind in zip(named, table.kinds)
         ):
             continue
         line = "; ".join(f"{name}: {cell}" if name else cell for name, cell in named if cell)
