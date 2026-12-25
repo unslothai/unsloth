@@ -3290,6 +3290,8 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if "offload_layers" in plan:
+        training_kwargs["offload_layers"] = plan["offload_layers"]
     if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
         from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 

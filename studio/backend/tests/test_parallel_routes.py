@@ -119,6 +119,25 @@ def test_start_plan_step_pins_gpus_and_spec(spoof):
     assert kwargs["parallel"]["gpu_ids"] == kwargs["gpu_ids"]
 
 
+@pytest.mark.parametrize(
+    "need, mode, offload, sent",
+    [
+        (20.0, "fsdp2", "auto", 0),  # 11 GB sharded fits each GPU: nothing to stream
+        (40.0, "fsdp2", "auto", "auto"),
+        (20.0, "fsdp2", 4, 4),
+        (20.0, "tp", "auto", "auto"),
+    ],
+)
+def test_start_plan_step_sends_offload_layers(spoof, monkeypatch, need, mode, offload, sent):
+    monkeypatch.setattr(
+        parallel_plan, "offload_axes", lambda: ["cp", "dp", "ep", "fsdp", "pp", "tp"]
+    )
+    spoof["need"] = need
+    kwargs = {**_kwargs(), "offload_layers": offload}
+    asyncio.run(training_routes._plan_parallel_training(_request(mode), kwargs, None))
+    assert kwargs["parallel"]["mode"] == mode and kwargs["offload_layers"] == sent, kwargs
+
+
 def test_start_plan_step_refuses_with_400(spoof):
     spoof["host"] = _host(reason = "Windows has no NCCL ...")
     with pytest.raises(HTTPException) as err:

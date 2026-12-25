@@ -820,6 +820,8 @@ def _single_process_feature(request: dict) -> Optional[str]:
 
 
 _OFFLOAD_LABEL = "Offload layers (block swap)"
+# The axis each mode cuts the model along (_offload_refusal); the other modes stream as one process does.
+_OFFLOAD_AXIS_OF_MODE = {FSDP2: "fsdp", TP: "tp", PP: "pp", CP: "cp", EP: "ep"}
 
 
 def _offload_layers(request: dict):
@@ -849,15 +851,36 @@ def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
     )
 
 
+def _core_offload_axes() -> list:
+    """Every axis the installed Core streams layers under (parallel_capabilities.SWAP_AXES); DDP alone before it."""
+    swaps = getattr(_core_module("parallel_capabilities"), "SWAP_AXES", None) or ("dp",)
+    return sorted("fsdp" if axis == "fsdp2" else axis for axis in swaps)
+
+
+def _zoo_keeps_shards() -> bool:
+    """Core refuses offload layers under tensor parallel with an unsloth_zoo before block_swap._KeepShards."""
+    return _zoo_source_has("class _KeepShards", "block_swap.py")
+
+
+def offload_axes() -> list:
+    """The axes of a layout this install can train with offload layers."""
+    return [a for a in _core_offload_axes() if a != "tp" or _zoo_keeps_shards()]
+
+
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
-    """Why `mode` cannot stream layers from host RAM: only DDP can (Core's RULES refuse FSDP2 / EP block swap)."""
-    if mode == DDP:
-        return None
+    """Why `mode` cannot stream layers from host RAM with the installed Core and unsloth_zoo, else None."""
     if mode == CUSTOM and sizes is not None:
-        if not sizes.get("fsdp") and all(
-            int(sizes.get(a) or 1) == 1 for a in ("tp", "pp", "cp", "ep")
-        ):
-            return None
+        used = {a for a in ("tp", "pp", "cp", "ep") if int(sizes.get(a) or 1) > 1}
+        used |= {"fsdp"} if sizes.get("fsdp") else set()
+    else:
+        used = {_OFFLOAD_AXIS_OF_MODE.get(mode)} - {None}
+    if used <= set(offload_axes()):
+        return None
+    if used <= set(_core_offload_axes()):
+        return (
+            f"{_OFFLOAD_LABEL} under tensor parallel needs a newer unsloth_zoo: run `pip install --upgrade "
+            "unsloth_zoo`, or use DDP."
+        )
     return f"{_OFFLOAD_LABEL} trains in one process or with DDP; use One GPU, Layer split or DDP."
 
 
@@ -891,8 +914,8 @@ def _ep_size(
 _ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
 
 
-def _zoo_one_expert_shards() -> bool:
-    """Whether the installed unsloth_zoo has moe_utils._is_one_expert_stack, read without importing it."""
+def _zoo_source_has(text: str, *parts: str) -> bool:
+    """Whether a file of the installed unsloth_zoo contains `text`, read without importing it."""
     try:
         spec = importlib.util.find_spec("unsloth_zoo")
         origin = spec.origin if spec is not None else None
@@ -900,12 +923,15 @@ def _zoo_one_expert_shards() -> bool:
         origin = None
     if not origin:
         return False
-    path = os.path.join(os.path.dirname(origin), "temporary_patches", "moe_utils.py")
     try:
-        with open(path, encoding = "utf-8") as f:
-            return "def _is_one_expert_stack(" in f.read()
+        with open(os.path.join(os.path.dirname(origin), *parts), encoding = "utf-8") as f:
+            return text in f.read()
     except OSError:
         return False
+
+
+def _zoo_one_expert_shards() -> bool:
+    return _zoo_source_has("def _is_one_expert_stack(", "temporary_patches", "moe_utils.py")
 
 
 def _ep_min_per_rank(model: dict, request: dict) -> int:
@@ -1462,6 +1488,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         reason: str,
         spec: Optional[str] = None,
         cpu_offload: Optional[dict] = None,
+        offload_off: bool = False,
     ) -> dict:
         multi = mode in MULTI_PROCESS_MODES
         n = len(chosen)
@@ -1545,6 +1572,8 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             "modes": _mode_rows(host, model or None, request, gpus),
             "error": None,
             "env": env if multi else {},
+            # 0 where Auto has nothing to stream; /start trains with it.
+            **({"offload_layers": 0} if offload_off else {}),
         }
 
     def _legacy(why: str) -> dict:
@@ -1599,7 +1628,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     DDP,
                     gpus,
                     f"Offload layers keeps the same {offload} decoder layers in host RAM on every GPU, so each "
-                    "GPU trains a copy (DDP); FSDP2 cannot stream layers.",
+                    "GPU trains a copy (DDP).",
                     _spec_for(DDP, world, None),
                 )
             if ddp and streams and not (host.get("pins_gpu_ids", True) and _fits(need, [largest])):
@@ -1845,15 +1874,18 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     # An FSDP2 request whose shards do not fit gets the CPU offload Automatic would plan.
     offload_fit = (
         _fsdp2_cpu_offload_fit(model, host, gpus, request.get("optim"))
-        if requested == FSDP2 and offload is None
+        if requested == FSDP2 and (offload is None or model.get("mode") == "full")
         else None
     )
+    # Auto streams only what does not fit, and FSDP2 can shard frozen weights instead of streaming them.
+    shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"])
     return _result(
         requested,
         gpus,
         f"{_LABEL[requested].capitalize()} on {world} GPUs, as requested.",
         spec,
         cpu_offload = offload_fit,
+        offload_off = offload == "auto" and bool(sizes.get("fsdp")) and _fits(shard, gpus),
     )
 
 
@@ -1872,6 +1904,7 @@ def capabilities(host: Optional[dict] = None) -> dict:
         "gpus": gpus,
         "identical_gpus": len({(g["name"], round(g["total_gb"])) for g in gpus}) <= 1,
         "core": dict(host.get("core") or {}),
+        "offload_axes": offload_axes(),
         "modes": _mode_rows(host, None, {}, gpus),
     }
 
