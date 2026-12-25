@@ -1029,6 +1029,7 @@ class TestTheStagingWarningSurvivesAFreshDestination:
         staging = tmp_path / "tmp"
         staging.mkdir()
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
         monkeypatch.setenv("TMPDIR", str(staging))
 
@@ -1062,7 +1063,6 @@ class TestTheStagingWarningSurvivesAFreshDestination:
 
     def test_a_shared_filesystem_is_still_silent(self, fresh, capsys, monkeypatch):
         """Resolving the ancestor must not turn every fresh path into a warning."""
-        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(S, "_filesystem_id", lambda path: 10)
         S._preflight_merge_disk(_FakeModel(), str(fresh / "model"), "torchao_fp8")
         assert capsys.readouterr().out == ""
