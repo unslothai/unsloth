@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import NamedTuple, Optional
 
@@ -201,6 +202,15 @@ def _cells_exact(kind, cells: list, file_ext: Optional[str]) -> bool:
         exact = file_ext != ".csv" and len(present) == len(cells)
         return exact and all(type(cell) is float for cell in present)
     return dtype == "null" and not present
+
+
+def first_object_keys(head: str) -> Optional[list[str]]:
+    """Keys of the first object in the start of a JSON file; None when it is not all there."""
+    try:
+        first, _ = json.JSONDecoder().raw_decode(head.lstrip("\ufeff \t\r\n[").rstrip())
+    except ValueError:
+        return None
+    return list(first) if isinstance(first, dict) else None
 
 
 def exact_rows(

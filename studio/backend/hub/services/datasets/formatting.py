@@ -36,7 +36,7 @@ from hub.services.datasets.local import (
     _TABULAR_EXTS,
     _load_local_preview_slice,
 )
-from hub.services.datasets.viewer_rows import exact_rows, viewer_split
+from hub.services.datasets.viewer_rows import exact_rows, first_object_keys, viewer_split
 from hub.utils.dataset_cache import (
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
     latest_cached_dataset_path as _shared_latest_cached_dataset_path,
@@ -489,6 +489,33 @@ _check_viewer_paused_until = 0.0
 _check_viewer_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "viewer-rows")
 
 
+def _repo_file_head(
+    dataset: str,
+    path: str,
+    revision: str,
+    hf_token,
+    size: int = 64 * 1024,
+) -> str:
+    import httpx
+    from huggingface_hub import hf_hub_url
+
+    headers = {"Range": f"bytes=0-{size - 1}", "Accept-Encoding": "identity"}
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    url = hf_hub_url(dataset, path, repo_type = "dataset", revision = revision)
+    data = b""
+    with httpx.stream(
+        "GET", url, headers = headers, timeout = _CHECK_VIEWER_HTTP_S, follow_redirects = True
+    ) as response:
+        response.raise_for_status()
+        # A server may ignore the range and send the whole file.
+        for chunk in response.iter_bytes(size):
+            data += chunk
+            if len(data) >= size:
+                break
+    return data[:size].decode("utf-8", errors = "ignore")
+
+
 def _fetch_streamed_rows_from_viewer(
     request: CheckFormatRequest,
     hf_token,
@@ -530,6 +557,11 @@ def _fetch_streamed_rows_from_viewer(
     if response.status_code != 200 or response.headers.get("x-revision") != info.sha:
         return None
     rows = exact_rows(response.json(), card, source, preview_size)
+    # The viewer may hold a JSON array's columns in another order than the file.
+    if rows and source.file_by_name and source.first_file.lower().endswith(".json"):
+        head = _repo_file_head(request.dataset_name, source.first_file, info.sha, hf_token)
+        if first_object_keys(head) != list(rows[0]):
+            return None
     if rows and source.file_by_name and source.more_files:
         # The reader stops at the end of this file. Larger than all the preview rows as JSON, it holds them all.
         sizes = api.get_paths_info(

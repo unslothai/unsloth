@@ -14,7 +14,12 @@ pytest.importorskip("datasets")
 
 from hub.schemas.datasets import CheckFormatRequest
 from hub.services.datasets import formatting, row_counts
-from hub.services.datasets.viewer_rows import ViewerSplit, exact_rows, viewer_split
+from hub.services.datasets.viewer_rows import (
+    ViewerSplit,
+    exact_rows,
+    first_object_keys,
+    viewer_split,
+)
 
 STRING = {"dtype": "string", "_type": "Value"}
 INT = {"dtype": "int64", "_type": "Value"}
@@ -172,6 +177,23 @@ def test_any_doubt_streams_as_before(hub, change):
         setattr(hub, name, value)
     assert [row["output"] for row in _check().preview_samples] == [r["output"] for r in ROWS]
     assert _streamed(hub)
+
+
+def test_a_json_file_read_by_name_keeps_its_column_order(hub, monkeypatch):
+    heads = [json.dumps(ROWS)[:200], json.dumps([dict(reversed(ROWS[0].items()))])]
+    monkeypatch.setattr(formatting, "_repo_file_head", lambda *a: heads.pop(0))
+    hub.files, hub.card = ["train.json"], None
+    _check()
+    assert not _streamed(hub)
+    _check()
+    assert _streamed(hub)
+
+
+def test_first_object_keys():
+    assert first_object_keys('\ufeff[\n {"b": 1, "a": [{}]}, {"c"') == ["b", "a"]
+    assert first_object_keys('{"b": 1}\n{"a": 2}\n') == ["b"]
+    assert first_object_keys('[{"b": "cut') is None
+    assert first_object_keys("[1, 2]") is None
 
 
 def test_the_access_gate_answers_before_anything_is_asked(hub, monkeypatch):
