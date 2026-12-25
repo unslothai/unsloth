@@ -13976,6 +13976,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from ._residual_width import residual_stream_width
 
 
 def _gc_keep_max_bytes(device = None):
@@ -14144,7 +14145,7 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.plan_shape = None
+        self.first_shape = self.plan_shape = None
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -14316,6 +14317,23 @@ class _AutoCheckpointSkip:
             return tuple(args[0].shape[:2])
         return None
 
+    def _layer_shape(self, hidden):
+        """(batch, tokens) of a layer input: [batch, tokens, hidden], [tokens, hidden] when packed, or
+        [batch, tokens, streams, hidden] with several residual streams."""
+        if self.first_shape is not None and getattr(
+            self.model, "_unsloth_packed_rows_per_document", False
+        ):
+            # Packed documents run on rows of their own there: count what the model was given, as later forwards do.
+            return self.first_shape
+        shape = hidden.shape[:-1]
+        if len(shape) == 3:
+            config = getattr(self.model, "config", None)
+            if callable(getattr(config, "get_text_config", None)):
+                config = config.get_text_config()
+            if residual_stream_width(config, hidden = 1) == shape[-1]:
+                shape = shape[:-1]
+        return math.prod(shape[:-1]), shape[-1]
+
     def _model_pre_hook(
         self,
         module,
@@ -14336,6 +14354,7 @@ class _AutoCheckpointSkip:
             if not self.quiet:
                 torch.cuda.reset_peak_memory_stats(device)
             self.started = torch.cuda.memory_allocated(device)
+            self.first_shape = self._input_shape(args, kwargs)
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
@@ -14397,8 +14416,7 @@ class _AutoCheckpointSkip:
             return
         hidden = args[0] if args and torch.is_tensor(args[0]) else None
         if hidden is not None and hidden.is_cuda:
-            self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
-            self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
+            self.layer_batch, self.layer_rows = self._layer_shape(hidden)
             self.before = (
                 index,
                 torch.cuda.memory_allocated(hidden.device),

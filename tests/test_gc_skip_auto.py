@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 GC_KWARGS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")  # _skip_aware_flag
 DEQUANT_CACHE = os.path.join(HERE, "unsloth", "kernels", "dequant_cache.py")  # vllm_engine_loaded
+RESIDUAL_WIDTH = os.path.join(HERE, "unsloth", "models", "_residual_width.py")
 NAMES = (
     "_skip_aware_flag",
     "skip_checkpointing",
@@ -79,6 +80,13 @@ def _vllm_case(monkeypatch, case):
         monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", state)
 
 
+@functools.cache
+def _residual_stream_width():
+    ns = {"__name__": "residual_width"}
+    exec(open(RESIDUAL_WIDTH, encoding = "utf-8").read(), ns)
+    return ns["residual_stream_width"]
+
+
 def _load():
     src = open(UTILS, encoding = "utf-8").read() + "\n" + open(GC_KWARGS, encoding = "utf-8").read()
     ns = {
@@ -92,6 +100,7 @@ def _load():
         "find_decoder_layers": lambda m: list(_base(m).model.layers),
         "_vllm_engine_loaded": _vllm_engine_loaded(),
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
+        "residual_stream_width": _residual_stream_width(),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -1824,6 +1833,54 @@ def test_auto_resizes_for_each_batch_shape(monkeypatch):
     _backward(model)
     model(torch.zeros(8, 16, 4))
     assert flags().count(False) == 3 and not hasattr(model, "_unsloth_auto_skip")
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(
+    "model_type, field", [("nemochonk", "num_residual_streams"), ("deepseek_v41_text", "hc_mult")]
+)
+def test_residual_streams_are_not_counted_as_tokens(monkeypatch, model_type, field):
+    """Decoder layers with several residual streams get [batch, tokens, streams, hidden]. Read as `streams` tokens
+    per row, a 64 token batch was scaled up 16 / 4 times and the plan kept nothing on a card with room for all."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 4, memory)
+    model.config.model_type, model.config.hidden_size = model_type, 4
+    setattr(model.config, field, 4)
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(2, 16, 4, 4)
+    model(hidden[:, :, 0])
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    for layer in reversed(model.model.layers):
+        layer(hidden)
+    model(hidden[:, :, 0])
+    assert (planner.layer_batch, planner.layer_rows) == (2, 16)
+    assert planner.kept == [0, 1, 2, 3]
+    monkeypatch.undo()
+
+
+def test_a_packed_row_split_by_document_is_counted_as_the_model_got_it(monkeypatch):
+    """NemoChonk and DeepSeek-V4.1 run each packed document on its own row: 4 x 16 cells for a row of 40 tokens.
+    Later forwards are sized from the packed row, so the measured one has to be too."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 4, memory, trainable = True)
+    model._unsloth_packed_rows_per_document = True
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    model(torch.zeros(1, 40, 4))
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(torch.zeros(4, 16, 4))
+    model(torch.zeros(1, 40, 4))
+    assert (planner.layer_batch, planner.layer_rows) == (1, 40)
+    assert planner._scale(1, 40) == 1.0 and planner._scale(1, 80) == 2.0
+    assert planner.kept == [0, 1, 2, 3]
     monkeypatch.undo()
 
 
