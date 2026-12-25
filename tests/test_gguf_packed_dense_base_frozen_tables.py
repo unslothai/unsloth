@@ -76,7 +76,8 @@ def test_deepseek_v41_dense_base_keeps_the_engram_tables(tmp_path):
     _reload_matches(model, out, t._VOCAB, t._TOKEN_MAP)
 
 
-def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
+@pytest.mark.parametrize("little_ram", [False, True])
+def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path, monkeypatch, little_ram):
     import test_gguf_packed_qwen4exp as t
 
     t._skip_unless_supported()
@@ -88,7 +89,21 @@ def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
     paths = t._write_split(tmp_path, kv, tensors)
     model = t._gguf_load(paths)
     out = str(tmp_path / "dense_base")
+    if little_ram:
+        from unsloth_zoo import frozen_table_store as fts
+
+        if not hasattr(fts, "decoded_table_buffer"):
+            pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+        monkeypatch.setattr(fts, "_available_host_bytes", lambda: 1000)
+        monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+        files, temporary = [], fts.tempfile.TemporaryFile
+        monkeypatch.setattr(
+            fts.tempfile, "TemporaryFile", lambda **kw: files.append(kw["dir"]) or temporary(**kw)
+        )
     gp.write_gguf_dense_base(model, out)
+    if little_ram:
+        assert files == [out]
+        monkeypatch.undo()
     saved = _saved(out)
     table_name = next(n for n in state if n.endswith("ngram_embedding.weight"))
     ngram = next(m for m in model.modules() if hasattr(m, "ngram_heads_offsets"))
@@ -153,6 +168,98 @@ def test_dense_base_refuses_a_table_too_big_for_ram_before_writing(tmp_path, mon
     with pytest.raises(RuntimeError, match = "free host RAM"):
         gp.write_gguf_dense_base(model, str(out), max_shard_bytes = 1)
     assert not list(out.glob("*.safetensors"))
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_ngram_table_shards_are_views_safetensors_can_save(tmp_path, parts):
+    from safetensors.torch import load_file, save_file
+
+    from unsloth.models import gguf_packed as gp
+
+    table = torch.randn(7, 4).to(torch.bfloat16)
+    pieces = dict(
+        gp._ngram_table_shards("model.ple_embedding.ngram_embedding.weight", table, parts)
+    )
+    assert len(pieces) == parts
+    start, end = table.data_ptr(), table.data_ptr() + table.numel() * table.element_size()
+    assert all(start <= piece.data_ptr() < end for piece in pieces.values()), "copied into RAM"
+    save_file(pieces, str(tmp_path / "t.safetensors"))
+    saved = load_file(str(tmp_path / "t.safetensors"))
+    assert torch.equal(torch.cat([saved[k] for k in pieces]), table)
+
+
+def test_dense_base_refuses_tables_that_together_overfill_the_disk(tmp_path, monkeypatch):
+    import shutil
+    import types
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "decoded_table_buffer"):
+        pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+    monkeypatch.setattr(fts, "_available_host_bytes", lambda: 1000)
+    monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+    free = [4000]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: types.SimpleNamespace(free = free[0]))
+    with fts.decoded_tables_beside(tmp_path):
+        gp._check_disk_room([1000, 1000, 1000])
+        free[0] = 3999
+        with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
+            gp._check_disk_room([1000, 1000, 1000])
+        free[0] = 2400  # 800 fits in RAM: no room needed for a temporary copy
+        gp._check_disk_room([800, 800, 800])
+        free[0] = 2399
+        with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
+            gp._check_disk_room([800, 800, 800])
+
+
+@pytest.mark.parametrize("little_ram", [False, True])
+def test_dense_base_frees_each_table_file_before_the_next(tmp_path, monkeypatch, little_ram):
+    import weakref
+
+    import torch.nn as nn
+    from safetensors.torch import save_file
+    from transformers import LlamaConfig
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "decoded_table_buffer"):
+        pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+    base = nn.Module()
+    base.config = LlamaConfig()
+    base.tables = nn.ModuleList()
+    rows = [torch.randn(19, 16).to(torch.bfloat16) for _ in range(3)]
+    for i, table in enumerate(rows):
+        path = str(tmp_path / f"table{i}.safetensors")
+        save_file({"emb.weight": table}, path)
+        module = fts.UnslothFrozenTableEmbedding(19, 16, dtype = torch.bfloat16, table_name = "emb")
+        module.frozen_table_store = fts.FrozenTableStore.from_checkpoint(
+            path, {"weight": ["emb.weight"]}, mode = "disk"
+        )
+        module.export_decoded = "weight"
+        base.tables.append(module)
+    monkeypatch.setattr(fts, "_available_host_bytes", lambda: 500 if little_ram else 1 << 40)
+    monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+    alive, others, buffer = [], [], gp._decoded_table_buffer
+
+    def counted(shape, dtype):
+        others.append(sum(ref() is not None for ref in alive))
+        value = buffer(shape, dtype)
+        alive.append(weakref.ref(value))
+        return value
+
+    monkeypatch.setattr(gp, "_decoded_table_buffer", counted)
+    out = str(tmp_path / "dense_base")
+    gp.write_gguf_dense_base(base, out, dtype = torch.bfloat16)
+    if little_ram:
+        assert others == [0, 0, 0]
+    files = [f for f in os.listdir(out) if f.endswith(".safetensors")]
+    assert len(files) == (3 if little_ram else 1)
+    saved = _saved(out)
+    for i, table in enumerate(rows):
+        assert torch.equal(saved[f"tables.{i}.weight"], table)
+        base.tables[i].frozen_table_store.close()
 
 
 def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):

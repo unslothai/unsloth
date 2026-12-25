@@ -213,6 +213,11 @@ needs_cuda = pytest.mark.skipif(
 )
 
 
+def _unlisted_card() -> bool:
+    """RTX 30, H100, B200, DGX Spark ...: no measured tile table, so the rules of the listed cards do not apply."""
+    return g8.unlisted_arch(torch.cuda.get_device_capability())
+
+
 @pytest.fixture
 def forced(monkeypatch):
     monkeypatch.setenv(g8.INT8_GEMM_ENV, "1")
@@ -379,6 +384,8 @@ def test_prequant_style_fp32_weight_scale(forced, bias):
 
 @needs_cuda
 def test_no_compiled_variant_spills_to_local_memory(forced):
+    if tuple(torch.cuda.get_device_capability()) in g8._UNLISTED_SKIP:
+        pytest.skip("Studio never runs the Triton GEMM on this card (B200 / B300)")
     g = torch.Generator().manual_seed(0)
     for m, k, n in ((4096, 3072, 3072), (300, 1040, 528), (300, 1040, 520), (300, 1000, 384)):
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).cuda()
@@ -815,6 +822,10 @@ def test_rotquant_kill_switch_keeps_the_stock_rotation(forced, monkeypatch):
     stock = _convrot(_int8_linear(1024, 768, False, 2))
     fused = _convrot(_int8_linear(1024, 768, False, 2))
     holder = torch.nn.Sequential(fused)
+    if _unlisted_card():
+        # without the fused rotation a rotated Linear keeps the stock path there
+        assert g8.install(holder) == 0 and g8._REC not in fused.__dict__
+        return
     assert g8.install(holder) == 1 and fused.__dict__[g8._REC][2] is False
     x = torch.randn(300, 1024, device = "cuda", dtype = torch.bfloat16)
     with torch.inference_mode():
@@ -826,6 +837,8 @@ def test_rotquant_kill_switch_keeps_the_stock_rotation(forced, monkeypatch):
 
 @needs_cuda
 def test_rotquant_probe_refusal_keeps_the_stock_rotation(forced, monkeypatch):
+    if _unlisted_card():
+        pytest.skip("an unlisted card checks the fused rotation with rotq_h16's own probe")
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     monkeypatch.setattr(cq, "_rotq_probe", lambda index, cfg: False)
     fused = _convrot(_int8_linear(1024, 768, False, 2))
@@ -877,6 +890,8 @@ def test_shape_tile_launch_failure_falls_back_to_the_default(monkeypatch):
 
 @needs_cuda
 def test_failed_shape_tile_probe_keeps_its_shapes_on_the_default(monkeypatch):
+    if _unlisted_card():
+        pytest.skip("only the cards of _ARCH_CONFIG have shape tiles")
     cap = torch.cuda.get_device_capability()
     bad, good = (64, 64, 64, 8, 4, 3), (128, 64, 64, 8, 4, 3)
     monkeypatch.setenv(g8.INT8_GEMM_ENV, "1")
@@ -1311,6 +1326,39 @@ def test_swiglu_mlp_fuses_the_product_into_the_down_quant_eager_and_compiled(
         assert torch.equal(c2, ff(x2))
     g8.uninstall(holder)
     assert "forward" not in ff.__dict__ and not g8.is_installed(ff)
+
+
+@needs_cuda
+def test_krea2_mlp_shares_one_rotation_and_fuses_the_product(h16_rotq, monkeypatch):
+    krea2 = pytest.importorskip("diffusers.models.transformers.transformer_krea2")
+    if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
+        pytest.skip(reason = "the SwiGLU prologue probe refused this device, so nothing is fused")
+    monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ", raising = False)
+
+    def mlp():
+        ff = krea2.Krea2SwiGLU(1024, 3072)
+        ff.gate, ff.up, ff.down = (
+            _convrot(_int8_linear(k, n, False, 2))
+            for k, n in ((1024, 3072), (1024, 3072), (3072, 1024))
+        )
+        return ff
+
+    ff, unfused = mlp(), _swapped_unfused(mlp())
+    holder = torch.nn.Sequential(ff)
+    assert g8.install(holder) == 3 and ff.__dict__.get(g8._FF_MARK)
+    x = torch.randn(1, 300, 1024, device = "cuda", dtype = torch.bfloat16)
+    x[..., 7] *= 60
+    with torch.inference_mode():
+        before, sw = cq.rotquant_call_count(), cq.swiglu_call_count()
+        out = ff(x)
+        assert cq.rotquant_call_count() == before + 2 and cq.swiglu_call_count() == sw + 1
+        ref = unfused(x)
+        assert (out.float() - ref.float()).norm() <= 0.01 * ref.float().norm()
+        gate, up = g8.shared_rotq_linears(x, (ff.gate, ff.up))
+        assert torch.equal(gate, ff.gate(x)) and torch.equal(up, ff.up(x))
+    g8.uninstall(holder)
+    assert "forward" not in ff.__dict__
 
 
 @needs_cuda

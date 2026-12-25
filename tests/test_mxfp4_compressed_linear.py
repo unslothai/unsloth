@@ -739,6 +739,8 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     x = torch.randn(3, 64, generator = torch.Generator().manual_seed(0)).to(torch.bfloat16)
     base = packed_model.base_model.model[0].base_layer
     packed_bytes, scale = base.weight_packed, base.weight_scale
+    # merge_and_unload keeps a light LoRA by its own rounding, merge_adapter rounds to nearest.
+    dense_unloaded = copy.deepcopy(dense_model).merge_and_unload()
     with torch.no_grad():
         with_lora = packed_model(x)
         packed_model.merge_adapter()
@@ -758,7 +760,7 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     torch.testing.assert_close(merged.float(), with_lora.float(), atol = 2e-2, rtol = 2e-2)
     unloaded = packed_model.merge_and_unload()
     assert type(unloaded[0]) is nn.Linear
-    assert torch.equal(unloaded[0].weight, dense_model.base_model.model[0].base_layer.weight)
+    assert torch.equal(unloaded[0].weight, dense_unloaded[0].weight)
 
 
 def _write_tiny_mxfp4_llama(root):

@@ -765,7 +765,9 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
                 f"the {OWN_TURN_RESERVE_MS}ms it then takes to start, stop and remove a turn of "
                 "our own. Stopping it would permanently truncate the reply the rest of the film "
                 "and the final census measure, so nothing was stopped. Lower --stream-tail-chars "
-                "or move this slot past the drain"
+                "or move this slot past the drain",
+                # No wait at all: the slot opened too late for any reply to drain in it.
+                slot_missed = drain_ms <= 0,
             )
         # Re-check the reserve: once Enter is pressed the turn cannot be abandoned.
         if remaining_ms() < OWN_TURN_RESERVE_MS:
@@ -782,6 +784,15 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     messages_before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
+    needed_ms = OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_POLL_MS
+    left_ms = remaining_ms()
+    if left_ms < needed_ms:
+        ctx.page.fill('textarea[aria-label="Message input"]', "")
+        return not_run(
+            f"this machine reached the send with {max(0.0, left_ms):.0f}ms of the slot left, and "
+            f"starting, stopping and removing a turn takes at least {needed_ms}ms, so nothing was sent",
+            slot_missed = True,
+        )
     ctx.page.keyboard.press("Enter")
     own_generation = True
     sent_at = time.monotonic()

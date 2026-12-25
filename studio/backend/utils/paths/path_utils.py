@@ -26,6 +26,18 @@ def file_contents_available_locally(path, stat_result = None) -> bool:
     return not bool(attributes & _WINDOWS_CONTENT_RECALL_ATTRIBUTES)
 
 
+# A stamp this close to the read may hide a same-tick write, so it is never trusted.
+STAT_SETTLE_NS = 2_000_000_000
+
+
+def settled_stat_key(path, settled_before_ns: int) -> Optional[tuple]:
+    """Identity of a file version; None while its stamps are too recent to tell two writes apart."""
+    st = os.stat(path)
+    if st.st_mtime_ns >= settled_before_ns or st.st_ctime_ns >= settled_before_ns:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 # macOS stores xattrs in ._ companions on exFAT/FAT/SMB/NFS; only the magic identifies one,
 # since a user's own ._model.gguf is a real model.
 # ── macOS Finder metadata companions ───────────────────────────
@@ -221,10 +233,29 @@ def is_local_path(path: str) -> bool:
     except Exception:
         pass
 
-    if path.count("/") == 1 and not path.startswith(("/", ".", "~")):
+    if (
+        path.count("/") == 1
+        and not path.startswith(("/", ".", "~"))
+        and not _looks_windows_shaped(path)
+    ):
         return False
 
     return path.startswith(("/", ".", "~")) or ":" in path or "\\" in path or os.path.isabs(path)
+
+
+def local_path_is_missing(path: str) -> bool:
+    """True only when certain: a name:tag id, no permission or a stalled network share answers False."""
+    if not (path.startswith(("/", ".", "~")) or "\\" in path or _looks_windows_shaped(path)):
+        return False
+    for spelling in dict.fromkeys((path, normalize_path(path))):
+        try:
+            os.stat(Path(spelling).expanduser())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return False
+    return True
 
 
 def get_cache_path(model_name: str) -> Optional[Path]:
@@ -714,7 +745,6 @@ def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
 def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
     """Refuses extensions outside DEFAULT_APP_OPEN_EXTENSIONS (PermissionError) and symlinks; the opener gets a staged name, never path itself."""
     import stat as stat_module
-    import subprocess
 
     if path.suffix.lower() not in DEFAULT_APP_OPEN_EXTENSIONS:
         raise PermissionError(str(path))
@@ -724,7 +754,11 @@ def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
         raise FileNotFoundError(str(path)) from exc
     if not stat_module.S_ISREG(entry.st_mode):
         raise FileNotFoundError(str(path))
-    target = str(_stage_for_open(path, root))
+    launch_default_app(str(_stage_for_open(path, root)))
+
+
+def launch_default_app(target: str) -> None:
+    import subprocess
     if sys.platform == "darwin":
         subprocess.Popen(["open", target])
     elif os.name == "nt":

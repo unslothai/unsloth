@@ -166,6 +166,35 @@ def test_dev_pipeline_reuses_every_step_and_matches_stock():
     _equal(_run(pipe, _call(), wrap = False), stock)
 
 
+def test_a_stop_ends_a_reused_step_before_its_next_block():
+    from core.inference.stop_pacing import StopRequested, stop_between_blocks
+
+    pipe = _pipe()
+    blocks = pipe.transformer.transformer_blocks
+    whole = _run(pipe, _call(), wrap = True)
+    ran, stop_after = [], [None]
+
+    def check():
+        if len(ran) == stop_after[0]:
+            raise StopRequested()
+
+    handles = [b.register_forward_hook(lambda *_: ran.append(1)) for b in blocks]
+    try:
+        with stop_between_blocks([pipe.transformer], check):
+            _equal(_run(pipe, _call(), wrap = True), whole)
+        # The CFG call runs every block, the STG call only those from the first perturbed one.
+        for stop_after[0] in (1, _LAYERS + 1):
+            ran.clear()
+            with pytest.raises(StopRequested), stop_between_blocks([pipe.transformer], check):
+                _run(pipe, _call(), wrap = True)
+            assert len(ran) == stop_after[0]
+            assert "transformer_blocks" not in pipe.transformer.__dict__
+    finally:
+        for handle in handles:
+            handle.remove()
+    _equal(_run(pipe, _call(), wrap = True), whole)
+
+
 def test_stg_actually_changes_the_result():
     """Guard for the harness: the STG pass must matter, else reuse-vs-stock proves nothing."""
     import torch

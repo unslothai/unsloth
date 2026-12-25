@@ -803,6 +803,7 @@ def resolve_model_config(
 ):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
+    from utils.models.model_config import LocalModelMissingError
 
     from unsloth_cli.commands.studio import _split_repo_variant
 
@@ -815,6 +816,20 @@ def resolve_model_config(
         model_config = ModelConfig.from_identifier(
             model_id = repo, hf_token = hf_token, gguf_variant = variant
         )
+    except LocalModelMissingError as exc:
+        # The server may run where this path exists (WSL, a container), so let it answer first.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = Path(repo).name or repo,
+                is_gguf = repo.lower().endswith(".gguf"),
+                is_lora = False,
+                path = repo,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     except ValueError as exc:
         if not variant:
             raise
@@ -1746,9 +1761,13 @@ def connect_studio_server(
     require_idle: bool = False,
     expected_resident: Optional[tuple[str, Optional[str]]] = None,
     attach_native: bool = False,
+    base_url: Optional[str] = None,
 ):
-    """Backend on a running Unsloth server, or None (caller loads locally)."""
-    base_url = find_studio_server()
+    """Backend on a running Unsloth server, or None (caller loads locally).
+
+    *base_url* is find_studio_server()'s answer when the caller has it, "" for no server."""
+    if base_url is None:
+        base_url = find_studio_server()
     if not base_url:
         return None
 
@@ -1826,8 +1845,47 @@ def connect_studio_server(
     return backend
 
 
-def studio_chat_status() -> Optional[dict]:
-    base = find_studio_server()
+def chat_serves_gguf(status: dict) -> bool:
+    # Managed engines report is_gguf False and need no local llama-server.
+    return bool(
+        status.get("is_gguf")
+        or (status.get("gguf_variant") and status.get("engine") not in (None, "auto"))
+    )
+
+
+def find_server_and_warm_gguf(model: str) -> tuple[str, Optional[SimpleNamespace]]:
+    """(server or "", *model*'s config when that server already has this Hub GGUF loaded).
+
+    Saves asking the Hub what the server knows; every other model still gets a None config."""
+    from unsloth_cli.commands.start import _is_hub_model_id
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    base = find_studio_server() or ""
+    repo, wanted = _split_repo_variant(model)
+    if not base or os.path.exists(model) or not _is_hub_model_id(repo):
+        return base, None
+    status = studio_chat_status(base) or {}
+    quant = status.get("gguf_variant")
+    loaded = (status.get("model_identifier") or "").removesuffix(f":{quant}")
+    if (
+        not (quant and chat_resident(status) and chat_serves_gguf(status))
+        or status.get("loading")
+        or status.get("load_in_flight")
+        or repo.casefold() != loaded.casefold()
+        or wanted not in (None, quant)
+    ):
+        return base, None
+    return base, SimpleNamespace(
+        display_name = f"{loaded.rsplit('/', 1)[-1]} ({quant})",
+        is_gguf = True,
+        is_lora = False,
+        gguf_variant = quant,
+        unresolved = True,
+    )
+
+
+def studio_chat_status(base: Optional[str] = None) -> Optional[dict]:
+    base = base or find_studio_server()
     if not base or not is_loopback_url(base) or not verify_studio_identity(base):
         return None
     token = _studio_token()

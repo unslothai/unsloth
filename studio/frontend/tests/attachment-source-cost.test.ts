@@ -164,43 +164,37 @@ test("attachment previews reset when an index is reused for another attachment",
 
 // The composer clears itself before awaiting send(), and nothing surfaces attachmentAddError,
 // so refusal must happen at add with a toast.
-test("the pdf and docx adapters refuse an oversized file at add, with a toast", () => {
+test("the pdf adapter refuses an oversized file at add, with a toast, and a failed docx read toasts", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
+  const bodyOf = (name: string) => {
+    const start = provider.indexOf(`class ${name}`);
+    assert.notEqual(start, -1, `${name} not found`);
+    return provider.slice(start, provider.indexOf("\n}", start));
+  };
+  const inOrder = (body: string, ...parts: string[]) => {
+    let at = -1;
+    for (const part of parts) {
+      const next = body.indexOf(part, at + 1);
+      assert.notEqual(next, -1, `missing or out of order: ${part}`);
+      at = next;
+    }
+  };
 
-  for (const [adapter, call, toast] of [
-    [
-      "PDFAttachmentAdapter",
-      'getDocumentAttachmentSizeError(file, "PDF")',
-      "toast.error(sizeError)",
-    ],
-    [
-      "DocxAttachmentAdapter",
-      "await getDocxAttachmentError(file)",
-      "toast.error(error)",
-    ],
-  ]) {
-    const start = provider.indexOf(`class ${adapter}`);
-    assert.notEqual(start, -1, `${adapter} not found`);
-    const body = provider.slice(start, provider.indexOf("\n}", start));
-    const guard = body.indexOf(call);
-    assert.notEqual(
-      guard,
-      -1,
-      `${adapter} never applies the document size ceiling`,
-    );
-    assert.equal(
-      guard > body.indexOf("add({ file }") &&
-        guard < body.indexOf("async send("),
-      true,
-      `${adapter} accepts a file past the ceiling and only fails at send`,
-    );
-    const toasted = body.indexOf(toast);
-    assert.equal(
-      toasted > guard && toasted < body.indexOf("async send("),
-      true,
-      `${adapter} refuses an oversized file without telling the user`,
-    );
-  }
+  inOrder(
+    bodyOf("PDFAttachmentAdapter"),
+    "async *add({",
+    'getDocumentAttachmentSizeError(file, "PDF")',
+    "toast.error(sizeError)",
+    "async send(",
+  );
+  inOrder(
+    bodyOf("DocxAttachmentAdapter extends ReadDocumentAdapter"),
+    "async read(file",
+    "extractDocxAttachmentText(file)",
+    "throw new Error(",
+  );
+  inOrder(bodyOf("ReadDocumentAdapter"), "add({ file }", "addWhileReading(file, this.texts, () => this.read(file))");
+  inOrder(readSrc("features/chat/add-while-reading.ts"), "await reading", "catch (cause)", "toast.error(failure.message)");
 });
 
 test("the shared ceiling refuses an oversized document and passes a normal one", () => {
@@ -211,8 +205,8 @@ test("the shared ceiling refuses an oversized document and passes a normal one",
   );
   assert.doesNotThrow(() =>
     assertDocumentAttachmentSize(
-      { name: "ok.docx", size: 64 * 1024 } as File,
-      "DOCX",
+      { name: "ok.pptx", size: 64 * 1024 } as File,
+      "PPTX",
     ),
   );
 });

@@ -36,6 +36,7 @@
     "smoke-tooltip-switch-main.tsx",
     "smoke-titlebar-blur-main.tsx",
     "smoke-find-in-page-main.tsx",
+    "smoke-slide-text-main.tsx",
     "smoke-autoscroll-main.tsx",
     "smoke-research-main.tsx",
     "smoke-research-review-main.tsx",
@@ -49,6 +50,7 @@
     "smoke-tool-activity-main.tsx",
     "smoke-reasoning-transcript-main.tsx",
     "smoke-deferred-prompt-main.tsx",
-    "smoke-generative-ui-main.tsx"
+    "smoke-generative-ui-main.tsx",
+    "smoke-slide-tables-main.tsx"
   ]
 }

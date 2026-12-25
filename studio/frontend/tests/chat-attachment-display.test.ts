@@ -389,7 +389,7 @@ test("every attachment opens in the Library's viewer, from the composer and from
   assert.match(viewer, /const DocumentDialog[\s\S]*?<AttachmentViewer\n/);
   assert.match(viewer, /export const AttachmentViewer[\s\S]*?<MediaViewer\n/);
   assert.doesNotMatch(preview, /<DialogContent/);
-  assert.match(viewer, /load && !redactFromReload/);
+  assert.match(viewer, /asFile && !redactFromReload/);
   assert.match(viewer, /startLibraryChat\(navigate, \{ files: \[file\] \}\)/);
   assert.match(preview, /<ArtifactHtmlFrame code=\{preview\.text\}/);
 });
@@ -419,7 +419,7 @@ test("an image card in the composer shares the file card border but has no fill"
   );
   assert.match(
     card,
-    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} \/>/,
+    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} busy=\{reading\} failed=\{failed\} \/>/,
   );
 });
 
@@ -452,8 +452,11 @@ test("a sent text file downloads whole, not the capped preview", async () => {
   const preview = await readSrcAsync(
     "components/assistant-ui/attachment-preview.tsx",
   );
-  assert.match(preview, /new Blob\(\[attachmentBodyText\(sentText\)\]/);
-  assert.doesNotMatch(preview, /new Blob\(\[ready\.text\]/);
+  const sent = await readSrcAsync(
+    "components/assistant-ui/sent-attachment-file.ts",
+  );
+  assert.match(preview, /asFile = \(\) => Promise\.resolve\(source\.file \?\? sentText\(source\)\)/);
+  assert.match(sent, /new File\(\[attachmentBodyText\(source\.text \?\? ""\)\]/);
 });
 
 test("a composer clip reads as a video, not by its .mp4 name as audio", () => {
@@ -476,7 +479,7 @@ test("a sent document shown from its stored text downloads and chats as a .txt",
   );
   assert.match(
     dialog,
-    /downloadFile\(blob, name, contentType \|\| undefined\)/,
+    /new File\(\[blob\], name, \{ type: contentType \|\| blob\.type \}\)/,
   );
 });
 

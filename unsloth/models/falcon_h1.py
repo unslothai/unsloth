@@ -12,6 +12,7 @@
 from .loader_utils import DEFAULT_DEVICE_MAP
 from .llama import *
 from ._cache_kwarg import pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 import os
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
@@ -144,7 +145,9 @@ def FalconH1Attention_fast_forward(
         attention_mask is None and seq_info is not None and not had_cache and window == (-1, -1)
     )
 
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -618,6 +621,9 @@ def _fast_prepare_inputs_for_generation(
     # Overwritten -- has a unique cache type, `FalconHybridMambaAttentionDynamicCache`
     # transformers 5.24 generate passes the cache as `cache`; the fast forward reads past_key_values.
     past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+    input_ids, attention_mask, inputs_embeds, position_ids, cache_position = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds, position_ids, cache_position
+    )
     empty_past_kv = past_key_values is None
 
     # Slice input_ids to unprocessed tokens, except with input_embeds or synced-GPU overflow.

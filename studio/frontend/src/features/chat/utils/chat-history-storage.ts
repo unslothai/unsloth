@@ -26,13 +26,16 @@ import {
   syncChatMessages,
   updateChatProject,
   type ChatThreadWritePatch,
+  type PatchedThreadRecord,
   updateChatThread,
 } from "../api/chat-api";
 import { DEXIE_DB_NAME, db } from "../db";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
   ProjectMemoryMode,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -643,6 +646,8 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
 export type StoredChatThreadReadResult = {
   thread: ThreadRecord | undefined;
   cacheable: boolean;
+  /** The backend was not reached, so what it holds may be newer. */
+  unread?: boolean;
 };
 
 export async function getStoredChatThreadReadResult(
@@ -673,7 +678,7 @@ export async function getStoredChatThreadReadResult(
     });
   } catch (error) {
     if (legacyThread && !isChatThreadDeleted(legacyThread.id)) {
-      return { thread: legacyThread, cacheable: false };
+      return { thread: legacyThread, cacheable: false, unread: true };
     }
     throw error;
   }
@@ -905,6 +910,41 @@ export async function getStoredChatMessage(
   return matchingLegacyMessage;
 }
 
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function orStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  let stop = () => {};
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  return Promise.race([work, stopped]).finally(() => signal.removeEventListener("abort", stop));
+}
+
+/** The whole reply once some client has saved it, else undefined. Retries, then throws: a caller
+ *  that took a failed read for "not saved" would finish a cut reply. */
+export async function getSettledReply(
+  threadId: string,
+  messageId: string,
+  signal?: AbortSignal,
+): Promise<MessageRecord | undefined> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const timeout = wait(10_000).then((): never => {
+        throw new Error("Timed out reading the saved reply");
+      });
+      const read = getStoredChatMessage(threadId, messageId);
+      const saved = await orStopped(Promise.race([read, timeout]), signal);
+      return saved?.metadata?.generationSettled === true ? saved : undefined;
+    } catch (error) {
+      if (attempt === 5 || signal?.aborted) throw error;
+      await orStopped(wait(attempt * 1000), signal);
+    }
+  }
+}
+
 export async function listStoredChatThreads(
   args: ThreadListArgs = {},
 ): Promise<ThreadRecord[]> {
@@ -1018,7 +1058,7 @@ export async function createStoredChatProject(
 
 export async function updateStoredChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   return updateChatProject(projectId, {
     ...patch,
@@ -1036,22 +1076,30 @@ export async function deleteStoredChatProject(
 export async function moveStoredChatItemToProject(
   item: { type: "single" | "compare"; id: string },
   projectId: string | null,
-): Promise<void> {
-  const threadIds =
+): Promise<MovedFiles[]> {
+  const threads: Pick<ThreadRecord, "id" | "projectId">[] =
     item.type === "single"
-      ? [item.id]
-      : (
-          await listStoredChatThreads({
-            pairId: item.id,
-            includeArchived: true,
-          })
-        ).map((thread) => thread.id);
+      ? [{ id: item.id }]
+      : await listStoredChatThreads({ pairId: item.id, includeArchived: true });
 
-  await Promise.all(
-    Array.from(new Set(threadIds)).map((threadId) =>
-      updateStoredChatThread(threadId, { projectId }),
-    ),
-  );
+  const moved: MovedFiles[] = [];
+  const done: typeof threads = [];
+  for (const thread of threads) {
+    try {
+      const files = (await updateStoredChatThread(thread.id, { projectId }))?.movedFiles;
+      if (files) moved.push(files);
+      done.push(thread);
+    } catch (error) {
+      // The files can fail to copy, and the two chats of a comparison stay together.
+      await Promise.allSettled(
+        done.map(({ id, projectId: before }) =>
+          updateStoredChatThread(id, { projectId: before ?? null }),
+        ),
+      );
+      throw error;
+    }
+  }
+  return moved;
 }
 
 // Keyed by payload, not id: a 409 may be a transient generationSeq race.
@@ -1156,6 +1204,7 @@ export async function syncStoredChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;
@@ -1193,7 +1242,7 @@ export async function updateStoredChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: { notify?: boolean; signal?: AbortSignal } = {},
-): Promise<ThreadRecord | undefined> {
+): Promise<PatchedThreadRecord | undefined> {
   if (isThreadIncognito(threadId)) return undefined;
   // Same bound as the following write, or the settings write chain can hang.
   const thread = await ensureStoredChatThread(threadId, undefined, {

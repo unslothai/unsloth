@@ -321,6 +321,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       const { result, remaining } = await clearAllChatsWithToast(
         { deleteFiles: deleteFilesOnClear },
         count,
+        openChatId,
+        (view) => {
+          navigate({ to: "/chat", search: { new: view.newThreadNonce } });
+        },
       );
       setCount(remaining);
       if (result) {

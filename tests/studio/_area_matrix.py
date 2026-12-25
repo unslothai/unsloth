@@ -49,6 +49,7 @@ from urllib.parse import urlparse
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
 MODEL_TS = SRC / "features" / "chat-background" / "model.ts"
+EN_TS = SRC / "i18n" / "locales" / "en.ts"
 CUSTOM_TS = SRC / "features" / "settings" / "stores" / "appearance-custom-store.ts"
 SHORTCUTS_TS = SRC / "features" / "settings" / "lib" / "keyboard-shortcuts.ts"
 SETTINGS_STORE_TS = SRC / "features" / "settings" / "stores" / "settings-dialog-store.ts"
@@ -106,6 +107,10 @@ RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
+
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
 
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
@@ -361,6 +366,37 @@ DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar
 
 LAST = "last|"
 CODE_COPY = "js|(() => { const a = [...document.querySelectorAll('[data-role=\"assistant\"]')].pop(); const pre = a && a.querySelector('pre'); let n = pre; while (n && n !== a && !n.querySelector('button')) n = n.parentElement; return n && n !== a ? n.querySelector('button') : null; })()"
+PANE = '[aria-label="Browser tabs"]'
+# Pre-#24570 builds say "New tab"; long_thread_ab.py still compares against them.
+PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
+PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
+
+
+def surface_title(key: str) -> str:
+    surfaces = re.search(
+        r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
+    )
+    return json.loads(re.search(rf'^      {key}: (".*"),$', surfaces[1], re.M)[1])
+
+
+def pane_tab(key: str, *older: str) -> dict:
+    """`older`: titles of earlier builds, which long_thread_ab.py still compares against."""
+    names = [surface_title(key), *older]
+    tab = f"{PANE} [role=\"tab\"]:is({', '.join(f'[title={json.dumps(n)}]' for n in names)})"
+    return {
+        "setup": ("click", PANE_OPEN),
+        "open": (
+            "click",
+            f"js|[...document.querySelectorAll('section button')].find((b) => {json.dumps(names)}.includes(b.textContent.trim()))",
+        ),
+        "ready": ("sel", tab),
+        "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
+        "gone": ("gone", tab),
+        "teardown": ("click", PANE_CLOSE),
+        "covers": [],
+    }
+
+
 AREAS: dict[str, dict] = {
     "type": {
         "open": ("type", "abcd"),
@@ -461,13 +497,23 @@ AREAS: dict[str, dict] = {
         "gone": ("overlay_gone",),
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
-    "browser_pane": {
-        "open": ("click", 'button[aria-label="New tab"]'),
-        "ready": ("sel", '[aria-label="Browser tabs"]'),
-        "close": ("click", 'button[aria-label="Close browser"]'),
-        "gone": ("gone", '[aria-label="Browser tabs"]'),
-        "covers": ["dropdown-menu-trigger:New tab"],
+    "chat_summary": {
+        "open": ("pclick", "[data-chat-summary-trigger]"),
+        "ready": ("sel", '[data-slot="activity-sidebar"]'),
+        "close": ("pclick", "[data-chat-summary-trigger]"),
+        "gone": ("gone", '[data-slot="activity-sidebar"]'),
+        "covers": ["popover-trigger:Activity"],
     },
+    "browser_pane": {
+        "open": ("click", PANE_OPEN),
+        "ready": ("sel", PANE),
+        "close": ("click", PANE_CLOSE),
+        "gone": ("gone", PANE),
+        "covers": ["dropdown-menu-trigger:Open side panel"],
+    },
+    "pane_activity": pane_tab("activity", "Steps"),
+    "pane_files": pane_tab("files"),
+    "pane_side_chat": pane_tab("side"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -620,9 +666,9 @@ NOT_AREAS = {
     "popover-trigger:Request failed": "the gate's API stub has no model runtime; this chip only shows a failed status call",
     "dropdown-menu-trigger:Open preset list": "inside the run settings panel, measured as run_settings",
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
+    "dropdown-menu-trigger:Attach files or connect apps": "inside the Activity sidebar, measured as chat_summary",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
-    "popover-trigger:Files in this chat": "new in #19172, so the base arm has no control to open; its inventory is built in the chat render every area already measures",
 }
 
 # Keyboard shortcuts (features/settings/lib/keyboard-shortcuts.ts): the area that measures what it
@@ -637,7 +683,14 @@ SHORTCUT_AREAS = {
     "toggleApiMonitor": "api_monitor",
     "renameChat": "rename_chat",
     "openKeyboardShortcuts": "shortcuts_dialog",
+    "openChatFiles": "chat_summary",
     "newBrowserTab": "browser_pane",
+    "reopenBrowserTab": "browser_pane",
+    "openSidePanelActivity": "pane_activity",
+    "openSidePanelPlan": "pane_activity",
+    "openSidePanelFiles": "pane_files",
+    "openSidePanelSideChat": "pane_side_chat",
+    "toggleSidePanel": "browser_pane",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
 }
@@ -702,9 +755,7 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
-        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
-        # inventory is built in the chat render every area measures.
-        "openChatFiles",
+        "openSidePanelChanges",
     ],
 }
 
@@ -867,10 +918,13 @@ class _SpaHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+class AppServer(http.server.ThreadingHTTPServer):
+    # The default of 5 is fewer than a page asks for at once; Windows refuses the rest and the page stays blank.
+    request_queue_size = 128
+
+
 def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist))
-    )
+    server = AppServer(("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist)))
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -1143,6 +1197,39 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+# Set by the app when its one-off syntax warm-up ends (PREWARM_DONE_MARK in grammar-prewarm.ts). That
+# warm-up pauses for a second or more between steps, which looks like rest to wait_quiet.
+WARM_UP_DONE = "unsloth:grammar-prewarm-done"
+
+
+def wait_warm_up(page) -> bool:
+    """Wait for the app's syntax warm-up to end; False if it has not at QUIET_LIMIT_MS."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        page.wait_for_function(
+            "(name) => performance.getEntriesByName(name).length > 0",
+            arg = WARM_UP_DONE,
+            timeout = QUIET_LIMIT_MS,
+        )
+    except PlaywrightTimeout:
+        return False
+    return True
+
+
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1253,6 +1340,21 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        warm = wait_warm_up(page)
+        self.quiet = (
+            wait_quiet(
+                lambda: next(
+                    1000 * m["value"]
+                    for m in metrics.send("Performance.getMetrics")["metrics"]
+                    if m["name"] == "ScriptDuration"
+                ),
+                page.wait_for_timeout,
+            )
+            and warm
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
@@ -1721,7 +1823,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(

@@ -176,6 +176,10 @@ import {
   SaveTemporaryChatMenu,
   TemporaryChatSaveBridge,
 } from "./components/temporary-chat-save";
+import {
+  ActivitySidebar,
+  useActivityDocked,
+} from "./components/activity-sidebar";
 import { ChatFilesBridge, ChatFilesMenu } from "./components/chat-files-menu";
 import { SideChatHost } from "./components/side-chat";
 import { translate, useT } from "@/i18n";
@@ -211,9 +215,14 @@ import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
 } from "./artifacts/store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "./utils/temporary-chat-default";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
-import { McpServersDialogMount } from "./mcp-composer-button";
+import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ChatProjectScopeContext } from "./chat-project-scope";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
@@ -241,10 +250,12 @@ import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
-import { EditProjectDialog } from "./components/lazy-project-dialogs";
+import { Spinner } from "@/components/ui/spinner";
+import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
+  type ExternalProviderConfig,
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
@@ -252,6 +263,7 @@ import {
   providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { checkHardwareOnTyping } from "./hardware-on-typing";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
 import {
@@ -329,6 +341,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
   loadOptionalBool,
@@ -336,6 +349,7 @@ import {
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
   readPendingAttachmentTargetClaim,
+  reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
   rememberedModelPill,
@@ -349,6 +363,14 @@ import {
   refreshContextBreakdown,
 } from "./api/context-breakdown-refresh";
 import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import {
+  adoptCompareSettings,
+  closeCompareSettings,
+  openCompareSettings,
+  refreshCompareSettings,
+  settleCompareSettings,
+  useRunSettingsStore,
+} from "./stores/compare-settings-store";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -371,12 +393,14 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -396,6 +420,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
+import { isAttachedAs } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -481,7 +506,10 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     setInAppLinkHandler(openUrlInBrowser);
     const focusComposer = () => document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
     useBrowserStore.setState({
-      requestEdits: (prompt) => {
+      requestEdits: (prompt, file) => {
+        const composer = aui.composer();
+        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
+        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
@@ -576,6 +604,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         ref={modalRef}
         role="dialog"
         aria-modal={true}
+        data-find-host=""
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
@@ -592,6 +621,12 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
 const ProjectSourcesPanel = lazy(() =>
   import("@/features/rag/components/project-sources-panel").then((module) => ({
     default: module.ProjectSourcesPanel,
+  })),
+);
+
+const ProjectSettingsPanel = lazy(() =>
+  import("@/features/chat/components/project-settings-panel").then((module) => ({
+    default: module.ProjectSettingsPanel,
   })),
 );
 
@@ -795,7 +830,8 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const browserOverlaid = useContext(BrowserOverlaidContext);
+  const compareTabsShown = useBrowserStore((state) => state.chat.startsWith("compare:"));
+  const browserOverlaid = useContext(BrowserOverlaidContext) && compareTabsShown;
   const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
@@ -803,6 +839,9 @@ const SingleContent = memo(function SingleContent({
   const browserFloating =
     useBrowserStore((state) => state.floating) && showBrowserPanel && !browserFullView;
   const browserDocked = showBrowserPanel && !browserFloating;
+  const holdsTypedPages = useBrowserStore((state) =>
+    state.tabs.some((tab) => tab.typedAt !== undefined && tab.chat !== state.chat),
+  );
   const chatDock = useBrowserStore((state) => state.chatDock);
   const chatOnRight =
     useBrowserPrefsStore((state) => state.chatSide === "right") &&
@@ -1088,7 +1127,7 @@ const SingleContent = memo(function SingleContent({
             <div
               ref={setSettingsDockSlot}
               data-run-settings-dock=""
-              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
+              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
             />
           </div>
         </ResizablePanel>
@@ -1157,12 +1196,14 @@ const SingleContent = memo(function SingleContent({
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
+              holdsTypedPages && !showBrowserPanel && "hidden",
             )}
-            style={showBrowserPanel ? { transform: "none" } : undefined}
+            // Easing off the closed state's scale would bounce the docked bar's buttons.
+            style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel ? (
+            {showBrowserPanel || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -1188,6 +1229,7 @@ type CompareModelSelection = {
   ggufVariant?: string;
   isDiffusion?: boolean;
   config?: PerModelConfig;
+  configIsSaved?: boolean;
 };
 
 function modelMatchesDeleted(
@@ -1247,9 +1289,16 @@ function useCompareVariant(pairId: string): {
       setRead({ pairId, state });
     };
     listStoredChatThreads({ pairId })
-      .then((threads) =>
-        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount)),
-      )
+      .then(async (threads) => {
+        // The listing leaves the settings out.
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
+        adoptCompareSettings(
+          pairId,
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+        );
+        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
+      })
       .catch((error) => {
         if (!isExpectedBackgroundChatStorageError(error)) {
           console.error("Could not read a comparison's stored threads", error);
@@ -1292,6 +1341,27 @@ function CompareUnreadable({
   );
 }
 
+function useCompareSettings(pairId: string, ready: boolean): void {
+  const loaded = useChatRuntimeStore((s) => s.settingsHydrated) && ready;
+  const active = useChatActive();
+  useEffect(() => {
+    if (!active) return;
+    openCompareSettings(pairId);
+    return closeCompareSettings;
+  }, [active, pairId]);
+  useEffect(() => {
+    if (!loaded || !active) return;
+    settleCompareSettings(pairId);
+    const refresh = () => void refreshCompareSettings(pairId).catch(() => undefined);
+    const follow = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refresh();
+    };
+    refresh();
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [active, pairId, loaded]);
+}
+
 const CompareContent = memo(function CompareContent({
   pairId,
   projectId,
@@ -1321,6 +1391,7 @@ const CompareContent = memo(function CompareContent({
 }): ReactElement {
   const { state: compareRead, retry: retryCompareRead } =
     useCompareVariant(pairId);
+  useCompareSettings(pairId, compareRead.status === "ready");
 
   if (compareRead.status === "unreadable") {
     return <CompareUnreadable onRetry={retryCompareRead} />;
@@ -1445,10 +1516,12 @@ function useCompareReloadReadiness(pairId: string): (pane: string) => void {
 /** Flex, not grid: grid 1fr rows caused autoscroll resize thrash on breakpoint crossings. */
 function CompareShell({
   handlesRef,
+  projectId,
   children,
   composer,
 }: {
   handlesRef: CompareHandles;
+  projectId?: string | null;
   children: ReactElement;
   composer: ReactElement;
 }): ReactElement {
@@ -1467,7 +1540,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
+          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+            {/* The panes have their own provider; the shared composer sits outside them. */}
+            <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
+          </div>
         </div>
       </div>
     </CompareHandlesProvider>
@@ -1585,6 +1661,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -1683,6 +1760,7 @@ function GeneralCompareHeader({
   onValueChange: (
     id: string,
     meta: ModelSelectorChangeMeta,
+    configIsSaved?: boolean,
   ) => void;
   onFoldersChange?: () => void;
   onModelsChange?: (deletedModel?: DeletedModelRef) => void;
@@ -1698,6 +1776,7 @@ function GeneralCompareHeader({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: (id, meta) => {
         // A plain pick runs with the model's saved settings; Run settings' own config wins.
@@ -1708,6 +1787,7 @@ function GeneralCompareHeader({
         onValueChange(
           id,
           remembered?.remembered ? { ...meta, config: remembered.config } : meta,
+          remembered?.remembered,
         );
         setSelectorOpen(false);
       },
@@ -1753,7 +1833,7 @@ function GeneralCompareHeader({
   return (
     <div
       className={cn(
-        "pointer-events-none relative z-40 flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-start gap-2 bg-background pt-[var(--studio-chat-header-padding-top,11px)] compare-pane-header",
+        "pointer-events-none relative z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 bg-background pt-[var(--studio-chat-header-padding-top,11px)] compare-pane-header",
         side === "left"
           ? pinned
             ? "pl-12 pr-3 md:pl-2"
@@ -1918,8 +1998,13 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               ),
             isLoading: () => isLoadingPick(store().loadingModelPick, sel),
             cancelLoad: () => void cancelPaneModelLoad(),
-            load: () =>
-              loadPaneModel({
+            load: () => {
+              const readLocal = () =>
+                sel.config ??
+                resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null)
+                  .config;
+              const edited = sel.configIsSaved ? undefined : sel.config;
+              return loadPaneModel({
                 id: sel.id,
                 isLora: sel.isLora,
                 ggufVariant: sel.ggufVariant,
@@ -1927,16 +2012,26 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
                   ? { isGguf: true }
                   : {}),
                 isDiffusion: sel.isDiffusion,
-                config:
-                  sel.config ??
-                  resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null)
-                    .config,
+                config: edited,
+                loadConfig: edited
+                  ? undefined
+                  : async () => {
+                      const config = await resolvePickConfig(
+                        sel.id,
+                        sel.id,
+                        sel.ggufVariant,
+                        readLocal,
+                      );
+                      signal.throwIfAborted();
+                      return config ?? readLocal();
+                    },
                 keepSpeculative: true,
                 throwOnError: true,
                 previousConfig: currentRuntimePerModelConfig({
                   includeMaxSeqLength: true,
                 }),
-              }),
+              });
+            },
           },
           signal,
         );
@@ -2004,6 +2099,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -2048,13 +2144,14 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               value={model1.id}
               selectedConfig={model1.config}
               selectedGgufVariant={model1.ggufVariant}
-              onValueChange={(id, meta) =>
+              onValueChange={(id, meta, configIsSaved) =>
                 setModel1({
                   id,
                   isLora: meta.isLora,
                   ggufVariant: meta.ggufVariant,
                   isDiffusion: meta.isDiffusion,
                   config: meta.config,
+                  configIsSaved,
                 })
               }
               onFoldersChange={onFoldersChange}
@@ -2084,13 +2181,14 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               value={model2.id}
               selectedConfig={model2.config}
               selectedGgufVariant={model2.ggufVariant}
-              onValueChange={(id, meta) =>
+              onValueChange={(id, meta, configIsSaved) =>
                 setModel2({
                   id,
                   isLora: meta.isLora,
                   ggufVariant: meta.ggufVariant,
                   isDiffusion: meta.isDiffusion,
                   config: meta.config,
+                  configIsSaved,
                 })
               }
               onFoldersChange={onFoldersChange}
@@ -2216,7 +2314,7 @@ function ProjectLanding({
   projectName: string;
   items: SidebarItem[];
   newThreadNonce: string;
-  rotateNewThreadNonce: () => void;
+  rotateNewThreadNonce: () => string;
   dataLoaded: boolean;
   // The provider is hoisted above the view switch, so its owner reports reload readiness down.
   runtimeReady: boolean;
@@ -2231,7 +2329,7 @@ function ProjectLanding({
   const [initialActiveThreadId] = useState(
     () => useChatRuntimeStore.getState().activeThreadId,
   );
-  const [projectTab, setProjectTab] = useState<"chats" | "sources" | "files">(() =>
+  const [projectTab, setProjectTab] = useState<"chats" | "sources" | "files" | "settings">(() =>
     hasProjectSourcesPending(projectId) ? "sources" : "chats",
   );
   // Drop the marker once committed: React may replay the initializer above.
@@ -2261,7 +2359,6 @@ function ProjectLanding({
     title: string;
   } | null>(null);
 
-  const [editingProject, setEditingProject] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
   const createCustomSection = useSidebarOrganizationStore((s) => s.createCustomSection);
   const fileProjectInSection = useFileProjectInSection();
@@ -2281,6 +2378,7 @@ function ProjectLanding({
       await deleteChatProject(projectId, { deleteFiles });
       notifyChatHistoryUpdated();
       useChatRuntimeStore.getState().setActiveProjectId(null);
+      applyTemporaryChatDefault();
       navigate({ to: "/chat", search: { new: createThreadNonce() } });
     } catch (err) {
       toast.error(translate("projectsPage.deleteProjectFailed"), {
@@ -2293,7 +2391,7 @@ function ProjectLanding({
     useChatRuntimeStore.getState().setActiveThreadId(null);
     useChatRuntimeStore.getState().setContextUsage(null);
     setPendingNewThreadId(null);
-    rotateNewThreadNonce();
+    settleCarriedDraft(projectId, rotateNewThreadNonce());
     setRenamingId(null);
     setPendingRename(null);
   }, [projectId, rotateNewThreadNonce]);
@@ -2565,11 +2663,12 @@ function ProjectLanding({
           className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-y-auto px-5"
           style={
             {
-              ["--thread-max-width" as string]: "48rem",
+              ["--thread-max-width" as string]: "var(--custom-chat-max-width, 48rem)",
+              ["--thread-content-max-width" as string]: "var(--custom-chat-max-width, 46rem)",
             } as CSSProperties
           }
         >
-          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col pt-[calc(120px*var(--ui-space-scale,1))] pb-14">
+          <div className="mx-auto flex w-full max-w-[var(--custom-chat-max-width,calc(44rem*var(--ui-space-scale,1)))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
             <div className="mb-12 flex items-center gap-4">
               <span className="flex size-13 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                 <HugeiconsIcon
@@ -2586,7 +2685,7 @@ function ProjectLanding({
                   <div className="-ml-2.5 flex max-w-full min-w-0">
                     <ProjectFolderChip
                       project={currentProject}
-                      onChange={() => setEditingProject(true)}
+                      onChange={() => openProjectSettings(projectId, true)}
                     />
                   </div>
                 )}
@@ -2610,7 +2709,7 @@ function ProjectLanding({
                 <ProjectMenuItems
                   project={{ id: projectId, name: projectName }}
                   chatCount={items.length}
-                  onEdit={() => setEditingProject(true)}
+                  onEdit={() => openProjectSettings(projectId)}
                   onDelete={() => openProjectDelete()}
                   onNewSection={() => setCreatingSection(true)}
                   subClassName="unsloth-plus-menu"
@@ -2623,12 +2722,12 @@ function ProjectLanding({
               placeholder={t("chatPage.project.newChatIn", { name: projectName })}
             />
 
-            <div className="mt-9 flex items-center gap-2">
+            <div className="mt-9 flex flex-wrap items-center gap-2 max-sm:gap-1">
               <button
                 type="button"
                 onClick={() => setProjectTab("chats")}
                 data-active={projectTab === "chats"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.chats")}
               </button>
@@ -2636,7 +2735,7 @@ function ProjectLanding({
                 type="button"
                 onClick={() => setProjectTab("sources")}
                 data-active={projectTab === "sources"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.sources")}
               </button>
@@ -2644,16 +2743,24 @@ function ProjectLanding({
                 type="button"
                 onClick={() => setProjectTab("files")}
                 data-active={projectTab === "files"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.files")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProjectTab("settings")}
+                data-active={projectTab === "settings"}
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+              >
+                {t("shell.navigation.settings")}
               </button>
             </div>
 
             {projectTab === "sources" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingSources")}
                   </div>
                 }
@@ -2663,7 +2770,7 @@ function ProjectLanding({
             ) : projectTab === "files" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingFiles")}
                   </div>
                 }
@@ -2672,6 +2779,22 @@ function ProjectLanding({
                   key={`${currentProject?.workingFolder ?? ""}|${currentProject?.workingFolderStatus ?? ""}`}
                   projectId={projectId}
                 />
+              </Suspense>
+            ) : projectTab === "settings" ? (
+              <Suspense
+                fallback={
+                  <div className="mt-8 flex justify-center rounded-2xl bg-muted/30 px-6 py-10">
+                    <Spinner className="size-4" />
+                  </div>
+                }
+              >
+                {currentProject && (
+                  <ProjectSettingsPanel
+                    project={currentProject}
+                    className="mt-8 pb-16"
+                    onDelete={openProjectDelete}
+                  />
+                )}
               </Suspense>
             ) : (
               <div className="mt-8 flex flex-col gap-1">
@@ -2945,16 +3068,6 @@ function ProjectLanding({
           }
         }}
       />
-      <EditProjectDialog
-        project={active && editingProject ? (currentProject ?? null) : null}
-        onOpenChange={(open) => {
-          if (!open) setEditingProject(false);
-        }}
-        onDelete={() => {
-          setEditingProject(false);
-          openProjectDelete();
-        }}
-      />
       <AlertDialog
         open={active && deletingProject}
         onOpenChange={(open) => {
@@ -3036,6 +3149,25 @@ const ContextPanel = lazy(() =>
 );
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
+/** The switch of a connected model: the user's answer, else what the server's template does by itself. */
+function connectionPreserveThinking(
+  provider: ExternalProviderConfig | null | undefined,
+  modelId: string | null | undefined,
+) {
+  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  return {
+    supportsPreserveThinking: supported,
+    preserveThinking: resolvePreserveThinkingOnLoad({
+      supports_preserve_thinking: supported,
+      preserve_thinking_default: resolveModelCatalogEntry(
+        provider?.providerType,
+        modelId,
+        provider ?? undefined,
+      )?.preserveThinking,
+    }),
+  };
+}
+
 export function ChatPage({
   search,
   active,
@@ -3111,6 +3243,7 @@ export function ChatPage({
       .then((thread) => {
         if (canceled || thread) return;
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
         });
@@ -3297,7 +3430,7 @@ export function ChatPage({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(currentProjectId);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!currentProjectId && newChatsStartTemporary());
     navigate({
       to: "/chat",
       search: currentProjectId
@@ -3450,7 +3583,7 @@ export function ChatPage({
   const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
     modelAutoCompactPercent(s, s.params.checkpoint),
   );
-  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
+  const chatMaxTokens = useRunSettingsStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -3562,6 +3695,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3584,6 +3718,7 @@ export function ChatPage({
           : state.reasoningEffort,
       pinned: pinnedEffort,
       restore: pinnedEffort === null,
+      chosen: reasoningEffortSaved(),
     });
     // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
@@ -3666,7 +3801,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: null,
+      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -3675,10 +3810,7 @@ export function ChatPage({
             : adoptedThinking
           : true
         : adoptedThinking,
-      supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
-      preserveThinking: resolvePreserveThinkingOnLoad({
-        supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
-      }),
+      ...connectionPreserveThinking(provider, selection.modelId),
       supportsTools: supportsStudioToolsHere,
       deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
         .deepResearchEnabled,
@@ -3696,6 +3828,7 @@ export function ChatPage({
     // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
     // model, and hydration refreshes what it reads, so it has to be applied last.
   }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  useEffect(() => checkHardwareOnTyping(), []);
   // Re-read media readiness on activation, load settle, eject, and after an image tool restores chat.
   useEffect(() => {
     let disposed = false;
@@ -3757,6 +3890,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3790,6 +3924,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3797,8 +3932,13 @@ export function ChatPage({
       },
     );
     useChatRuntimeStore.setState(
-      reasoningFieldsAfterCatalogRefresh(useChatRuntimeStore.getState(), caps),
+      reasoningFieldsAfterCatalogRefresh(
+        useChatRuntimeStore.getState(),
+        caps,
+        reasoningEffortSaved(),
+      ),
     );
+    useChatRuntimeStore.setState(connectionPreserveThinking(provider, selection.modelId));
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
       checkpoint: inferenceCheckpoint,
@@ -3811,21 +3951,32 @@ export function ChatPage({
     return Boolean(inferenceCheckpoint) && !isExternalModel;
   }, [inferenceCheckpoint, isExternalModel]);
 
+  const leftChat = useRef<string | null>(null);
   useEffect(() => {
+    const chat = search.thread ?? search.compare ?? "";
+    if (!active) {
+      leftChat.current = chat;
+      return;
+    }
+    // Another chat opened from another page must not show the project left behind.
+    if (leftChat.current !== null && leftChat.current !== chat && !search.project) {
+      setCurrentProjectId(null);
+    }
+    leftChat.current = null;
     let canceled = false;
 
     async function resolveProjectId(): Promise<void> {
       if (search.project) {
         setCurrentProjectId(search.project);
         useChatRuntimeStore.getState().setActiveProjectId(search.project);
-        return;
       }
 
       if (search.thread) {
         const thread = await getStoredChatThread(search.thread).catch(
           () => null,
         );
-        if (!canceled) {
+        // Back can return to an address from before the chat moved.
+        if (!canceled && (thread || !search.project)) {
           const projectId = thread?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3838,7 +3989,7 @@ export function ChatPage({
           pairId: search.compare,
           includeArchived: true,
         }).catch(() => []);
-        if (!canceled) {
+        if (!canceled && (threads.length > 0 || !search.project)) {
           const projectId = threads[0]?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3846,6 +3997,7 @@ export function ChatPage({
         return;
       }
 
+      if (search.project) return;
       setCurrentProjectId(null);
       useChatRuntimeStore.getState().setActiveProjectId(null);
     }
@@ -3854,7 +4006,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [search.compare, search.project, search.thread]);
+  }, [active, search.compare, search.project, search.thread]);
 
   const chatSearch = useRef(search);
   chatSearch.current = search;
@@ -3863,6 +4015,7 @@ export function ChatPage({
       useChatRuntimeStore.subscribe((now, before) => {
         const { thread, compare, new: draft, project } = chatSearch.current;
         if (
+          !active ||
           now.activeProjectId === before.activeProjectId ||
           now.activeThreadId === null ||
           now.activeThreadId !== before.activeThreadId ||
@@ -3872,7 +4025,7 @@ export function ChatPage({
           return;
         }
         setCurrentProjectId(now.activeProjectId);
-        if (active && project && project !== now.activeProjectId) {
+        if (project && project !== now.activeProjectId) {
           void navigate({
             to: "/chat",
             search: { ...chatSearch.current, project: now.activeProjectId ?? undefined },
@@ -3932,7 +4085,9 @@ export function ChatPage({
     createThreadNonce(),
   );
   const rotateProjectNewThreadNonce = useCallback(() => {
-    setProjectNewThreadNonce(createThreadNonce());
+    const nonce = createThreadNonce();
+    setProjectNewThreadNonce(nonce);
+    return nonce;
   }, []);
 
   useEffect(() => {
@@ -3942,7 +4097,10 @@ export function ChatPage({
     }
   }, [view, incognito, setIncognito]);
 
-  const browserOpen = useBrowserStore((state) => state.open);
+  // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
+  const browserOpen = useBrowserStore(
+    (state) => state.open && (view.mode !== "compare" || state.chat === `compare:${view.pairId}`),
+  );
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;
@@ -4640,6 +4798,7 @@ export function ChatPage({
           selectedProvider?.providerType,
           selectedExternal?.modelId,
           {
+            id: selectedProvider?.id,
             isReasoningProvider: selectedProvider?.isReasoningModel === true,
             baseUrl: selectedProvider?.baseUrl ?? null,
             apiType: selectedProvider?.apiType,
@@ -4751,7 +4910,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: null,
+          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff
@@ -4760,10 +4919,7 @@ export function ChatPage({
                 : adoptedThinking
               : true
             : adoptedThinking,
-          supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          preserveThinking: resolvePreserveThinkingOnLoad({
-            supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
-          }),
+          ...connectionPreserveThinking(selectedProvider, selectedExternal?.modelId),
           supportsTools: supportsStudioToolsHere,
           supportsBuiltinWebSearch,
           supportsBuiltinCodeExecution,
@@ -5114,6 +5270,7 @@ export function ChatPage({
   const exitCompare = useCallback(() => {
     // the composer and menu exit paths rely on the last non-compare view.
     const saved = viewBeforeCompareRef.current ?? lastNonCompareViewRef.current;
+    if (!saved?.thread && !saved?.project) applyTemporaryChatDefault();
     // direct compare URLs have no saved view, so return to a fresh chat.
     if (!saved) {
       navigate({ to: "/chat" });
@@ -5284,6 +5441,7 @@ export function ChatPage({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: handleModelPickerChange,
       eject: handleEject,
@@ -5613,13 +5771,74 @@ export function ChatPage({
     view.mode === "single" || view.mode === "project" ? (
       <BrowserToggleButton
         active={active}
-        hideWhenOpen={hasConversationLayout || showBrowserOverlay}
-        holdWhileOpening={!IMMEDIATE_CONTEXT_PANEL && !showBrowserOverlay}
-        layoutControls={hasConversationLayout}
+        besideChat={hasConversationLayout}
+        overlaid={showBrowserOverlay}
       />
     ) : null;
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
-  const panelToggleInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
+  const activityDocked = useActivityDocked() && active && hasConversationLayout;
+  const showContextMeter =
+    showContextWindowUsage &&
+    (view.mode === "single" ||
+      (view.mode === "project" && activeThreadId != null)) &&
+    Boolean(contextUsage || contextWindowKnown);
+  const actionsInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
+  const panelOnRight = useBrowserPrefsStore((state) => state.chatSide !== "right");
+  const panelDocked = useBrowserStore((state) => state.open && !state.floating);
+  const headerActions = (
+    <>
+      {view.mode === "single" && incognito ? (
+        <SaveTemporaryChatMenu
+          className="mr-[calc(6px*var(--ui-space-scale,1))]"
+          onDiscard={toggleIncognito}
+        />
+      ) : null}
+      {view.mode === "single" ||
+      (view.mode === "project" && projectChatShownId != null) ? (
+        <ChatFilesMenu />
+      ) : null}
+      {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
+      {view.mode === "single" && (
+        <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
+      )}
+    </>
+  );
+  const researchToggle =
+    view.mode === "single" &&
+    latestResearchRunId &&
+    latestResearchRunStatus ? (
+      <Tooltip>
+        <TooltipPrimitive.Trigger asChild={true}>
+          <button
+            type="button"
+            onClick={() => {
+              if (researchShown) {
+                if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
+                closeResearchPanel();
+                return;
+              }
+              setSettingsOpen(false);
+              openResearchPanel(latestResearchRunId);
+            }}
+            className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
+            aria-label={t("chatPage.openResearchActivity")}
+            aria-pressed={researchShown}
+          >
+            <HugeiconsIcon
+              icon={Telescope02Icon}
+              className="size-icon"
+              strokeWidth={1.75}
+            />
+            {!['completed', 'failed', 'cancelled'].includes(latestResearchRunStatus) ? (
+              <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
+            ) : null}
+          </button>
+        </TooltipPrimitive.Trigger>
+        <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          {t("chatPage.researchActivity")}
+        </TooltipContent>
+      </Tooltip>
+    ) : null;
 
   const modelInfoRepoId =
     view.mode !== "compare" && activeModelConfig && !modelLoading
@@ -5633,14 +5852,13 @@ export function ChatPage({
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
       {active && <BypassPermissionsConfirmDialog />}
       {active && <RootSandboxSetupDialog />}
-      {/* Mounted always: its chord must work before MCP is on, and it closes itself on route change. */}
-      <McpServersDialogMount />
+      <AppsPageShortcut />
       <div
         ref={trackThreadScroll}
         data-thread-scroll-host=""
@@ -5652,13 +5870,13 @@ export function ChatPage({
           <div
             aria-hidden
             data-side-panel-inset=""
-            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
+            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5667,10 +5885,10 @@ export function ChatPage({
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0 pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
-          <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className="group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1">
+          <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
             {isTauri && !isMobile && !pinned && view.mode !== "compare" && (
               <Button
                 type="button"
@@ -5790,26 +6008,10 @@ export function ChatPage({
             ) : null}
           </div>
           <div data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto flex min-w-min max-w-max grow basis-0 items-center gap-1 *:shrink-0">
-            {showContextWindowUsage &&
-            (view.mode === "single" ||
-              (view.mode === "project" && activeThreadId != null)) &&
-            (contextUsage || contextWindowKnown) ? (
+            {showContextMeter && !activityDocked ? (
               <div ref={setContextMeterHost} className="contents" />
             ) : null}
-            {view.mode === "single" && incognito ? (
-              <SaveTemporaryChatMenu
-                className="mr-[calc(6px*var(--ui-space-scale,1))]"
-                onDiscard={toggleIncognito}
-              />
-            ) : null}
-            {view.mode === "single" ||
-            (view.mode === "project" && projectChatShownId != null) ? (
-              <ChatFilesMenu />
-            ) : null}
-            {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
-            {view.mode === "single" && (
-              <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
-            )}
+            {actionsInSettings ? null : headerActions}
             {settingsOpen && !isCompactLayout && !settingsDockTaken ? null : (
             <Tooltip>
               <TooltipPrimitive.Trigger asChild={true}>
@@ -5844,42 +6046,13 @@ export function ChatPage({
               </TooltipContent>
             </Tooltip>
             )}
-            {view.mode === "single" &&
-            latestResearchRunId &&
-            latestResearchRunStatus ? (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (researchShown) {
-                        if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
-                        closeResearchPanel();
-                        return;
-                      }
-                      setSettingsOpen(false);
-                      openResearchPanel(latestResearchRunId);
-                    }}
-                    className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
-                    aria-label={t("chatPage.openResearchActivity")}
-                    aria-pressed={researchShown}
-                  >
-                    <HugeiconsIcon
-                      icon={Telescope02Icon}
-                      className="size-icon"
-                      strokeWidth={1.75}
-                    />
-                    {!['completed', 'failed', 'cancelled'].includes(latestResearchRunStatus) ? (
-                      <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
-                    ) : null}
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-                  {t("chatPage.researchActivity")}
-                </TooltipContent>
-              </Tooltip>
+            {actionsInSettings ? null : researchToggle}
+            {panelToggle && !actionsInSettings ? (
+              <span
+                aria-hidden={true}
+                className="-ms-1 w-[max(0px,calc(34px*var(--ui-space-scale,1)-var(--studio-side-panel-width,0px)))]"
+              />
             ) : null}
-            {panelToggleInSettings ? null : panelToggle}
           </div>
         </div>
 
@@ -5894,10 +6067,18 @@ export function ChatPage({
             className={
               baseBackgrounded
                 ? "hidden"
-                : "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden"
+                : "flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden"
             }
             inert={baseBackgrounded || undefined}
           >
+            <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
+            {activityDocked ? (
+              <div className="absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
+                {showContextMeter ? (
+                  <div ref={setContextMeterHost} className="contents" />
+                ) : null}
+              </div>
+            ) : null}
             <BrowserOverlaidContext.Provider value={baseBackgrounded}>
             <ChatActiveContext.Provider value={active && !baseBackgrounded}>
               <ChatRuntimeProvider
@@ -6025,6 +6206,8 @@ export function ChatPage({
               </ChatRuntimeProvider>
             </ChatActiveContext.Provider>
             </BrowserOverlaidContext.Provider>
+            </div>
+            {activityDocked ? <ActivitySidebar /> : null}
           </div>
         ) : null}
         {view.mode === "compare" ? (
@@ -6044,7 +6227,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} />
+        <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
@@ -6063,9 +6246,19 @@ export function ChatPage({
         ) : null}
       </div>
 
+      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
-        panelToggle={panelToggleInSettings ? panelToggle : null}
+        chatKey={nativeAttachmentTargetKey}
+        actionsBefore={actionsInSettings ? headerActions : null}
+        actionsAfter={
+          actionsInSettings ? (
+            <>
+              {researchToggle}
+              {panelToggle ? <span aria-hidden={true} className="size-[calc(30px*var(--ui-space-scale,1))]" /> : null}
+            </>
+          ) : null
+        }
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}
@@ -6110,6 +6303,16 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      </ChatProjectScopeContext.Provider>
+      {panelToggle ? (
+        <div
+          data-wallpaper-chrome-controls=""
+          data-chat-header-actions={actionsInSettings || (panelDocked && panelOnRight) ? undefined : ""}
+          className="pointer-events-none absolute top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))] right-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] z-50 flex *:pointer-events-auto"
+        >
+          {panelToggle}
+        </div>
+      ) : null}
     </div>
     </ComposerModelPickerContext.Provider>
     </ChatComposerFocusableContext.Provider>

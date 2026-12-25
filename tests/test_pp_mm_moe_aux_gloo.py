@@ -21,6 +21,7 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_pp_moe_aux_gloo import _float64_balancing_loss  # noqa: E402
 from test_pp_native_gloo import _load  # noqa: E402
 
 pytest.importorskip("transformers.models.qwen3_5_moe")
@@ -163,6 +164,11 @@ def batch(family, bsz = 4):
 
 
 def _reference(model, ids, labels, mask, n_mb, steps):
+    with _float64_balancing_loss(model):
+        return _accumulate(model, ids, labels, mask, n_mb, steps)
+
+
+def _accumulate(model, ids, labels, mask, n_mb, steps):
     """The wrapper's forward per micro-batch (lm loss + text_config coef x its load-balancing loss)."""
     opt = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad], lr = 1e-2, foreach = False
@@ -232,7 +238,8 @@ def _case_parity(
                     missing.append(name)
                     continue
                 owned.append(name)
-                err = float((p.grad - want).abs().max() / want.abs().max().clamp_min(1e-12))
+                # Gradients below 1e-5 (A_log, dt_bias) are float32 noise at this relative tolerance.
+                err = float((p.grad - want).abs().max() / want.abs().max().clamp_min(1e-5))
                 worst = max(worst, err)
         opt.step()
         opt.zero_grad(set_to_none = True)
@@ -296,6 +303,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     finished = False
     try:
         torch.save(CASES[case](rank, world, tmp, **kwargs), os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()

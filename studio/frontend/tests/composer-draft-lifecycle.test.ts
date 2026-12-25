@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 
@@ -87,6 +87,7 @@ async function harness(
     nextTimer = 0,
     attachmentId = 0;
   let dirty = false;
+  let heldSendDrops = 0;
   let effects: Array<{ slot: Effect; setup: () => void | (() => void) }> = [];
   const composer = {
     getState: () => ({
@@ -122,8 +123,13 @@ async function harness(
     INCOGNITO_DRAFT_SCOPE: "\0incognito",
     temporaryQueryDraft: (key: string) => temporary.get(key) ?? "",
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
-    pastedTextOf: (file?: Attachment["file"]) => file?.paste,
+    draftQueryId: null,
+    draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
+    keepDraftFiles: () => Promise.resolve(),
+    useDraftFiles: () => {},
+    setDraftFilesRestoring: () => {},
+    cancelHeldSend: () => void heldSendDrops++,
     aui: {
       composer: () => composer,
       threadListItem: () => ({
@@ -199,6 +205,7 @@ async function harness(
     drafts,
     session,
     temporary,
+    heldSendDrops: () => heldSendDrops,
     update,
     async type(text: string) {
       await update({ text });
@@ -262,6 +269,19 @@ for (const flushed of [false, true]) {
     );
   });
 }
+
+test("a draft edited in Compare drops the send held for this one", async (t) => {
+  const h = await harness({ share: true });
+  t.after(h.close);
+  await h.type("waiting for the transcript");
+  h.drafts.publishDraft("waiting for the transcript", Symbol("compare"));
+  await h.update();
+  assert.equal(h.heldSendDrops(), 0);
+  h.drafts.publishDraft("something else", Symbol("compare"));
+  await h.update();
+  assert.equal(h.props.text, "something else");
+  assert.equal(h.heldSendDrops(), 1);
+});
 
 test("enabling sharing in New chat adopts text and pastes before the debounce", async (t) => {
   const h = await harness();

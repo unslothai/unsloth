@@ -362,10 +362,13 @@ def test_measured_plans_fit_their_budget_and_keep_at_least_as_many_blocks(h3i, m
 
 
 @pytest.fixture
-def pin_failure(monkeypatch):
+def pin_failure(h3i, monkeypatch):
     """Pinned streamer failing on CPU after moving new blocks to host: a card's pinning-error path."""
-    from core.inference import diffusion_offload_prefetch as op
+    from core.inference import diffusion_memory, diffusion_offload_prefetch as op
 
+    # With little free RAM the demotion is refused before anything is pinned.
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: 100.0)
+    monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda *a, **k: 100 * 1024)
     monkeypatch.setattr(op, "_list_stream_refusal", lambda device: None)
     seen = []
     real = op._module_device

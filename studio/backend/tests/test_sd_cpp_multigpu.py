@@ -19,6 +19,8 @@ from core.inference import sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -186,7 +188,7 @@ def test_one_card_and_the_kill_switch_carry_no_selection(monkeypatch):
 
 def _sparse(path: Path, mib: int) -> str:
     with open(path, "wb") as f:
-        f.truncate(mib << 20)
+        extend_sparse(f, mib << 20)
     return str(path)
 
 

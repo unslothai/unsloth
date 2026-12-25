@@ -26,6 +26,7 @@ sys.modules.setdefault("structlog", _structlog_stub)
 if not hasattr(sys.modules["structlog"], "get_logger"):
     sys.modules["structlog"].get_logger = _structlog_stub.get_logger
 
+from core.inference import llama_cpp  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 import time
 
@@ -2198,3 +2199,120 @@ class TestALoadReportsTheRejectedTemplate:
         lines = [f"load_tensors: layer {i} assigned to device CPU" for i in range(120)]
         summary = self._load_error(tmp_path, lines + ["GGML_ASSERT(ctx->device != nil) failed"])
         assert "GGUF file is valid" in summary
+
+
+class TestWindowsVirtualMemory:
+    _GPU = (
+        "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 18570.95 MiB on device 0: "
+        "cudaMalloc failed: out of memory\n"
+        "llama_model_load: error loading model: unable to allocate CUDA0 buffer\n"
+        "llama_model_load_from_file_impl: failed to load model"
+    )
+    _HOST = (
+        "ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 32839303168\n"
+        "llama_model_load: error loading model: unable to allocate CUDA_Host buffer"
+    )
+    _BAD_ALLOC = "llama_model_load: error loading model: bad allocation"
+    _PAGING = (
+        "llama_model_load: error loading model: MapViewOfFile failed: "
+        "The paging file is too small for this operation to complete."
+    )
+    _NO_ERROR = (
+        "resolve_fused_ops: resolving fused top-k mask support:\n"
+        "resolve_fused_ops: fused top-k mask enabled"
+    )
+
+    @pytest.fixture(autouse = True)
+    def _windows(self, monkeypatch):
+        monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
+
+    @staticmethod
+    def summary(
+        output,
+        rc = 1,
+        low = None,
+    ):
+        msg = _classify(output, "C:/m/model.gguf", "local/m", rc, commit_low_mib = low)
+        assert not output or output.splitlines()[-1] in msg
+        return msg.split("\n\n")[0]
+
+    @pytest.mark.parametrize(
+        ("output", "rc", "low"),
+        [
+            (_PAGING, 1, None),
+            (_PAGING, 1, 60_000),
+            (_HOST, 1, None),
+            (_HOST, 1, 12_000),
+            (_BAD_ALLOC, 1, None),
+            (_BAD_ALLOC, 1, 16),
+            ("terminate called after throwing an instance of 'std::bad_alloc'", 3, 600),
+            (_GPU, 1, 16),
+            (_GPU, 1, 9_000),
+            (_NO_ERROR, 0xC0000017, None),
+            (_NO_ERROR, 0xC000012D - 2**32, None),
+        ],
+    )
+    def test_a_load_out_of_commit_names_the_page_file(self, output, rc, low):
+        summary = self.summary(output, rc, low)
+        assert summary.startswith("Windows ran out of virtual memory while loading the model.")
+        assert "page file to automatic or make it larger" in summary
+        assert "close other programs, or choose a smaller model" in summary
+        assert "GGUF" not in summary
+        assert len(summary) < 260
+
+    @pytest.mark.parametrize("low", [None, 25_000])
+    def test_a_full_card_with_free_commit_keeps_its_message(self, low):
+        assert self.summary(self._GPU, 1, low).startswith("Couldn't allocate memory.")
+
+    @pytest.mark.parametrize("output", [_BAD_ALLOC, _HOST])
+    def test_a_refused_allocation_with_ample_commit_still_points_at_the_file(self, output):
+        assert "Check that the GGUF file is valid" in self.summary(output, 1, 60_000)
+
+    def test_an_exit_without_an_error_names_both_causes_only_when_commit_was_low(self):
+        low = self.summary(self._NO_ERROR, 1, 16)
+        assert "only 0.0 GB of virtual memory free" in low
+        assert "page file to automatic" in low
+        assert low.endswith("check that the GGUF file is valid.")
+        for free in (None, 30_000):
+            assert "virtual memory" not in self.summary(self._NO_ERROR, 1, free)
+        assert "virtual memory" not in self.summary("error: something else went wrong", 1, 16)
+
+    def test_a_damaged_file_is_named_even_when_commit_was_low(self):
+        out = "gguf_init_from_file_impl: tensor data is not within the file bounds"
+        assert "incomplete or damaged" in self.summary(out, 1, 16)
+
+    @pytest.mark.parametrize("output", [_PAGING, _BAD_ALLOC, _GPU, _NO_ERROR])
+    def test_other_systems_keep_their_messages(self, monkeypatch, output):
+        monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
+        assert "virtual memory" not in self.summary(output, 1, 16)
+
+    @pytest.mark.parametrize(
+        ("readings", "low"),
+        [
+            ([(53_619, 0), (587, 0), (None, 0), (60_000, 0)], 587),
+            ([(20_000, 40_000), (600, 40_000), (8_000, 30_000)], 38_000),
+            ([(9_000, None)], 9_000),
+            ([(None, 40_000)], None),
+        ],
+    )
+    def test_the_lowest_commit_room_of_a_load_is_kept(self, monkeypatch, readings, low):
+        backend = LlamaCppBackend.__new__(LlamaCppBackend)
+        for free, growth in readings:
+            state = None if growth is None else llama_cpp._WindowsPagefile("system", growth)
+            monkeypatch.setattr(
+                llama_cpp, "_windows_host_commit_headroom_mib", lambda free = free: free
+            )
+            monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda state = state: state)
+            backend._note_load_commit()
+        assert backend._load_commit_low_mib == low
+
+    @pytest.mark.skipif(sys.platform != "win32", reason = "reads the real Windows commit")
+    def test_the_real_commit_is_read(self, monkeypatch):
+        from core.inference.diffusion_memory import _windows_commit_headroom_mib
+
+        monkeypatch.setattr(
+            llama_cpp, "_windows_host_commit_headroom_mib", _windows_commit_headroom_mib
+        )
+        backend = LlamaCppBackend.__new__(LlamaCppBackend)
+        backend._note_load_commit()
+        assert backend._load_commit_low_mib > 0

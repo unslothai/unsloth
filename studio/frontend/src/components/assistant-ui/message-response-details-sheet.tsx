@@ -131,6 +131,7 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   render_html: "Canvas",
   render_openui: "Interface",
   ask_user: "Question",
+  connect_app: "Connect an app",
 };
 
 function uniqueValues(values: string[]): string[] {

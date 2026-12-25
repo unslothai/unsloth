@@ -181,6 +181,15 @@ def test_the_tiktoken_top_up_checks_the_payload_not_the_dist_info_alone():
     assert '--no-deps --upgrade "tiktoken"' in sh_body[: sh_body.index("\n}\n")]
 
 
+def test_windows_never_builds_the_sidecar_tiktoken_from_source():
+    ps1 = SETUP_PS1.read_text(encoding = "utf-8")
+    installs = [
+        line for line in ps1.splitlines() if "Fast-Install-Sidecar" in line and "tiktoken" in line
+    ]
+    assert len(installs) == 3
+    assert all("--only-binary tiktoken" in line for line in installs), installs
+
+
 def test_the_ps1_sidecar_predicate_reads_no_version_gated_variable():
     """$PSNativeCommandUseErrorActionPreference exists from PowerShell 7.3 and reading an
     absent variable under Set-StrictMode is a terminating error; the predicate no longer

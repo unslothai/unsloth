@@ -268,7 +268,15 @@ def _int8_auto_config_reason(
             config = read(True)
         except Exception:
             return "its config could not be read"
-    if getattr(config, "quantization_config", None) is not None:
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if getattr(config, "quantization_config", None) is not None or attach_hf_quant_config(
+        config,
+        token = arguments.get("token", None),
+        model_name = name,
+        revision = arguments.get("revision", None),
+        hub_kwargs = dict(options, local_files_only = True) if offline else options,
+    ):
         return "the checkpoint is pre-quantized"
     try:
         # FastModel routes text-diffusion models to FastDiffusionModel, which has no int8 / fp8 LoRA base.
@@ -1444,7 +1452,7 @@ _PACKED_KEYS = ("weight_packed", "weight_scale", "weight_global_scale")
 def _is_packed_stack(p):
     return (
         isinstance(p, torch.Tensor)
-        and type(p) is not torch.nn.Parameter
+        and type(p) not in (torch.Tensor, torch.nn.Parameter)
         and hasattr(p, "dequantize")
     )
 
@@ -1499,8 +1507,13 @@ def _dense_state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
-def _dense_state_dict(model, state_dict):
-    """A copy of `state_dict` whose packed on-the-fly entries are replaced by the dense tensors they decode to."""
+def _dense_state_dict(
+    model,
+    state_dict,
+    dtype = None,
+):
+    """A copy of `state_dict` whose packed on-the-fly entries are replaced by the dense tensors they decode to,
+    in `dtype` (default: the model's own)."""
     out = dict(state_dict)
     for name, module in model.named_modules():
         prefix = name + "." if name else ""
@@ -1509,7 +1522,8 @@ def _dense_state_dict(model, state_dict):
                 continue
             # Decode the caller's tensors, not the live module's: the dict may be a snapshot or a gathered copy.
             given = types.SimpleNamespace(
-                _unsloth_nvfp4_dtype = getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
+                _unsloth_nvfp4_dtype = dtype
+                or getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
             )
             for key in _PACKED_KEYS:
                 value = out.pop(prefix + key, None)
@@ -1521,13 +1535,13 @@ def _dense_state_dict(model, state_dict):
                 value = out.get(prefix + stack)
                 if _is_packed_stack(value):
                     with torch.no_grad():
-                        out[prefix + stack] = value.dequantize().to("cpu")
+                        out[prefix + stack] = value.dequantize(dtype = dtype).to("cpu")
     return out
 
 
 def _install_save_hook(PreTrainedModel):
     original = PreTrainedModel.save_pretrained
-    if getattr(original, "_unsloth_onthefly_fp4_save", False):
+    if getattr(original, "_unsloth_onthefly_fp4_save", None) is _SAVING:
         return
 
     @functools.wraps(original)
@@ -1548,7 +1562,7 @@ def _install_save_hook(PreTrainedModel):
         finally:
             _SAVING.reset(token)
 
-    save_pretrained._unsloth_onthefly_fp4_save = True
+    save_pretrained._unsloth_onthefly_fp4_save = _SAVING
     PreTrainedModel.save_pretrained = save_pretrained
 
 
@@ -1566,6 +1580,12 @@ def _install_hooks():
     original = PreTrainedModel.__dict__.get("_load_pretrained_model")
     if original is None:
         return False
+    try:
+        # Inside the hook below, which replaces the weight names the check looks up.
+        from ._missing_weights import install_missing_weight_check
+        install_missing_weight_check()
+    except ImportError:
+        pass
     # transformers 5: staticmethod (model, state_dict, checkpoint_files, load_config); 4.5x: classmethod.
     is_classmethod = isinstance(original, classmethod)
     original_fn = (

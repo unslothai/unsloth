@@ -8,7 +8,10 @@ import {
 } from "@/features/chat-background";
 import { ImageViewer } from "@/components/image-viewer";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { LazyImportFailure } from "@/components/lazy-import-boundary";
+import {
+  LazyImportBoundary,
+  LazyImportFailure,
+} from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
@@ -16,7 +19,7 @@ import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -35,6 +38,10 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefaultAtLaunch,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -86,6 +93,7 @@ import {
   redirect,
   useMatches,
   useNavigate,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
@@ -106,7 +114,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -144,6 +152,8 @@ function ReloadSnapshotReady() {
   }, [signalReady]);
   return null;
 }
+
+applyTemporaryChatDefaultAtLaunch(window.location.search);
 
 // reload-snapshot.js runs outside React; mirror privacy state so Temporary Chat is never serialized.
 function ReloadSnapshotPrivacy() {
@@ -417,10 +427,18 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location, preload }) => {
-    await fetchDeviceType({
+    if (!preload && routeNeedsHardware(location.pathname)) noteHardwarePageOpened();
+    const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
     });
+    // A cold check takes seconds: these pages open at once and wait for it themselves, not behind an empty screen.
+    const opensCold =
+      !preload &&
+      routeNeedsHardware(location.pathname) &&
+      usePlatformStore.getState().detectionDeferred;
+    if (opensCold) void verdictRead.catch(() => undefined);
+    else await verdictRead;
     const { isChatOnly, isTrainUnavailable, capabilitiesUnknown, detectionDeferred } =
       usePlatformStore.getState();
     const unmeasured = capabilitiesUnknown();
@@ -475,6 +493,7 @@ function RootLayout() {
   const windowsWallpaperPage = !isChatRoute && windowsTitlebar;
   const { pinned, setPinned, togglePinned } = useSidebarPin();
   const navigate = useNavigate();
+  const router = useRouter();
 
   const rawSearch = useRouterState({ select: (s) => s.location.search }) as
     | Record<string, unknown>
@@ -533,7 +552,7 @@ function RootLayout() {
   const isChatLike = isChatRoute || isImagesRoute || isVideoRoute || isAudioRoute;
   const mobileShell = useIsMobileShell();
   const nonChatTopInset = mobileShell
-    ? "pt-14"
+    ? ""
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
@@ -563,6 +582,7 @@ function RootLayout() {
 
   // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
@@ -597,18 +617,24 @@ function RootLayout() {
     // Off Chat, the hidden runtime project must not become the new chat's project.
     const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
     const projectId = options?.standalone ? null : openProjectId;
+    const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
-    chatRuntime.setIncognito(Boolean(options?.incognito));
-    const plain = () =>
+    chatRuntime.setIncognito(incognito);
+    const plain = (ignoreBlocker = false) =>
       void navigate({
         to: "/chat",
         search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+        ignoreBlocker,
       });
     if (
       !projectId &&
-      !options?.incognito &&
-      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+      !incognito &&
+      newChatAsDefaultAssistant(
+        router.history,
+        (thread) => void navigate({ to: "/chat", search: { thread }, ignoreBlocker: true }),
+        () => plain(true),
+      )
     ) {
       return;
     }
@@ -694,7 +720,7 @@ function RootLayout() {
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",
@@ -736,7 +762,7 @@ function RootLayout() {
     if (anyRunning) return;
     chatRuntime.setActiveProjectId(null);
     chatRuntime.setActiveThreadId(null);
-    chatRuntime.setIncognito(false);
+    chatRuntime.setIncognito(newChatsStartTemporary());
   }, [isChatRoute]);
 
   const content = (
@@ -774,6 +800,7 @@ function RootLayout() {
           setPinned={setPinned}
           togglePinned={togglePinned}
           data-wallpaper-workspace=""
+          data-mobile-shell={mobileShell || undefined}
           data-windows-wallpaper-page={windowsWallpaperPage || undefined}
           data-wallpaper-route={isChatRoute ? "chat" : "page"}
           data-wallpaper-media={isImagesRoute || isVideoRoute || isAudioRoute || undefined}
@@ -900,9 +927,11 @@ function RootLayout() {
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
-        <Suspense fallback={null}>
-          <CreateImageDownloads />
-        </Suspense>
+        <LazyImportBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <CreateImageDownloads />
+          </Suspense>
+        </LazyImportBoundary>
       )}
     </>
   );

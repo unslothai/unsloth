@@ -25,6 +25,7 @@ CONFIRM_MODEL_SWAP = (FRONTEND / "features/chat/utils/confirm-stop-running-chats
     encoding = "utf-8"
 )
 RUNTIME_PROVIDER = (FRONTEND / "features/chat/runtime-provider.tsx").read_text(encoding = "utf-8")
+SIDE_CHAT = (FRONTEND / "features/chat/components/side-chat.tsx").read_text(encoding = "utf-8")
 CHAT_RUNTIME_STORE = (FRONTEND / "features/chat/stores/chat-runtime-store.ts").read_text(
     encoding = "utf-8"
 )
@@ -360,13 +361,17 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "!promptQueueTargetMountedRef.current" in target
     assert "const currentState = aui.threadListItem().getState()" in target
     assert "initialRunningThreadIds.includes(id)" in target
-    assert re.search(r"snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,", target)
+    assert re.search(
+        r"snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart,", target
+    )
     assert "registerQueuedChatRunSettings(" in target
     assert "params: { ...runSettingsAtQueueStart.params }" in target
-    assert "runSettingsAtQueueStart.deepResearchEnabled = false" in target
-    assert target.index("const appendResult = thread.append(") < target.index(
-        "runSettingsAtQueueStart.deepResearchEnabled = false"
+    consumed = (
+        "Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart))"
     )
+    assert target.index("const appendResult = thread.append(") < target.index(consumed)
+    spent = _between(CHAT_RUNTIME_STORE, "export function withDeepResearchSpent", "\n}\n")
+    assert "...run.pillsUnderResearch, deepResearchEnabled: false" in spent
     assert "void (appendResult as Promise<void>).catch(() => undefined)" in target
     assert "function consumePromptQueueDeepResearch(" in THREAD
     assert "!item.target.usesDeepResearch" in THREAD
@@ -513,7 +518,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "complete: discardOldestPendingSettings" in target
     assert "getActivePromptQueueItem(run)?.target.complete()" in THREAD
     assert "adapterRunStartedSignals" not in CHAT_ADAPTER
-    assert "pendingSettings.some((entry) => entry.threadIds.has(threadId))" in QUEUED_SETTINGS
     queued_run_failure = _between(
         CHAT_ADAPTER,
         "try {\n        yield* adapter.run(args);",
@@ -1067,8 +1071,8 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
         "backgrounded: boolean;" in autosave
     ), "ThreadBackendAutosave has to be told, like every other sync component here"
     assert (
-        "backgrounded={backgrounded}" in RUNTIME_PROVIDER
-    ), "and the provider has to pass it, or the prop is inert"
+        "backgrounded={backgrounded || detached}" in RUNTIME_PROVIDER
+    ), "and the provider has to pass it, for a side chat too, or the prop is inert"
 
     # Read at publish time: the save may resolve long after Compare hid the pane.
     assert "const backgroundedRef = useRef(backgrounded);" in autosave
@@ -1125,8 +1129,8 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
     ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
-    assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER
-    assert "backgroundedRef.current = backgrounded;" in RUNTIME_PROVIDER
+    assert "const backgroundedRef = useRef(backgrounded || detached);" in RUNTIME_PROVIDER
+    assert "backgroundedRef.current = backgrounded || detached;" in RUNTIME_PROVIDER
 
     # A ref, not the boolean, so the memoized runtime hook keeps its identity.
     hook_build = _between(
@@ -1135,10 +1139,18 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "  const runtime = useRemoteThreadListRuntime({",
     )
     assert "backgroundedRef," in hook_build, "createRuntimeHook has to be handed the ref"
-    assert "[initialThreadId, modelType, onInitialHistoryReady, pairId]," in hook_build, (
+    deps = "[initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],"
+    assert deps in hook_build, (
         "and the ref must NOT join the dependency array: a new hook identity rebuilds the "
         "runtime, which is the one thing the shared provider must never do"
     )
+    # `side` is an object, so each caller has to memoize it on callbacks that never change.
+    assert (
+        "const side = useMemo(" in SIDE_CHAT and "[readContext, readMessages, origin]," in SIDE_CHAT
+    )
+    for name in ("readContext", "readMessages", "origin"):
+        callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
+        assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
 
     assert "await awaitStoredChatThreadWrites(remoteId);" in append
     assert append.index("await awaitStoredChatThreadWrites(remoteId);") < append.index(

@@ -39,6 +39,9 @@ import json
 import math
 import os
 
+from .._row_tools import grpo_batch_tools
+from ._method_to_wrap import method_to_wrap
+
 __all__ = [
     "partial_rollout_settings",
     "PartialRolloutEngine",
@@ -377,11 +380,14 @@ def _configure_rollout_logprobs(trainer):
         getattr(trainer, "vllm_generation", None), "llm", None
     )
     try:
+        import unsloth_zoo.rl_replacements as zoo_rl
+        needs_mask = getattr(zoo_rl, "grpo_rollouts_need_sampling_mask", None)
         trainer._unsloth_vllm_untruncated_logprobs = bool(
             set_vllm_untruncated_logprobs(
                 bool(getattr(trainer, "use_vllm", False))
                 and bool(getattr(trainer, "vllm_importance_sampling_correction", False))
-                and llm is not None,
+                and llm is not None
+                and not (needs_mask is not None and needs_mask(trainer)),
                 llm,
             )
         )
@@ -444,16 +450,21 @@ def _call_single_turn(trainer, prompt_ids, images, multimodal_fields):
     return trainer._generate_single_turn(prompt_ids, images, multimodal_fields, **kwargs)
 
 
-def _generate_rows(trainer, state, groups, target, max_age):
-    """Stage 1: one real generate call over every unfinished row. Returns the rows that were aborted."""
-    pending = [(group, row) for group in groups for row in group.rows if not row.done]
-    prompts = [row.input["prompt"] for _, row in pending]
-    try:  # the same cleanup the generated scorer applies before it tokenizes
+def _tokenize_rows(trainer, rows):
+    prompts = [row.input["prompt"] for row in rows]
+    try:
         from .rl_replacements import _unsloth_grpo_clean_video_prompts
         prompts = _unsloth_grpo_clean_video_prompts(prompts, trainer)
     except ImportError:
         pass
-    prompt_ids, images, multimodal_fields = trainer._tokenize_prompts(prompts)
+    trainer._unsloth_batch_tools = grpo_batch_tools([row.input for row in rows])
+    return trainer._tokenize_prompts(prompts)
+
+
+def _generate_rows(trainer, state, groups, target, max_age):
+    """Stage 1: one real generate call over every unfinished row. Returns the rows that were aborted."""
+    pending = [(group, row) for group in groups for row in group.rows if not row.done]
+    prompt_ids, images, multimodal_fields = _tokenize_rows(trainer, [row for _, row in pending])
     if images is not None:
         raise RuntimeError("Unsloth: GRPO partial rollout got images from a text-only batch.")
     request_ids = []
@@ -796,13 +807,7 @@ def _restored_prompts_match(trainer, restored):
     have changed under the same fingerprint); otherwise it is dropped instead of failing the first resumed step."""
     rows = [row for group in restored.carry for row in group.rows]
     try:
-        prompts = [row.input["prompt"] for row in rows]
-        try:
-            from .rl_replacements import _unsloth_grpo_clean_video_prompts
-            prompts = _unsloth_grpo_clean_video_prompts(prompts, trainer)
-        except ImportError:
-            pass
-        prompt_ids = trainer._tokenize_prompts(prompts)[0]
+        prompt_ids = _tokenize_rows(trainer, rows)[0]
         same = len(prompt_ids) == len(rows) and all(
             list(ids) == row.prompt_ids for ids, row in zip(prompt_ids, rows)
         )
@@ -990,7 +995,7 @@ def wrap_grpo_partial_rollout(trainer_class):
     trainer_class._generate_and_score_completions = _generate_and_score_completions
 
     # The carry rides with the RNG-state hooks (full checkpoints only); read at resume, after TrainerState loads.
-    save_rng = getattr(trainer_class, "_save_rng_state", None)
+    save_rng = method_to_wrap(trainer_class, "_save_rng_state")
     if save_rng is not None and not getattr(save_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(save_rng)
@@ -1002,7 +1007,7 @@ def wrap_grpo_partial_rollout(trainer_class):
         _save_rng_state._unsloth_partial_rollout_wrapped = True
         trainer_class._save_rng_state = _save_rng_state
 
-    load_rng = getattr(trainer_class, "_load_rng_state", None)
+    load_rng = method_to_wrap(trainer_class, "_load_rng_state")
     if load_rng is not None and not getattr(load_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(load_rng)

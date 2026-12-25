@@ -46,7 +46,9 @@ import {
   loadSandboxCapability,
   onSandboxCapabilityChange,
 } from "./api/sandbox-capability";
-import { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
+import { useChatProjectScope } from "./chat-project-scope";
+import { useChatProjects } from "./hooks/use-chat-projects";
+import { SANDBOX_DOCS_URL, sandboxOffInFolder, sandboxSwitchState } from "./sandbox-level";
 import {
   pickSandboxLevel,
 } from "./sandbox-pick";
@@ -184,6 +186,11 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   const active = disabled ? "off" : checked ? "high" : "low";
   const options = SANDBOX_LEVEL_OPTIONS.filter((option) => disabled || option.value !== "off");
   const activeOption = SANDBOX_LEVEL_OPTIONS.find((option) => option.value === active)!;
+  const projectId = useChatProjectScope();
+  const { projects } = useChatProjects();
+  const offInFolder = sandboxOffInFolder(projects.find(({ id }) => id === projectId));
+  const description = (option: (typeof SANDBOX_LEVEL_OPTIONS)[number]) =>
+    t(offInFolder && option.value === "high" ? "settings.sandbox.levelHighFolderShort" : option.descriptionKey);
   const descriptionId = useId();
   const chipRef = useRef<HTMLDivElement | null>(null);
   const [offsets, setOffsets] = useState({ side: SANDBOX_PICKER_GAP, align: 0 });
@@ -255,7 +262,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
           className="-ml-0.5 size-[calc(13px*var(--ui-space-scale,1))] text-foreground"
         />
         <span id={descriptionId} className="sr-only">
-          {t(activeOption.descriptionKey)}
+          {description(activeOption)}
         </span>
       </DropdownMenuPrimitive.SubTrigger>
       <DropdownMenuSubContent
@@ -293,7 +300,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-ui-13 leading-tight">{t(option.labelKey)}</span>
               <span className="text-xs font-normal leading-snug text-muted-foreground">
-                {t(option.descriptionKey)}
+                {description(option)}
               </span>
             </span>
             {active === option.value ? (
@@ -365,7 +372,8 @@ export function PermissionModeMenuItems({
         <DropdownMenuItem
           key={option.value}
           onSelect={() => {
-            if (option.value === permissionMode) return;
+            // Picking Ask again still takes back Always allow.
+            if (option.value === permissionMode && option.value !== "ask") return;
             // Run automatically applies at once: without an OS sandbox the switch reads Low and
             // risky Python and Terminal calls still ask.
             if (option.value === "full") {

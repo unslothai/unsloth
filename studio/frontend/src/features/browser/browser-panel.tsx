@@ -50,8 +50,11 @@ import {
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
   useChatRuntimeStore,
+  withProjectPlace,
 } from "@/features/chat";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { startLibraryChat } from "@/features/library";
+import { libraryFileType } from "@/features/library/file-name";
 import {
   useSettingsDialogStore,
   useShortcut,
@@ -59,6 +62,7 @@ import {
 } from "@/features/settings";
 import { FIND_SKIP_ATTRIBUTE, requestFind } from "@/features/find-in-page";
 import { registerZoomScope } from "@/features/interface-zoom";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -99,6 +103,7 @@ import {
   PlusSignIcon,
   SmartPhone01Icon,
   StarIcon,
+  TextAlignLeft01Icon,
   Tablet01Icon,
   ThreeDViewIcon,
   UndoIcon,
@@ -130,7 +135,7 @@ import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage, saveShownFile } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -145,16 +150,16 @@ import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
 import { useBrowserHistoryStore } from "./history-store";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
+import { markCount, useAnnotateMarks } from "./annotate-marks";
 import { type AddressSuggestion, addressSuggestions, splitMatches, untypedSuggestions } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
 import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
-import { SurfaceContextItem } from "./surface-tab";
+import { RunningDot, SurfaceContextItem } from "./surface-tab";
 import { FLOATING_SCALE_VAR } from "./floating-events";
 import { announceGrab, lastPressDragged, nudgeFloating, startFloatingGesture } from "./floating-preview";
-import { closeOrFloatBrowser } from "./close-browser";
 import { CONTEXT_TAB_MENU, TabMenuItems, focusRenameField, renameTabTo, setTabMuted } from "./tab-menu";
 import {
   CertificateIcon,
@@ -163,7 +168,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
-import { isEditorPreviewTab } from "./editor-preview-tab";
+import { isEditorPreviewTab, threadOfChatKey } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -186,8 +191,10 @@ import {
   cachedPage,
   chatTabs,
   currentEntry,
+  isWebStart,
   entryKey,
   pageDownload,
+  tabOnlyEdits,
   useBrowserStore,
 } from "./store";
 import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
@@ -258,6 +265,7 @@ type ButtonProps = {
   className?: string;
   children?: ReactNode;
   tooltip?: boolean;
+  pressed?: boolean;
 };
 
 function IconButton({
@@ -269,11 +277,13 @@ function IconButton({
   className,
   children,
   tooltip = true,
+  pressed,
 }: ButtonProps) {
   const button = (
     <button
       type="button"
       aria-label={label}
+      aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
       className={cn(
@@ -330,22 +340,25 @@ const DOCUMENT_KINDS = new Set(["pdf", "word", "spreadsheet", "presentation"]);
 function KindIcon({
   name,
   contentType,
+  pasted = false,
   className,
   mono = false,
 }: {
   name: string;
   contentType?: string;
+  pasted?: boolean;
   className?: string;
   mono?: boolean;
 }) {
   const kind = attachmentFileKind(name, contentType);
   return (
     <HugeiconsIcon
-      icon={ATTACHMENT_KIND_ICONS[kind]}
+      icon={pasted ? TextAlignLeft01Icon : ATTACHMENT_KIND_ICONS[kind]}
       strokeWidth={1.75}
       className={cn(
         "size-4 shrink-0",
-        !mono && ATTACHMENT_KIND_ICON_CLASS[kind],
+        pasted && !mono && "text-muted-foreground",
+        !mono && !pasted && ATTACHMENT_KIND_ICON_CLASS[kind],
         className,
       )}
     />
@@ -364,7 +377,7 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   const entry = currentEntry(tab);
   if (tab.loading) return <Spinner className="size-4 shrink-0" />;
   if (entry.kind === "file")
-    return <KindIcon name={entry.name} contentType={entry.contentType} />;
+    return <KindIcon name={entry.name} contentType={entry.contentType} pasted={Boolean(entry.pasteTitle)} />;
   if (entry.kind === "surface") return <SurfaceTabIcon surface={entry.surface} />;
   if (entry.kind === "internal") {
     const icon = INTERNAL_PAGE_ICONS[entry.page];
@@ -404,7 +417,12 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
 
 function SurfaceTabIcon({ surface }: { surface: SurfaceId }) {
   const icon = useSurfaceViews((state) => state.views[surface]?.icon);
-  return <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="mx-px size-3.5 shrink-0" />;
+  return (
+    <span className="relative mx-px flex shrink-0">
+      <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="size-3.5" />
+      <RunningDot surface={surface} className="absolute -end-1 -top-0.5" />
+    </span>
+  );
 }
 
 function useTabTitle() {
@@ -441,7 +459,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         {canReopen ? (
           <ContextMenuItem onSelect={reopenClosedTab}>
             <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
-            {t("browser.tabMenu.reopenClosed")}
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
             {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
           </ContextMenuItem>
         ) : null}
@@ -658,8 +676,8 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
   };
 }
 
-// The chat header's button size, so the two rows match.
-const STRIP_BUTTON = "size-[calc(30px*var(--ui-space-scale,1))]";
+const STRIP_BUTTON =
+  "size-[calc(30px*var(--ui-space-scale,1))] text-nav-fg hover:bg-nav-surface-hover hover:text-black dark:hover:text-white";
 
 export function useTabOverflow(listRef: { current: HTMLElement | null }, deps: readonly unknown[]): void {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the tab count and active tab are triggers, read from the DOM
@@ -688,14 +706,16 @@ function TabStrip({
   tabs,
   activeTabId,
   active,
-  floatable,
+  besideChat,
   allowFullView,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean }) {
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; besideChat: boolean; allowFullView: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
   const fullView = useBrowserStore((state) => state.fullView);
   const renamingTabId = useBrowserStore((state) => state.renamingTabId);
   const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
+  const settingsOpen = useChatRuntimeStore((state) => state.settingsPanelOpen);
+  const toggleOverStrip = fullView ? !settingsOpen : !chatOnRight;
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
@@ -722,7 +742,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 pl-1.5 pt-[max(0px,calc(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px))] pb-[max(0px,calc(-1*(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px)))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -828,7 +848,7 @@ function TabStrip({
           label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
           shortcut={fullViewShortcut}
           onClick={() => setFullView(!fullView)}
-          className={cn(STRIP_BUTTON, "-me-1")}
+          className={STRIP_BUTTON}
         >
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
@@ -837,13 +857,13 @@ function TabStrip({
           />
         </IconButton>
       ) : null}
-      <IconButton
-        label={t("browser.surfaces.closePanel")}
-        onClick={floatable ? closeOrFloatBrowser : closePanel}
-        className={STRIP_BUTTON}
-      >
-        <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
-      </IconButton>
+      {besideChat ? (
+        toggleOverStrip ? <span aria-hidden={true} className={cn(STRIP_BUTTON, "shrink-0")} /> : null
+      ) : (
+        <IconButton label={t("browser.surfaces.closePanel")} onClick={closePanel} className={STRIP_BUTTON}>
+          <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -895,7 +915,10 @@ function AddressBar({
     // Each request once: the bar remounts per tab, and refocusing would leave it editing.
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
-    if (!input || (!hero && tab && currentEntry(tab).kind === "newtab")) return;
+    if (!input) return;
+    // The toolbar is hidden here, and the page's own box takes the focus.
+    const entry = tab ? currentEntry(tab) : null;
+    if (!hero && entry?.kind === "newtab" && (useBrowserStore.getState().floating || !isWebStart(entry))) return;
     if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
@@ -1395,6 +1418,13 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
   );
 }
 
+const fileOf = (download: BrowserDownload | undefined): File | undefined =>
+  download?.blob &&
+  withProjectPlace(
+    new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") }),
+    tabOnlyEdits.has(download.blob) ? undefined : sandboxHtmlOrigins.get(download.blob),
+  );
+
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
@@ -1756,6 +1786,14 @@ function nativePage(tab: BrowserTab | undefined): boolean {
   return Boolean(tab && currentEntry(tab).kind === "web" && hasNativeView(tab.id));
 }
 
+function UnsentDot({ tab, annotating }: { tab: BrowserTab; annotating: boolean }) {
+  const t = useT();
+  const count = useAnnotateMarks((state) => (annotating ? 0 : markCount(tab, state.documents)));
+  if (count === 0) return null;
+  const label = t(count === 1 ? "browser.annotate.countOne" : "browser.annotate.countMany", { count });
+  return <span role="img" aria-label={label} title={label} className="absolute top-0 right-0 size-2 rounded-full bg-primary ring-2 ring-background" />;
+}
+
 /** How a tab is annotated: a framed page, a native view, or Studio's own markup (new tab,
  *  internal pages, documents, errors). Null while loading. Files use Request edits. */
 function annotateMode(tab: BrowserTab | undefined, native: boolean): "frame" | "native" | "dom" | null {
@@ -1777,15 +1815,18 @@ function AnnotatePageButton({ tab }: { tab: BrowserTab | undefined }) {
   return (
     <IconButton
       label={t("browser.annotate.page")}
+      pressed={annotating}
       disabled={annotateMode(tab, native) === null}
       onClick={() => tab && useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)}
       className={cn(
+        "relative",
         ANNOTATE_BUTTON,
         annotating &&
           "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
       )}
     >
       <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
+      {tab ? <UnsentDot tab={tab} annotating={annotating} /> : null}
     </IconButton>
   );
 }
@@ -2077,7 +2118,7 @@ function BrowserFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const { goBack, goForward } = useBrowserStore.getState();
   const download = tabDownload(tab);
   const blob = download?.blob;
@@ -2090,13 +2131,8 @@ function BrowserFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const runAgain = () => {
@@ -2179,13 +2215,15 @@ function BrowserFileToolbar({
       <div className="flex shrink-0 items-center gap-0.5">
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }))
+              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
           }
           className={cn(
+            "relative",
             ANNOTATE_BUTTON,
             annotating &&
               "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
@@ -2196,6 +2234,7 @@ function BrowserFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
         {kind === "html" ? (
           <Tooltip>
@@ -2234,7 +2273,7 @@ function BrowserFileToolbar({
         <IconButton
           label={t("browser.download")}
           disabled={!download}
-          onClick={() => download && void saveBrowserDownload(download)}
+          onClick={() => download && void saveShownFile(download)}
           className={NAV_BUTTON}
         >
           <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4.5" />
@@ -2304,7 +2343,7 @@ function FloatingFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const download = tabDownload(tab);
   const blob = download?.blob;
   // HTML and code take BrowserFileToolbar.
@@ -2318,13 +2357,8 @@ function FloatingFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const fileLabel = (
@@ -2332,10 +2366,11 @@ function FloatingFileToolbar({
       <KindIcon
         name={entry.name}
         contentType={entry.contentType}
+        pasted={Boolean(entry.pasteTitle)}
         className="size-4.5"
         mono={true}
       />
-      <span className="min-w-0 truncate">{fileTitle(entry.name)}</span>
+      <span className="min-w-0 truncate">{entry.pasteTitle ?? fileTitle(entry.name)}</span>
     </>
   );
   return (
@@ -2367,10 +2402,11 @@ function FloatingFileToolbar({
             <KindIcon
               name={entry.name}
               contentType={entry.contentType}
+              pasted={Boolean(entry.pasteTitle)}
               className="mt-0.5 size-4.5"
               mono={true}
             />
-            <span className="min-w-0 break-words">{entry.name}</span>
+            <span className="min-w-0 break-words">{entry.pasteTitle ?? entry.name}</span>
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!blob} onSelect={copyContents}>
@@ -2416,17 +2452,19 @@ function FloatingFileToolbar({
       {timed ? null : (
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
               : (requestEdits ?? stageEditsPrompt)(
                   t("browser.file.requestEditsPrompt", { name: entry.name }),
+                  fileOf(download),
                 )
           }
           className={cn(
             PILL,
-            "size-8 rounded-full p-0 text-foreground",
+            "relative size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -2435,6 +2473,7 @@ function FloatingFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
       )}
       <span
@@ -2466,7 +2505,7 @@ function FloatingFileToolbar({
         label={t("browser.download")}
         icon={Download01Icon}
         disabled={!download}
-        onClick={() => download && void saveBrowserDownload(download)}
+        onClick={() => download && void saveShownFile(download)}
       />
       <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
@@ -2777,6 +2816,11 @@ const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
 const MAX_LOADING_PAGES = 3;
 
+/** The tabs the panel may keep running: the shown chat's while it is open, and other chats' with entered text. */
+function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): BrowserTab[] {
+  return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
+}
+
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
@@ -2800,7 +2844,8 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
-  const typed = typedTabIds(tabs, activeTabId);
+  // Another panel's pages don't count here: a Compare runs its own.
+  const typed = typedTabIds(tabs.filter((tab) => mounted.includes(tab.id)), activeTabId);
   const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
@@ -2832,16 +2877,21 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
   return { live, pendingDrafts };
 }
 
-/** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown. */
+/** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown.
+ *  Not `open`, it only keeps other chats' pages running. */
 export const BrowserPanel = memo(function BrowserPanel({
-  active = true,
+  active: chatShown = true,
+  open = true,
   floating = false,
   floatable = false,
   allowFullView = true,
-}: { active?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
+}: { active?: boolean; open?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
   const t = useT();
+  const navigate = useNavigate();
+  const active = chatShown && open;
   const tabs = useBrowserStore(useShallow(chatTabs));
-  const activeTabId = useBrowserStore((state) => state.activeTabId);
+  const keepable = useBrowserStore(useShallow((state) => panelTabs(state, open)));
+  const activeTabId = useBrowserStore((state) => (open ? state.activeTabId : null));
   const device = useBrowserStore((state) => state.device);
   const annotateTabId = useBrowserStore((state) => state.annotateTabId);
   const fileMode = useBrowserStore((state) => state.fileViews[state.activeTabId ?? ""]?.mode) ?? DEFAULT_FILE_VIEW.mode;
@@ -2880,7 +2930,7 @@ export const BrowserPanel = memo(function BrowserPanel({
   // Studio's find bar searches the page while focus is in here, or when switched to it.
   useEffect(() => {
     if (!active) return;
-    return registerBrowserFind((node) => sectionRef.current?.contains(node) ?? false);
+    return registerBrowserFind(() => sectionRef.current);
   }, [active]);
   const native = useNativeBrowser((state) => state.enabled);
   useEffect(() => (native ? startNativeViews() : undefined), [native]);
@@ -2892,18 +2942,23 @@ export const BrowserPanel = memo(function BrowserPanel({
   const [selection, setSelection] = useState({ id: activeTabId, previous: activeTabId, mounted });
   if (selection.id !== activeTabId) setSelection({ id: activeTabId, previous: selection.id, mounted });
   if (activeTabId && mounted[mounted.length - 1] !== activeTabId) {
-    setMounted(mountedTabIds(mounted, tabs, activeTabId));
+    setMounted(mountedTabIds(mounted, keepable, activeTabId));
   }
-  const { live, pendingDrafts } = retainedTabs(mounted, tabs, activeTabId);
+  const { live, pendingDrafts } = retainedTabs(mounted, keepable, activeTabId);
   const cancelEviction = () => {
-    const previous = tabs.find((tab) => tab.id === selection.previous) ?? pendingDrafts[0];
+    const previous = keepable.find((tab) => tab.id === selection.previous) ?? pendingDrafts[0];
     if (previous) {
       setMounted(selection.mounted);
-      useBrowserStore.getState().activateTab(previous.id);
+      const { chat, revealIn } = useBrowserStore.getState();
+      revealIn(previous.chat, previous.id);
+      if (previous.chat === chat) return;
+      const thread = threadOfChatKey(previous.chat);
+      void navigate({ to: "/chat", search: thread ? { thread } : { compare: previous.chat.slice("compare:".length) } });
     }
   };
   const fileTab = activeEntry?.kind === "file";
-  const surfaceShown = activeEntry?.kind === "surface" || activeEntry?.kind === "newtab";
+  const surfaceShown =
+    activeEntry?.kind === "surface" || (activeEntry?.kind === "newtab" && !isWebStart(activeEntry));
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);
   const deviceWidth =
@@ -2920,7 +2975,8 @@ export const BrowserPanel = memo(function BrowserPanel({
   return (
     <section
       ref={sectionRef}
-      data-slot="browser-panel"
+      // Lookups by this slot mean the panel on screen.
+      data-slot={open ? "browser-panel" : undefined}
       data-browser-document={documentShown || undefined}
       data-windows-browser={!floating && shouldUseCustomWindowTitlebar() ? (documentShown ? "document" : "web") : undefined}
       aria-label={t("browser.title")}
@@ -2945,7 +3001,7 @@ export const BrowserPanel = memo(function BrowserPanel({
           : "[--browser-surface:var(--background)]",
       )}
     >
-      <AlertDialog open={active && pendingDrafts.length > 0} onOpenChange={(open) => { if (!open) cancelEviction(); }}>
+      <AlertDialog open={chatShown && pendingDrafts.length > 0} onOpenChange={(open) => { if (!open) cancelEviction(); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("browser.drafts.title")}</AlertDialogTitle>
@@ -2965,40 +3021,43 @@ export const BrowserPanel = memo(function BrowserPanel({
         </AlertDialogContent>
       </AlertDialog>
       <FloatableContext.Provider value={floatable}>
-      {floating ? (
+      {/* Not rendered while hidden: it would answer the shown panel's address and bookmark shortcuts. */}
+      {!open ? null : floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
-        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} />
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
-        <div
-          className={cn(
-            "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
-            // Kept mounted, so its shortcuts still reach the page.
-            (floating || surfaceShown) && "!hidden",
-            (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
-            floatingFileControls
-              ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-              : // 1px less at the bottom for the page's top border.
-                "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
-          )}
-        >
-          {activeTab && activeEntry?.kind === "file" ? (
-            floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+        {open ? (
+          <div
+            className={cn(
+              "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
+              // Kept mounted, so its shortcuts still reach the page.
+              (floating || surfaceShown) && "!hidden",
+              (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
+              floatingFileControls
+                ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
+                : // 1px less at the bottom for the page's top border.
+                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+            )}
+          >
+            {activeTab && activeEntry?.kind === "file" ? (
+              floatingFileControls ? (
+                <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              ) : (
+                <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              )
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
-            )
-          ) : (
-            <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
-          )}
-        </div>
-        {floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
+              <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
+            )}
+          </div>
+        ) : null}
+        {!open || floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
           <BookmarksBar tab={activeTab} />
         )}
         {deviceWidth && !floating ? <DeviceBar /> : null}
-        <AgentBar activeTabId={activeTabId} />
+        {open ? <AgentBar activeTabId={activeTabId} /> : null}
         <div
           ref={setPageElement}
           data-browser-page=""
@@ -3034,7 +3093,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             }
           >
             <NewTabSearchContext.Provider value={NewTabSearch}>
-              {tabs.map((tab) =>
+              {keepable.map((tab) =>
                 live.has(tab.id) ? (
                   <TabView
                     key={tab.id}
@@ -3049,28 +3108,26 @@ export const BrowserPanel = memo(function BrowserPanel({
           activeEntry?.kind === "file" &&
           annotateTabId === activeTab.id &&
           pageElement ? (
-            // Refreshed bytes are a new document: the marks were on the old one.
             htmlAnnotating ? (
               <WebAnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}:${activeTab.reloadKey}`}
-                tabId={activeTab.id}
+                tab={activeTab}
                 title={activeEntry.name}
                 page={pageElement}
               />
             ) : (
               <AnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}`}
+                tab={activeTab}
                 page={pageElement}
                 fileName={activeEntry.name}
-                zoom={activeTab.zoom}
               />
             )
           ) : null}
           {activeTab && activeEntry && (pageAnnotating === "frame" || pageAnnotating === "native") ? (
-            // A new page, a reload or a replacement starts over: its marks were the last page's.
             <WebAnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}:${pageAnnotating}`}
-              tabId={activeTab.id}
+              tab={activeTab}
               title={activeTab.title}
               url={webAddress(activeTab) ?? ""}
               page={pageElement}
@@ -3080,10 +3137,10 @@ export const BrowserPanel = memo(function BrowserPanel({
           {activeTab && activeEntry && pageAnnotating === "dom" && pageElement ? (
             <AnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}`}
+              tab={activeTab}
               page={pageElement}
               fileName={tabTitle(activeTab, activeEntry)}
               url={webAddress(activeTab) ?? undefined}
-              zoom={activeTab.zoom}
             />
           ) : null}
         </div>

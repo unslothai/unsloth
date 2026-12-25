@@ -19,9 +19,12 @@ from torch.nn import functional as F
 
 from loggers import get_logger
 
+from . import diffusion_moss_sm75
+
 # MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .family_name_match import model_identity
 
 logger = get_logger(__name__)
 
@@ -289,6 +292,10 @@ class _Block(nn.Module, _AttentionMixin):
             # Layer-major rows: one call so an offload hook uploads weights once; each row runs solo.
             forward = type(self).forward
             return tuple(forward(self, *row) for row in zip(x, rope, modulation))
+        if x.dtype == torch.float32 and not _thread_compiling():
+            fast = diffusion_moss_sm75.forward(self, x, rope, modulation)
+            if fast is not None:
+                return fast
         shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = modulation.unbind(1)
         y = self.norm1(x) * (1 + scale_a[:, None]) + shift_a[:, None]
         dtype = _compute_dtype(self.proj["q"])
@@ -504,6 +511,7 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
     Each sample runs at its true text length, text refinement included, so padded tokens never reach attention."""
 
     _repeated_blocks = ["_Block", "_TextBlock"]
+    _once_per_prompt_blocks = ("_TextBlock",)
     _no_split_modules = ["_Block", "_TextBlock"]
     _skip_layerwise_casting_patterns = ["rope", "norm"]
     # Only LoRA training checkpoints; inference runs under no_grad.
@@ -809,7 +817,7 @@ from diffusers import DiffusionPipeline  # noqa: E402
 
 
 def is_base_checkpoint(identity: Optional[str]) -> bool:
-    folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+    folded = "".join(c for c in model_identity(str(identity or "")).lower() if c.isalnum())
     return "mossimagebase" in folded
 
 

@@ -224,6 +224,7 @@ def test_a_manually_loaded_non_gguf_model_has_one_catalog_row(monkeypatch):
             "created": data[0]["created"],
             "owned_by": "unsloth-studio",
             "context_length": 8192,
+            "capabilities": {"vision": False, "tools": False, "reasoning": False},
             "loaded": True,
             "status": {"value": "loaded"},
         }

@@ -21,7 +21,6 @@ from core.inference.safetensors_agentic import (
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
     has_tool_signal,
     parse_tool_calls_from_text,
     strip_tool_markup,
@@ -2254,6 +2253,35 @@ class TestLoopBasic:
         assert "<!doctype html>" in real[0]["arguments"]["code"]
         assert exec_fn.calls[0][0] == "render_html"
 
+    @pytest.mark.parametrize("code", ["x", "x{}"])
+    def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+        self, monkeypatch, code
+    ):
+        monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *_a, **_k: "deny")
+        monkeypatch.setattr(safetensors_agentic, "decision_reason", lambda _slot: "unattended")
+        turns = []
+
+        def _gen(_messages):
+            turns.append(1)
+            arguments = json.dumps({"code": code.format(len(turns))})
+            call = f'<tool_call>{{"name":"python","arguments":{arguments}}}</tool_call>'
+            yield call if len(turns) < 100 else "Done."
+
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = _gen,
+                messages = [{"role": "user", "content": "run it"}],
+                tools = [{"type": "function", "function": {"name": "python"}}],
+                execute_tool = lambda *_a, **_k: pytest.fail("ran"),
+                confirm_tool_calls = True,
+                permission_mode = "ask",
+                session_id = "sess",
+                max_tool_iterations = 9999,
+            )
+        )
+        assert len([e for e in events if e["type"] == "tool_end"]) == 10
+        assert len(turns) == 11
+
     @pytest.mark.parametrize("verdict", ["allow", "deny"])
     def test_an_allowed_call_tells_every_follower_before_tool_end(self, monkeypatch, verdict):
         """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
@@ -2797,42 +2825,6 @@ class TestLoopBehaviour:
             event.get("type") == "content" and "final from first result" in event.get("text", "")
             for event in events
         )
-
-    def test_kb_search_capped_per_turn(self):
-        n = RAG_MAX_SEARCHES_PER_TURN
-        queries = [f"paraphrase {i}" for i in range(n + 1)]
-        turns = [
-            [
-                '<tool_call>{"name":"search_knowledge_base",'
-                f'"arguments":{{"query":"{q}"}}}}</tool_call>'
-            ]
-            for q in queries
-        ] + [["final answer"]]
-        turn_iter = iter(turns)
-
-        def _gen(_messages):
-            try:
-                chunks = next(turn_iter)
-            except StopIteration:
-                return
-            acc = ""
-            for c in chunks:
-                acc += c
-                yield acc
-
-        exec_fn = FakeExecuteTool([f"chunk-{i}" for i in range(n)])
-        loop = run_safetensors_tool_loop(
-            single_turn = _gen,
-            messages = [{"role": "user", "content": "hi"}],
-            tools = [{"type": "function", "function": {"name": "search_knowledge_base"}}],
-            execute_tool = exec_fn,
-        )
-        events = _collect_events(loop)
-        assert len(exec_fn.calls) == n
-        assert all(c[0] == "search_knowledge_base" for c in exec_fn.calls)
-        tool_end_events = [e for e in events if e["type"] == "tool_end"]
-        assert len(tool_end_events) == n + 1
-        assert "do not search again" in tool_end_events[n]["result"].lower()
 
     def test_image_sentinel_stripped_from_model_feed(self):
         loop, exec_fn = _make_loop(
@@ -3438,6 +3430,46 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
 
+    def test_a_promise_about_later_replies_is_not_a_plan(self):
+        from core.inference.tool_call_parser import is_short_intent_without_action as shared_fn
+        for promise in (
+            "Got it. I'll remember that.",
+            "Noted, I will always remember this preference.",
+            "Done. I'll keep that in mind for the next session.",
+            "You're right, sorry. From now on I'll put tool calls before the reply.",
+            "Saved. Going forward I'll use British spelling and short sentences.",
+            "The file is written. Next time I'll run the tools first.",
+            "Understood. I'll keep the answers short in future replies.",
+            "Fixed. Now I have both files in sync.",
+            "Now I have the search results. The capital of Japan is Tokyo.",
+        ):
+            assert not shared_fn(promise), f"nudged a finished reply: {promise!r}"
+
+        for plan in (
+            "I'll remember to check the logs, so let me look now.",
+            "I'll remember that. Let me save it to memory.",
+            "I'll remember that and save it to memory.",
+            "I'll remember that by updating the notes file.",
+            "From now on I'll use tabs, let me update the file.",
+            "From now on I'll use tabs, and I'll update the file now.",
+            "Next time I'll ask first. For now I'll search the docs.",
+            'I\'ll search for "Next Time I Fall" lyrics.',
+            "Now I have to call web_search",
+            "Now I have the results, so I'll check the second page.",
+            "Now I have enough information to write the report.",
+            "Now I have all the details.",
+            "Now I have the search results.",
+            "Now I have everything I need to answer.",
+            "I'll save that to memory so I can use it in future chats.",
+            "I'll save this preference so it applies from now on.",
+            "From now on I'll use tabs, saving that to memory.",
+            "From now on I'll use tabs, and I'll update the file.",
+            "Next time I'll ask first, but I'm going to search the docs.",
+            "I'll update the config to use tabs going forward.",
+            "I'll look up the next time the ISS passes over London.",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
+
     def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
         from core.inference.tool_call_parser import (
             INTENT_SIGNAL as shared_re,
@@ -3836,6 +3868,51 @@ class TestGuardrails:
             if message.get("role") == "user" and "not enabled" in message.get("content", "")
         ]
         assert len(disabled_nudges) == 1
+
+    def test_a_wrong_tool_name_does_not_end_the_run(self):
+        call = '<tool_call>{"name":"%s","arguments":{"command":"ls"}}</tool_call>'
+        turns = iter([call % "bash", call % "terminal", "There is one file."])
+
+        def fake_single_turn(_messages):
+            yield next(turns)
+
+        exec_fn = FakeExecuteTool(["a.py"])
+        _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = exec_fn,
+                max_tool_iterations = 5,
+            )
+        )
+        assert [call[0] for call in exec_fn.calls] == ["terminal"]
+
+    @pytest.mark.parametrize("cap", [1, 2, 5, 25])
+    def test_wrong_tool_names_never_use_up_the_answer(self, cap):
+        passes = []
+
+        def fake_single_turn(_messages, active_tools = None):
+            passes.append(active_tools)
+            if not active_tools:
+                yield "There is one file."
+                return
+            name = "bash" if len(passes) % 3 else "terminal"
+            yield (
+                f'<tool_call>{{"name":"{name}","arguments":'
+                f'{{"command":"ls {len(passes)}"}}}}</tool_call>'
+            )
+
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = FakeExecuteTool(["a.py"] * cap),
+                max_tool_iterations = cap,
+            )
+        )
+        assert any("There is one file." in event.get("text", "") for event in events)
 
     def test_empty_tools_list_means_allow_all_in_core_loop(self):
         turns = iter(
@@ -5071,6 +5148,61 @@ def test_mcp_images_reach_a_vision_model_through_the_sink(monkeypatch):
     assert second_turn[-1]["content"][0] == {"type": "image"}
 
 
+def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_again(tmp_path):
+    import json
+
+    from PIL import Image
+
+    from core.inference.view_image import view_image
+
+    for name, colour in (("b.png", "red"), ("a.png", "green"), ("c.png", "blue")):
+        Image.new("RGB", (16, 16), colour).save(tmp_path / name)
+    call = '<tool_call>{"name": "view_image", "arguments": {"path": "%s"}}</tool_call>'
+    turns = [
+        call % "b.png" + call % "a.png" + call % "c.png",
+        call % "b.png" + call % "a.png",
+        call % "b.png",
+        "b.png is red.",
+    ]
+    seen: list[list] = []
+
+    def single_turn(conversation, *, active_tools = None):
+        seen.append([dict(message) for message in conversation])
+        yield turns[len(seen) - 1]
+
+    sink: list = []
+    opened: list = []
+
+    def execute(name, args, **kwargs):
+        opened.append(args["path"])
+        return view_image(args["path"], str(tmp_path))
+
+    list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "compare the three"}],
+            tools = [{"type": "function", "function": {"name": "view_image"}}],
+            execute_tool = execute,
+            max_tool_iterations = 5,
+            images_sink = sink,
+        )
+    )
+
+    results = [message["content"] for message in seen[1] if message["role"] == "tool"]
+    assert results[0].startswith("b.png is not shown") and results[1].startswith(
+        "a.png is not shown"
+    )
+    assert results[2] == "Opened c.png."
+    assert seen[1][-1]["content"][0]["text"] == "\nImage file c.png:\n"
+    assert "(1 of 3)" in seen[1][-1]["content"][-1]["text"]
+    assert opened == ["b.png", "a.png", "c.png", "b.png", "a.png", "b.png"] and len(sink) == 3
+    assert [turn[-1]["content"][0]["text"] for turn in seen[2:]] == [
+        "\nImage file a.png:\n",
+        "\nImage file b.png:\n",
+    ]
+    assert "__MCP_IMAGES__" not in json.dumps(seen[3])
+
+
 def test_mcp_images_are_left_out_without_a_sink(monkeypatch):
     import json
 
@@ -5685,6 +5817,38 @@ def test_browser_turns_get_a_post_tool_nudge():
     assert captured[2][-1]["role"] == "user"
 
 
+@pytest.mark.parametrize(
+    "reply, turns", [("Fixed the loop, all tests pass.", 2), ("Fixing the loop now.", 3)]
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(reply, turns):
+    captured: list[list] = []
+    script = [
+        reply + '<tool_call>{"name":"edit_file","arguments":{"path":"a.md"}}</tool_call>',
+        "<think>I'll wait for the next message.</think>",
+        "ANSWER",
+    ]
+
+    def single_turn(messages, active_tools = None):
+        captured.append(list(messages))
+        yield script[len(captured) - 1]
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "go"}],
+            tools = [
+                {"type": "function", "function": {"name": name}}
+                for name in ("edit_file", "browser_click")
+            ],
+            execute_tool = FakeExecuteTool([]),
+            auto_heal_tool_calls = True,
+            nudge_tool_calls = True,
+            max_tool_iterations = 5,
+        )
+    )
+    assert len(captured) == turns
+
+
 def test_other_tools_still_never_nudge_after_a_tool():
     captured, exec_fn = _post_tool_stall("web_search", '{"query":"x"}', ["I'll search again."])
     assert [name for name, _ in exec_fn.calls] == ["web_search"]
@@ -5960,6 +6124,27 @@ def test_a_resumed_turn_keeps_a_call_made_after_a_no_op(split):
     )
     resumed = [m for m in seen[1] if m["role"] == "assistant"][0]
     assert [c["function"]["name"] for c in resumed.get("tool_calls", [])] == ["web_search"]
+    assert resumed["content"].startswith("Paris is sunny.")
+
+
+@pytest.mark.parametrize("held", [" call", " I", "\n\n    call"])
+def test_a_continued_turn_too_short_to_leave_the_tool_buffer_keeps_its_first_space(held):
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _messages, **_: iter([held]),
+            messages = [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "Paris is"},
+            ],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            continue_final_message = True,
+        )
+    )
+    text = ""
+    for event in events:
+        text += event["text"][len(text) :] if event["type"] == "content" else ""
+    assert text == held
 
 
 def test_split_reasoning_content_leaves_the_shown_final_turn_alone():
@@ -6096,10 +6281,10 @@ def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatc
 @pytest.mark.parametrize("clients", [True, False])
 @pytest.mark.parametrize(
     "pages, turns_left, forced, raised",
-    [(1, 5, None, True), (2, 5, None, False), (1, 1, None, False)]
+    [(1, 5, None, True), (2, 5, None, True), (1, 1, None, False)]
     + [(1, 5, "lookup", True), (1, 5, "web_search", False)],
 )
-def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
+def test_page_reads_share_the_room_a_checkpoint_reset_would_free(
     pages, turns_left, forced, raised, clients
 ):
     from core.inference.context_window import tool_result_budget
@@ -6125,9 +6310,11 @@ def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
             max_tool_iterations = turns_left,
         )
     )
-    # Only the batch's last read sees no call still to come, as on llama-server.
-    assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
-    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1 and forced != "web_search")
+    # A read leaves its share to the calls still to come, and room for their arguments.
+    freed = tool_result_budget(8_192, 1_024, 100)
+    assert (budgets[-1] == freed) is raised
+    assert (freed // pages - 100 < budgets[0] <= freed // pages) is raised
+    assert [p["role"] for p in previewed] == ["tool"] * (pages if budgets[0] else 0)
 
 
 @pytest.mark.parametrize(

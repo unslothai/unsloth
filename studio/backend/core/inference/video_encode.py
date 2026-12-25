@@ -18,6 +18,10 @@ import os
 import platform
 from typing import Any
 
+from utils.audio_resampler import AudioResampler, free_resampler
+
+from .stop_pacing import StopRequested, check_export_stop
+
 FRAME_THREADS_ENV = "UNSLOTH_STUDIO_VIDEO_FRAME_THREADS"
 # Kill switch: "0" lets libx264 use its AVX-512 kernels again (output then depends on uninitialised heap memory).
 X264_ASM_CAP_ENV = "UNSLOTH_STUDIO_VIDEO_X264_ASM_CAP"
@@ -153,6 +157,29 @@ def write_reference_audio(
         container.mux(packet)
 
 
+def write_audio(
+    container: Any,
+    stream: Any,
+    samples: Any,
+    sample_rate: int,
+    av: Any,
+    *,
+    reference: bool = False,
+) -> None:
+    """Diffusers' audio writer (or ``write_reference_audio``), given self-freeing resamplers."""
+    from types import SimpleNamespace as Module
+
+    from diffusers.utils.export_utils import _write_audio
+
+    write = write_reference_audio if reference else _write_audio
+    resampler = Module(AudioResampler = functools.partial(AudioResampler, av))
+    freed = Module(AudioFrame = av.AudioFrame, audio = Module(resampler = resampler))
+    try:
+        write(container, stream, samples, sample_rate, freed)
+    finally:
+        free_resampler(stream.codec_context)
+
+
 def encode_x264(
     video: Any,
     fps: int,
@@ -175,7 +202,7 @@ def encode_x264(
     color = reference or bt709_export_enabled()
     try:
         import av
-        from diffusers.utils.export_utils import _prepare_audio_stream, _write_audio
+        from diffusers.utils.export_utils import _prepare_audio_stream, _write_audio  # noqa: F401
     except Exception:  # noqa: BLE001 - no PyAV or an older diffusers: the stock exporter decides
         return False
     try:
@@ -193,16 +220,20 @@ def encode_x264(
             )
             reformatter = x264_reformatter(av, reference = color)
             for frame in frames:
+                check_export_stop()
                 for packet in stream.encode(
                     x264_frame(av, frame, reference = color, reformatter = reformatter)
                 ):
                     container.mux(packet)
             for packet in stream.encode():
                 container.mux(packet)
+            check_export_stop()
             if audio_stream is not None:
-                (write_reference_audio if reference else _write_audio)(
-                    container, audio_stream, audio, audio_sample_rate, av
+                write_audio(
+                    container, audio_stream, audio, audio_sample_rate, av, reference = reference
                 )
         return True
+    except StopRequested:
+        raise
     except Exception:  # noqa: BLE001 - a partial file is overwritten by the stock exporter
         return False

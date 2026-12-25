@@ -63,6 +63,29 @@ try:
 except Exception:
     pass
 
+# Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back; before HIP initialises.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+    )
+    _apply_windows_rocm_small_ram_default()
+except Exception:
+    pass
+
+# Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+    )
+    if _apply_linux_shared_ram_copy_default():
+        print(
+            "Unsloth: GPU_PINNED_MIN_XFER_SIZE=4194304, so that ROCm does not pin ordinary memory for copies on "
+            "this chip, which shares the RAM (UNSLOTH_ROCM_PIN_COPIES=1 keeps ROCm's default).",
+            file = sys.stderr,
+        )
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -83,6 +106,19 @@ if sys.platform == "win32":
             except Exception:
                 pass
     del _win_stream
+
+    # Before torch and bitsandbytes load their DLLs.
+    from utils.subprocess_compat import (
+        survive_refused_windows_libraries,
+        turn_windows_loader_error_boxes_off,
+    )
+
+    turn_windows_loader_error_boxes_off()
+    survive_refused_windows_libraries()
+
+    from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
+
+    let_mcp_run_without_pywin32()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
@@ -905,6 +941,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
+        from core.inference import temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -912,6 +949,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
             if _post_warm_retired(generation):
                 return
             run_as(account, chat_originals.sweep, True)
+            run_as(account, temporary_media.sweep)
     except Exception:  # noqa: BLE001
         pass
 
@@ -972,6 +1010,12 @@ async def lifespan(app: FastAPI):
     import time as _time
 
     global _startup_ml_warmup_features, _hardware_detection_requested
+    # Before anything below opens studio.db.
+    from storage.db_repair import repair_if_damaged
+    from utils.paths import studio_db_path
+
+    repair_if_damaged(studio_db_path())
+
     from utils.ml_warmup_settings import get_startup_ml_warmup_features
 
     _startup_ml_warmup_features = get_startup_ml_warmup_features()
@@ -1070,6 +1114,8 @@ async def lifespan(app: FastAPI):
         _reconcile_accounts = [_owner_account]
 
     for _account in _reconcile_accounts:
+        if not _account.is_owner:
+            repair_if_damaged(_run_as(_account, studio_db_path))
         try:
             from storage.studio_db import cleanup_orphaned_runs
             _run_as(_account, cleanup_orphaned_runs)
@@ -1147,6 +1193,10 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("re-arming unattended research runs failed: %s", exc)
 
+    from core.inference import pc_restart_guard
+
+    pc_restart_guard.start()
+
     from core.scheduled_tasks.scheduler import ScheduledTaskScheduler
 
     app.state.scheduled_task_scheduler = ScheduledTaskScheduler(app)
@@ -1160,6 +1210,9 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_keepwarm import idle_unload_loop, sweep_slot_save_dir
 
     sweep_slot_save_dir()
+    from core.inference.sd_cpp_lora_copies import sweep_leftovers
+
+    sweep_leftovers()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
     from core.external_import.sync import sync_loop as external_import_sync_loop
@@ -1211,15 +1264,18 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
-    def _claude_desktop(step: str) -> None:
+    def _claude_desktop(step: str, *args) -> None:
         try:
             from routes import claude_desktop
-            getattr(claude_desktop, step)()
+            getattr(claude_desktop, step)(*args)
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
     threading.Thread(
-        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
     ).start()
 
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
@@ -3187,17 +3243,78 @@ def _probe_dense_quant_schemes() -> list[str]:
         return []
 
 
+def _probe_slow_media_rows() -> dict[str, bool]:
+    """Model-list rows whose speed label differs from the list's own rule, where every visible card agrees."""
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.media_row_speed import slow_media_rows
+
+        import torch
+
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        if count <= 1:
+            return slow_media_rows(resolve_diffusion_device_target())
+        cards = [
+            slow_media_rows(resolve_diffusion_device_target(ordinal = ordinal))
+            for ordinal in range(count)
+        ]
+        return {
+            repo: slow
+            for repo, slow in cards[0].items()
+            if all(card.get(repo) is slow for card in cards)
+        }
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return {}
+
+
+def _probe_media_cards() -> dict[str, dict]:
+    try:
+        from core.inference.diffusion_device import (
+            physical_gpu_id_for_ordinal,
+            resolve_diffusion_device_target,
+        )
+        from core.inference.diffusion_transformer_quant import (
+            auto_scheme_candidates_cached,
+            dense_quant_host_capable,
+        )
+        from core.inference.media_row_speed import slow_media_rows
+
+        import torch
+
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        cards: dict[str, dict] = {}
+        for ordinal in range(count if count > 1 else 0):
+            index = physical_gpu_id_for_ordinal(ordinal)
+            if index is None:
+                return {}
+            target = resolve_diffusion_device_target(ordinal = ordinal)
+            dense = bool(dense_quant_host_capable(target))
+            cards[str(index)] = {
+                "dense_quant_supported": dense,
+                "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
+                "slow_media_rows": slow_media_rows(target),
+            }
+        first = next(iter(cards.values()), None)
+        return cards if any(card != first for card in cards.values()) else {}
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return {}
+
+
 # Resolved off the polled path; None until the post-warm worker or a request holding ML answers.
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
+_slow_media_rows: dict[str, bool] = {}
+_media_cards: dict[str, dict] = {}
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Resolve the dense-quant bit and cache it. Imports torch and torchao; never call from a route
     that has not already got them."""
-    global _dense_quant_capability, _dense_quant_scheme_ladder
+    global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
+    _slow_media_rows = _probe_slow_media_rows()  # not the dense bit's: Radeon has no dense quant
+    _media_cards = _probe_media_cards()
     return _dense_quant_capability
 
 
@@ -3252,37 +3369,79 @@ def _probe_quantised_streaming(supported: Any) -> bool:
         return False
 
 
-def _quantised_streaming() -> bool:
-    """The streaming bit for ``/api/system``. Resolved here only once a load has already loaded every
-    module it reads, since a cold warm (UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1) never resolves it.
-    Needs each module initialised (probing mid-load races the load), not core.inference.video (image loads skip it)."""
-    if _quantised_streaming_capability is None and all(
+def _media_stack_ready(*more: str) -> bool:
+    return all(
         (module := sys.modules.get(name)) is not None
         and not getattr(getattr(module, "__spec__", None), "_initializing", False)
         for name in (
             "torch",
-            "torchao",
             "diffusers",
             "diffusers.hooks",
             "diffusers.hooks.group_offloading",
+            *more,
         )
-    ):
+    )
+
+
+def _quantised_streaming() -> bool:
+    """Waits for the media stack to finish initialising. Does not need core.inference.video."""
+    if _quantised_streaming_capability is None and _media_stack_ready("torchao"):
         try:
             return _refresh_quantised_streaming_capability()
-        except Exception:  # noqa: BLE001 -- the picker then keeps the tier hidden
+        except Exception:  # noqa: BLE001
             return False
     return bool(_quantised_streaming_capability)
 
 
-def _diffusers_offload_tiers() -> dict:
+_media_probe_failed = False
+
+
+def _media_capabilities_pending() -> bool:
+    return not _media_probe_failed and (
+        _dense_quant_capability is None or _quantised_streaming_capability is None
+    )
+
+
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
+    nvidia = _nvidia_backend()
+    found: dict = {}
+    devices = (gpu_info or {}).get("devices") or []
+    names = [str(d.get("name") or "") for d in devices]
+    pool_gib = sum(d.get("memory_total_gb") or 0 for d in devices)
+    # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
-    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
-        return {}
-    return {"minimaxai/minimax-h3": tiers} if tiers else {}
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
+        if tiers:
+            found["minimaxai/minimax-h3"] = tiers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import measured_fit_tiers
+        found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import shared_memory_fit_tiers
+        for repo, rows in shared_memory_fit_tiers(names, pool_gib).items():
+            found[repo] = [*found.get(repo, ()), *rows]
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _nvfp4_diffusion_enabled() -> bool:
@@ -3311,9 +3470,9 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
-def _lora_precision_support() -> Optional[dict]:
+def _lora_precision_support(probe: bool = True) -> Optional[dict]:
     """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
-    there is nothing to gate."""
+    there is nothing to gate. The probe imports torch and Unsloth in a child: ``probe`` False only reads its answer."""
     try:
         from utils.hardware import hardware
 
@@ -3323,7 +3482,7 @@ def _lora_precision_support() -> Optional[dict]:
             return {}
         from core.training.low_precision import lora_precision_support
 
-        return lora_precision_support()
+        return lora_precision_support(start = probe)
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
         return {}
 
@@ -3401,6 +3560,7 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    probe_lora_precision: bool = True,
 ):
     """Get system information.
 
@@ -3408,6 +3568,7 @@ def get_system_info(
     fingerprint a host, which matters in -H 0.0.0.0 / Colab / Tauri-relayed
     setups where remote callers can reach /api/system.
     """
+    global _media_probe_failed
     import platform
     import psutil
     import os
@@ -3427,16 +3588,22 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
-            if window_open:
+            # A load keeps this window closed, and without torchao no later poll answers.
+            if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
                 except Exception as exc:
                     logger.debug("dense quant capability unavailable: %s", exc)
                 try:
                     _refresh_quantised_streaming_capability()
+                    _media_probe_failed = False
                 except Exception as exc:
+                    _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
@@ -3469,6 +3636,13 @@ def get_system_info(
             )
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
+
+    # What Studio unloads before an image or video load: the media lists judge by free RAM plus this, as the load does.
+    from core.inference.gpu_residency import media_load_frees_host_mib
+
+    media_load_frees = min(
+        media_load_frees_host_mib() * 1024**2, max(0, memory_total - memory_available)
+    )
 
     swap_gb = _swap_usage_gb()
 
@@ -3527,6 +3701,7 @@ def get_system_info(
         "memory": {
             "total_gb": round(memory_total / 1024**3, 2),
             "available_gb": round(memory_available / 1024**3, 2),
+            "media_load_frees_gb": round(media_load_frees / 1024**3, 2),
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
@@ -3549,10 +3724,14 @@ def get_system_info(
         # One bit can't tell Ampere (int8 only) from Ada or spot unsupported CUDA cards; the scheme list too.
         "dense_quant_supported": _dense_quant_supported(),
         "dense_quant_schemes": _dense_quant_schemes(),
+        # Rows the model lists label by this card's measured speed. Additive key.
+        "slow_media_rows": dict(_slow_media_rows),
+        "media_cards": dict(_media_cards),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
+        "media_capabilities_pending": _media_capabilities_pending(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.
@@ -3561,7 +3740,8 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
-        "lora_precision_support": _lora_precision_support(),
+        # On by default: older frontends and API clients send no flag and wait for the verdict here.
+        "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
 

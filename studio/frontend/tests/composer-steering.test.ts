@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
+import { productionFunctions } from "./helpers/tsx-ast.ts";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   localPromptQueueModelBoundary,
@@ -65,7 +66,9 @@ const names = [
   "reclaimUnacceptedPrompt",
   "unpausePromptQueueRun",
   "restorePromptQueue",
-  "promptQueueFollowUpIndex",
+  "addPromptQueueRun",
+  "invalidatePromptQueueAttempt",
+  "recapturePrompts",
   "holdPausedPromptQueueItems",
   "promptQueueRunIsHeld",
   "isPromptQueueItemOnHold",
@@ -76,21 +79,7 @@ const names = [
   "setPromptQueueItemEditDraft",
   "handleQueuedPromptAppendFailure",
 ];
-const declarations = names
-  .map((name) => {
-    const node = source.statements.find(
-      (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
-    );
-    assert.ok(node, `Missing production function ${name}`);
-    return node.getText(source);
-  })
-  .join("\n");
-const js = ts.transpileModule(declarations, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.None,
-  },
-}).outputText;
+const js = productionFunctions("components/assistant-ui/thread.tsx", names);
 
 type Target = ReturnType<typeof makeTarget>;
 type Item = {
@@ -615,6 +604,65 @@ test("queued files use resolved model capabilities before append", () => {
   );
 });
 
+for (const researched of [true, false]) {
+  test(`a file queued during Deep research ${researched ? "is" : "is not"} kept for Python ${researched ? "after the run" : "while it is still to run"}`, async () => {
+    const settings: Record<string, unknown> = {
+      params: { checkpoint: "local" }, supportsTools: true, deepResearchEnabled: true,
+      codeToolsEnabled: false, pillsUnderResearch: { codeToolsEnabled: true },
+      draftMemoryOff: [],
+    };
+    const item = { id: "chat", remoteId: "chat" };
+    const kept: boolean[] = [];
+    let registered: Record<string, unknown> = {};
+    const thread = { getState: () => ({ messages: [] }), append: () => undefined };
+    const threads = {
+      getItemById: () => ({ getState: () => item, initialize: async () => item }),
+      getById: () => thread,
+    };
+    const deps = {
+      aui: {
+        threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
+        threadListItem: () => ({ getState: () => item }),
+      },
+      referenceThreadId: "chat",
+      chatHistoryClearBoundary: { capture: () => 0 },
+      promptQueueTargetMountedRef: { current: true },
+      useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
+      useResearchRunStore: { getState: () => ({ claimedThreadIds: { chat: researched } }) },
+      compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+      withChatMaxTokens: (chat: unknown) => chat,
+      snapshotQueuedChatRunSettings: () => settings,
+      chatOwnedSamplingKeys: () => [],
+      persistChatModelSelection: { intent: () => 1 },
+      parseExternalModelId,
+      registerQueuedChatRunSettings: (_ids: unknown, run: Record<string, unknown>) => {
+        registered = run;
+        return 1;
+      },
+      addQueuedChatRunSettingsThreadIds: () => undefined,
+      discardQueuedChatRunSettings: () => undefined,
+      syncPromptQueueUI: () => undefined,
+      isPromptQueueTakenOver: () => false,
+      getAuthSessionEpoch: () => 0,
+      withDeepResearchSpent: (run: typeof settings) =>
+        ({ ...run, ...(run.pillsUnderResearch as object), deepResearchEnabled: false, pillsUnderResearch: null }),
+      pythonToolRunsInStudio: (run: typeof settings) => run.codeToolsEnabled === true,
+      prepareQueuedPromptFiles: async (prompt: object, prepare: (file: unknown, attachment: unknown) => unknown) => {
+        prepare({}, {});
+        return prompt;
+      },
+      withAttachmentOriginal: (...args: unknown[]) => void kept.push(args[4] as boolean),
+      queuedPromptMessage: (prompt: unknown) => prompt,
+    };
+    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
+      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
+    }>;
+    await (await create()).append({ prompt: "read it" }, false, () => undefined);
+    assert.deepEqual(kept, [researched]);
+    assert.deepEqual([registered.codeToolsEnabled, registered.deepResearchEnabled], [researched, !researched]);
+  });
+}
+
 async function targetForSelection(
   checkpoint: string,
   modelLoading: boolean,
@@ -631,6 +679,7 @@ async function targetForSelection(
     toolsEnabled: true,
     ragEnabled: false,
     incognito: false,
+    draftMemoryOff: [],
     hydratePersistedSettings: async () => undefined,
   };
   const deps = {
@@ -645,6 +694,7 @@ async function targetForSelection(
     indexingActiveRef: { current: false },
     useChatRuntimeStore: { getState: () => runtime },
     compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+    withChatMaxTokens: (chat: unknown) => chat,
     snapshotQueuedChatRunSettings: (...args: Parameters<typeof snapshotQueuedChatRunSettings>) => {
       settings = snapshotQueuedChatRunSettings(...args);
       return settings;

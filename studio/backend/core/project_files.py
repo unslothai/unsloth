@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextvars
 import heapq
 import os
 import re
@@ -11,7 +12,8 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from typing import Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Optional
 
 from utils.paths.sensitive import is_sensitive_path_component
 
@@ -24,6 +26,7 @@ SEARCH_BUDGET_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
+GIT_AT_ONCE = 4
 DIFF_MAX_BYTES = 512 * 1024
 COUNT_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SEGMENT = 255
@@ -243,6 +246,8 @@ def search_files(
     query: str,
     limit: int = 50,
     *,
+    show_hidden: bool = False,
+    skip_names: frozenset = frozenset(),
     clock = time.monotonic,
 ) -> dict:
     terms = fold_search_text((query or "").replace("\\", "/")).split()
@@ -275,7 +280,9 @@ def search_files(
                     truncated = True
                     break
                 name = entry.name
-                if name.startswith(".") or _hidden_name(name):
+                if name == ".git" or _hidden_name(name) or (name[0] == "." and not show_hidden):
+                    continue
+                if not rel_dir and name in skip_names:
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 try:
@@ -416,6 +423,14 @@ def _run_git(
     if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args)
     return result.stdout
+
+
+def _together(*asks: Callable[[], Any]) -> list:
+    """Answers of the reads in order; each thread copies this context so ``_run_git`` sees the account."""
+    workers = min(GIT_AT_ONCE, len(asks), os.cpu_count() or 1)
+    with ThreadPoolExecutor(max_workers = workers) as pool:
+        asked = [pool.submit(contextvars.copy_context().run, ask) for ask in asks]
+    return [answer.result() for answer in asked]
 
 
 def _disabled_filters(git: str, root: str, deadline: float) -> list[str]:
@@ -607,6 +622,7 @@ def git_changes(
     scope: str = "uncommitted",
     counts: bool = False,
 ) -> dict:
+    """Lets ``TimeoutExpired`` escape rather than report a slow repository as missing."""
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -637,7 +653,11 @@ def git_changes(
         found = parse_porcelain(out)
         base = None
         if counts or scope == "branch":
-            base = _branch_base(git, root, filters, deadline)
+            try:
+                base = _branch_base(git, root, filters, deadline)
+            except subprocess.TimeoutExpired:
+                if scope == "branch":
+                    raise
         if base and scope == "branch":
             untracked = [c for c in found if c["status"] == "untracked"]
             found = _changes_since(git, root, base[1], filters, deadline)
@@ -645,6 +665,8 @@ def git_changes(
             found = sorted(
                 [*found, *(c for c in untracked if c["path"] not in known)], key = lambda c: c["path"]
             )
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError):
         return none
     tallies: dict = {}

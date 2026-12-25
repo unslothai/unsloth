@@ -3,10 +3,10 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useRunSettingsDock } from "./stores/run-settings-dock";
+import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -62,6 +62,7 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
@@ -82,13 +83,13 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
-  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
 import { ensureServedWindow } from "./served-window-refresh";
 import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import { useSystemPromptDraft } from "./hooks/use-system-prompt-draft";
 import {
   type ExternalProviderConfig,
   getExternalProviderApiKey,
@@ -132,11 +133,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -189,7 +189,7 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -300,7 +300,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
+}, ["onChange", "onDraft"]);
 
 const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
 
@@ -466,8 +466,11 @@ function CollapsibleSection({
 
 interface ChatSettingsPanelProps {
   open: boolean;
+  /** Stays the same when a new chat gets its id. */
+  chatKey: string;
   onOpenChange?: (open: boolean) => void;
-  panelToggle?: ReactNode;
+  actionsBefore?: ReactNode;
+  actionsAfter?: ReactNode;
   modelConfig?: ReactNode;
   /** Rendered last, collapsed by default. */
   modelInfo?: ReactNode;
@@ -528,8 +531,10 @@ function specFallbackMessage({
 
 export function ChatSettingsPanel({
   open,
+  chatKey,
   onOpenChange,
-  panelToggle = null,
+  actionsBefore = null,
+  actionsAfter = null,
   modelConfig = null,
   modelInfo = null,
   isExternalModel = false,
@@ -543,7 +548,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -626,8 +632,10 @@ export function ChatSettingsPanel({
       );
       if (frame && frame !== next) {
         frame.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+        frame.removeAttribute("data-run-settings-docked");
       }
       frame = next;
+      frame?.setAttribute("data-run-settings-docked", "");
       // Unrounded: offsetWidth leaves a sub-pixel seam.
       frame?.style.setProperty(
         CHAT_SETTINGS_DOCKED_WIDTH_VAR,
@@ -645,6 +653,7 @@ export function ChatSettingsPanel({
       observer.disconnect();
       pinObserver.disconnect();
       frame?.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+      frame?.removeAttribute("data-run-settings-docked");
     };
   }, [open, isCompact, dockSlot]);
   const currentCheckpoint = params.checkpoint;
@@ -802,8 +811,7 @@ export function ChatSettingsPanel({
       inheritedSystemPrompt() !== undefined,
   );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
-  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorDraft | null>(null);
+  const systemPromptDraft = useSystemPromptDraft(chatKey);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -1169,7 +1177,7 @@ export function ChatSettingsPanel({
   const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
-    setSystemPromptEditorDraft(null);
+    systemPromptDraft.open();
     const state = useChatRuntimeStore.getState();
     editorContext.current = {
       epoch: state.activeThreadEpoch,
@@ -1178,6 +1186,15 @@ export function ChatSettingsPanel({
     };
     setSystemPromptEditorOpen(true);
   }
+
+  const instructionsAsked = useInstructionsRequest((state) => state.asked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a request opens it
+  useEffect(() => {
+    if (!instructionsAsked) return;
+    useInstructionsRequest.setState({ asked: false });
+    if (isCompact) onOpenChange?.(true);
+    openSystemPromptEditor();
+  }, [instructionsAsked]);
 
   async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
     const context = editorContext.current;
@@ -1269,38 +1286,37 @@ export function ChatSettingsPanel({
     <>
       <div className="hint-on-hover flex h-full min-h-0 flex-col">
       {/* Header outside the scroll area so the scrollbar never shifts the close button. */}
-      <div className={cn("flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))] pt-[var(--studio-chat-header-padding-top,11px)]", dockSlot
+      <div className={cn("flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))] pr-[var(--studio-top-bar-end)] pt-[var(--studio-chat-header-padding-top,11px)]", dockSlot
         ? "bg-transparent !pl-[calc(26px*var(--ui-space-scale,1))] !pr-[calc(26px*var(--ui-space-scale,1))] !pt-[calc(14px*var(--ui-space-scale,1))]"
         : "bg-panel-surface")}>
-        <span className="flex h-[calc(30px*var(--ui-space-scale,1))] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
-          {t("runSettings.title")}
+        <span className="flex h-[calc(30px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
+          <span className="truncate">{t("runSettings.title")}</span>
         </span>
         {isCompact || dockSlot ? null : (
-          <Tooltip key={open ? "open" : "closed"}>
-            <TooltipPrimitive.Trigger asChild={true}>
-              <button
-                type="button"
-                onClick={() => onOpenChange?.(false)}
-                aria-pressed={true}
-                className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                aria-label={t("runSettings.close")}
-              >
-                <HugeiconsIcon
-                  icon={FilterHorizontalCircleIcon}
-                  strokeWidth={1.75}
-                  className="size-icon"
-                />
-              </button>
-            </TooltipPrimitive.Trigger>
-            <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-              {t("runSettings.close")}
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {isCompact || dockSlot || !panelToggle ? null : (
-          <span className="-ms-1 flex">
-            {panelToggle}
-          </span>
+          <div className="flex items-center gap-1 *:shrink-0">
+            {actionsBefore}
+            <Tooltip key={open ? "open" : "closed"}>
+              <TooltipPrimitive.Trigger asChild={true}>
+                <button
+                  type="button"
+                  onClick={() => onOpenChange?.(false)}
+                  aria-pressed={true}
+                  className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  aria-label={t("runSettings.close")}
+                >
+                  <HugeiconsIcon
+                    icon={FilterHorizontalCircleIcon}
+                    strokeWidth={1.75}
+                    className="size-icon"
+                  />
+                </button>
+              </TooltipPrimitive.Trigger>
+              <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+                {t("runSettings.close")}
+              </TooltipContent>
+            </Tooltip>
+            {actionsAfter}
+          </div>
         )}
       </div>
 
@@ -1631,10 +1647,13 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
-          {characterChat ? (
-            // Deep Research still reads this prompt, so show a note rather than hiding it.
+          {threadScene ? (
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
-              {t("runSettings.systemPrompt.characterChat")}
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
             </p>
           ) : (
           <div
@@ -1643,7 +1662,10 @@ export function ChatSettingsPanel({
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
-              onChange={(e) => set("systemPrompt")(e.target.value)}
+              onChange={(e) => {
+                set("systemPrompt")(e.target.value);
+                systemPromptDraft.typedBeside();
+              }}
               rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
@@ -1875,8 +1897,8 @@ export function ChatSettingsPanel({
         clearLabel={t("runSettings.systemPrompt.clear")}
         canClearDefault={systemPromptInherited}
         saveDisabled={!settingsHydrated || threadScopedSettingsPending}
-        draft={systemPromptEditorDraft}
-        onDraftChange={setSystemPromptEditorDraft}
+        draft={systemPromptDraft.draft}
+        onDraftChange={systemPromptDraft.keep}
         title={t("runSettings.systemPrompt.editorTitle")}
         description={t("runSettings.systemPrompt.editorDescription")}
         helperText={t("runSettings.systemPrompt.editorHelper")}
@@ -1887,7 +1909,7 @@ export function ChatSettingsPanel({
   if (isCompact) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] p-0 font-heading">
+        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] max-sm:data-[side=right]:w-[min(calc(24rem*var(--ui-space-scale,1)),90vw)] p-0 font-heading *:data-[slot=sheet-close]:top-2.5">
           <SheetHeader className="sr-only">
             <SheetTitle>{t("runSettings.title")}</SheetTitle>
             <SheetDescription>{t("runSettings.description")}</SheetDescription>
@@ -1906,6 +1928,7 @@ export function ChatSettingsPanel({
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
         "relative z-50 shrink-0 font-heading",

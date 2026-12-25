@@ -42,6 +42,10 @@ def native_spec(
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme
 
     act = bool(act_int8) and scheme == NATIVE_INT8
+    text_input = {}
+    if act:
+        from .diffusion_int8_text_input import cache_key_parts
+        text_input = cache_key_parts(scheme, family)
     return {
         "layout": NATIVE_LAYOUT_VERSION,
         "scheme": scheme,
@@ -53,6 +57,7 @@ def native_spec(
             set(exclude_tokens_for_scheme(scheme, family, baked = True)) | {"lora_"}
         ),
         "require_bf16": True,
+        **text_input,
     }
 
 
@@ -465,9 +470,11 @@ def load(
     config_kwargs: Optional[dict] = None,
     logger: Any = None,
     cancel_check: Optional[Any] = None,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Any:
-    """Rebuild the cached native ``component`` (config from ``config_source``), or None. Never raises; a cancel
-    from ``cancel_check`` is a miss that leaves the entry usable (the caller re-checks it)."""
+    """Rebuild the cached native ``component`` (config from ``config_source``), or None. A cancel from
+    ``cancel_check`` is a miss that leaves the entry usable (the caller re-checks it). Raises only
+    ``on_host_memory_error(exc)`` (when given) on system-memory exhaustion, and keeps the entry."""
     cancelled = [False]
 
     def _check() -> None:
@@ -561,6 +568,10 @@ def load(
     except Exception as exc:  # noqa: BLE001 - an unusable entry is a miss
         if cancelled[0]:
             return None
+        if on_host_memory_error is not None:
+            from .diffusion_batched import is_host_memory_error
+            if is_host_memory_error(exc):
+                raise on_host_memory_error(exc) from exc
         _cache._log(
             logger,
             "warning",
@@ -777,6 +788,9 @@ def build_from_shards(
             exclude_name_tokens = exclude_tokens_for_scheme(scheme, family, baked = True) + ("lora_",),
             require_bf16 = True,
         )
+        if spec["act_int8"]:
+            from .diffusion_int8_text_input import without_float_inputs
+            filter_fn = without_float_inputs(filter_fn, scheme, family)
         quant = {name for name, mod in model.named_modules() if name and filter_fn(mod, name)}
         act_int8 = scheme == NATIVE_INT8 and bool(spec["act_int8"])
         rot_group = int(spec["rot_group"]) if act_int8 else 0
@@ -866,7 +880,9 @@ def build_from_shards(
 
 
 def _is_oom(exc: BaseException) -> bool:
-    if isinstance(exc, MemoryError):
+    from .diffusion_batched import is_host_memory_error
+
+    if is_host_memory_error(exc):
         return True
     try:
         import torch
@@ -1037,8 +1053,10 @@ def read_for_load(
     config_kwargs: Optional[dict] = None,
     logger: Any = None,
     cancel_check: Optional[Any] = None,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Any:
-    """``lookup`` + ``load`` of the cached native ``component``, or None (a miss). Never raises."""
+    """``lookup`` + ``load`` of the cached native ``component``, or None (a miss). Raises only
+    ``on_host_memory_error(exc)``: see ``load``."""
     if spec is None or transformer_cls is None:
         return None
     path = lookup(
@@ -1046,7 +1064,7 @@ def read_for_load(
     )
     if path is None:
         return None
-    return load(
+    module = load(
         path,
         transformer_cls,
         str(source_base or base_repo),
@@ -1055,4 +1073,11 @@ def read_for_load(
         config_kwargs = config_kwargs,
         logger = logger,
         cancel_check = cancel_check,
+        on_host_memory_error = on_host_memory_error,
     )
+    if module is not None and spec.get("act_int8"):
+        from .diffusion_int8_text_input import unpack_float_inputs
+
+        # entries written before a family kept this layer hold it in int8
+        unpack_float_inputs(module, spec["scheme"], getattr(fam, "name", fam), logger = logger)
+    return module

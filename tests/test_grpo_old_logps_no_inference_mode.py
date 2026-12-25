@@ -87,7 +87,10 @@ def test_every_model_forward_sits_under_no_grad():
             for call in ast.walk(stmt)
             if isinstance(call, ast.Call)
         }
-        if "unwrapped_model" in inside and "torch.amp.autocast" in managers | inside:
+        if (
+            inside & {"unwrapped_model", "_pk_reference"}
+            and "torch.amp.autocast" in managers | inside
+        ):
             if "torch.no_grad" in managers:
                 forwards += 1
     # PrefixGrouper, packed, packed verify and the padded loop.

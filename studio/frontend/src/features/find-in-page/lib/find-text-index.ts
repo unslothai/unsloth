@@ -111,8 +111,6 @@ export interface FindElementLike {
   }): boolean;
 }
 
-export type FindNodeLike = FindTextNodeLike | FindElementLike;
-
 export interface TextSegment {
   node: FindTextNodeLike;
   start: number;
@@ -396,6 +394,19 @@ export function buildTextIndex(
     rootLength,
     surfaces,
   };
+}
+
+export function indexPieces(
+  pieces: readonly { node: FindTextNodeLike | null; data: string }[],
+  preserved = false,
+): FindTextIndex {
+  const segments: TextSegment[] = [];
+  let text = "";
+  for (const { node, data } of pieces) {
+    if (node) segments.push({ node, start: text.length, length: data.length, preserved });
+    text += data;
+  }
+  return { ...EMPTY_TEXT_INDEX, text: foldText(text), segments, rootLength: text.length };
 }
 
 /** True when a rebuild moved text ahead of the reader's offset, so search re-anchors.

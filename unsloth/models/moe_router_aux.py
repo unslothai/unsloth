@@ -4,6 +4,8 @@
 """MoE load-balancing aux loss from per-expert statistics (pp_native's), not transformers < 5.16's one_hot over all
 layers' router logits ([layers * tokens, top_k, E] int64: 1.5 GiB for Qwen3-30B-A3B at 4096 tokens). Sums are float32:
 transformers' padded path divides by an int64 count that is inf in float16 past 65504 rows, giving 0.
+transformers >= 5.16 loops over the layers instead: compiled, that loop is one graph that grows with the model (15 s
+for 8 layers of Qwen4 on an RTX 4090) and runs once per step. So the statistics form replaces it too, uncompiled.
 UNSLOTH_MOE_AUX_STATISTICS=0 turns it off.
 
 Packed (padding-free) rows carry no attention_mask, so a pad_to_multiple_of filler tail after the last document
@@ -53,6 +55,8 @@ def _statistics_load_balancing_loss(original):
         ):
             # Hybrid models hand a dict of masks, packed batches other shapes: keep transformers' handling.
             return original(gate_logits, num_experts, top_k, attention_mask)
+        if torch.compiler.is_compiling() or gate_logits[0].shape[-1] != num_experts:
+            return original(gate_logits, num_experts, top_k, attention_mask)
         stats = _router_statistics(gate_logits, num_experts, top_k, attention_mask)
         return _load_balancing_from_statistics(stats, num_experts)
 
@@ -65,15 +69,25 @@ def _statistics_match(reference, num_experts, top_k) -> bool:
     return _statistics_match_transformers(None, num_experts, top_k, reference = reference)
 
 
+def _expert_setting(inner, *names):
+    config = getattr(inner, "config", None)
+    for source in (inner, getattr(config, "text_config", None), config):
+        for name in names:
+            value = getattr(source, name, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
 def install_statistics_load_balancing_loss(model) -> bool:
-    """Swap the CausalLM forward's one_hot load_balancing_loss_func for the statistics form when it gives the
-    same loss on this model's num_experts / top_k. True when installed (or already installed)."""
+    """Swap the CausalLM forward's load_balancing_loss_func for the statistics form when it gives the same loss
+    on this model's num_experts / top_k. True when installed (or already installed)."""
     if not _enabled():
         return False
     try:
-        from ..context_parallel import _causal_lm, _forward_globals
+        from ..context_parallel import _forward_globals
 
-        inner = _causal_lm(model)
+        inner = _router_loss_owner(model)
         if inner is None:
             return False
         scope = _forward_globals(inner)
@@ -88,15 +102,15 @@ def install_statistics_load_balancing_loss(model) -> bool:
             current = packed
         if getattr(current, "_unsloth_statistics_original", None) is not None:
             return True
-        code = getattr(getattr(current, "__func__", current), "__code__", None)
-        # transformers >= 5.16 already accumulates per layer; context parallel's wrapper owns its own path.
-        if code is None or "one_hot" not in code.co_names:
+        # Families with other arguments (Doge: num_keys) keep their own loss.
+        if not _takes_standard_arguments(current):
             return False
-        num_experts = getattr(inner, "num_experts", None)
-        top_k = getattr(inner, "num_experts_per_tok", None)
-        if not isinstance(num_experts, int) or not isinstance(top_k, int):
+        num_experts = _expert_setting(inner, "num_experts", "num_local_experts")
+        top_k = _expert_setting(inner, "num_experts_per_tok")
+        if num_experts is None or top_k is None:
             return False
-        if not _statistics_match(current, num_experts, top_k):
+        # The uncompiled function: Zoo's module holds it wrapped in torch.compile, which a check at load would start.
+        if not _statistics_match(inspect.unwrap(current), num_experts, top_k):
             return False
         replacement = _statistics_load_balancing_loss(current)
         if packed is not None:
@@ -156,6 +170,8 @@ def _exit_packed_scope(*_args, **_kwargs):
 
 
 _TAG = "_unsloth_packed_rows"
+# Set by _block_compile.bucket_training_inputs on a row it padded: the real token count.
+ROUTER_REAL_KEY = "_unsloth_router_real_tokens"
 
 
 def _tag_router_logits(inner, module, args, output):
@@ -198,6 +214,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
     lengths = kwargs.get("packed_seq_lengths")
     mask = kwargs.pop("_unsloth_router_mask", None)
+    real = kwargs.pop(ROUTER_REAL_KEY, None)
     if mask is None and (not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel()):
         return None
     # The outermost module seeing the lengths decides: inner ones may see rows PEFT prompt tuning prepended.
@@ -235,7 +252,8 @@ def _record_packed_rows(inner, module, args, kwargs):
     if ids.shape[0] != 1:
         return None
     total = int(ids.shape[1])
-    real = _packed_real_tokens(lengths)
+    if not isinstance(real, int) or isinstance(real, bool):
+        real = _packed_real_tokens(lengths)
     if 0 < real < total:
         _PACKED_ROWS.value = (real, total)
         _PACKED_ROWS.owner = inner

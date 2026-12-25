@@ -178,6 +178,25 @@ def tensor_parallel_env_load(fn):
             # Before UNSLOTH_EP_SIZE is read below: auto may pick expert parallel.
             from ..parallel_auto import resolve_for_load
             resolve_for_load(fn, args, kwargs)
+        if not _DEPTH["load"]:
+            from . import layout_offload
+
+            values = _bound(fn, args, kwargs)
+            # Under vLLM the loader itself refuses a count and turns "auto" off, as on one GPU.
+            request = None if values.get("fast_inference") else layout_offload.take(kwargs)
+            if values.get("full_finetuning"):
+                request = layout_offload.refuse_trained_layers(request)
+            if request is not None:
+                # The layout cuts the model first; the layers it leaves on this rank are swapped after that. A stage
+                # read on its own (larger than the GPU) puts them in host RAM as they come.
+                seq_len = values.get("max_seq_length")
+                with layout_offload.stage_loading(request, seq_len) as entry:
+                    out = from_pretrained(*args, **kwargs)
+                if entry[2] is not None:
+                    entry[2].install(_model_of(out))
+                else:
+                    layout_offload.note(_model_of(out), request)
+                return out
         layout = env_layout()
         if layout is None and not _DEPTH["load"]:
             from .ep_native import ep_env_size
@@ -185,7 +204,6 @@ def tensor_parallel_env_load(fn):
                 from .ep_native import (
                     ep_env_load,
                     ep_refuse_fast_inference,
-                    ep_refuse_offload_layers,
                     ep_refuse_per_expert_lists,
                 )
 
@@ -193,7 +211,6 @@ def tensor_parallel_env_load(fn):
 
                 values = _bound(fn, args, kwargs)
                 ep_refuse_fast_inference(values, _four_bit(values, fn))
-                ep_refuse_offload_layers(values)
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
                     raise NotImplementedError(
@@ -441,11 +458,23 @@ def tensor_parallel_env_peft(fn):
 
     @functools.wraps(fn)
     def get_peft_model(*args, **kwargs):
+        if not _DEPTH["peft"]:
+            from . import layout_offload
+
+            base = _bound(fn, args, kwargs).get("model")
+            request = layout_offload.take(kwargs) or layout_offload.asked(base)
+            if request is not None:
+                layout_offload.forget(base)
+                out = get_peft_model(*args, **kwargs)
+                model = _model_of(out)
+                layout_offload.note(model, request)
+                if layout_offload.layout_cuts() in ("tp", "ep"):
+                    layout_offload.install(model)
+                return out
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
-            from .ep_native import ep_env_apply, ep_env_size, ep_refuse_offload_layers
+            from .ep_native import ep_env_apply, ep_env_size
             if ep_env_size() > 1:  # expert parallel: shard the experts once LoRA is attached
-                ep_refuse_offload_layers(_bound(fn, args, kwargs))
                 _DEPTH["peft"] += 1
                 try:
                     out = fn(*args, **kwargs)

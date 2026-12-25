@@ -134,6 +134,7 @@ def _worker(rank, world, port, tmp, kwargs):
         WORLD_SIZE = str(world),
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
+        UNSLOTH_ALLOW_CPU = "1",  # a step without router loss asks unsloth.utils whether its rows may be packed
     )
     import datetime
 
@@ -145,6 +146,7 @@ def _worker(rank, world, port, tmp, kwargs):
     )
     try:
         torch.save(_case(rank, world, tmp, **kwargs), os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
     finally:
         dist.destroy_process_group()
 
