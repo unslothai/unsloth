@@ -1427,6 +1427,7 @@ export interface DeviceBudget {
   denseQuantSchemes?: readonly string[];
   /** Group offload can stream torchao weights; absent = unknown, so streamed tiers are not offered. */
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   /** Backend extra tiers by lower-cased repo id; they only widen a row's own rule. */
   extraOffloadFitTiers?: Readonly<Record<string, readonly OffloadFitTier[]>>;
 }

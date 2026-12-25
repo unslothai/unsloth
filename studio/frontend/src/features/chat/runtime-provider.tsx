@@ -98,7 +98,6 @@ import {
   extractOfficeAttachmentText,
   extractPdfAttachmentText,
   getDocumentAttachmentSizeError,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
 } from "./attachment-content";
 import {
@@ -113,6 +112,7 @@ import { failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
 import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
+import type { MessageWithFiles } from "./named-lines";
 import { readableText } from "./readable-text";
 import { type Readings, addWhileReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
@@ -868,12 +868,10 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    const refusal = await getDocxAttachmentError(file);
-    if (refusal) throw new Error(await officeFileError(file, refusal));
     try {
       return await extractDocxAttachmentText(file);
-    } catch {
-      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    } catch (cause) {
+      throw new Error(await officeFileError(file, (cause as Error).message));
     }
   }
 }
@@ -3310,7 +3308,7 @@ function useStudioRuntimeAdapters(
           text,
           new HtmlAttachmentAdapter(),
           largeFallback(new PDFAttachmentAdapter()),
-          largeFallback(new DocxAttachmentAdapter()),
+          new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
           new ToolOnlyAttachmentAdapter(detached),
         ]),
@@ -4771,6 +4769,7 @@ const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];
+  messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
 

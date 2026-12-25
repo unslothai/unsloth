@@ -1306,6 +1306,7 @@ _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calc
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
 # The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
 _LABELLED_TEXT_RE = re.compile(r"\[[A-Z]+: [^\n]*\]\n")
+_TRAILING_NOTES_RE = re.compile(r"(?:\n{1,2}\[[^\n]*\])*")
 # Room left for the fit's own additions (carried block, recall), so a cut turn is not refused one step later.
 _ATTACHMENT_FIT_MARGIN = 0.125
 # No tokenizer packs more characters than this into one token, so a longer body cannot fit and is never counted.
@@ -1378,10 +1379,12 @@ def _attachment_spans(text: str):
 
 def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
     """Attachments longer than ``keep_chars`` keep their first whole lines (``excerpt``) or only their path."""
-    spans = list(_attachment_spans(text))
+    # Split off first: a PDF's text has no closing tag, so they would be cut as part of it.
+    files, named = _split_named_lines(text)
+    spans = list(_attachment_spans(files))
     if not spans:
         return text
-    out = [text[: spans[0][0].start()]]
+    out = [files[: spans[0][0].start()]]
     for note, opened, inner, close, tail in spans:
         name, path = note.group("name"), note.group("path")
         if len(inner) <= keep_chars:
@@ -1405,7 +1408,7 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
                 f"[{name} ({total} lines) is too long for the context window to show. "
                 f"{where}{note.group('edit') or ''}.]{tail}"
             )
-    return "".join(out)
+    return "".join(out) + named
 
 
 def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
@@ -1423,6 +1426,30 @@ def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
     return content
 
 
+def _split_named_lines(text: str) -> tuple[str, str]:
+    """The text without the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with, and those blocks."""
+    closing, named = "\n</attachment_lines>", ""
+    while (end := text.rfind(closing)) >= 0:
+        end += len(closing)
+        start = text.rfind("\n<attachment_lines name=", 0, end)
+        # Only Studio's own bracketed notes (mcp_image.note_attached_image) may follow.
+        if start < 0 or not _TRAILING_NOTES_RE.fullmatch(text, end):
+            break
+        text, named = text[:start] + text[end:], text[start:end] + named
+    return text, named
+
+
+def _without_named_lines(content: Any) -> Any:
+    if isinstance(content, list):
+        return [
+            {**part, "text": _without_named_lines(part["text"])}
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            else part
+            for part in content
+        ]
+    return _split_named_lines(content)[0] if isinstance(content, str) else content
+
+
 def _attachment_body_chars(message: dict) -> int:
     content = message.get("content")
     if isinstance(content, str):
@@ -1435,7 +1462,10 @@ def _attachment_body_chars(message: dict) -> int:
         ]
     else:
         return 0
-    return max((len(span[2]) for text in texts for span in _attachment_spans(text)), default = 0)
+    return max(
+        (len(span[2]) for text in texts for span in _attachment_spans(_without_named_lines(text))),
+        default = 0,
+    )
 
 
 def fit_oversized_attachments(
@@ -1454,7 +1484,13 @@ def fit_oversized_attachments(
         for index, message in enumerate(messages)
         if message.get("role") == "user" and _attachment_body_chars(message)
     ]
-    if not attached:
+    named = [
+        (index, bare)
+        for index, message in enumerate(messages)
+        if message.get("role") == "user"
+        and (bare := _without_named_lines(message.get("content"))) != message.get("content")
+    ]
+    if not attached and not named:
         return messages
     budget = prompt_budget(context_length, max_tokens)
     # The margin sizes a cut; it never decides one, or a file that fits would lose its end.
@@ -1463,6 +1499,16 @@ def fit_oversized_attachments(
         return messages
     latest = max(index for index, message in enumerate(messages) if message.get("role") == "user")
     base = [message for message in messages if message.get("role") == "system"]
+    for index, bare in named:
+        message = messages[index]
+
+        def smallest(content: Any) -> int:
+            content = _cut_content(content, 0, excerpt = index == latest)
+            return count_tokens([*base, {**message, "content": content}])
+
+        # Named lines only repeat the file, so they never cost the turn its place.
+        if smallest(message["content"]) > budget >= smallest(bare):
+            message["content"] = bare
     for index in attached:
         message = messages[index]
         excerpt = index == latest
