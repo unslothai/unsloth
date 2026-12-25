@@ -1971,8 +1971,7 @@ function SearchField({
   );
 }
 
-// Outside the component: a closure made inside holds its render, whose callbacks hold the source before it,
-// so every opening would keep the closed panels before it.
+// Module-level: a closure made inside would hold the previous render's source and every closed panel before it.
 function pickerSource(
   rawSource: ComposerModelPickerSource,
   routeMediaPick: RefObject<

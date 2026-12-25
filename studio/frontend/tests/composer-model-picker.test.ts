@@ -2443,7 +2443,6 @@ test("a pick reaches the page once, a media pick opens its page instead, and a p
     return calls;
   };
   assert.deepEqual(pick(), [["pick", "a/b", meta]]);
-  // Both refs are read at the pick, not when the source was made.
   phone.current = true;
   assert.deepEqual(pick(), [["pick", "a/b", meta], ["open", false]]);
   route.current = (id, m) => id === "a/b" && m === meta;
