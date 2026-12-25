@@ -494,8 +494,11 @@ class Namespace:
         sources: tuple,
         max_cards: int = _MAX_ENTRIES,
         extra: Optional[Any] = None,
+        quant_sources: bool = True,
     ) -> None:
         self.name = str(name)
+        # False: the check runs none of _PROBE_SOURCES, so an update that edits only those keeps its result.
+        self.quant_sources = bool(quant_sources)
         self.sources = tuple(sources)
         self.max_cards = int(max_cards)
         self.extra = extra  # () -> dict of extra key components
@@ -532,6 +535,8 @@ class Namespace:
         if fp is None:
             return None
         fp = dict(fp, namespace = self.name, source = self._source_digest())
+        if not self.quant_sources:
+            fp.pop("probe_source", None)
         if self.extra is not None:
             try:
                 more = self.extra()

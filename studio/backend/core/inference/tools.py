@@ -14,6 +14,7 @@ import fnmatch
 import functools
 import hashlib
 import io
+import itertools
 from html.parser import HTMLParser
 import json
 import math
@@ -50,7 +51,11 @@ import zlib
 from contextvars import ContextVar
 
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
-from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
+from .context_window import (
+    _RESULT_NOTICE_RESERVE,
+    _without_named_lines,
+    compaction_receipt_field,
+)
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
     BROWSER_CONTENT_OPEN,
@@ -1903,6 +1908,10 @@ def _is_start_title(token: str) -> bool:
     )
 
 
+# `\n[^\S\n]*`, not `\n\s*`: that would reread each blank-line run from every newline in it.
+_AT_CMD_START = r"(?:(?:^|[;&|(])\s*|\n[^\S\n]*)"
+
+
 # Built once: the set never mutates and rebuilding per call was a measurable cost.
 def _blocked_word_re(assignment_prefixes: bool):
     """Assignment prefixes are stepped over only when the lex raised; otherwise quoted text gets refused."""
@@ -1915,7 +1924,7 @@ def _blocked_word_re(assignment_prefixes: bool):
         return None
     return re.compile(
         # No `coproc` here: without command-position context it refused `grep coproc rm file`.
-        r"(?:^|[;&|`\n(]\s*|[$]\(\s*|<\(\s*)"
+        r"(?:^|[;&|`(]\s*|\n[^\S\n]*)"
         + (r"(?:[A-Za-z_]\w*=[^\s'\"]*\s+)*" if assignment_prefixes else r"")
         # Both prefixes end at a separator, so the name is a whole path segment.
         + r"(?:[\w./\\-]*/|[a-zA-Z]:[/\\](?:[\w./\\-]*[/\\])?)?"
@@ -2338,13 +2347,23 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
         laundered_in_body_pattern = (
             rf"\$(?:{laundered_refs}|\{{(?:{laundered_refs})\}})" if laundered_refs else None
         )
-        sites = [
-            site
-            for site in list(_SUBST_AT_CMD_SITE_RE.finditer(command))
-            + list(_SUBST_EXEC_DIRECTIVE_RE.finditer(command))
-            + _case_arm_sites(command, quote_states)
-            if _site_expands(site)
-        ]
+        # A case arm runs a laundered variable just as readily as a substitution.
+        case_arms = _case_arm_ends(command, quote_states)
+        sites = []
+        if _HAS_COMMAND_SUBST_RE.search(command):
+            # One walk per kind of start: a place that two of them lead to counts twice towards the limit.
+            found_sites = (
+                site
+                for starts in (
+                    _separator_ends(command, _SUBST_CMD_SEP_RE),
+                    _separator_ends(command, _SUBST_EXEC_DIRECTIVE_RE),
+                    case_arms,
+                )
+                for site in _words_run_as_command(
+                    command, starts, _SUBST_OPENER_RE, _SUBST_PREFIX, "any"
+                )
+            )
+            sites = list(itertools.islice(filter(_site_expands, found_sites), _MAX_SUBST_SITES + 1))
         if len(sites) > _MAX_SUBST_SITES:
             # Each site costs a walk to end of line (`";$(" * 10000` took 30s): refuse, fail closed.
             blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
@@ -2373,14 +2392,11 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                 + laundered_refs
                 + r")\})"
                 # A closing quote ends the word (`"$c"`); trailing word chars join it (`${x}m` runs rm).
-                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}])"
+                r"\"?[\w.\-]*)(?=\s|$|[;&|)\]}]|(?i:\besac\b))"
             )
-            var_hits = list(
-                re.finditer(_SUBST_CMD_SEP + r"\s*" + _SUBST_WRAPPER_RUN + var_word, command)
-            )
-            # A case arm runs a laundered variable just as readily as a substitution.
-            var_hits += _case_arm_sites(
-                command, quote_states, re.compile(r"\)\s*" + _SUBST_WRAPPER_RUN + var_word)
+            starts = itertools.chain(_separator_ends(command, _SUBST_VAR_SEP_RE), case_arms)
+            var_hits = _words_run_as_command(
+                command, starts, re.compile(var_word), _SUBST_VAR_PREFIX, "wrappers only"
             )
             for hit in var_hits:
                 if _is_wrapper_flag_operand(command, hit.start("var")):
@@ -3471,7 +3487,7 @@ def _studio_auth_dir_markers() -> tuple:
     # The root must end where it matched or continue into `auth`, and only at a command position.
     cd_re = (
         re.compile(
-            r"(?:^|[;&|({\n]\s*|\b(?:then|do|else|if|elif|while|until)\s+)(?:(?:builtin|command|exec)\s+)*"
+            r"(?:^|[;&|({]\s*|\n[^\S\n]*|\b(?:then|do|else|if|elif|while|until)\s+)(?:(?:builtin|command|exec)\s+)*"
             r"(?:cd|pushd)\s+(?:/d\s+)?[\"']?(?:"
             + "|".join(re.escape(m) for m in roots)
             + r")(?:[\"']|\s|[;&|]|$|[/\\]auth(?![\w-]))",
@@ -3951,7 +3967,7 @@ def _references_studio_credential(text: str) -> bool:
 _PATH_TOKEN_RE = re.compile(r"[^\s'\"()\[\]{},;|&<>]+")
 # `cd -` and `popd` return; matched in one pass so order is kept.
 _DIRECTORY_MOVE_RE = re.compile(
-    r"(?:^\s*|[;&|({\n]\s*|\b(?:then|do|else|if|elif|while|until)\s+)"
+    r"(?:(?:^|[;&|({])\s*|\n[^\S\n]*|\b(?:then|do|else|if|elif|while|until)\s+)"
     r"(?:(?:builtin|command|exec|nohup)\s+|time\s+(?:-p\s+)?|!\s*|[A-Za-z_]\w*=[^\s;&|()]*\s+)*"
     r"(?:(?P<back>cd\s+-(?![\w/\\-])|popd\b)"
     # A bare `cd` goes to HOME, which the sandbox envs set to the tool workdir.
@@ -4026,7 +4042,8 @@ def _subshell_end(text: str, start: int) -> int:
 
 # `name() {`, `name () {` and `function name {`, the three spellings a shell accepts.
 _SHELL_FUNCTION_RE = re.compile(
-    r"(?:^|[;&|(){}\n]\s*)(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\{",
+    r"(?:^|[;&|(){}]\s*|\n[^\S\n]*)"
+    r"(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\)\s*)?|([A-Za-z_][\w.:-]*)\s*\(\s*\)\s*)\{",
     re.MULTILINE,
 )
 # Bounds the scan on a command that is nothing but nested definitions.
@@ -5861,7 +5878,8 @@ def _command_references_sensitive(command: str) -> bool:
     for c in (command, stripped, _decode_ansi_c(command)):
         c_param = _expand_param_defaults(c)
         candidates.update((c, c_param, _expand_braces(c_param), _expand_shell_assignments(c_param)))
-    return any(_glob_hits_sensitive(c) or _references_sensitive_path(c) for c in candidates)
+    # Path check first: the glob check is quadratic in the text.
+    return any(_references_sensitive_path(c) or _glob_hits_sensitive(c) for c in candidates)
 
 
 _CMD_ECHO_OFF_RE = re.compile(r"(?<![^\s&|()])@+")
@@ -7531,7 +7549,7 @@ _LISTENER_PY_MODULES = (
     r"twisted|websockets|aiohttp\.web"
 )
 _LISTENER_PY_MODULE_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
     r"(?:python|pypy)[0-9.]*\s+(?:-\S+\s+)*-m\s+(?:" + _LISTENER_PY_MODULES + r")\b",
     re.IGNORECASE,
 )
@@ -7551,7 +7569,7 @@ _LISTENER_PY_MODULE_NAMES = frozenset(
 )
 _LISTENER_BINARIES = frozenset({"uvicorn", "gunicorn", "waitress-serve", "hypercorn", "daphne"})
 _LISTENER_BIN_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*"
     r"(?:uvicorn|gunicorn|waitress-serve|hypercorn|daphne)\b"
 )
 # Short forms may be attached (-d@f), so they match prefix-wise.
@@ -7587,7 +7605,7 @@ _DOWNLOADER_RC_ENV_RE = re.compile(r"\b(?:CURL_HOME|WGETRC|XDG_CONFIG_HOME|HOME)
 _PIPE_TO_INTERPRETER_RE = re.compile(
     r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|ruby|perl|php)\b"
 )
-_BARE_TRUNCATING_REDIRECT_RE = re.compile(r"(?:^|[;&|\n(]|&&|\|\|)\s*(?::|true)?\s*>(?!>)\s*\S")
+_BARE_TRUNCATING_REDIRECT_RE = re.compile(_AT_CMD_START + r"(?:(?::|true)\s*)?>(?!>)\s*\S")
 _HERESTRING_TO_INTERPRETER_RE = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|fish|ash|python[0-9.]*|node|ruby|perl|php)\b[^\n]*<<<"
 )
@@ -7963,11 +7981,11 @@ def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
 _PROC_SUBST_EXEC_RE = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|fish|ash|source|eval|python[0-9.]*|node|nodejs|bun|ruby|perl|php)\b"
     r"[^\n]*<\("
-    r"|(?:^|[;&|\n(]|&&|\|\|)\s*\.\s+<\("
+    r"|" + _AT_CMD_START + r"\.\s+<\("
 )
 # No network namespace; command position only, so filename arguments are not misread.
 _NETWORK_CLIENT_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*"
     r"(?:nc|ncat|netcat|telnet|socat|ssh|slogin|scp|sftp)\b"
 )
 # Plain openssl (dgst, enc) is local and stays out.
@@ -7975,7 +7993,7 @@ _OPENSSL_NETWORK_SUBCOMMANDS = frozenset({"s_client", "s_server"})
 # Returns password hashes via NSS without naming a path.
 _GETENT_CREDENTIAL_DATABASES = frozenset({"shadow", "gshadow"})
 _OPENSSL_NETWORK_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?openssl\s+s_(?:client|server)\b"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?openssl\s+s_(?:client|server)\b"
 )
 # Array expansion builds commands the scan cannot resolve; a shell -c or eval runs them unscreened.
 _ARRAY_EXPANSION_RE = re.compile(r"\$\{\w+\[[@*]\]\}")
@@ -8282,16 +8300,13 @@ _SCRIPT_LONG_VALUE_OPTS = (
     "--output-limit",
 )
 # Command-position substitutions ($(printf rm) -rf build) are unreadable; argument ones are not.
-_COMMAND_SUBST_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)"
-)
+_COMMAND_SUBST_AT_CMD_RE = re.compile(_AT_CMD_START + r"(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)")
 # `:` is absent: its arguments expand but never run; a coproc operand is a command position.
 _SUBST_CMD_SEP = (
-    r"(?:^|[;&|\n({]|&&|\|\||\b(?:then|do|else|elif|if|while|until)\b\s*"
-    r"|\bcoproc\b\s*(?:[A-Za-z_]\w*\s+)?|!\s*)"
+    r"(?:^|[;&|\n({!]|\b(?:then|do|else|elif|if|while|until)\b"
+    # `coproc NAME cmd`: the group ends where the command starts.
+    r"|\bcoproc\b(?:(?=\s*([A-Za-z_]\w*\s+))|))\s*"
 )
-# Bounded, flat repetitions (nesting backtracked catastrophically). A wrapper's first plain word
-# IS its command; option values are swallowed so `xargs -P $n` is not read as the command.
 _ALL_WRAPPER_VALUE_FLAGS = frozenset(
     flag for flags in _WRAPPER_VALUE_FLAGS_BY_CMD.values() for flag in flags
 ) | {
@@ -8303,43 +8318,50 @@ _ALL_WRAPPER_VALUE_FLAGS = frozenset(
 _WRAPPER_VALUE_FLAG_ALT = "|".join(
     re.escape(flag) for flag in sorted(_ALL_WRAPPER_VALUE_FLAGS, key = len, reverse = True)
 )
-# timeout accepts strtod durations, so scientific forms are valid too.
-_SUBST_WRAPPER_ARG = (
-    r"(?:(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+"
-    r"|-[^\s;&|()]*|[A-Za-z_]\w*=[^\s;&|()]*"
-    r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?)"
-)
-# Unbounded but cannot backtrack: wrapper words and args never overlap, and each repetition
-# consumes mandatory whitespace. Any cap is just a count an attacker exceeds.
-_SUBST_WRAPPER_RUN = (
-    r"(?:(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
-    r"|setpriv|sudo|doas|su|xargs)\s+(?:" + _SUBST_WRAPPER_ARG + r"\s+)*)*"
-)
-# Redirections may precede the command word. Target and trailing space are mandatory so a
-# substitution that IS the target (`>$(ls) cmd`) is not read as the command.
-_SUBST_REDIR_PREFIX = r"(?:\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+)*"
+
+
+def _command_prefix(flags: int) -> dict:
+    """Words allowed in front of a command word: per state, each kind of word and the state after it."""
+    assignment = r"[A-Za-z_]\w*=[^\s;&|()]*\s+"
+    redirection = re.compile(r"\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+")
+    # Errs on the safe side: the word after a lone `>>` is read as its target and as the command.
+    lone_operator = re.compile(r"\d*(?:>>|<<<?)\s+")
+    wrapper = re.compile(
+        r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
+        r"|setpriv|sudo|doas|su|xargs)\s+",
+        flags,
+    )
+    flag_value = re.compile(r"(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+\s+", flags)
+    # timeout accepts strtod durations, so scientific forms are valid too.
+    argument = re.compile(
+        r"(?:-[^\s;&|()]*\s+|"
+        + assignment
+        + r"|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?\s+)",
+        flags,
+    )
+    return {
+        "any": (
+            (redirection, "any"),
+            (lone_operator, "any"),
+            (re.compile(assignment, flags), "any"),
+            (wrapper, "wrapped"),
+        ),
+        "wrappers only": ((wrapper, "wrapped"),),
+        "wrapped": ((wrapper, "wrapped"), (flag_value, "wrapped"), (argument, "wrapped")),
+    }
+
+
+_SUBST_PREFIX = _command_prefix(re.IGNORECASE)
+_SUBST_VAR_PREFIX = _command_prefix(0)
+_SUBST_CMD_SEP_RE = re.compile(_SUBST_CMD_SEP, re.IGNORECASE)
+_SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
-_SUBST_OPENER = r"(?:\"\$\((?!\()|\$\((?!\()|\"`|`)"
-_SUBST_CMD_WORD_PREFIX = (
-    _SUBST_REDIR_PREFIX
-    + r"(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*"
-    + _SUBST_REDIR_PREFIX
-    + _SUBST_WRAPPER_RUN
-)
-_SUBST_AT_CMD_SITE_RE = re.compile(
-    _SUBST_CMD_SEP + r"\s*" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
-# A case arm's `)` is a command position, only inside case ... esac and not closing a substitution.
-_SUBST_CASE_ARM_RE = re.compile(
-    r"\)\s*" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
-)
+_SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+_CASE_ARM_RE = re.compile(r"\)\s*")
 # The words after -exec are the executed argv.
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
-    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+" + _SUBST_CMD_WORD_PREFIX + _SUBST_OPENER,
-    re.IGNORECASE,
+    r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
 )
 # Lead on any separator or whitespace; widening only collects, reporting stays at command position.
 _ASSIGN_LEAD = (
@@ -8391,7 +8413,7 @@ def _blocked_body_word_pattern_for(words: "frozenset[str]") -> "re.Pattern":
         parts.append(rf"(?:^|[^\w./\\-])(?:[\w./\\-]*/)?({alt})(?:\.(?:exe|com|bat|cmd))?\b")
     if punctuation:
         alt = "|".join(re.escape(w) for w in punctuation)
-        parts.append(rf"(?:^|[;&|`\n(])\s*({alt})(?=\s)")
+        parts.append(rf"(?:(?:^|[;&|`(])\s*|\n[^\S\n]*)({alt})(?=\s)")
     return re.compile("|".join(parts) if parts else r"(?!)")
 
 
@@ -8407,14 +8429,43 @@ def _subst_is_word_fragment(command: str, opener: int) -> bool:
     return end < len(command) and (command[end].isalnum() or command[end] in "_.-/")
 
 
-def _case_arm_sites(
-    command: str,
-    quote_states: "list[str]",
-    pattern: "re.Pattern | None" = None,
-) -> "list[re.Match]":
+def _words_run_as_command(command: str, starts, word: "re.Pattern", prefix: dict, state: str):
+    """Yield matches of ``word`` at command positions, reading each (place, state) once so prefixes cannot blow up."""
+    seen: "set[tuple[int, str]]" = set()
+    found: "set[int]" = set()
+    for start in starts:
+        todo = [(start, state)]
+        while todo:
+            place = todo.pop()
+            if place in seen:
+                continue
+            seen.add(place)
+            at, reading = place
+            match = word.match(command, at)
+            if match and at not in found:
+                found.add(at)
+                yield match
+            for step, after in prefix[reading]:
+                taken = step.match(command, at)
+                if taken:
+                    todo.append((taken.end(), after))
+
+
+def _separator_ends(command: str, separator: "re.Pattern"):
+    for match in separator.finditer(command):
+        yield match.end()
+        if match.lastindex:
+            yield match.end(1)
+
+
+def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
-    pattern = pattern if pattern is not None else _SUBST_CASE_ARM_RE
-    if not _CASE_REGION_RE.search(command):
+    arms = [
+        arm
+        for region in _CASE_REGION_RE.finditer(command)
+        for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
+    ]
+    if not arms:
         return []
     # Every `)` that closes an unquoted `$(`: those belong to the substitution, not to an arm.
     closers: "set[int]" = set()
@@ -8425,13 +8476,7 @@ def _case_arm_sites(
         end = _substitution_span(command, at)
         if end <= len(command):
             closers.add(end - 1)
-    sites = []
-    for region in _CASE_REGION_RE.finditer(command):
-        start, stop = region.start(1), region.end(1)
-        for site in pattern.finditer(command, start, stop):
-            if site.start() not in closers:
-                sites.append(site)
-    return sites
+    return [arm.end() for arm in arms if arm.start() not in closers]
 
 
 def _is_wrapper_flag_operand(command: str, start: int) -> bool:
@@ -8453,12 +8498,10 @@ def _blocked_body_words(body: str) -> "set[str]":
 # Catches a substitution stashed in a variable that a later dynamic exec runs.
 _HAS_COMMAND_SUBST_RE = re.compile(r"\$\((?!\()|`")
 # Whole-word only: ${VENV}/bin/python still leaves a screenable basename.
-_BARE_VAR_AS_COMMAND_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w+\}?(?=\s|$)"
-)
+_BARE_VAR_AS_COMMAND_RE = re.compile(_AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w+\}?(?=\s|$)")
 # $VAR at command position, or shell -c/eval payload with $; with the command-subst regex it flags runtime-built commands that cannot be screened statically
 _VAR_EXECUTED_AS_COMMAND_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*\$\{?\w"
     r"|\b(?:sh|bash|zsh|dash|ksh|ash)\b[^\n]*?\s-c\b[^\n]*\$"
     r"|\beval\b[^\n]*\$"
 )
@@ -8477,21 +8520,17 @@ _CLIENT_WRAPPER_PREFIX = (
 )
 # The sandbox shares the backend's env, so removing a package breaks the running process.
 _PKG_REMOVE_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
     r"(?:(?:python[0-9.]*\s+-m\s+)?pip[0-9]*|uv\s+pip|pipx|conda|mamba|micromamba)"
     r"\s+(?:uninstall|remove)\b",
     re.IGNORECASE,
 )
 _CURL_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-    + _CLIENT_WRAPPER_PREFIX
-    + r"(?:\S*/)?curl\b",
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*" + _CLIENT_WRAPPER_PREFIX + r"(?:\S*/)?curl\b",
     re.IGNORECASE,
 )
 _WGET_AT_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-    + _CLIENT_WRAPPER_PREFIX
-    + r"(?:\S*/)?wget\b",
+    _AT_CMD_START + r"(?:[A-Za-z_]\w*=\S*\s+)*" + _CLIENT_WRAPPER_PREFIX + r"(?:\S*/)?wget\b",
     re.IGNORECASE,
 )
 
@@ -10396,6 +10435,18 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
+# Studio (or the user) sets these where torch would otherwise crash or return wrong numbers, so torch in a tool call
+# needs them too.
+_TORCH_SAFETY_ENV = (
+    "ONEDNN_MAX_CPU_ISA",  # broken AMX on virtual machines: unsloth/_onednn_amx_env.py
+    "DNNL_MAX_CPU_ISA",
+    "GPU_PINNED_MIN_XFER_SIZE",  # Ryzen AI, Linux: unsloth/_rocm_shared_ram_copies.py
+    "UNSLOTH_ROCM_PIN_COPIES",
+    "PAL_DISABLE_SDMA",  # ROCm on Windows: utils/rocm_pal_env.py
+    "AMD_SERIALIZE_COPY",
+)
+
+
 def _build_safe_env(
     workdir: str,
     shell: "str | None" = None,
@@ -10423,6 +10474,7 @@ def _build_safe_env(
         # Read by sandbox_site: refuses connects to cloud-metadata addresses at runtime.
         "_UNSLOTH_SANDBOX_BLOCK_METADATA": "1",
     }
+    env.update((name, os.environ[name]) for name in _TORCH_SAFETY_ENV if name in os.environ)
     if venv:
         env["VIRTUAL_ENV"] = venv
     if private_temp_dir is not None or sys.platform == "win32":
@@ -12375,6 +12427,10 @@ def _get_project_workdir(session_id: str) -> str | None:
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    return _project_folder(project)
+
+
+def _project_folder(project: dict) -> str | None:
     from storage.studio_db import require_project_directory, require_project_working_folder
 
     working_folder = require_project_working_folder(project)
@@ -12393,11 +12449,90 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    if project.get("workingFolder"):
-        # The linked folder may have disappeared after ensure skipped the managed workspace.
-        require_project_directory(root_real)
-        require_project_directory(sandbox_real)
+    # The linked folder may have disappeared after ensure skipped the managed workspace.
+    require_project_directory(root_real)
+    require_project_directory(sandbox_real)
     return sandbox_real
+
+
+_FOLDER_SESSION = re.compile(r"(project-.+)@(managed|[0-9]{1,6})", re.DOTALL)
+
+
+def split_folder_session(session_id: str) -> "tuple[str, str | None]":
+    """``project-<id>@<n>`` is the project's n-th folder, ``@managed`` Studio's own: (session id, that folder)."""
+    from storage.studio_db import get_chat_project
+
+    named = _FOLDER_SESSION.fullmatch(session_id)
+    if not named or _thread_exists(session_id):
+        return session_id, None
+    ids = [id[len(_PROJECT_SESSION_PREFIX) :] for id in (session_id, named[1])]
+    if get_chat_project(ids[0]) and not get_chat_project(ids[1]):
+        return session_id, None
+    return named.groups()
+
+
+def _project_of_session(session_id: str) -> "dict | None":
+    from storage.studio_db import get_chat_project
+    if (
+        not session_id.startswith(_PROJECT_SESSION_PREFIX)
+        or not is_owner_context()
+        or _thread_exists(session_id)
+    ):
+        return None
+    return get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
+
+
+def managed_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    project = _project_of_session(session_id)
+    if not project or not project["workingFolder"]:
+        return resolve_sandbox_workdir(session_id)
+    folder = _project_folder({**project, "workingFolder": None})
+    if not folder:
+        path = project.get("rootPath") or ""
+        raise ProjectWorkspaceUnavailableError(path, FileNotFoundError(path))
+    return folder
+
+
+def reply_workdir(session_id: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named == "managed":
+        return managed_workdir(session)
+    project = _project_of_session(session) if named else None
+    for folder in project["folders"][int(named) :][:1] if project else ():
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            found = None if folder.get("unsure") else _project_folder({**project, **folder})
+            if found:
+                return found
+    return resolve_sandbox_workdir(session)
+
+
+def reply_session(session_id: str, name: str) -> str:
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    session, named = split_folder_session(session_id)
+    if named not in (None, "managed"):
+        with contextlib.suppress(ProjectWorkspaceUnavailableError):
+            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+                return session
+    return session_id
+
+
+def _folder_sentinel(session_id: "str | None", workdir: str) -> str:
+    project = _project_of_session(session_id or "")
+    folders = list(enumerate(project["folders"])) if project else []
+    ran_in = os.path.normcase(os.path.realpath(workdir))
+    # The one in use first: an earlier one may have been at its path.
+    for at, folder in sorted(folders, key = lambda known: known[0] != project["folder"]):
+        path = folder["workingFolder"] or project["sandboxPath"]
+        if folder.get("unsure"):
+            continue
+        if len(folders) > 1 and path and os.path.normcase(os.path.realpath(path)) == ran_in:
+            return f"\n__FOLDER__:{at}"
+    return ""
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -12568,14 +12703,18 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
 def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
     """Directory in root whose marker names this chat, so a later launch finds the fallback."""
     name = _sandbox_name(session_id)
-    # Only names derived from this id: tools can write any owner into the marker.
-    candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
-    # Listed once rather than a scan per candidate (33 names).
+    # Every candidate starts with the chat's name, so no such entry means no folder; folded, as some volumes ignore case.
+    start = name.casefold()
     try:
-        entries = sorted(os.listdir(root))
+        entries = sorted(e for e in os.listdir(root) if e.casefold().startswith(start))
+        if not entries:
+            return None
+    except FileNotFoundError:
+        return None
     except OSError:
         entries = []
-    for candidate in candidates:
+    # Only names derived from this id: tools can write any owner into the marker.
+    for candidate in [os.path.join(root, name), *_fallback_candidates(root, session_id)]:
         base = os.path.basename(candidate)
         prefix = f"{base}{_STAGING_SUFFIX}"
         staged = [os.path.join(root, e) for e in entries if e.startswith(prefix)]
@@ -15021,7 +15160,13 @@ def set_mcp_listing_context_tokens(
     _MCP_LISTING_CONTEXT_TOKENS.set(context_tokens if valid else None)
     _MCP_LISTING_THREAD.set(thread_id if isinstance(thread_id, str) and thread_id else None)
     dicts = [m.model_dump() if hasattr(m, "model_dump") else m for m in messages or []]
-    _MCP_LISTING_QUERY.set(last_user_text(dicts) if valid else "")
+    # Before last_user_text, whose <img ...> removal can take the block's closing tag.
+    typed = [
+        {**m, "content": _without_named_lines(m.get("content"))}
+        for m in dicts
+        if isinstance(m, dict)
+    ]
+    _MCP_LISTING_QUERY.set(last_user_text(typed) if valid else "")
     _MCP_LISTING_FORCED.set(forced_tool_name(tool_choice))
     _MCP_LISTING_REMEMBER.set(bool(remember))
     _MCP_LISTING_MATCHES.set({})
@@ -16701,6 +16846,8 @@ def execute_tool(
             cancel_event = cancel_event,
             output_callback = output_callback,
             session_id = session_id,
+            # Project chats share session_id but may each run another model.
+            chat_id = thread_id or session_id,
             website_policy = website_policy,
             timeout = effective_timeout,
         )
@@ -17112,7 +17259,7 @@ def execute_tool(
         from storage.studio_db import ProjectWorkspaceUnavailableError
         try:
             with _session_in_flight(session_id):
-                _get_workdir(session_id)
+                folder = _folder_sentinel(session_id, _get_workdir(session_id))
         except ProjectWorkspaceUnavailableError as exc:
             return f"Error: {exc}"
     if name == "view_image":
@@ -17124,15 +17271,13 @@ def execute_tool(
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                _edit_file(
-                    arguments,
-                    session_id = session_id,
-                    disable_sandbox = disable_sandbox,
-                    edit_version = edit_version,
-                ),
-                name,
+            result = _edit_file(
+                arguments,
+                session_id = session_id,
+                disable_sandbox = disable_sandbox,
+                edit_version = edit_version,
             )
+            return _fit_result_to_room(_with_folder(result, folder), name)
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
@@ -17140,14 +17285,16 @@ def execute_tool(
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
         with _session_in_flight(session_id):
+            workdir = _get_workdir(session_id)
+            folder = _folder_sentinel(session_id, workdir)
             result = run_media_tool(
                 arguments,
-                workdir = _get_workdir(session_id),
+                workdir = workdir,
                 cancel_event = cancel_event,
                 timeout = effective_timeout,
             )
             note_generated(session_id, result)
-            return _fit_result_to_room(result, name)
+            return _fit_result_to_room(_with_folder(result, folder), name)
     return f"Unknown tool: {name}"
 
 
@@ -17541,7 +17688,8 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
     # On, the search has no budget of its own, which would charge turns the prompt has dropped.
-    scope = {**(rag_scope or {}), "autoinject": True}
+    # The passages are looked up in the document by their stored text.
+    scope = {**(rag_scope or {}), "autoinject": True, "column_names": False}
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
@@ -17579,7 +17727,7 @@ def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
         if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
-        content = msg.get("content")
+        content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):
             return strip_current_date_update_note(strip_attached_image_note(content)).strip()
         if isinstance(content, list):
@@ -18024,6 +18172,8 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        # A long document may be shortened later, by the stored text of its passages.
+                        column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -18041,6 +18191,8 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
+        if rag_scope.get("column_names") is False:
+            scope["column_names"] = False
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
@@ -18535,7 +18687,7 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+# PDF and Office texts by a hash of the downloaded bytes: a hit is only ever a file this caller just fetched.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
 _WEB_PDF_TEXTS_MAX = 8
@@ -18560,6 +18712,32 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
+_STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+_WIKIMEDIA_DOMAINS = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "wikifunctions.org",
+    "mediawiki.org",
+    "w.wiki",
+)
+
+
+def _user_agent_for(host: str, browser_ua: str) -> str:
+    from .web_access_policy import _matches_domain
+
+    host = host.rstrip(".").lower()
+    wikimedia = any(_matches_domain(host, domain) for domain in _WIKIMEDIA_DOMAINS)
+    return _STUDIO_USER_AGENT if wikimedia else browser_ua
+
 
 _tls_ctx = ssl.create_default_context()
 
@@ -19627,6 +19805,7 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
+            headers["User-Agent"] = _user_agent_for(current_host, headers["User-Agent"])
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
@@ -19806,12 +19985,16 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, "document")
             try:
-                document = document_text(
-                    raw_bytes,
-                    _MAX_FETCH_BYTES,
-                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
-                )
+                document = _kept_web_pdf_text(text_key)
+                if document is None:
+                    document = document_text(
+                        raw_bytes,
+                        _MAX_FETCH_BYTES,
+                        lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                    )
+                    _kept_web_pdf_text(text_key, document)
             except Exception as exc:
                 logger.debug("web document text extraction failed (%s)", type(exc).__name__)
                 unreadable = "(document could not be read; not readable as text)"
@@ -19988,7 +20171,7 @@ def _result_char_budget(cap: int) -> int:
 def _tool_result_char_budget() -> int:
     """The terminal/python cap, sized to the window. See `_result_char_budget`."""
     cap = _tool_result_max_chars()
-    if not _request_context_tokens() and _request_result_room() is None:
+    if not _request_context_tokens() and _request_result_room(0) is None:
         # No window and no priced room (a hosted provider, a server reporting none): a raised setting is not applied blind.
         cap = min(cap, _MAX_OUTPUT_CHARS)
     return _result_char_budget(cap)
@@ -20009,11 +20192,28 @@ def _page_char_budget() -> int:
     return max(_MIN_PAGE_CHARS, min(_MAX_PAGE_CHARS, int(ctx * 4 * _PAGE_CONTEXT_SHARE)))
 
 
-def _request_result_room() -> int | None:
-    """None when the caller cannot price its prompt; external and hosted paths get the old caps."""
+# With this much room a result is made before all of its room is worked out: most results are smaller.
+ROOM_FOR_MOST = 1024
+
+
+class LaterRoom(int):
+    """Tokens a result can have at least. ``grown`` works out all it can have, which takes a while near
+    the limit and is only needed for a result that would be cut."""
+
+    def __new__(cls, tokens: int, grown: Callable[[], int]):
+        room = super().__new__(cls, tokens)
+        room.grown = functools.cache(grown)
+        return room
+
+
+def _request_result_room(enough: float = math.inf) -> int | None:
+    """None when the caller cannot price its prompt; external and hosted paths get the old caps.
+    ``enough``: with this much, more room would change nothing."""
     room = _REQUEST_RESULT_BUDGET.get()
     if room is None:
         return None
+    if isinstance(room, LaterRoom) and room < enough:
+        room = room.grown()
     try:
         return max(0, int(room))
     except (TypeError, ValueError):
@@ -20309,6 +20509,7 @@ def _exact_prefix_chars(
     token_budget: float,
     ctx: int,
     floor: int | None = None,
+    passes: int = _EXACT_FIT_PASSES,
 ) -> int:
     """Shrinks chars until the prefix costs token_budget (tokenizer when one serves); never grows"""
     if floor is None:
@@ -20323,7 +20524,7 @@ def _exact_prefix_chars(
     # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
     goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
-    for _ in range(_EXACT_FIT_PASSES):
+    for _ in range(passes):
         # A count that already fits can skip pricing the baseline. See `_count`.
         spent = counter(text[:chars], token_budget)
         if spent is None:
@@ -20386,8 +20587,26 @@ def _dense_char_limit(
     reserve_tokens: float = 0.0,
 ) -> int:
     """Lowers the cap for dense text, since English-sized caps can cost most of the prompt budget."""
+    whole = min(max_chars, len(text))
+    room = _REQUEST_RESULT_BUDGET.get()
+    # Tried with the sure room only if the estimate allows it, and with one count: where to cut is not asked yet.
+    if (
+        isinstance(room, LaterRoom)
+        and _charged_quarters(text[:whole]) / 4 + reserve_tokens <= room
+        and _char_limit(text, max_chars, reserve_tokens, room, 1) >= whole
+    ):
+        return whole
+    return _char_limit(text, max_chars, reserve_tokens, _request_result_room())
+
+
+def _char_limit(
+    text: str,
+    max_chars: int,
+    reserve_tokens: float,
+    room: int | None,
+    passes: int = _EXACT_FIT_PASSES,
+) -> int:
     ctx = _window_context_tokens()
-    room = _request_result_room()
     if room is None and (not ctx or len(text) <= _MIN_PAGE_CHARS):
         # Nothing measured, so the cap is the only budget; the reserve uses the usual 4 chars/token.
         return max(0, max_chars - int(reserve_tokens * 4))
@@ -20411,10 +20630,10 @@ def _dense_char_limit(
             # No window to measure against, so the estimate above stands, already halved for being unmeasurable.
             return min(max_chars, room_chars)
         # Bottomed at zero so a full thread gets the cheap stub, not the ~90-token notice.
-        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0))
+        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0, passes))
     fitted = _dense_prefix_chars(text, share)
     # Measured when possible; the floor goes with it or a nearly full thread gets 2,000 chars.
-    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor)
+    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor, passes)
     # An explicit cap smaller than the floor still wins.
     return min(max_chars, max(floor, fitted))
 
@@ -20640,9 +20859,9 @@ def _render_page(
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    return (
-        message.startswith("DNSError:")
-        and " > DNS error: error response: Server Failure" in message
+    # 11002: WSATRY_AGAIN from the system lookup on Windows, whose text is localized.
+    return message.startswith("DNSError:") and (
+        " > DNS error: error response: Server Failure" in message or "(os error 11002)" in message
     )
 
 
@@ -20693,11 +20912,17 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        connect = _search_connect_timeout(kwargs.get("timeout"))
-        try:
-            return self._module.Client(*args, **{"connect_timeout": connect, **kwargs})
-        except TypeError:  # primp 0.15 (ddgs 9.8.0) has no connect_timeout
-            return self._module.Client(*args, **kwargs)
+        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        if sys.platform == "win32":
+            # primp's own lookup binds a UDP socket on every address, so Windows Firewall asks about python.exe.
+            ours["dns_resolver"] = "system"
+        while True:
+            try:
+                return self._module.Client(*args, **{**ours, **kwargs})
+            except TypeError:
+                if not ours:
+                    raise
+                ours.popitem()  # newest option first: primp 1.2 lacks only dns_resolver
 
 
 def _ddgs_wait_recording(
@@ -21125,7 +21350,6 @@ def _wikipedia_search(query, max_results, timeout, deadline, cancel_event, websi
         cancel_event = cancel_event,
         website_policy = website_policy,
         raw_bytes_max = 1024 * 1024,
-        extra_headers = {"User-Agent": "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"},
     )
     if error:
         raise RuntimeError(error)
@@ -21245,9 +21469,9 @@ def found_nothing(web_result: str) -> bool:
 
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
-    room = _request_result_room()
+    cap = _other_tool_result_char_budget("web_search")
+    room = _request_result_room(cap / 4 / _UNMEASURED_ROOM_MARGIN)
     if room is not None and len(parts) > 1:
-        cap = _other_tool_result_char_budget("web_search")
         overhead = len(footer) + len(separator) * (len(parts) - 1)
         overhead += sum(_charged_quarters(header) for header, _ in parts)
         sizes = [_charged_quarters(body) for _, body in parts]
@@ -25120,7 +25344,7 @@ def _truncate(
         limit = _dense_char_limit(text, limit, cost)
     if len(text) <= limit:
         return text + hint
-    if _request_result_room() is not None:
+    if _request_result_room(0) is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
@@ -25201,18 +25425,24 @@ def _truncate(
 
 def _model_text_fits(text: str) -> bool:
     """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
-    room = _request_result_room()
-    if room is None:
+    if _request_result_room(0) is None:
         return True
-    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+    cost = _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text)
+    return cost <= _request_result_room(cost)
 
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
     """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
-    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    markers = ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
+    starts = [i for i in map(result.find, markers) if i != -1]
     if not starts:
         return result, ""
     return result[: min(starts)], result[min(starts) :]
+
+
+def _with_folder(result: str, folder: str) -> str:
+    body, envelope = _split_ui_envelope(result)
+    return body + folder + envelope
 
 
 def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
@@ -25283,7 +25513,7 @@ def _fit_result_to_room(
     """Only real results get readers. Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
-    if _request_result_room() is None:
+    if _request_result_room(0) is None:
         # Against the shipped default: an environment cap sets `_MAX_OUTPUT_CHARS` too.
         lowered = _tool_result_max_chars() < tool_result_limit.DEFAULT_MAX_CHARS
         if not (lowered and isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)):
@@ -25350,7 +25580,7 @@ def _fit_result_to_room(
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
-    if read_on or _request_result_room() is None:
+    if read_on or _request_result_room(0) is None:
         reader = None
     fitted = _truncate(body, cap, session_id = session_id, reader = reader)
     return fitted + suffix if fitted is not body else text
@@ -25883,6 +26113,87 @@ def _is_attachment_copy(sandbox: str, parent: str, name: str) -> bool:
         return False
     digest = _file_digest(path)
     return digest is not None and digest.startswith(prefix)
+
+
+def drop_attachment_copies(
+    files: "Iterable[tuple[str, str]]",
+    thread_ids: "Iterable[str]" = (),
+    deleted_project: "dict | None" = None,
+) -> None:
+    """Delete the unedited copies of these (sha256, name) attachments from the folders of these chats
+    and of every project, except where a chat using the folder still holds the file. Never raises."""
+    from storage.studio_db import available_project_working_folder, list_chat_projects
+
+    copies = {sandbox_attachment_path(sha256, name): sha256 for sha256, name in files}
+    if not copies:
+        return
+    try:
+        folders: "dict[str, set[str]]" = {}
+        for thread_id in thread_ids:
+            folder = os.path.realpath(resolve_sandbox_workdir(thread_id))
+            folders.setdefault(folder, set()).add(thread_id)
+        projects = list_chat_projects(include_archived = True)
+        for project in [*projects, deleted_project] if deleted_project else projects:
+            session = project_session_id(project["id"])
+            if is_owner_context():
+                # Also Studio's own and the earlier ones, which an earlier chat may have used.
+                used = (project, *({**project, **folder} for folder in project["folders"]))
+                paths = (*map(available_project_working_folder, used), project.get("sandboxPath"))
+            else:
+                paths = (resolve_sandbox_workdir(session),)
+            for path in paths:
+                if path and not os.path.islink(path):
+                    folders.setdefault(os.path.realpath(path), set()).add(session)
+        for folder, sessions in folders.items():
+            if not os.path.isdir(os.path.join(folder, _ATTACHMENTS_DIR)) or not any(
+                os.path.lexists(os.path.join(folder, path)) for path in copies
+            ):
+                continue
+            if not _drop_attachment_copies(folder, sessions, copies, wait = False):
+                account_thread(
+                    target = _drop_attachment_copies,
+                    args = (folder, sessions, copies, True),
+                    name = "attachment-copies",
+                    daemon = True,
+                ).start()
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not delete the copies of deleted attachments", exc_info = True)
+
+
+def _drop_attachment_copies(
+    folder: str, sessions: "set[str]", copies: "dict[str, str]", wait: bool
+) -> bool:
+    from storage.studio_db import chat_attachment_files
+
+    keys = {_session_key(session) for session in sessions}
+    with _sessions_free:
+        while any(key in _active_sessions or key in _removing_sessions for key in keys):
+            if not wait:
+                return False
+            _sessions_free.wait(0.5)
+        _removing_sessions.update(keys)
+    try:
+        held = {
+            sandbox_attachment_path(sha256, name).casefold()
+            for sha256, name in chat_attachment_files(sessions)
+        }
+        for path, sha256 in copies.items():
+            copy = os.path.join(folder, *path.split("/"))
+            parent = os.path.dirname(copy)
+            if (
+                path.casefold() in held
+                or os.path.realpath(parent) != parent
+                or _file_digest(copy) != sha256
+            ):
+                continue
+            _quiet_unlink(copy)
+            with contextlib.suppress(OSError):
+                os.rmdir(parent)
+    finally:
+        with _sessions_free:
+            _removing_sessions.difference_update(keys)
+            _sessions_free.notify_all()
+    return True
 
 
 def _forget_spill_record(path: str) -> None:
@@ -26716,8 +27027,8 @@ _HANDOFF_OPENINGS = (
 
 
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
-    for marker in ("\n__FILES__:", "\n__IMAGES__:"):
+    """Adds a space before printed sentinel and handoff lines, so the program cannot fake them."""
+    for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:
         for opening in _HANDOFF_OPENINGS:
@@ -26939,6 +27250,7 @@ def _snapshot_and_history_begin(
     workdir: "str | None", call_token: dict, session_id: "str | None"
 ) -> dict:
     """The pre-run files snapshot, then `_history_begin`, from one walk when history is on."""
+    call_token["folder"] = _folder_sentinel(session_id, workdir)
     if file_history.current_turn() is None or call_token.get("workdir") != workdir:
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
@@ -27042,9 +27354,10 @@ def _created_file_sentinels(
 ) -> str:
     """Sentinels for files this call created or overwrote: __IMAGES__ renders inline, __FILES__
     gives each file's size for download; both are stripped before the model sees the result."""
+    folder = (token or {}).get("folder", "")
     if token is not None and token.get("shared") and token.get("history") is None:
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
-        return ""
+        return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
         after, walked = _snapshot_workdir_views(workdir, (False, True))
         _history_end(token, walked)
@@ -27053,7 +27366,7 @@ def _created_file_sentinels(
         _history_end(token)
     if token is not None and token.get("shared"):
         # Calls started mid-walk write into `after`, indistinguishable from ours; only known sharing skips.
-        return ""
+        return folder
     # ``exclude`` matches this call's scratch script by exact name, not a reserved pattern.
     with _scratch_lock:
         scratch = set(_active_scratch)
@@ -27066,7 +27379,7 @@ def _created_file_sentinels(
         and (name not in before or _snapshot_differs(before[name], key))
     )
     if not changed:
-        return ""
+        return folder
 
     import json as _json
 
@@ -27082,7 +27395,7 @@ def _created_file_sentinels(
         entries.append({"name": name, "size": size})
 
     # __IMAGES__ stays last: older clients slice from it to the end.
-    out = f"\n__FILES__:{_json.dumps(entries)}"
+    out = f"{folder}\n__FILES__:{_json.dumps(entries)}"
     if images:
         out += f"\n__IMAGES__:{_json.dumps(images)}"
     return out

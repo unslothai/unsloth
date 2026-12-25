@@ -517,9 +517,7 @@ def test_windowed_hf_models_pass_the_ulysses_check_but_not_ring():
     with pytest.raises(NotImplementedError, match = "sliding"):
         cp._check_cp_model(model, 2, "ring")
     cp._check_cp_model(model, 2, "ulysses")
-    # DPO / GRPO keep the Llama-style rule.
-    with pytest.raises(NotImplementedError):
-        cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)  # DPO and GRPO too
 
 
 def test_chunked_attention_stays_refused():

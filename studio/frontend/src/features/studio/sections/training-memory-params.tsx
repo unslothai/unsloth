@@ -150,9 +150,12 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
 export function TrainingMemoryParams(): ReactElement {
   const t = useT();
   const isMac = usePlatformStore((state) => state.deviceType === "mac");
-  // Core's LoRA precision verdict arrives after the first snapshot on a cold start: poll until it does.
+  // Core's LoRA precision verdict arrives some seconds after the Train page first asks for it: poll until it does.
   const [precisionPending, setPrecisionPending] = useState(false);
-  const system = useSystemInfo({ pollMs: precisionPending ? 5000 : undefined });
+  const system = useSystemInfo({
+    pollMs: precisionPending ? 5000 : undefined,
+    probeLoraPrecision: true,
+  });
   const precisionUnknown =
     system.status === "ready" && system.lora_precision_support === null;
   useEffect(() => setPrecisionPending(precisionUnknown), [precisionUnknown]);

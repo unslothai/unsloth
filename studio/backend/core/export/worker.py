@@ -775,6 +775,8 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     os.environ["PYTHONWARNINGS"] = "ignore"  # suppress C-level warnings before imports
     # Unbuffered output from child Python (e.g. GGUF converter) so prints surface live.
     os.environ["PYTHONUNBUFFERED"] = "1"
+    # load_checkpoint retries by itself: with the smaller reserve of an export, and not when offload_layers is 0.
+    os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
     # tqdm uses a 10s mininterval on a non-tty stdout, so bars look frozen behind the pipe; force frequent flushes
     os.environ.setdefault("TQDM_MININTERVAL", "0.5")
 

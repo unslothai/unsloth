@@ -107,7 +107,10 @@ export type ContextFile = {
   name: string;
   contentType?: string;
   load: () => Promise<Blob>;
+  /** What to save or send again, where `load` gives only the text read out of it. */
+  asFile?: () => Promise<File>;
   open?: () => void;
+  openInBrowser?: () => void;
   sandbox?: { sessionId: string; file: string };
 };
 
