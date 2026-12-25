@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import time
 import weakref
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -421,9 +422,7 @@ def apply_reap(
             backend.is_peft = False
             # Kept until the next load: the base export must still refuse this LoRA checkpoint.
             backend._reap_merged_peft = True
-        sweep_reap_staging()
         staging = _staging_dir(staging_parent)
-        _register_staging(staging.name)
         backend._reap_staging = staging
         sparsity, samples, dataset = key
         # save_directory repoints every later save / merge / GGUF at the pruned copy, named after the model.
@@ -571,14 +570,23 @@ def _write_registry(entries: list) -> None:
 
 
 def _register_staging(path: str) -> None:
-    import os
-
+    """Own any export's temporary folder, not only REAP's: a killed worker leaves it to the sweep."""
+    sweep_reap_staging()
     pid = os.getpid()
     try:
         (Path(path) / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
     except OSError as exc:
-        logger.debug("Could not mark the REAP staging copy: %s", exc)
+        logger.debug("Could not mark the export staging folder: %s", exc)
     _write_registry(_read_registry() + [{"path": str(path), "pid": pid}])
+
+
+def _unregister_staging(path: str) -> None:
+    """For a folder kept on purpose: the sweep after its worker exits must not remove it."""
+    try:
+        (Path(path) / _OWNER_FILE).unlink(missing_ok = True)
+    except OSError as exc:
+        logger.debug("Could not unmark the export staging folder: %s", exc)
+    _write_registry([e for e in _read_registry() if e["path"] != str(path)])
 
 
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
@@ -607,9 +615,19 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
         except OSError:
             owned = False
         if gone and owned:
-            shutil.rmtree(path, ignore_errors = True)
+            # Windows can hold a just killed worker's files open for a moment.
+            for _ in range(10 if pid == dead_pid else 1):
+                shutil.rmtree(path, ignore_errors = True)
+                if not path.exists():
+                    break
+                # A partial delete can take the marker first; without it no later sweep may finish.
+                try:
+                    (path / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
+                except OSError:
+                    pass
+                time.sleep(0.2)
             if not path.exists():
-                logger.info("Removed a REAP staging copy left by a stopped export: %s", path)
+                logger.info("Removed a temporary folder left by a stopped export: %s", path)
                 continue
         keep.append(entry)
     if keep != entries:

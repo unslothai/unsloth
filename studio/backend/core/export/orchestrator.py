@@ -46,7 +46,7 @@ _CLEANUP_TIMEOUT = 30.0
 
 
 def _sweep_reap_staging_of(pid: Optional[int]) -> None:
-    """A dead worker cannot remove its REAP staging copy, a full model, so this sweeps it."""
+    """A dead worker cannot remove its temporary folders, a full model each, so this sweeps them."""
     try:
         from core.export.reap import sweep_reap_staging
         sweep_reap_staging(dead_pid = pid)
@@ -496,6 +496,8 @@ class ExportOrchestrator:
 
             if resp is None:
                 if not self._ensure_subprocess_alive():
+                    if self._proc is not None:
+                        _sweep_reap_staging_of(self._proc.pid)
                     raise RuntimeError("Export subprocess crashed during wait")
                 continue
 
