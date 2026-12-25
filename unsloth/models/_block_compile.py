@@ -85,7 +85,7 @@ def _fixed_sum_blocks_supported():
 
 # One block size for the sum inside a norm (_norm_sums_in_fixed_blocks). Inductor has two sizes to offer where the model
 # is wider than 2048 or the norm needs many registers, and keeps the faster one of a short timing at first use. They are
-# within 1% of each other, so chance decides, and the graphs with and without gradients are timed on their own: policy
+# about equally fast, so chance decides, and the graphs with and without gradients are timed on their own: policy
 # and reference could add the same squares in another order, and a fresh LoRA on Gemma 4 scored a DPO loss of up to 2.8
 # instead of log 2, in some runs only. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
 if (
