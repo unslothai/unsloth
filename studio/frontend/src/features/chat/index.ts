@@ -727,6 +727,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,

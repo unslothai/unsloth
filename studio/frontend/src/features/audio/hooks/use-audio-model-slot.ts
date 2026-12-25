@@ -24,7 +24,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import {
-  fetchSttStatus,
+  fetchSttStatusLight,
   sttEngineStatusFor,
 } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { shouldRestorePreviousModel } from "@/features/chat/lib/restore-previous-model";
@@ -955,8 +955,7 @@ export function useAudioModelSlot({
     if (deferred && selectedSttRepoRef.current === deferred.repoId) {
       void (async () => {
         try {
-          const status = await fetchSttStatus(
-            undefined,
+          const status = await fetchSttStatusLight(
             deferred.engine === "transformers"
               ? deferred.sidecarKey
               : undefined,

@@ -30639,12 +30639,16 @@ def _audio_cpp_runtime_status() -> dict:
 
 @studio_router.get("/audio/stt/status")
 async def stt_status(
-    model: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    model: Optional[str] = None,
+    check_transformers: bool = True,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
 
     ``model`` extends the Transformers ``downloaded_models`` check to a
     custom Hugging Face repository beyond the curated defaults.
+    ``check_transformers = false`` leaves out the check that imports PyTorch and
+    Transformers: Transformers ``available`` is then null, for not checked.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -30674,7 +30678,9 @@ async def stt_status(
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
-    transformers_available = await asyncio.to_thread(is_available, model)
+    transformers_available = (
+        await asyncio.to_thread(is_available, model) if check_transformers else None
+    )
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
