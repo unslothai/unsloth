@@ -64,8 +64,8 @@ def _mxfp4_scales(name, scale, scale_2):
             f"Unsloth: the NVFP4 scales of `{name}` do not fit MXFP4 (one power of two for 32 values), the only "
             "4-bit format this model's experts run in. Load the original FP8 repo of this model instead."
         )
-    # exponent - 1 is the power of two; e8m0 stores it plus 127. An all-zero block may have scale 0: any scale does.
-    out = (exponent[..., 0::2] + 126).clamp_(0, 254).to(torch.uint8)
+    # exponent - 1 is the power of two; e8m0 stores it plus 127. It has no 0: a scale of 0 becomes 2^-64.
+    out = (exponent[..., 0::2] + 126).clamp_(0, 254).masked_fill_(left == 0, 63).to(torch.uint8)
     e8m0 = getattr(torch, "float8_e8m0fnu", None)
     return out if e8m0 is None else out.view(e8m0)
 

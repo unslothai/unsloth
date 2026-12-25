@@ -97,6 +97,44 @@ def test_scales_that_mxfp4_cannot_hold_stop_the_load(fault):
         shown["layers.0.ffn.experts.0.w2.scale"][...]
 
 
+def test_a_zero_scale_stays_zero():
+    name = "layers.0.ffn.experts.0.w2"
+    stored = {
+        name + ".weight": torch.full((1, 32), 0x77, dtype = torch.uint8),
+        name + ".weight_scale": torch.tensor([[0.0, 0.0, 1.0, 1.0]]).to(torch.float8_e4m3fn),
+        name + ".weight_scale_2": torch.tensor(2.0**-13),
+    }
+    shown = nv.as_mxfp4_experts(stored)
+    values = _values(shown[name + ".weight"][...], shown[name + ".scale"][...])
+    assert values[0, :32].abs().max() < 1e-17
+    assert torch.equal(values[0, 32:], torch.full((32,), 6 * 2.0**-13))
+
+
+def test_a_copy_that_older_versions_converted_wrongly_is_converted_again(tmp_path, monkeypatch):
+    from unsloth.models.deepseek_v41 import convert
+
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    codes, scale = _mxfp4(4, 64, torch.Generator().manual_seed(0))
+    original = {}
+    for which in ("w1", "w2", "w3"):
+        original[f"layers.0.ffn.experts.0.{which}.weight"] = codes
+        original[f"layers.0.ffn.experts.0.{which}.scale"] = scale
+    src = tmp_path / "nvidia"
+    src.mkdir()
+    save_file(_as_nvidia(original), str(src / "model.safetensors"))
+    (src / "config.json").write_text("{}")
+    stale = convert._target_dir(str(src))
+    os.makedirs(stale)
+    open(os.path.join(stale, ".unsloth_converted"), "w").close()
+    assert convert.convert_released_checkpoint(str(src)) == stale
+    shard = os.path.join(stale, "model-00000.safetensors")
+    down = load_file(shard)["model.layers.0.mlp.experts.down_blocks"]
+    assert torch.equal(down.flatten(), codes.view(torch.uint8).flatten())
+    written = os.stat(shard).st_mtime_ns
+    assert convert.convert_released_checkpoint(str(src)) == stale
+    assert os.stat(shard).st_mtime_ns == written
+
+
 def test_fp4_rows_of_the_ngram_table_become_equal_fp8_rows():
     codes = torch.arange(256, dtype = torch.uint8).view(8, 32)
     b = codes.long()
