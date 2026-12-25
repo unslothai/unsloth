@@ -103,6 +103,7 @@ from core.inference.tool_loop_controller import (
     strip_result_for_model,
 )
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import request_text
 from core.inference.tool_stream_exec import (
     TOOL_HEARTBEAT_INTERVAL_S,
     accepts_kwarg,
@@ -1576,6 +1577,7 @@ async def _stream_with_studio_tools(
     # search_conversation filters on this: the request plus every message the loop added, so a
     # result of this turn that a refit evicted stays findable (llama_cpp's _extend_live_branch).
     live_branch = list(restored)
+    request = request_text(live_branch)
     live_branch_ids = {id(message) for message in conversation}
 
     def extend_live_branch() -> list[dict]:
@@ -2361,6 +2363,8 @@ async def _stream_with_studio_tools(
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
+                if accepts_kwarg(execute_tool, "request_text"):
+                    kwargs["request_text"] = request
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(allowed_tool_names)
@@ -2396,7 +2400,7 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
-                return execute_tool(call.tool_name, call.arguments, **kwargs)
+                return call.run(execute_tool, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
             if tool_stream is not None and not (

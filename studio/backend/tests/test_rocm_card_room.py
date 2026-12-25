@@ -37,7 +37,7 @@ class _Card:
 
     def __init__(self, monkeypatch):
         self.total, self.used, self.cached, self.native = 32_624, 24_000, 0, 300
-        self.fraction, self.emptied = 1.0, 0
+        self.fraction, self.emptied, self.late_s = 1.0, 0, 0.014
         monkeypatch.delenv(R.ROOM_ENV, raising = False)
         monkeypatch.setattr(R, "_LIMITED", {})
         monkeypatch.setattr(R, "_OUTSIDE", {})
@@ -84,7 +84,7 @@ class _Card:
 
     def give_back(self, mib):
         self.cached -= mib
-        self.late.append((mib, self.now + 0.014))
+        self.late.append((mib, self.now + self.late_s))
 
     def fill(self):
         """What a render does to PyTorch's cache: it grows until the limit or the card stops it."""
@@ -123,6 +123,35 @@ def test_memory_the_driver_reports_late_does_not_lower_the_limit(card, known, be
         card.fill()
     with R.card_room("cuda"):
         assert abs(card.fraction * card.total - (card.total - card.native - R.NEW_KERNELS_MIB)) <= 1
+
+
+@pytest.mark.parametrize("clip", [True, False])
+@pytest.mark.parametrize("late", [0.014, 0.6])
+def test_a_clip_starts_when_the_driver_has_the_cache_back(card, late, clip):
+    """A clip checks its size right after: memory still counted as used there refuses it on a card with room."""
+    card.late_s = late
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for render in range(R._FIRST_RENDERS):
+        start = card.now
+        with R.render_room(state, clip = clip):
+            assert card.emptied == render
+            if clip:
+                assert card.free == card.total - card.used - card.cached - card.native
+            if render:  # the first one reads what is outside PyTorch
+                assert card.now - start <= (late + 0.02 if clip else 0)
+            card.native += 60
+            card.fill()
+
+
+def test_a_card_that_stays_full_holds_a_clip_up_once(card):
+    card.late_s = 60.0
+    card.fill()
+    start = card.now
+    with R.card_room("cuda", clip = True):
+        assert card.now - start <= R._SETTLE_S + R._GIVEN_BACK_S + 0.02
+    start = card.now
+    with R.card_room("cuda", clip = True):
+        assert card.emptied == 2 and card.now == start
 
 
 def test_only_a_jump_is_read_again(card):
@@ -273,6 +302,55 @@ def test_the_first_render_with_other_loras_leaves_room(card):
     ]
 
 
+def _second_clip(card, **where):
+    """A load that has finished one clip."""
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace(), **where)
+    assert _limited(card, state)
+    return state
+
+
+def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert not R.lift_for_decode(state)
+    assert _limited(card, state, error = ValueError("stopped"))  # does not count as the first
+    with R.render_room(state):
+        assert not R.lift_for_decode(state) and card.fraction < 1.0
+        assert R.give_up("cuda:0")
+    state = _second_clip(card)
+    for _ in range(1, R._FIRST_RENDERS):
+        with R.render_room(state):
+            assert card.fraction < 1.0
+            assert R.lift_for_decode(state)
+            card.fill()
+            assert card.free == 0
+            assert not R.lift_for_decode(state)  # the sound's decoder
+        assert card.fraction == 1.0 and not R._LIMITED
+    with R.render_room(state):
+        assert card.fraction == 1.0 and not R.lift_for_decode(state)
+
+
+def test_a_decode_that_runs_out_on_the_whole_card_takes_the_slower_routes(card):
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and not R.give_up("cuda:0")
+    assert _limited(card, state)
+
+
+def test_a_clip_that_needed_the_whole_card_before_its_decode_is_not_limited_again(card):
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.give_up("cuda") and not R.lift_for_decode(state)
+    assert not _limited(card, state)
+
+
+def test_the_decode_lifts_the_limit_of_the_models_card_only(card):
+    state = _second_clip(card, placed_ordinal = 1)
+    with R.card_room("cuda:0"):
+        assert not R.lift_for_decode(state) and card.fraction < 1.0
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and card.fraction == 1.0
+
+
 class _FullCardPipe(_CountingPipe):
     """Runs out of memory on its first calls."""
 
@@ -327,7 +405,7 @@ def test_a_decode_tries_the_whole_card_before_a_slower_route(monkeypatch, limite
     session = SimpleNamespace(free_others = lambda pipe: True, offload_vae = lambda: True)
     stats, tried = {}, []
 
-    def attempt(tiled, eager):
+    def attempt(tiled, eager, name):
         tried.append(tiled)
         if not limited and not tiled:
             raise _FakeOutOfMemoryError("CUDA out of memory")
@@ -410,7 +488,7 @@ def _order(
 
     @contextlib.contextmanager
     def room(*args, **kwargs):
-        order.append("in")
+        order.append("clip in" if kwargs.get("clip") else "in")
         yield
         order.append("out")
 
@@ -438,7 +516,45 @@ def test_every_clip_renders_inside_the_room(video_runtime, tmp_path, monkeypatch
     backend = video.VideoBackend()
     _load_gguf(backend, tmp_path)
     backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
-    assert order == ["in", "render", "out"]
+    assert order == ["clip in", "render", "out"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_clip_lifts_the_limit_once_when_its_decode_begins(
+    video_runtime, tmp_path, monkeypatch, fails
+):
+    from core.inference import video
+
+    order = _order(monkeypatch, video, video, "render_room")
+    backend, real = video.VideoBackend(), video._carried_call
+    _load_gguf(backend, tmp_path)
+    state = backend._state
+    state.pipe.vae.decode = lambda z: order.append("decode") or z
+
+    def lift(asked):
+        order.append("lift")
+        assert asked is state
+        if fails:
+            raise RuntimeError("unreadable")
+
+    def call(pipe, kwargs, *rest):
+        out = real(pipe, kwargs, *rest)
+        order.append("denoised")
+        pipe.vae.decode(1)
+        pipe.vae.decode(1)
+        return out
+
+    monkeypatch.setattr(video, "lift_for_decode", lift)
+    monkeypatch.setattr(video, "_carried_call", call)
+    backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
+    assert [x for x in order if x != "render"] == [
+        "clip in",
+        "denoised",
+        "lift",
+        "decode",
+        "decode",
+        "out",
+    ]
 
 
 def test_the_idle_compile_check_has_its_own_room(monkeypatch):

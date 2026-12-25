@@ -40,6 +40,7 @@ on:
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   push:
@@ -72,6 +73,7 @@ on:
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   schedule:
@@ -517,6 +519,7 @@ jobs:
         run: python3 .github/scripts/distributed_ci_plan.py merge ran core-ran.json.gz
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main'
         with:
           path: core-ran.json.gz
           key: core-ran-${{ github.run_id }}-${{ github.run_attempt }}

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@/lib/api-base";
 import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
+import { BACKEND_NOT_STARTED, advanceBackend } from "@/lib/desktop-update-progress";
 import {
   copySupportDiagnostics,
   type CopySupportDiagnosticsResult,
@@ -121,11 +122,11 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [logs, setLogs] = useState<string[]>([]);
+  const [backendProgress, setBackendProgress] = useState(BACKEND_NOT_STARTED);
   const logsRef = useRef<string[]>([]);
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  // Asked for from the sidebar, so the reminder frequency does not apply.
   const [reopened, setReopened] = useState(false);
   // An engine update was already installing when this app update started.
   const [withEngines, setWithEngines] = useState(false);
@@ -180,9 +181,11 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   function replaceLogs(nextLogs: string[]) {
     logsRef.current = nextLogs;
     setLogs(nextLogs);
+    setBackendProgress(BACKEND_NOT_STARTED);
   }
 
   function appendLog(line: string) {
+    setBackendProgress((prev) => advanceBackend(prev, line));
     setLogs((prev) => {
       const next = [...prev.slice(-499), line];
       logsRef.current = next;
@@ -615,6 +618,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     checkError,
     progress,
     logs,
+    backendProgress,
     dismissed,
     reopened,
     withEngines,

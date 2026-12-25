@@ -615,7 +615,6 @@ function TauriUpdateLayer({
     );
   }, [isUpdating]);
 
-  // An update can start from Settings, or with an image open: both hide the page it leaves in view.
   useLayoutEffect(() => {
     if (!isUpdating) return;
     setUpdatePopupOpen(true);
@@ -628,6 +627,7 @@ function TauriUpdateLayer({
     <UpdatePopup
       status={update.status}
       logs={update.logs}
+      backendProgress={update.backendProgress}
       progress={update.progress}
       withEngines={update.withEngines}
       error={update.error}

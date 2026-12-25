@@ -14,22 +14,6 @@ from dataclasses import dataclass, replace
 _MAX_DRAFT_BYTES = 1 << 20
 
 
-def pending_call_note(calls, enabled):
-    from .tool_loop_controller import redact_studio_credentials
-
-    if len(calls) > 4:
-        return None
-    rows = []
-    for call in calls:
-        fn = call["function"]
-        name = fn["name"]
-        if name not in enabled or name == "edit_file":
-            return None
-        rows.append([str(call.get("id") or "")[:128], name, fn.get("arguments", "")[:192]])
-    text = redact_studio_credentials(json.dumps(rows, ensure_ascii = False))
-    return "Interrupted calls. None ran. Argument prefixes only:\n" + text[:768]
-
-
 SUBMIT_LINES = {
     "type": "function",
     "function": {
