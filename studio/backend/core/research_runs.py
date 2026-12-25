@@ -142,10 +142,11 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
-# Digits, punctuation and scripts from Devanagari on take about a token each.
-_DENSE_CHARS = re.compile(r"[^A-Za-z \u00a0-\u08ff]")
+# Digits, punctuation and non-ASCII letters can take a token each.
+_DENSE_CHARS = re.compile(r"[^A-Za-z ]")
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
+_SYNTHESIS_AUDIT_MAX_TOKENS = 2_048
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
 _SYNTHESIS_MAX_TOKENS_CEILING = 65_536
 # Deliberately pessimistic: overshooting the wall clock loses the run, undershooting shortens it.
@@ -3381,10 +3382,12 @@ class ResearchSupervisor:
         window = _prompt_char_budget(
             synthesis_max_tokens, _run_inference_request(run), published = True
         )
+        # The audit is written after the attachments are fitted, then joins them in the report prompt.
+        audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
         attachment_text = (
             _fit_attachments(
                 list(attachments),
-                (window or 0) - sum(map(_prompt_cost, beside_attachments)),
+                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
                 min(
                     _MAX_ATTACHMENT_CHARS,
                     _trimmable_budget(
@@ -3478,7 +3481,7 @@ class ResearchSupervisor:
             json_mode = True,
             report_progress = False,
             phase = "synthesis_audit",
-            max_tokens = 2048,
+            max_tokens = _SYNTHESIS_AUDIT_MAX_TOKENS,
             enable_thinking = False,
         )
         synthesis_audit: dict[str, Any] = {}

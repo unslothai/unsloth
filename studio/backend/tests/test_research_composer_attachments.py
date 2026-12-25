@@ -94,6 +94,7 @@ def _run(
     context_length = None,
     search: str = SEARCH,
     status: str = "completed",
+    audit: str = "not json",
 ):
     from core import research_runs as worker
 
@@ -135,7 +136,7 @@ def _run(
             return json.dumps(PLAN), "", "stop", None
         if phase == "synthesis":
             return "## Findings\n\nBIRCH-114 had the highest yield.", "", "stop", None
-        return "not json", "", "stop", None
+        return audit if phase == "synthesis_audit" else "not json", "", "stop", None
 
     monkeypatch.setattr(worker, "execute_tool", fake_execute_tool)
     monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
@@ -412,6 +413,9 @@ def test_the_report_names_a_file_it_read_only_in_part(research_home, monkeypatch
     [
         ("2024-05-17,8431.20,77\n", 1),
         ("承租人应当提前三十天书面通知出租人。", 1),
+        ("Ο μισθωτής ειδοποιεί εγγράφως τον εκμισθωτή. ", 0.85),
+        ("השוכר יודיע למשכיר בכתב שלושים יום מראש. ", 0.85),
+        ("Орендар письмово повідомляє орендодавця. ", 2 / 3),
         ("Plain words ", 1 / 3),
     ],
 )
@@ -433,6 +437,25 @@ def test_a_huge_attachment_leaves_room_for_a_full_report(
     assert len(block) > worker._MAX_ATTACHMENT_CHARS - 100
     if len(block) > worker._MAX_ATTACHMENT_CHARS:
         assert rest / 3 + len(block) * tokens_per_char + report <= context_length
+
+
+@pytest.mark.parametrize("context_length", [32_768, 65_536])
+def test_a_huge_attachment_leaves_room_for_the_audit(research_home, monkeypatch, context_length):
+    from core import research_runs as worker
+
+    finding = "承租人应当提前三十天书面通知出租人。" * 100
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document("承租人" * 60_000, "big.txt")])],
+        context_length = context_length,
+        audit = json.dumps({"thesis": finding}, ensure_ascii = False),
+    )
+
+    prompt = _text(prompts, "synthesis")
+    dense = sum(not char.isascii() for char in prompt)
+    report = min(worker._SYNTHESIS_MAX_TOKENS, context_length // 2)
+    assert finding in prompt
+    assert dense + (len(prompt) - dense) / 3 + report <= context_length
 
 
 def test_a_hosted_model_reads_what_its_published_window_holds(research_home, monkeypatch):
