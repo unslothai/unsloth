@@ -3858,6 +3858,7 @@ class PipelineParallel:
             for adapter, state in (self._tower_live or {}).items():
                 for key, value in read.get(adapter, {}).items():
                     state[key].data.copy_(value)
+
     def whole_state_dict(self):
         """The one-process state dict of a fully finetuned model on the CPU of pp rank 0 (collective), None on the
         other ranks. Tensors travel one at a time, so no rank needs GPU memory for more than its own stage."""
