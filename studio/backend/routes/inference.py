@@ -58782,16 +58782,20 @@ async def diffusion_download_plan(
             gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
+        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
-            predict_engine(
-                fam,
-                model_kind = kind,
-                gpu_ordinal = gpu_ordinal,
-                gguf_filename = request.gguf_filename,
-                engine = request.engine,
-                with_loras = _has_active_loras(request.loras),
-                mlx_blocker = _mlx_load_blocker(request),
-                **await _outgrows_mac_kwarg(request, fam, kind),
+            await asyncio.to_thread(
+                lambda: predict_engine(
+                    fam,
+                    model_kind = kind,
+                    gpu_ordinal = gpu_ordinal,
+                    gguf_filename = request.gguf_filename,
+                    engine = request.engine,
+                    with_loras = _has_active_loras(request.loras),
+                    mlx_blocker = _mlx_load_blocker(request),
+                    **outgrows_mac,
+                )
             )
             if fam is not None
             else None
@@ -59187,15 +59191,17 @@ async def load_diffusion_model_gated(
         try:
             # Card-scoped like the activation below, or the wrong engine's preflight runs.
             pending_name = (
-                predict_engine(
-                    fam,
-                    model_kind = kind,
-                    gpu_ordinal = gpu_ordinal,
-                    gguf_filename = request.gguf_filename,
-                    engine = request.engine,
-                    with_loras = _has_active_loras(request.loras),
-                    mlx_blocker = _mlx_load_blocker(request),
-                    **outgrows_mac,
+                await asyncio.to_thread(
+                    lambda: predict_engine(
+                        fam,
+                        model_kind = kind,
+                        gpu_ordinal = gpu_ordinal,
+                        gguf_filename = request.gguf_filename,
+                        engine = request.engine,
+                        with_loras = _has_active_loras(request.loras),
+                        mlx_blocker = _mlx_load_blocker(request),
+                        **outgrows_mac,
+                    )
                 )
                 if fam is not None
                 else None
