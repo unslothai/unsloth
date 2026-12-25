@@ -13,9 +13,7 @@ parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bi
 keep 32-bit state, as in bitsandbytes.
 
 Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
-bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it. Optimizers without a
-counterpart here (SGD / RMSprop / Adagrad) use plain torch after a one-time notice;
-LAMB and LARS refuse."""
+bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it."""
 
 import os
 import struct
@@ -1447,6 +1445,8 @@ def _check_legacy(name, kwargs):
 
 
 class Optimizer2State(Optimizer8bit):
+    _NAMES = ("adam", "ademamix")  # lamb.py adds its own
+
     def __init__(
         self,
         optimizer_name,
@@ -1471,7 +1471,7 @@ class Optimizer2State(Optimizer8bit):
         Adam also takes max_unorm and the older bitsandbytes' percentile_clipping (see _clipping_scales)."""
         percentile_clipping = legacy.pop("percentile_clipping", 100)
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name not in ("adam", "ademamix"):
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
                 f"`{optimizer_name}`. Install bitsandbytes for it."
@@ -1737,6 +1737,8 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
 
 
 class Optimizer1State(Optimizer8bit):
+    _NAMES = ("lion",)  # sgd.py, rmsprop.py, adagrad.py and lars.py add theirs
+
     def __init__(
         self,
         optimizer_name,
@@ -1754,7 +1756,7 @@ class Optimizer1State(Optimizer8bit):
         **legacy,
     ):
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name != "lion":
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
                 f"`{optimizer_name}`. Install bitsandbytes for it."
@@ -1863,7 +1865,7 @@ def _unsupported(
     name = None,
     capturable = None,
 ):
-    """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam."""
+    """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam; max_unorm on LAMB / LARS."""
     if config.get("skip_zeros", False):
         return True
     clipping = config.get("percentile_clipping", 100)
@@ -1873,7 +1875,8 @@ def _unsupported(
         if optimizer is not None:
             name = getattr(optimizer, "optimizer_name", None)
             capturable = getattr(optimizer, "capturable", False)
-        return name != "adam" or bool(capturable)
+        trust = clipping == 100 and name in ("lamb", "lars")
+        return not (name == "adam" or trust) or bool(capturable)
     return False
 
 
