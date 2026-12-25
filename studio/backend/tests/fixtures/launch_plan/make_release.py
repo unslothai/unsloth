@@ -47,6 +47,7 @@ _STRING = re.compile(rb"[\x20-\x7e]{5,300}(?=\0)")
 _VARIABLE = re.compile(rb"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 _NEEDED = re.compile(rb"lib[\w-]+\.so[.\d]*|[\w-]+\.dll")
 _STAMP = b"Cuda compilation tools"
+_MARKER_NAME = re.compile(r"_MARKERS?$")
 
 
 def fetch(url):
@@ -69,9 +70,16 @@ def markers():
             continue
         with open(path, encoding = "utf-8") as f:
             source = f.read()
+        roots = [ast.parse(source)]
         if "binary_scan" not in source:
-            continue
-        for node in ast.walk(ast.parse(source)):
+            # llama_server_preempt.py and lookup_tables.py only define markers that llama_cpp.py scans for.
+            roots = [
+                n.value
+                for n in roots[0].body
+                if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and _MARKER_NAME.search(t.id) for t in n.targets)
+            ]
+        for node in (n for root in roots for n in ast.walk(root)):
             if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
                 value = node.value.strip(b"\0")
                 if len(value) >= 5 and not _VARIABLE.fullmatch(value) and value.isascii():

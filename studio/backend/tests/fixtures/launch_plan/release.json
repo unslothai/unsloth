@@ -763,6 +763,7 @@
 "rocm-win/ggml-hip.dll"
 ],
 "has": [
+"%s: GGML_HIP_FA_WMMA_512=1: head-512 prompt attention (n_q > 8, 8+ query heads per K/V head) uses WMMA on RDNA3/RDNA4",
 "FA_QUANTS",
 "GGML_CUDA_ALLREDUCE",
 "GGML_CUDA_AR_BF16_THRESHOLD",
@@ -1815,7 +1816,8 @@
 "LLAMA_SWA_TYPE_SYMMETRIC",
 "MSA_MAX_ELEMS",
 "indexer_sel_rows",
-"inkling2_loop: %zu cache slots exceed the maximum of %d"
+"inkling2_loop: %zu cache slots exceed the maximum of %d",
+"llama_model_loader: %s (%zu MiB %s) must stay in host memory; ignoring placement on %s, using %s"
 ]
 },
 {

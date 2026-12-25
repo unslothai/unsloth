@@ -17,6 +17,8 @@ for path in (_TESTS_DIR, os.path.join(_TESTS_DIR, "fixtures", "launch_plan")):
 import _launch_plan_harness as H  # noqa: E402
 import make_release as M  # noqa: E402
 from core.inference import llama_cpp as L  # noqa: E402
+from core.inference import llama_server_preempt as P  # noqa: E402
+from core.inference import lookup_tables as T  # noqa: E402
 
 PC = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|"
 
@@ -124,4 +126,6 @@ def test_names_in_keeps_variables_and_markers_only():
 def test_markers_come_from_the_planner():
     found = M.markers()
     assert "fit ladder v1" in found
+    for defined_elsewhere in (*P.KV_RESIDENT_SERVER_MARKERS, T.HOST_FORCED_TABLE_MARKER):
+        assert defined_elsewhere.decode() in found
     assert not [m for m in found if M._VARIABLE.fullmatch(m.encode())]
