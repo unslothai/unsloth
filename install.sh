@@ -6634,7 +6634,8 @@ _persist_rocm_wsl_dropin() {
     if [ "$(id -u)" = "0" ]; then
         printf '%s\n' "$_rw_dropin" > /etc/profile.d/unsloth-rocm-wsl.sh 2>/dev/null || true
     elif command -v sudo >/dev/null 2>&1; then
-        printf '%s\n' "$_rw_dropin" | sudo tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
+        _rw_n=""; [ "${_UNATTENDED:-false}" != true ] || _rw_n="-n"
+        printf '%s\n' "$_rw_dropin" | sudo $_rw_n tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
     fi
 }
 
@@ -6717,6 +6718,12 @@ _maybe_bootstrap_rocm_wsl() {
     if [ "${TAURI_MODE:-false}" = "true" ] && [ "${UNSLOTH_ROCM_WSL_AUTO:-0}" != "1" ]; then
         tauri_log "ROCM_WSL_AVAILABLE" "strixhalo"
         substep "Enable the GPU from the desktop app (or set UNSLOTH_ROCM_WSL_AUTO=1)." "$C_WARN"
+        _rw_go=0
+    fi
+    # sudo asks on the terminal whatever our input is, so the helper would wait there for a password.
+    if [ "$_rw_go" = "1" ] && [ "${_UNATTENDED:-false}" = true ] && [ "$(id -u)" != "0" ] &&
+        ! sudo -n -k true </dev/null >/dev/null 2>&1; then
+        substep "Nobody is there to type the sudo password it needs; using CPU fallback. Re-run in a terminal to enable this GPU." "$C_WARN"
         _rw_go=0
     fi
 
