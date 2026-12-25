@@ -315,8 +315,11 @@ export function swapFormulas(selection: Selection): (() => void) | null {
     saved.push(range.cloneRange());
     const formula = formulaAt(range.startContainer);
     const before = whole.at(-1);
+    const gap = before?.cloneRange();
+    gap?.collapse(false);
+    gap?.setEnd(range.startContainer, range.startOffset);
     // Firefox cannot select a root sign, so it splits the selection there.
-    if (before && formula && formula === formulaAt(before.endContainer)) {
+    if (before && gap && formula && formula === formulaAt(before.endContainer) && !hasText(gap)) {
       before.setEnd(range.endContainer, range.endOffset);
     } else {
       whole.push(range.cloneRange());
