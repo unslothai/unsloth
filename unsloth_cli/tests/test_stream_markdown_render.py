@@ -200,13 +200,14 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
         "See [the docs][1] and [notes].\n\n"
         + PARA * 10
         + "[1]: http://docs.example\n[notes]: http://notes.example\n",
+        "See [x].\n\n" + PARA * 10 + "[x]: http://x.example\n",
         "[1]: http://docs.example\n\n" + PARA * 10 + "Again [1].\n\n" + PARA * 3,
         "| a | b |\n|---|---|\n" + "".join(f"| {i} | {'x' * i} |\n" for i in range(30)) + "\nEnd\n",
         "".join(f"> quoted {i}\n>\n" for i in range(30)) + "\nTitle\n---\n\n" + PARA * 3,
         PARA.replace("\n", "\r\n") * 10,
         "<think>" + PARA * 10 + "</think>" + PARA * 10,
     ],
-    ids = "blocks code open-code numbers repeated-numbers bullets late-links links table quote crlf thinking".split(),
+    ids = "blocks code open-code numbers repeated-numbers bullets late-links late-x links table quote crlf thinking".split(),
 )
 def test_a_reply_taller_than_the_window_is_on_the_screen_once(monkeypatch, text):
     # One character per frame for the numbers, so that a frame ends in a bare "2".
@@ -246,6 +247,12 @@ def test_a_ticked_box_is_not_taken_for_a_link(monkeypatch):
         on_frame = lambda _index, console: seen.append(_on_screen(console.file.getvalue(), 12)),
     )
     assert "[x] done" in seen[-1]
+
+
+def test_no_row_is_filled_up_with_spaces(monkeypatch):
+    # They wrap into a second row when the window gets narrower or "^C" is echoed after them.
+    output, _ = _play(monkeypatch, _chunks("- one\n- two\n\nWords **here**\n\n" * 9, 9))
+    assert not re.search(r" (?:\x1b\[[\d;]*m)*(?:\n|$)", output)
 
 
 def test_a_list_past_a_hundred_items_repeats_no_words(monkeypatch):

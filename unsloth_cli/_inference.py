@@ -435,8 +435,8 @@ def stream_to_stdout(stream, show_thinking: bool) -> str:
     return raw
 
 
-# A "[label]" that a later "[label]: url" line would turn into a link; "[x]" is a ticked box.
-_LINK_LABEL = re.compile(r"\[(?!\s*\]|[xX]\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
+# A "[label]" that a later "[label]: url" line would turn into a link.
+_LINK_LABEL = re.compile(r"\[(?!\s*\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 
 
@@ -488,6 +488,7 @@ class _LatestMarkdown:
             console.options,
             pad = False,
         )
+        rows = [_unpadded(row) for row in rows]
         # An open code block has a blank row below it that moves down as code arrives.
         return rows[:-1] if in_fence else rows
 
@@ -544,7 +545,11 @@ class _LatestMarkdown:
         if not isinstance(tokens, list):
             return None
         starts, items, limit = [], [], None
-        for token in tokens:
+        for index, token in enumerate(tokens):
+            # The "[x] " of a task list is no label.
+            box = (
+                token.content[:4] in ("[x] ", "[X] ") and tokens[index - 2].type == "list_item_open"
+            )
             if token.level == 0 and token.map and token.nesting >= 0:
                 starts.append(token.map[0])
                 items, last = [], token
@@ -552,7 +557,7 @@ class _LatestMarkdown:
                 items.append(token.map[0])
             elif (
                 token.type == "inline"
-                and _LINK_LABEL.search(token.content)
+                and _LINK_LABEL.search(token.content, 4 if box else 0)
                 and any(child.type == "text" and "[" in child.content for child in token.children)
             ):
                 limit = token.map[0] if token.map else starts[-1]
@@ -583,6 +588,16 @@ class _LatestMarkdown:
         if mark <= self._mark:
             return None
         return self._start + ends[start], mark, in_fence, env["references"]
+
+
+def _unpadded(row):
+    # Spaces up to the edge wrap into a second row when the window gets narrower or "^C" is echoed.
+    while row and not (row[-1].style and row[-1].style.bgcolor):
+        text = row[-1].text.rstrip(" ")
+        if text:
+            return [*row[:-1], row[-1]._replace(text = text)]
+        row = row[:-1]
+    return row
 
 
 def _plain(rows):
