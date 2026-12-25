@@ -275,7 +275,6 @@ test("chat rows keep one set of actions until their data changes, and it runs th
     "react/jsx-runtime": stubJsxRuntime(),
     "@/hooks/use-steady-actions": steadyActions(react),
   };
-  // Everything else is only used by the rows.
   const nothing = new Proxy({}, { has: () => true, get: () => () => "" });
   const { ChatsActionsProvider } = loadWithStubs<{
     ChatsActionsProvider: (props: { value: object; clock: string }) => {

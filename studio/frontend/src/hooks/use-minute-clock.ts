@@ -3,7 +3,6 @@
 
 import { useEffect, useState } from "react";
 
-/** Redraws twice a minute, for text like "5 minutes ago". */
 export function useMinuteClock(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

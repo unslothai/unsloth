@@ -171,10 +171,9 @@ export interface ChatsActions {
 }
 
 const ChatsActionsContext = createContext<ChatsActions | null>(null);
-/** Apart from the actions: a new minute redraws the dates, not the rows around them. */
+/** Apart from the actions: a new minute redraws the dates, not the rows. */
 const ChatsClockContext = createContext("");
 
-/** One object until the data the rows read changes, so a typed letter or a click does not redraw every row. */
 export function ChatsActionsProvider({
   value,
   clock,
@@ -952,7 +951,6 @@ export interface DateColumn {
   onToggle: () => void;
 }
 
-/** Null where chats are not selectable: among Favorites the selection around them is the files'. */
 function useChatSelection(chat: SidebarItem) {
   const { selectable } = useChatsActions();
   const selection = useCardSelection(chat.id);

@@ -622,7 +622,6 @@ function ClipMenu({
       leadingItems={
         <>
           <ClipSendToMenu handlers={sendHandlersFor(clip)} />
-          {/* A song is not a voice to speak in. */}
           {clipWorkflow(clip) === "music" ? null : (
             <DropdownMenuItem onClick={() => onSaveVoice(clip)}>
               <HugeiconsIcon
@@ -670,7 +669,6 @@ function ClipMenu({
   );
 }
 
-/** Memoized: the page redraws on every typed letter and every second of a run, and the list can hold hundreds of clips. */
 const HistoryClipRow = memo(function HistoryClipRow({
   nested,
   selected,

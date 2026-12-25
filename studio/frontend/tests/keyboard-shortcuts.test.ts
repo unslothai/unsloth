@@ -1805,7 +1805,6 @@ test("the rows the selection guard reads keep their identity", async () => {
 // groupThreads returns a fresh array, so calling it during render breaks list identity.
 test("the sidebar item lists are built once per change, not per render", async () => {
   const hook = await readSrcAsync("features/chat/hooks/use-chat-sidebar-items.ts");
-  // Rebuilt every render, they would feed a selection effect without end.
   assert.match(hook, /const \[chats, setChats\] = useState</);
   assert.match(hook, /return \{ \.\.\.chats, canCompare, loaded \};/);
 });

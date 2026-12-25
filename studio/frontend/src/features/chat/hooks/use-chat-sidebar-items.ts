@@ -132,7 +132,7 @@ export function useChatSidebarItems(options?: {
   enabled?: boolean;
   requireMessages?: boolean;
 }) {
-  // Kept while nothing changed: dependent effects re-run on a new list and loop forever if they set state.
+  // Same object while nothing changed: effects that depend on it and set state would loop forever.
   const [chats, setChats] = useState<{ items: SidebarItem[]; archivedItems: SidebarItem[] }>({
     items: [],
     archivedItems: [],

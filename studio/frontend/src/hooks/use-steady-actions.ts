@@ -20,10 +20,7 @@ function createSteadyActions<T extends object>(latest: T) {
   };
 }
 
-/**
- * The functions of the first render's object, the same ones for every later render; a call runs the newest version.
- * So a page can redraw without redrawing the memoized rows it hands them to.
- */
+/** The first render's functions, kept for every later render; each call runs the newest version. */
 export function useSteadyActions<T extends object>(actions: T): ActionsOf<T> {
   const [store] = useState(() => createSteadyActions(actions));
   useLayoutEffect(() => store.write(actions), [store, actions]);
