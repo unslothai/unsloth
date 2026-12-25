@@ -18,6 +18,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference import pc_restart_guard
 from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
@@ -794,6 +795,12 @@ class InferenceOrchestrator:
                 daemon = True,
             )
             self._proc = _spawned_proc
+            pc_restart_guard.note_load(
+                self,
+                config.get("model_name") or "",
+                config.get("gguf_variant"),
+                config.get("max_seq_length") or 0,
+            )
             _spawned_proc.start()
         from utils.process_lifetime import adopt_pid
 
@@ -949,6 +956,7 @@ class InferenceOrchestrator:
             self._worker_stopped_deliberately = exitcode == 0
             self._stop_shutdown_drainer()
             self._proc = None
+            pc_restart_guard.note_unload(self)
             return True
 
         self._teardown_going_out()
@@ -1002,6 +1010,7 @@ class InferenceOrchestrator:
         # Without this flag every model switch replayed a healthy worker's stderr at ERROR.
         self._worker_stopped_deliberately = True
         self._proc = None
+        pc_restart_guard.note_unload(self)
         self._cmd_queue = None
         self._resp_queue = None
         self._cancel_event = None
@@ -2954,6 +2963,7 @@ class InferenceOrchestrator:
             if cache_environment:
                 env.update(cache_environment)
             apply_token_to_child_env(env, False if anonymous else hf_token)
+            pc_restart_guard.note_load(self, model, None, context or 0)
             managed.start(
                 model,
                 context,

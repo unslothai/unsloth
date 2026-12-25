@@ -21427,9 +21427,13 @@ def _hub_access_warnings(token_rejections) -> list[str]:
     return warnings
 
 
-def _with_token_rejected_warning(response, token_rejections):
+def _with_token_rejected_warning(
+    response,
+    token_rejections,
+    notices = (),
+):
     """Tell the user the model loaded without their token, or from a copy the Hub now refuses."""
-    warnings = _hub_access_warnings(token_rejections)
+    warnings = [*notices, *_hub_access_warnings(token_rejections)]
     if not warnings or not isinstance(response, LoadResponse):
         return response
     existing = response.memory_warning
@@ -21437,10 +21441,14 @@ def _with_token_rejected_warning(response, token_rejections):
     return response.model_copy(update = {"memory_warning": warning})
 
 
-def _remember_hub_access_warning(response, token_rejections) -> None:
-    """Keep a GGUF load's Hub notice for /status, whose warning the client re-shows after a load."""
+def _remember_hub_access_warning(
+    response,
+    token_rejections,
+    notices = (),
+) -> None:
+    """Keep a GGUF load's Hub and restart notices for /status, whose warning the client re-shows after a load."""
     if isinstance(response, LoadResponse) and response.is_gguf:
-        warnings = _hub_access_warnings(token_rejections)
+        warnings = [*notices, *_hub_access_warnings(token_rejections)]
         get_llama_cpp_backend().hub_access_warning = " ".join(warnings) or None
 
 
@@ -21454,6 +21462,53 @@ def _status_load_warning(llama_backend) -> Optional[str]:
 _load_warnings_reach_user: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "load_warnings_reach_user", default = False
 )
+
+
+# The notice of the user's load, shown with its other warnings; None in every other load.
+_restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "restart_notices", default = None
+)
+
+
+def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
+    """A model that was running when the PC went down: only the user loads it again, first with Auto context."""
+    from core.inference import pc_restart_guard
+
+    entry = pc_restart_guard.interrupted_load(
+        (*names, request._override_alias_id), request.gguf_variant
+    )
+    if entry is None:
+        return request
+    if not _load_warnings_reach_user.get():
+        message = pc_restart_guard.blocked_message(entry)
+        path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        if path and path.startswith("/v1/"):
+            message = error_body_for_path(
+                path, message, status = 409, code = "model_not_loaded", param = "model"
+            )
+        raise HTTPException(status_code = 409, detail = message)
+    from core.inference.llama_server_args import parse_ctx_override, strip_shadowing_flags
+
+    from_args = parse_ctx_override(request.llama_extra_args)
+    # A context other than the one from before the restart is the user's new choice.
+    notice = pc_restart_guard.auto_context_notice(
+        entry, request.max_seq_length if from_args is None else from_args
+    )
+    if notice is None:
+        return request
+    notices = _restart_notices.get()
+    if notices is not None:
+        notices.append(notice)
+    update: dict[str, Any] = {"max_seq_length": 0, "max_seq_length_auto_derived": False}
+    if from_args is not None:
+        update["llama_extra_args"] = strip_shadowing_flags(
+            request.llama_extra_args,
+            strip_cache = False,
+            strip_spec = False,
+            strip_template = False,
+            strip_split_mode = False,
+        )
+    return request.model_copy(update = update)
 
 
 def _owner_session(fastapi_request) -> bool:
@@ -21505,6 +21560,8 @@ async def _run_tracked_load_model_impl(
         if attempt.cancel_event.is_set():
             raise HTTPException(status_code = 409, detail = "Model load cancelled")
         warnings_token = _load_warnings_reach_user.set(not background)
+        notices: list[str] = []
+        notices_token = _restart_notices.set(notices)
         try:
             with collecting_hub_token_rejections() as token_rejections:
                 response = await _load_model_impl(
@@ -21518,8 +21575,9 @@ async def _run_tracked_load_model_impl(
                 )
         finally:
             _load_warnings_reach_user.reset(warnings_token)
-        response = _with_token_rejected_warning(response, token_rejections)
-        _remember_hub_access_warning(response, token_rejections)
+            _restart_notices.reset(notices_token)
+        response = _with_token_rejected_warning(response, token_rejections, notices)
+        _remember_hub_access_warning(response, token_rejections, notices)
         return response
     finally:
         if follow is not None:
@@ -23247,6 +23305,13 @@ async def _load_model_impl(
 
         # Keep the inventory ref public while loading the materialized artifact.
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
+        request = await asyncio.to_thread(
+            _careful_after_pc_restart,
+            request,
+            (public_model_identifier, model_identifier, request.model_path, _requested_model_id),
+            fastapi_request,
+        )
+        extra_llama_args = request.llama_extra_args
         # Only when unset: auto-switch and the idle stash own their scope. Walks snapshots/, so off-loop.
         if not request._gguf_companion_roots and not request._gguf_companion_roots_set:
             request._gguf_companion_roots = await asyncio.to_thread(

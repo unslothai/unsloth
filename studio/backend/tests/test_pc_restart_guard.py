@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A model that was running when the PC went down is loaded again only by the user, once with Auto context."""
+
+import asyncio
+import json
+import os
+import signal
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from core.inference import pc_restart_guard as guard
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+from models.inference import LoadRequest, LoadResponse
+from routes import inference as inference_routes
+
+REPO = "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+QUANT = "UD-IQ3_XXS"
+SAVED = 262144
+REAL_WENT_DOWN_HARD = guard._went_down_hard
+
+
+class Pc:
+    """The computer around Studio: which boot it is in, and how the last one ended."""
+
+    def __init__(self, monkeypatch, root):
+        self.monkeypatch, self.root = monkeypatch, root
+        self.boot, self.hard = 1, True
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(root))
+        monkeypatch.setattr(guard, "_boot_id", lambda: f"boot-{self.boot}")
+        monkeypatch.setattr(guard, "_went_down_hard", lambda since: self.hard)
+        self.start_studio()
+
+    def start_studio(self):
+        """A new Studio process: nothing in memory, only the file."""
+        self.monkeypatch.setattr(guard, "_running", {})
+        self.monkeypatch.setattr(guard, "_left_over", None)
+        self.monkeypatch.setattr(guard, "_set_aside", {})
+        guard.read_left_over()
+
+    def restart(self, hard = True):
+        self.boot += 1
+        self.hard = hard
+        self.start_studio()
+
+    @property
+    def file(self):
+        return self.root / "running-models.json"
+
+
+@pytest.fixture
+def pc(monkeypatch, tmp_path):
+    return Pc(monkeypatch, tmp_path)
+
+
+def load(
+    context = SAVED,
+    by_user = True,
+    model = REPO,
+    variant = QUANT,
+    path = "/api/inference/load",
+    **fields,
+):
+    """One load through the check of the real load; returns (request it goes on with, notices)."""
+    request = LoadRequest(model_path = model, gguf_variant = variant, max_seq_length = context, **fields)
+    caller = SimpleNamespace(url = SimpleNamespace(path = path))
+    notices = []
+    reach = inference_routes._load_warnings_reach_user.set(by_user)
+    sink = inference_routes._restart_notices.set(notices if by_user else None)
+    try:
+        checked = inference_routes._careful_after_pc_restart(request, (model,), caller)
+    finally:
+        inference_routes._restart_notices.reset(sink)
+        inference_routes._load_warnings_reach_user.reset(reach)
+    return checked, notices
+
+
+def run(
+    owner,
+    context = SAVED,
+    model = REPO,
+    variant = QUANT,
+):
+    guard.note_load(owner, model, variant, context)
+
+
+def test_the_first_load_after_the_pc_went_down_uses_auto_context_once_and_says_why(pc):
+    engine = object()
+    run(engine)
+    assert json.loads(pc.file.read_text())[0]["context"] == SAVED
+    pc.restart()
+    checked, notices = load()
+    assert checked.max_seq_length == 0
+    assert notices == [
+        "The PC restarted while Muse-Glimmer-1.5-30B-GGUF was running with a 262,144 token context. "
+        "It now starts with an automatic context. You can set it back in the model settings."
+    ]
+    run(engine, context = 0)
+    guard.note_unload(engine)
+    assert not pc.file.exists()
+    checked, notices = load()
+    assert checked.max_seq_length == SAVED and notices == []
+
+
+def test_no_load_happens_by_itself_until_the_user_loads_the_model(pc):
+    run(object())
+    pc.restart()
+    for path in ("/v1/chat/completions", "/v1/messages", "/p/demo"):
+        with pytest.raises(HTTPException) as refused:
+            load(by_user = False, path = path)
+        assert refused.value.status_code == 409
+        assert "does not load it by itself" in json.dumps(refused.value.detail)
+    # Still so after Studio alone was started again.
+    pc.start_studio()
+    with pytest.raises(HTTPException):
+        load(by_user = False)
+    load()
+    run(object(), context = 0)
+    load(by_user = False)
+
+
+def test_another_model_or_quant_is_not_touched(pc):
+    run(object())
+    pc.restart()
+    assert load(model = "unsloth/Qwen3-1.7B-GGUF", by_user = False)[0].max_seq_length == SAVED
+    assert load(variant = "Q4_K_M")[0].max_seq_length == SAVED
+
+
+def test_a_context_the_user_chose_since_wins(pc):
+    run(object())
+    pc.restart()
+    checked, notices = load(context = 32768)
+    assert checked.max_seq_length == 32768 and notices == []
+
+
+def test_a_context_in_the_extra_arguments_gives_way_too(pc):
+    run(object())
+    pc.restart()
+    args = ["--ctx-size", str(SAVED), "--cache-type-k", "q8_0"]
+    checked, notices = load(context = 0, llama_extra_args = args)
+    assert checked.llama_extra_args == ["--cache-type-k", "q8_0"]
+    assert checked.max_seq_length == 0 and len(notices) == 1
+
+
+def test_a_load_that_was_on_auto_loads_as_before_without_a_notice(pc):
+    run(object(), context = 0)
+    pc.restart()
+    checked, notices = load(context = 0)
+    assert checked.max_seq_length == 0 and notices == []
+
+
+def test_a_second_restart_under_auto_does_not_bring_the_old_context_back(pc):
+    run(object())
+    pc.restart()
+    load()
+    run(object(), context = 0)
+    pc.restart()
+    checked, notices = load()
+    assert checked.max_seq_length == 0
+    assert notices[0].startswith("The PC restarted while Muse-Glimmer-1.5-30B-GGUF was running. ")
+
+
+def test_a_crash_of_only_studio_or_the_engine_changes_nothing(pc):
+    run(object())
+    pc.start_studio()
+    assert not pc.file.exists(), "a later ordinary restart must not find it"
+    assert load()[0].max_seq_length == SAVED
+    pc.restart()
+    assert load(by_user = False)[0].max_seq_length == SAVED
+
+
+def test_an_ordinary_windows_restart_changes_nothing(pc):
+    run(object())
+    pc.restart(hard = False)
+    assert load(by_user = False)[0].max_seq_length == SAVED
+    assert not pc.file.exists()
+
+
+def test_leaving_studio_with_a_model_loaded_changes_nothing(pc):
+    run(object())
+    guard.note_exit()
+    pc.restart()
+    assert load(by_user = False)[0].max_seq_length == SAVED
+
+
+def test_an_entry_of_this_boot_is_dropped_beside_an_older_one(pc):
+    run(object())
+    pc.restart()
+    run(object(), model = "unsloth/Qwen3-1.7B-GGUF", variant = "Q4_K_M")
+    pc.start_studio()
+    pc.restart()
+    load(by_user = False, model = "unsloth/Qwen3-1.7B-GGUF", variant = "Q4_K_M")
+    with pytest.raises(HTTPException):
+        load(by_user = False)
+
+
+def test_models_side_by_side_are_kept_apart(pc):
+    first, second = object(), object()
+    run(first)
+    run(second, model = "unsloth/Qwen3-1.7B-GGUF", variant = "Q4_K_M", context = 0)
+    guard.note_unload(first)
+    pc.restart()
+    load(by_user = False)
+    with pytest.raises(HTTPException):
+        load(by_user = False, model = "unsloth/Qwen3-1.7B-GGUF", variant = "Q4_K_M")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        REPO,
+        REPO.upper(),
+        f"{REPO}:{QUANT}",
+        f"/hub/models--unsloth--Muse-Glimmer-1.5-30B-GGUF/snapshots/{'a' * 40}",
+        rf"C:\hub\models--unsloth--Muse-Glimmer-1.5-30B-GGUF\snapshots\{'a' * 40}\m.gguf",
+    ],
+)
+def test_one_model_is_known_under_all_its_names(pc, name):
+    run(object(), model = name)
+    pc.restart()
+    assert guard.interrupted_load([REPO], QUANT)
+    pc.start_studio()
+    run(object())
+    pc.restart()
+    assert guard.interrupted_load([name], QUANT)
+
+
+@pytest.mark.parametrize("content", ["", "{", "{}", "[1]", '{"a": 1}', '[{"model": 1}]', "null"])
+def test_a_damaged_file_never_stops_a_load(pc, content):
+    pc.file.write_text(content)
+    pc.start_studio()
+    assert load()[0].max_seq_length == SAVED
+    run(object())
+    pc.restart()
+    assert load()[0].max_seq_length == 0
+
+
+def test_a_folder_that_cannot_be_written_never_stops_a_load(pc, monkeypatch, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(blocker))
+    run(object())
+    guard.note_exit()
+
+
+def test_the_file_is_on_the_disk_before_the_load_goes_on(pc, monkeypatch):
+    synced = []
+    fsync = os.fsync
+    monkeypatch.setattr(guard.os, "fsync", lambda fd: (synced.append(pc.file.exists()), fsync(fd)))
+    run(object())
+    # The content before it takes its place, then (not on Windows) the folder that names it.
+    assert synced == ([False] if sys.platform == "win32" else [False, True])
+
+
+def test_this_boot_and_an_earlier_one_are_told_apart(monkeypatch):
+    now = {"boot": guard._boot_id(), "at": time.time()}
+    assert not guard._restarted_since(now)
+    assert guard._boot_time() > 0
+    monkeypatch.setattr(guard, "_boot_id", lambda: "")
+    assert not guard._restarted_since(now)
+    assert guard._restarted_since({"boot": "", "at": guard._boot_time() - 60})
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the Windows event log")
+def test_windows_answers_the_event_log_query():
+    # Nothing was logged tomorrow: a query Windows rejects would read as a crash.
+    assert REAL_WENT_DOWN_HARD(time.time() + 86400) is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "hard"), [(b"Event[0]: 41", 0, True), (b"", 0, False), (b"", 5, True)]
+)
+def test_windows_restarts_count_only_when_windows_logged_a_crash(monkeypatch, answer, code, hard):
+    asked = []
+
+    def wevtutil(command, **kwargs):
+        asked.append(command)
+        return SimpleNamespace(stdout = answer, returncode = code)
+
+    monkeypatch.setattr(guard.sys, "platform", "win32")
+    monkeypatch.setattr(guard.shutil, "which", lambda name: name)
+    monkeypatch.setattr(guard.subprocess, "run", wevtutil)
+    assert REAL_WENT_DOWN_HARD.__wrapped__(1_766_620_800.0) is hard
+    assert "(EventID=41)" in asked[0][3] and "2025-12-25T00:00:00.000Z" in asked[0][3]
+
+
+def test_the_engine_is_noted_while_it_runs_and_not_after(pc):
+    backend = LlamaCppBackend(manages_processes = False)
+    backend._restart_guard_intent = GgufLoadIntent(
+        model_identifier = REPO, hf_variant = QUANT, n_ctx = SAVED
+    )
+    try:
+        backend._start_llama_process(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            dict(os.environ),
+            child_gpu_physical_ids = None,
+        )
+        assert backend._process is not None
+        (entry,) = json.loads(pc.file.read_text())
+        assert (entry["model"], entry["variant"], entry["context"]) == (REPO, QUANT, SAVED)
+    finally:
+        backend._kill_process()
+    assert not pc.file.exists()
+
+
+def test_every_engine_start_is_noted_first():
+    import inspect
+
+    from core.inference import llama_cpp, orchestrator
+
+    source = inspect.getsource(llama_cpp.LlamaCppBackend)
+    # The diffusion runner, llama-server, and its text-only retry.
+    assert source.count("self._note_restart_guard()\n") == source.count("_spawned = ") == 3
+    worker = inspect.getsource(orchestrator.InferenceOrchestrator._spawn_subprocess)
+    assert worker.index("pc_restart_guard.note_load(") < worker.index("_spawned_proc.start()")
+
+
+def test_the_notice_reaches_the_load_answer_and_the_status(pc, monkeypatch):
+    run(object())
+    pc.restart()
+    backend = SimpleNamespace(last_load_warning = None, hub_access_warning = None)
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    seen = []
+
+    async def impl(request, fastapi_request, subject, **kwargs):
+        request = inference_routes._careful_after_pc_restart(request, (REPO,), fastapi_request)
+        seen.append(request.max_seq_length)
+        return LoadResponse(
+            status = "loaded", model = REPO, display_name = REPO, is_gguf = True, inference = {}
+        )
+
+    monkeypatch.setattr(inference_routes, "_load_model_impl", impl)
+    request = LoadRequest(model_path = REPO, gguf_variant = QUANT, max_seq_length = SAVED)
+    response = asyncio.run(
+        inference_routes._run_tracked_load_model_impl(request, object(), "subject")
+    )
+    assert seen == [0]
+    assert response.memory_warning.startswith("The PC restarted while ")
+    assert inference_routes._status_load_warning(backend) == response.memory_warning
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            inference_routes._run_tracked_load_model_impl(
+                request, object(), "subject", background = True
+            )
+        )
+
+
+def test_the_real_load_is_refused_before_it_touches_anything(pc, monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    run(object())
+    pc.restart()
+    monkeypatch.setattr(
+        inference_routes, "get_inference_backend", lambda: pytest.fail("the load went on")
+    )
+    request = LoadRequest(model_path = REPO, gguf_variant = QUANT, max_seq_length = SAVED)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(inference_routes._load_model_impl(request, None, "subject"))
+    assert refused.value.status_code == 409
+    assert "does not load it by itself" in refused.value.detail
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason = "no SIGHUP on Windows")
+def test_closing_the_terminal_leaves_no_note():
+    import inspect
+
+    import run as studio
+
+    main = inspect.getsource(studio)
+    handler = main[main.index("def _hangup_handler") :]
+    assert handler.index("_forget_running_models()") < handler.index("os.kill(os.getpid(), signum)")

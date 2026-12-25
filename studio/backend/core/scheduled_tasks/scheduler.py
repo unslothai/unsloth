@@ -743,6 +743,11 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():
+        from core.inference import pc_restart_guard
+
+        interrupted = pc_restart_guard.interrupted_load([model])
+        if interrupted is not None:
+            raise RunFailed(None, pc_restart_guard.blocked_message(interrupted))
         return {"model": model}, None, True
     raise RunFailed("model_not_loaded")
 

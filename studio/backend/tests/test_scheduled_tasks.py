@@ -3423,6 +3423,20 @@ def test_a_run_cut_off_by_a_power_loss_is_marked_and_not_repeated():
     assert (row["id"], row["status"], row["errorCode"]) == (run["id"], "failed", "interrupted")
 
 
+def test_a_task_leaves_the_model_alone_that_ran_when_the_pc_went_down(monkeypatch):
+    from core.inference import pc_restart_guard
+
+    entry = {"model": SwapWorld.TASK_MODEL, "context": 262144, "saved": 262144, "at": 0.0}
+    monkeypatch.setattr(pc_restart_guard, "_left_over", [entry])
+    monkeypatch.setattr(pc_restart_guard, "_went_down_hard", lambda since: True)
+    world = SwapWorld(monkeypatch)
+    producer = world.producer()
+    with pytest.raises(RunFailed) as failure:
+        world.run(monkeypatch, {"id": "run-1", "source": "schedule"}, producer)
+    assert "does not load it by itself" in failure.value.message
+    assert producer.payload is None and world.loaded == SwapWorld.EARLIER
+
+
 def test_a_model_loaded_right_after_start_counts_as_in_use(monkeypatch):
     # Within one tick of the clock, which is 15.6 ms on Windows.
     now = llama_keepwarm.time.monotonic()
