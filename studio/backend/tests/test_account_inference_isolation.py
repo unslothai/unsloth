@@ -635,6 +635,8 @@ def test_a_whisper_cpp_copy_is_offered_only_to_the_accounts_that_may_use_it(monk
     # A Transformers copy only another account may use does not take the call.
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda model: True)
     assert run_as(ALICE, inference._default_stt_engine, None) == "gguf"
+    assert run_as(ALICE, inference._stt_model_objects, 1, 1) == rows
+    assert run_as(BOB, inference._stt_model_objects, 1, 1) == []
 
 
 @pytest.mark.parametrize("kind", ["images", "video"])

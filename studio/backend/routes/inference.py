@@ -45428,14 +45428,17 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         loaded -= {None}
 
         ids: list[str] = []
-        # Listed under the same id, whichever engine holds the copy: id -> the whisper.cpp repo.
-        ggml_only: dict[str, str] = {}
+        # One id for both engines; an account needs access to only one of the copies.
+        whisper_copies: dict[str, list[str]] = {}
         for model_id, repo_id in stt_sidecar.STT_MODELS.items():
+            copies = []
             if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+                copies.append(repo_id)
+            if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
+                copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])
+            if copies:
                 ids.append(repo_id)
-            elif ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
-                ids.append(repo_id)
-                ggml_only[repo_id] = stt_ggml_sidecar.GGML_STT_REPOS[model_id]
+                whisper_copies[repo_id] = copies
         if whisper_ready or mlx_only:
             ids.extend(
                 model_id
@@ -45484,10 +45487,12 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         if account_access.managed_account():
             if is_audio_cpp:
                 from core.inference.audio_cpp_models import repo_of
-                repo = repo_of(model_id) or model_id
+                repos = [repo_of(model_id) or model_id]
+            elif spec is not None:
+                repos = [spec.repo]
             else:
-                repo = spec.repo if spec is not None else ggml_only.get(model_id, model_id)
-            if not account_access.model_visible(repo):
+                repos = whisper_copies.get(model_id, [model_id])
+            if not any(account_access.model_visible(repo) for repo in repos):
                 continue
             engine = (
                 "audiocpp" if is_audio_cpp else ("mtmd" if spec is not None else "transformers")
