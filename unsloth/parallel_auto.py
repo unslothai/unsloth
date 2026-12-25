@@ -66,6 +66,9 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 _ACTIVATION_SHARE = 0.2
 # Qwen4-35B in 4-bit on a 24 GB card reserved 22.2 GiB over 48 steps; _ACTIVATION_SHARE would allow only 20.7.
 _EP_ACTIVATION_SHARE = 0.27
+# The GGUF sizes count every expert adapter (a prequantized bitsandbytes stack's are undercounted): the same run less
+# those is 5.2 GiB.
+_EP_GGUF_ACTIVATION_SHARE = 0.22
 # Layers' worth of slots that offload_layers = N keeps on the GPU: the running layer and prefetch_depth (2) more.
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
@@ -546,6 +549,24 @@ def _gguf_moe_header(call):
     ]
 
 
+def _ep_bf16_lora(expert_bytes, adapter_bytes, base):
+    """Whether get_peft_model will train this rank's adapters in bfloat16 (loader._auto_bf16_lora_state's rule)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return False
+    from .models.loader import _auto_bf16_lora_choice
+    from .optimizers.bf16_stochastic_rounding import bf16_stochastic_rounding_enabled
+
+    if not bf16_stochastic_rounding_enabled():
+        return False
+    enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in _FALSY
+    free = _budget()[0] - base - adapter_bytes
+    return _auto_bf16_lora_choice(
+        expert_bytes, adapter_bytes, max(free, 1), torch.cuda.is_bf16_supported(), enabled
+    )
+
+
 def _gguf_moe_estimate(call, probe):
     """(weights, state, held) of a gguf_packed LoRA load of a MoE file, with probe["ep"], so auto can take DDP or
     expert parallel for it; None keeps _gguf_route (dense files, dequantized loads, an unknown architecture)."""
@@ -570,12 +591,19 @@ def _gguf_moe_estimate(call, probe):
     probe["refusal"] = "a gguf_file load is not sized for block swap"
     full_state = training_state_bytes(lora, grad_itemsize = 4)
     if ep is not None:
-        gone = expert_lora - expert_lora // ep
+        mine = lora - expert_lora + expert_lora // ep
+        base = weights - expert_weights + expert_weights // ep
+        adapters = 4 * mine
+        state = training_state_bytes(mine, grad_itemsize = 4) - 4 * (expert_lora // ep)
+        if _ep_bf16_lora(4 * (expert_lora // ep), adapters, base):
+            adapters, state = adapters // 2, state // 2
         probe["ep"] = dict(
             size = ep,
             experts = experts,
-            weights = weights - expert_weights + expert_weights // ep + 4 * (lora - gone),
-            state = training_state_bytes(lora - gone, grad_itemsize = 4) - 4 * (expert_lora // ep),
+            weights = base + adapters,
+            state = state,
+            share = _EP_GGUF_ACTIVATION_SHARE,
+            refusal = "it is not measured with packed GGUF experts",
         )
     return weights + 4 * lora, full_state, 0
 
@@ -1001,8 +1029,9 @@ def _resolve(
         ep = (offload or {}).get("ep")
         if ep is not None:
             ep_fits, ep_need = decide(
-                ep["weights"], ep["state"], capacity, total, share = _EP_ACTIVATION_SHARE
-            )
+                ep["weights"], ep["state"], capacity, total,
+                share = ep.get("share", _EP_ACTIVATION_SHARE),
+            )  # fmt: skip
             entry.update(
                 ep_size = ep["size"] if ep_fits else None,
                 ep_experts = ep["experts"],

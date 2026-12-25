@@ -112,6 +112,8 @@ def test_everything_else_keeps_todays_route(clean, monkeypatch, case):  # noqa: 
     got, reason = _load(auto, **kwargs)
     assert got == ("ddp" if case == "block_swap" else "fsdp2"), reason
     assert "UNSLOTH_EP_SIZE" not in os.environ, reason
+    if case == "too_big":
+        assert "it is not measured with packed GGUF experts" in reason, reason
 
 
 @pytest.mark.parametrize("fused", [False, True])
@@ -155,3 +157,24 @@ def test_header_of_a_real_file(clean, tmp_path):  # noqa: F811
     assert experts == _C["experts"]
     n, h = _C["expert_ffn"], _C["hidden"]
     assert expert_lora == _C["layers"] * 16 * experts * ((2 * n + h) + (h + n))
+
+
+@pytest.mark.parametrize(
+    "bf16, switch, want", [(True, "1", "ep"), (False, "1", "fsdp2"), (True, "0", "fsdp2")]
+)
+def test_expert_adapters_count_in_the_dtype_they_train_in(clean, monkeypatch, bf16, switch, want):  # noqa: F811
+    """float32 expert adapters that would crowd the card train in bfloat16: half the adapters, gradients and state."""
+    import torch
+
+    auto = _auto(clean, monkeypatch, budget_gib = 18)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
+    monkeypatch.setenv("UNSLOTH_AUTO_BF16_LORA", switch)
+    monkeypatch.setattr(
+        sys.modules["unsloth.models.loader"],
+        "_auto_bf16_lora_choice",
+        lambda experts, adapters, free, ok, on = True: on and ok and 2 * adapters > 0.25 * free,
+        raising = False,
+    )
+    got, reason = _load(auto)
+    assert got == want, reason
