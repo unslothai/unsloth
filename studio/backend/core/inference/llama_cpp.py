@@ -16831,6 +16831,16 @@ def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         return False
 
 
+def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A lending launch of the measured quant with the model's own MTP head, on Linux."""
+    return (
+        sys.platform.startswith("linux")
+        and _extra_args_requests_mtp(cmd, env)
+        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and _kv_lend_carry_launch(cmd, env)
+    )
+
+
 def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
 
@@ -17214,6 +17224,17 @@ _PIN_OPT_INS = (
         value = "all",  # llama.cpp takes "1" for NemoChonk only
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
+    ),
+    # llama.cpp#904: the MTP context holds no compute buffers until it computes. Measured on an RX 9060 XT under Linux only.
+    _PinOptIn(
+        "LLAMA_KV_LEND_DRAFT",
+        "UNSLOTH_KV_LEND_DRAFT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_draft_launch,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        hip_archs = frozenset({"gfx1200"}),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
     _PinOptIn(
