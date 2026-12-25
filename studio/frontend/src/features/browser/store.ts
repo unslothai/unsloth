@@ -228,7 +228,7 @@ export const sentPosts = new WeakSet<BrowserEntry>();
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
-function isBlankTab(tab: BrowserTab): boolean {
+export function isBlankTab(tab: BrowserTab): boolean {
   return tab.history.length === 1 && tab.history[0].kind === "newtab" && !tab.customTitle && !tab.pinnedId;
 }
 
