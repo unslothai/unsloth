@@ -292,6 +292,17 @@ test("HTML between a price and a formula does not join them once sent", () => {
   }
 });
 
+test("a comparison that reads as a tag stays part of its formula once sent", () => {
+  for (const typed of ["Evaluate $2 <x> + 1$.", "Evaluate $2<b> + 1$.", "Evaluate $2 <X> + 1$ for Vec<T>."]) {
+    const html = SURFACES.sentMessage(typed);
+    assert.equal(html.match(/class="katex"/g)?.length, 1, typed);
+    assert.doesNotMatch(html, /qz/, typed);
+  }
+  for (const typed of ["Price $5 for <b>coffee</b>, where $x$ is unknown.", "Price $5 for Vec<T>, where $x$ is unknown."]) {
+    assert.match(SURFACES.sentMessage(typed), /<annotation encoding="application\/x-tex">x<\/annotation>/, typed);
+  }
+});
+
 test("dollars around typed HTML mean the same once sent as in the draft", () => {
   const formulas = (html: string) =>
     [...html.matchAll(/<annotation encoding="application\/x-tex">([^<]*)</g)].map((match) => match[1]);
@@ -329,8 +340,12 @@ test("a footnote in a sent message links both ways, inside that message", () => 
     const hrefs = [...html.matchAll(/href="(#[^"]+)"/g)].map((match) => match[1]);
     assert.equal(hrefs.length, 2, html);
     const scrolled: string[] = [];
-    const elements = [...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => ({
-      id, scrollIntoView: () => { scrolled.push(id); },
+    const focused: string[] = [];
+    const elements = [...html.matchAll(/<(\w+)[^>]* id="([^"]+)"/g)].map(([, tag, id]) => ({
+      id,
+      tabIndex: tag === "a" ? 0 : -1,
+      focus: () => { focused.push(id); },
+      scrollIntoView: () => { scrolled.push(id); },
     }));
     const root = html.match(/^<div class="([^"]+)"/)?.[1].split(" ") ?? [];
     const link = {
@@ -340,6 +355,7 @@ test("a footnote in a sent message links both ways, inside that message", () => 
     for (const href of hrefs) assert.equal(typedMarkdown.scrollToFootnote(link, href), true, `${href} in ${html}`);
     assert.match(scrolled[0], /-fn-/);
     assert.match(scrolled[1], /-fnref-/);
+    assert.deepEqual(focused, scrolled);
     // Anything else opens as a link.
     assert.equal(typedMarkdown.scrollToFootnote(link, "#elsewhere"), false);
     assert.equal(typedMarkdown.scrollToFootnote(link, "https://example.com/#user-content-fn-1"), false);

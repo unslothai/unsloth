@@ -47,6 +47,12 @@ const encode = (index: number): string =>
 const decode = (letters: string): number =>
   Number.parseInt(letters.replace(/./g, (letter) => (letter.charCodeAt(0) - 97).toString(16)), 16);
 
+/** `$2 <x> + 1$` compares with a variable. A tag of one letter is closed somewhere, or belongs to a type: `Vec<T>`. */
+function isComparison(html: string, before: string, closed: Set<string>): boolean {
+  const letter = /^<([a-z])>$/i.exec(html)?.[1];
+  return !!letter && !/[a-z]/i.test(before) && !closed.has(letter.toLowerCase());
+}
+
 function standIn(html: string, flow: boolean, held: HeldHtml): string {
   const [, closing, tag, bare] = flow ? [] : (LITERAL_TAG.exec(html) ?? []);
   if (closing || bare) return html;
@@ -103,13 +109,16 @@ export function holdTypedHtml(markdown: string): { markdown: string; held: HeldH
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     }),
   );
+  const closed = new Set(Array.from(markdown.matchAll(/<\/([a-z])\s*>/gi), ([, letter]) => letter.toLowerCase()));
   const parts: string[] = [];
   let last = 0;
   for (const { node, flow } of found) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    parts.push(markdown.slice(last, start), standIn(node.value.replaceAll(COVERED, "<"), flow, held));
+    const html = node.value.replaceAll(COVERED, "<");
+    if (!flow && isComparison(html, markdown[start - 1] ?? "", closed)) continue;
+    parts.push(markdown.slice(last, start), standIn(html, flow, held));
     last = end;
   }
   parts.push(markdown.slice(last));
@@ -153,7 +162,12 @@ export function scrollToFootnote(link: Element, href: string): boolean {
   if (!/^#user-content-fn(?:ref)?-/.test(href)) return false;
   const id = href.slice(1);
   const message = link.closest(`.${TYPED_MARKDOWN_CLASS}`);
-  const target = [...(message?.querySelectorAll("[id]") ?? [])].find((element) => element.id === `user-content-${id}`);
-  target?.scrollIntoView({ block: "nearest" });
-  return target !== undefined;
+  const targets = message?.querySelectorAll<HTMLElement>("[id]") ?? [];
+  const element = [...targets].find((target) => target.id === `user-content-${id}`);
+  if (!element) return false;
+  // As a link would: the next Tab goes on from there. A footnote itself takes no focus unless told to.
+  if (element.tabIndex < 0) element.tabIndex = -1;
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ block: "nearest" });
+  return true;
 }
