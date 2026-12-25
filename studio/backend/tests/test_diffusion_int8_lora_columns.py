@@ -344,3 +344,37 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind):
                 "gate": ((rows, wide), (512, wide), True),
             }
             seen.clear()
+
+
+def test_a_strength_that_is_no_longer_a_tensor_leaves_the_columns():
+    m, x = _attn(), _x()
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.forward(m.to_q, x) is not None
+        m.to_q.scaling["style"] = 0.5
+        assert cols.forward(m.to_q, x) is None
+        assert cols.group_of((m.to_q, m.to_k, m.to_v)) is None
+
+
+def test_a_copy_on_another_card_builds_its_own_columns():
+    """The CFG copy: its records are dropped, its weights merge again and are widened on its own card."""
+    import copy
+
+    m, x = _attn(), _x()
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.is_replica_record(cols.REC, m.to_q.__dict__[cols.REC])
+        replica = _attn()
+        for t in ("to_q", "to_k", "to_v"):
+            w = gemm.lora_base(getattr(replica, t)).weight
+            w.qdata = copy.deepcopy(gemm.lora_base(getattr(m, t)).weight.qdata)
+            assert not w.qdata.is_contiguous()
+        cols.before_replica_rebuild(m, replica)
+        assert all(
+            gemm.lora_base(getattr(replica, t)).weight.qdata.is_contiguous()
+            for t in ("to_q", "to_k", "to_v")
+        )
+        assert cols.rebuild_replica(m, replica) == 3
+        assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
+        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
+    assert cols.rebuild_replica(_attn(), _attn()) == 0

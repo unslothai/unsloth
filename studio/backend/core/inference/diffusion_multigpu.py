@@ -4075,6 +4075,9 @@ def _copy_module(module: Any, device: Any) -> Any:
         keep.append(buffer)
     from .diffusion_flux_convrot_fused import is_replica_record as f3_qkv_record
     from .diffusion_flux_convrot_fused import rebuild_replica as f3_qkv_rebuild
+    from .diffusion_int8_lora_columns import before_replica_rebuild as lora_columns_before
+    from .diffusion_int8_lora_columns import is_replica_record as lora_columns_record
+    from .diffusion_int8_lora_columns import rebuild_replica as lora_columns_rebuild
     from .diffusion_moss_fused import is_replica_record as moss_qkv_record
     from .diffusion_moss_fused import rebuild_replica as moss_qkv_rebuild
     from .diffusion_qwenimage21_dense_fused import is_replica_record, rebuild_replica
@@ -4090,6 +4093,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 or key in _SOURCE_ONLY_ATTRS
                 or is_replica_record(key, value)
                 or f3_qkv_record(key, value)
+                or lora_columns_record(key, value)
                 or moss_qkv_record(key, value)
                 or zimage_qkv_record(key, value)
             ):
@@ -4136,6 +4140,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     param = copied = new = buffer = (
         None  # the copy loop's last parameter, still referenced by these names
     )
+    lora_columns_before(module, replica)
     try:
         rebuild_replica(module, replica)
     except Exception:  # noqa: BLE001 - the replica keeps the stock projections
@@ -4144,7 +4149,8 @@ def _copy_module(module: Any, device: Any) -> Any:
         f3_qkv_rebuild(module, replica)
     except Exception:  # noqa: BLE001 - the replica runs three GEMMs
         pass
-    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild):
+    # the LoRA columns last: they widen the weights the others merged
+    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild, lora_columns_rebuild):
         try:
             rebuild(module, replica)
         except Exception:  # noqa: BLE001 - the replica runs three GEMMs

@@ -465,6 +465,8 @@ def _runs(qs: list) -> list:
 
 def group_of(linears: Any) -> Optional[Group]:
     """The group all of ``linears`` belong to, ready for this call, else None (then nothing of it may be used)."""
+    import torch
+
     group = linears[0].__dict__.get(REC)
     if group is None:
         return None
@@ -475,8 +477,14 @@ def group_of(linears: Any) -> Optional[Group]:
 
     for m in group.layers:
         split = gemm.lora_split(m)
-        if split is None or (split[0] is not m and split[1] and len(split[1]) != len(m.scaling)):
+        if split is None:
             return None
+        if split[0] is not m:
+            if split[1] and len(split[1]) != len(m.scaling):
+                return None
+            for scale in m.scaling.values():
+                if not isinstance(scale, torch.Tensor):  # a float took the pinned scale's place
+                    return None
     return group
 
 
@@ -667,6 +675,30 @@ def _joined(ws: list) -> Any:
     return torch.as_strided(ws[0], (sum(w.shape[0] for w in ws), k), (k, 1), ws[0].storage_offset())
 
 
-def uninstall(transformer: Any) -> None:
-    for m in transformer.modules():
-        m.__dict__.pop(REC, None)
+def is_replica_record(key: str, value: Any) -> bool:
+    """The widened weights lie outside the module tree: a copy on another card builds its own."""
+    return key == REC
+
+
+def _installed(transformer: Any) -> bool:
+    return any(REC in m.__dict__ for m in transformer.modules())
+
+
+def before_replica_rebuild(source: Any, replica: Any) -> None:
+    """The copied weights are views with room for columns: without it, so that they can be merged again."""
+    if not _installed(source):
+        return
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+
+    with torch.inference_mode(False), torch.no_grad():
+        for m in replica.modules():
+            rec = m.__dict__.get(gemm._REC)
+            w = None if rec is None or rec[0] != "v2" else rec[3]
+            if w is not None and not w.qdata.is_contiguous():
+                w.qdata = w.qdata.contiguous()
+
+
+def rebuild_replica(source: Any, replica: Any) -> int:
+    return install(replica) if _installed(source) else 0
