@@ -906,7 +906,7 @@ def test_a_compiled_gpu_model_keeps_its_decoded_weights_unless_the_gpu_gets_full
         torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda index: 5 * 2**30, lambda index: 3 * 2**30
         got = []
         for now["total"], now["free"], packed in json.loads(os.environ["CASES"]):
-            M._ROUTES.clear()
+            M._FITS.clear()
             layers = [Layer(packed / 2), Layer(packed / 2), Other(50)]
             M.LAYERS.clear(); M.LAYERS.update(layers)
             got.append(M._compiled_route(0))
@@ -921,6 +921,29 @@ def test_a_compiled_gpu_model_keeps_its_decoded_weights_unless_the_gpu_gets_full
         extra_env = {"CASES": json.dumps(list(cases))},
     )
     assert out == [[way, way] for way in cases.values()] + ["one step"]
+
+
+def test_a_big_batch_is_left_to_torch_compile_while_the_gpu_has_room():
+    """The own step saves memory: with few rows by its kernel, with many only where the weights cannot stay."""
+    out = run(
+        """
+        assert shim.install()
+        import math, torch
+        from types import SimpleNamespace as N
+        from bitsandbytes.autograd import _functions as M
+        torch.compiler.is_compiling = lambda: True
+        M._compiled_route = lambda index: "one step"
+        state = N(quant_type = "nf4", code = 1, nested = False)
+        got = []
+        for fits in (True, False):
+            M._fits = lambda index: fits
+            for shape in ((1, 256, 64), (2, 128, 64), (257, 64), (2, 129, 64)):
+                A = N(device = torch.device("cuda", 0), dtype = torch.bfloat16, shape = shape, numel = lambda: math.prod(shape))
+                got.append(M._one_step(A, state))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [True, True, False, False] + [True] * 4
 
 
 def test_the_layers_of_a_model_are_counted_while_it_lives():
