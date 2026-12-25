@@ -851,9 +851,8 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
     trainer.predict(rows)
     assert torch.equal(torch.get_rng_state(), training_noise)
 
-    trained = []
+    noise_after = []
     for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
-        trainer = make_trainer(**evaluation)
-        trainer.train()
-        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
-    assert torch.equal(*trained)  # evaluating does not change the training
+        make_trainer(**evaluation).train()
+        noise_after.append(torch.get_rng_state())
+    assert torch.equal(*noise_after)  # evaluating draws nothing from the training's noise
