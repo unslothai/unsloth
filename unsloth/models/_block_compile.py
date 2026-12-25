@@ -74,6 +74,25 @@ if (
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
 
 
+def _fixed_sum_blocks_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "dynamic_scale_rblock")
+
+
+# One block size for the sum inside a norm, whatever else its kernel holds (_norm_sums_in_fixed_blocks). Inductor halves
+# it for a kernel with many loads, and again where a timing run says so. The graph with gradients loads more than the
+# one without, so policy and reference summed the same norm in another order: a fresh LoRA on Gemma 4 E2B scored a DPO
+# loss of up to 2.8 instead of log 2. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+if (
+    os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
+    and _fixed_sum_blocks_supported()
+):
+    _COMPILE_OPTIONS["dynamic_scale_rblock"] = False
+
+
 _BLOCK_STATS = {}
 _WARNED_CAUSES = set()
 _STATS_GEN = [0]
@@ -6022,6 +6041,44 @@ def _sdpa_alignment_without_guard():
     return bool(replaced)
 
 
+def _norm_sums_in_fixed_blocks():
+    """Kernels of our regions report no loads to Inductor's reduction heuristic, which otherwise takes blocks of 1024
+    with half the warps from 10 loads + reductions on, and 2048 below. The count is written into the generated kernel,
+    so compile workers and Inductor's disk cache follow, and `dynamic_scale_rblock` in the options (the switch of this
+    hook) is part of the cache key. Kernels compiled outside our regions keep Inductor's choice."""
+    if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
+        return False
+    try:
+        import torch._inductor.config as inductor_config
+        from torch._inductor.codegen.triton import TritonKernel
+    except Exception:
+        return False
+    original = getattr(TritonKernel, "codegen_kernel", None)
+    if original is None:
+        return False
+    if getattr(original, "_unsloth_fixed_sum_blocks", False):
+        return True
+
+    @functools.wraps(original)
+    def codegen_kernel(self, *args, **kwargs):
+        loads = getattr(self, "num_load", 0)
+        if (
+            not loads
+            or not getattr(self, "num_reduction", 0)
+            or inductor_config.dynamic_scale_rblock
+        ):
+            return original(self, *args, **kwargs)
+        self.num_load = 0
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.num_load = loads
+
+    codegen_kernel._unsloth_fixed_sum_blocks = True
+    TritonKernel.codegen_kernel = codegen_kernel
+    return True
+
+
 def _flex_split_hook():
     """Lets a block keep flex_attention out of its graph. Some masks do not lower inside a larger
     graph (torch 2.13, Gemma-4 12B blockwise mask: `unsupported operand type(s) for &:
@@ -7803,6 +7860,7 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
+    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
