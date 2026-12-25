@@ -80,10 +80,10 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
     source = tmp_path / "source"
     whole.save_pretrained(source)
     # A copy that an earlier release left behind holds the whole model's names: it is not read again.
-    name = f"source-fp8-row-{loader_utils._fp8_source_digest(str(source))}-text-only"
-    (tmp_path / name).mkdir()
+    folder = f"source-fp8-row-{loader_utils._fp8_source_digest(str(source))}-text-only"
+    (tmp_path / folder).mkdir()
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = True)
-    assert os.path.basename(copy) == name and os.path.dirname(copy) != str(tmp_path)
+    assert os.path.basename(copy) == folder and os.path.dirname(copy) != str(tmp_path)
     assert loader_utils.fp8_source_checkpoint(copy) == str(source)  # what a merged save reads
     model, info = transformers.AutoModelForCausalLM.from_pretrained(copy, output_loading_info = True)
     assert type(model).__name__ == name + "ForCausalLM"
