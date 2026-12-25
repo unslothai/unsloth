@@ -94,7 +94,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
@@ -5776,11 +5776,108 @@ def _anthropic_reasoning_args(payload) -> dict:
     return args
 
 
-def _anthropic_preserve_thinking(llama_backend, payload) -> bool:
-    """None means unset: keep the launch preserve mode; coercing to False would strip replayed reasoning."""
-    if payload.preserve_thinking is not None:
-        return bool(payload.preserve_thinking)
-    return bool(getattr(llama_backend, "preserve_thinking_default", False))
+def _anthropic_preserve_thinking(payload) -> bool:
+    """Unset leaves it to the template, as for a chat caller: some keep every thought without a switch."""
+    return payload.preserve_thinking is not False
+
+
+def _anthropic_client_catalog(llama_backend, tool_choice, tools):
+    """Only the forced tool while one is pinned, from the sanitized catalog as the passthrough body (#7066)."""
+    from core.inference.chat_template_helpers import (
+        forced_tool_catalog,
+        neutralize_tool_descriptions,
+    )
+
+    safe_tools = neutralize_tool_descriptions(
+        tools, None, getattr(llama_backend, "markup_profile", None)
+    )
+    return forced_tool_catalog(tool_choice, safe_tools) or tools
+
+
+async def _anthropic_studio_prompt(llama_backend, payload, request, messages, server_tools):
+    """The messages and server tools with what Studio adds to a request it does not pass through."""
+    messages = _prepend_current_date_to_messages(
+        messages,
+        request,
+        include_api_key = bool(server_tools),
+    )
+    if not server_tools:
+        return messages, None
+    full_access = bool(getattr(payload, "bypass_permissions", False))
+    if full_access:
+        from core.inference.tools import apply_full_access_tool_descriptions
+        server_tools = apply_full_access_tool_descriptions(server_tools)
+    elif sys.platform == "win32":
+        from core.inference.tools import apply_terminal_profile_for_request
+        server_tools = await asyncio.to_thread(
+            apply_terminal_profile_for_request,
+            server_tools,
+            getattr(payload, "sandbox_level", None),
+        )
+    nudge = _build_tool_action_nudge(
+        tools = server_tools,
+        model_name = _llama_public_model_id(llama_backend, payload.model),
+        full_access = full_access,
+        user_folder = await _tools_run_in_user_folder(payload, server_tools),
+    )
+    messages = _append_to_system_message(messages, nudge)
+    from core.inference.tool_loop_controller import restore_replayed_tool_results
+
+    return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
+
+
+async def _anthropic_messages_that_fit(
+    llama_backend, payload, request, messages, client_tools, server_tools, translate
+):
+    """``messages`` while they leave the reply its room, else the request without its earlier thoughts.
+
+    All of them at once: every later request of the task is over the line too and starts the same.
+    Like on the chat route, an explicit preserve_thinking stays as asked."""
+    window = getattr(llama_backend, "context_length", None)
+    if (
+        not window
+        or payload.preserve_thinking is not None
+        or not _anthropic_history_has_thinking(payload)
+    ):
+        return messages
+    # Agents ask for a max_tokens far above what they write, often the whole window.
+    room = window - min(payload.max_tokens or window, window // 2)
+    prompt, tools = messages, client_tools
+    if not client_tools:
+        prompt, tools = await _anthropic_studio_prompt(
+            llama_backend, payload, request, messages, server_tools
+        )
+    images = _anthropic_image_allowance(llama_backend, messages)
+    # No token is shorter than a character of this, so a short request is not counted.
+    if len(json.dumps([prompt, tools])) + images <= room:
+        return messages
+    try:
+        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
+        count = await asyncio.to_thread(
+            lambda: llama_backend.count_chat_tokens(
+                prompt,
+                None,
+                tools or None,
+                strict = True,
+                chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
+            )
+        )
+        if count + images <= room:
+            return messages
+    except Exception:
+        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
+    return await translate(False)
+
+
+def _anthropic_image_allowance(llama_backend, messages) -> int:
+    """/apply-template renders an image as a marker, so charge admission's per-image allowance."""
+    parts = sum(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
+    return parts * _openai_llama_admission_image_tokens(llama_backend)
 
 
 def _resolved_kwargs_think(llama_backend, resolved) -> bool:
@@ -53621,40 +53718,44 @@ async def anthropic_count_tokens(
             status = 503,
         )
 
-    # system is folded into the messages list, so pass system=None to the counter.
-    openai_messages = anthropic_messages_to_openai(
-        [m.model_dump() for m in payload.messages],
-        payload.system,
-        preserve_thinking = _anthropic_preserve_thinking(llama_backend, payload),
-        tool_result_images = llama_backend.is_vision,
-        tools = payload.tools,
-    )
-    openai_messages = await _with_ollama_system(openai_messages, llama_backend)
-    # Named and judged BEFORE the sanitizer, in /v1/messages order: it folds role='tool' into user
-    # on templates without tool-role support.
-    openai_messages = _named_anthropic_tool_results(openai_messages)
+    async def _translated(preserve_thinking: bool) -> list[dict]:
+        # system is folded into the messages list, so pass system=None to the counter.
+        openai_messages = anthropic_messages_to_openai(
+            [m.model_dump() for m in payload.messages],
+            payload.system,
+            preserve_thinking = preserve_thinking,
+            tool_result_images = llama_backend.is_vision,
+            tools = payload.tools,
+        )
+        openai_messages = await _with_ollama_system(openai_messages, llama_backend)
+        # Named and judged BEFORE the sanitizer, in /v1/messages order: it folds role='tool' into user
+        # on templates without tool-role support.
+        openai_messages = _named_anthropic_tool_results(openai_messages)
 
-    # Refuse promoted images: apply-template counts media markers, not projector tokens. Parse off loop.
-    if (
-        llama_backend.is_vision
-        and _messages_mention_mcp_images(openai_messages)
-        and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)
-    ):
-        raise HTTPException(
-            status_code = 400,
-            detail = "Cannot count tokens for messages containing images.",
+        # Refuse promoted images: apply-template counts media markers, not projector tokens. Parse off loop.
+        if (
+            llama_backend.is_vision
+            and _messages_mention_mcp_images(openai_messages)
+            and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)
+        ):
+            raise HTTPException(
+                status_code = 400,
+                detail = "Cannot count tokens for messages containing images.",
+            )
+
+        # Priced as the images really sent, not the envelope's base64; awaited since promotion is
+        # heavy Pillow work.
+        openai_messages = await _promote_mcp_history_images_async(
+            openai_messages, vision = llama_backend.is_vision
         )
 
-    # Priced as the images really sent, not the envelope's base64; awaited since promotion is
-    # heavy Pillow work.
-    openai_messages = await _promote_mcp_history_images_async(
-        openai_messages, vision = llama_backend.is_vision
-    )
+        # Apply the same sanitization as /messages, so the count matches the prompt the real request builds.
+        openai_messages = _sanitize_anthropic_openai_messages(openai_messages, llama_backend)
+        # /apply-template fetches remote media even though token counting only needs its marker.
+        _placeholder_remote_images_for_count(openai_messages)
+        return openai_messages
 
-    # Apply the same sanitization as /messages, so the count matches the prompt the real request builds.
-    openai_messages = _sanitize_anthropic_openai_messages(openai_messages, llama_backend)
-    # /apply-template fetches remote media even though token counting only needs its marker.
-    _placeholder_remote_images_for_count(openai_messages)
+    openai_messages = await _translated(_anthropic_preserve_thinking(payload))
     # Only the client-tool passthrough is forwarded verbatim, so reproduce /messages' own
     # routing rather than "any tools": a Studio server-tool alias, or a template without
     # passthrough support, falls through to plain generation there and does carry the date.
@@ -53694,55 +53795,35 @@ async def anthropic_count_tokens(
         and bool(_count_openai_client_tools)
         and getattr(llama_backend, "supports_tool_passthrough", llama_backend.supports_tools)
     )
-    openai_tools = _count_openai_client_tools if _count_client_tools else None
-    if _count_client_tools:
-        from core.inference.chat_template_helpers import (
-            forced_tool_catalog,
-            neutralize_tool_descriptions,
+    openai_tools = (
+        _anthropic_client_catalog(
+            llama_backend, _count_openai_tool_choice, _count_openai_client_tools
         )
-
-        # Pick the forced tool from the sanitized catalog, as the passthrough body does (#7066).
-        _count_safe_tools = neutralize_tool_descriptions(
-            openai_tools, None, getattr(llama_backend, "markup_profile", None)
-        )
-        openai_tools = (
-            forced_tool_catalog(_count_openai_tool_choice, _count_safe_tools) or openai_tools
-        )
-    else:
-        openai_messages = _prepend_current_date_to_messages(
-            openai_messages,
+        if _count_client_tools
+        else None
+    )
+    openai_messages = await _anthropic_messages_that_fit(
+        llama_backend,
+        payload,
+        request,
+        openai_messages,
+        openai_tools,
+        _count_selected_server_tools if _count_server_tools else None,
+        _translated,
+    )
+    if not _count_client_tools:
+        openai_messages, openai_tools = await _anthropic_studio_prompt(
+            llama_backend,
+            payload,
             request,
-            include_api_key = _count_server_tools,
+            openai_messages,
+            _count_selected_server_tools if _count_server_tools else None,
         )
-    if _count_server_tools:
-        openai_tools = _count_selected_server_tools
-        _count_full_access = bool(getattr(payload, "bypass_permissions", False))
-        if _count_full_access:
-            # Same schemas /messages renders under Full access, or the count prices a different prompt.
-            from core.inference.tools import apply_full_access_tool_descriptions
-            openai_tools = apply_full_access_tool_descriptions(openai_tools)
-        elif sys.platform == "win32":
-            from core.inference.tools import apply_terminal_profile_for_request
-            openai_tools = await asyncio.to_thread(
-                apply_terminal_profile_for_request,
-                openai_tools,
-                getattr(payload, "sandbox_level", None),
-            )
-        _count_nudge = _build_tool_action_nudge(
-            tools = openai_tools,
-            model_name = _llama_public_model_id(llama_backend, payload.model),
-            full_access = _count_full_access,
-            user_folder = await _tools_run_in_user_folder(payload, openai_tools),
-        )
-        openai_messages = _append_to_system_message(openai_messages, _count_nudge)
 
     # Render with the same reasoning controls generation will use: on switchable
     # templates thinking / reasoning_effort / preserve_thinking change the
     # rendered prompt, so counting the load-time default would under- or
     # over-count the request the client is about to send.
-    if _count_server_tools:
-        from core.inference.tool_loop_controller import restore_replayed_tool_results
-        openai_messages = await asyncio.to_thread(restore_replayed_tool_results, openai_messages)
     # Off the loop: first use probes the template.
     _reasoning_args = await _resolved_anthropic_reasoning_args_async(
         llama_backend, payload, openai_messages
@@ -53764,14 +53845,7 @@ async def anthropic_count_tokens(
             status_code = 503,
             detail = "Unable to count tokens with the loaded model tokenizer.",
         )
-    # /apply-template renders an image as a marker, so charge admission's per-image allowance.
-    image_parts = sum(
-        isinstance(part, dict) and part.get("type") == "image_url"
-        for message in openai_messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-    )
-    image_tokens = image_parts * _openai_llama_admission_image_tokens(llama_backend)
+    image_tokens = _anthropic_image_allowance(llama_backend, openai_messages)
     return JSONResponse(content = {"input_tokens": int(count) + image_tokens})
 
 
@@ -54507,37 +54581,40 @@ async def anthropic_messages(
             )
 
     # ── Translate Anthropic → OpenAI ──────────────────────────
-    openai_messages = anthropic_messages_to_openai(
-        [m.model_dump() for m in payload.messages],
-        payload.system,
-        preserve_thinking = _anthropic_preserve_thinking(llama_backend, payload),
-        tool_result_images = llama_backend.is_vision,
-        tools = payload.tools,
-    )
-    openai_messages = await _with_ollama_system(openai_messages, llama_backend)
-    # Strip synthetic tool history or fake calls reach llama-server; name results before the sanitizer.
-    openai_messages = _named_anthropic_tool_results(openai_messages)
     _anthropic_replayed_image_parts: list = []
-    openai_messages = await _promote_mcp_history_images_async(
-        openai_messages,
-        vision = llama_backend.is_vision,
-        promoted_out = _anthropic_replayed_image_parts,
-    )
 
-    openai_messages = _sanitize_anthropic_openai_messages(openai_messages, llama_backend)
+    async def _translated(preserve_thinking: bool) -> list[dict]:
+        _anthropic_replayed_image_parts.clear()
+        openai_messages = anthropic_messages_to_openai(
+            [m.model_dump() for m in payload.messages],
+            payload.system,
+            preserve_thinking = preserve_thinking,
+            tool_result_images = llama_backend.is_vision,
+            tools = payload.tools,
+        )
+        openai_messages = await _with_ollama_system(openai_messages, llama_backend)
+        # Strip synthetic tool history or fake calls reach llama-server; name results before the sanitizer.
+        openai_messages = _named_anthropic_tool_results(openai_messages)
+        openai_messages = await _promote_mcp_history_images_async(
+            openai_messages,
+            vision = llama_backend.is_vision,
+            promoted_out = _anthropic_replayed_image_parts,
+        )
 
-    # Promoted parts count too, or a replay-only request re-decodes PNGs on the shared loop.
-    if _anthropic_has_image or _anthropic_replayed_image_parts:
-        _has_image = await asyncio.to_thread(
-            _normalize_anthropic_openai_images,
-            openai_messages,
-            llama_backend.is_vision,
-        )
-    else:
-        _has_image = _normalize_anthropic_openai_images(
-            openai_messages,
-            llama_backend.is_vision,
-        )
+        openai_messages = _sanitize_anthropic_openai_messages(openai_messages, llama_backend)
+
+        # Promoted parts count too, or a replay-only request re-decodes PNGs on the shared loop.
+        if _anthropic_has_image or _anthropic_replayed_image_parts:
+            await asyncio.to_thread(
+                _normalize_anthropic_openai_images,
+                openai_messages,
+                llama_backend.is_vision,
+            )
+        else:
+            _normalize_anthropic_openai_images(openai_messages, llama_backend.is_vision)
+        return openai_messages
+
+    openai_messages = await _translated(_anthropic_preserve_thinking(payload))
 
     # Omitted (None) fields get model recommendations; UNSLOTH_SAMPLING_* pins win over client values.
     from utils.inference.inference_config import resolve_effective_sampling
@@ -54621,6 +54698,17 @@ async def anthropic_messages(
         logger.warning("Ignoring Anthropic output format: callable tools cannot run under a schema")
         response_format = None
 
+    openai_messages = await _anthropic_messages_that_fit(
+        llama_backend,
+        payload,
+        request,
+        openai_messages,
+        _anthropic_client_catalog(llama_backend, openai_tool_choice, openai_client_tools)
+        if client_tools
+        else None,
+        selected_server_tools if server_tools else None,
+        _translated,
+    )
     # The client-tool passthrough forwards the caller's request verbatim; other branches compose.
     if not client_tools:
         openai_messages = _prepend_current_date_to_messages(
@@ -58959,6 +59047,13 @@ async def _route_nvfp4_request(
         and account_access.managed_account()
     ):
         await asyncio.to_thread(account_access.require_model_access, routed.model_path)
+    # Every caller needs the backend next, and this can be its first import: keep it off the loop.
+    import importlib
+
+    await asyncio.to_thread(
+        importlib.import_module,
+        "core.inference.video" if media == "video" else "core.inference.diffusion",
+    )
     return routed, route
 
 
@@ -59101,6 +59196,32 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     )
     if reason and _has_active_loras(request.loras):
         raise HTTPException(status_code = 400, detail = reason)
+
+
+class MediaLoadCardsRequest(BaseModel):
+    kind: Literal["image", "video"]
+    models: list[str] = Field(default_factory = list, max_length = 1000)
+    transformer_quant: Optional[str] = Field(None, max_length = 64)
+    text_encoder_quant: Optional[str] = Field(None, max_length = 64)
+    speed_mode: Optional[str] = Field(None, max_length = 64)
+
+
+@studio_router.post("/media/load-cards")
+async def media_load_cards(
+    request: MediaLoadCardsRequest, current_subject: str = Depends(get_current_subject)
+):
+    def _cards() -> dict:
+        from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+        from core.inference.media_locality import load_cards
+        from utils.torch_warmup import gate_torch_stack_import
+
+        gate_torch_stack_import("media model list", logger)
+        settings = request.model_dump(
+            include = {"transformer_quant", "text_encoder_quant", "speed_mode"}
+        )
+        return load_cards(VIDEO if request.kind == "video" else DIFFUSION, request.models, settings)
+
+    return await asyncio.to_thread(_cards)
 
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
@@ -62346,15 +62467,18 @@ async def diffusion_status(
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
-    from core.inference.diffusion_engine_router import annotate_status, get_active_diffusion_engine
+    from core.inference.diffusion_engine_router import annotate_status
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_keepwarm import engine_if_imported
     from hub.utils.host_paths import redact_host_paths
 
-    # Off the loop: the first poll imports and builds the backend, which under host-memory pressure takes seconds.
-    engine = await asyncio.to_thread(get_active_diffusion_engine)
+    # Chat asks on every open, so a never-used backend is not imported to say nothing is loaded.
+    # Off the loop: right after a first use this can wait for the import.
+    engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
     # What active_status() answers, with the load id of the same state, so an unload can name
     # exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
-        media_load_ids.snapshot_ids, "diffusion", engine, engine.status
+        media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
     if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
@@ -62532,6 +62656,8 @@ async def diffusion_generate_progress(
         return _hidden()
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
 
+    # Polled on page mount, so this can be the first import of the backend: keep it off the loop.
+    await asyncio.to_thread(get_active_diffusion_engine)
     if (
         not mine
         and account_access.managed_account()

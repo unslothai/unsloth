@@ -13,15 +13,14 @@ import json
 import os
 import re
 import shutil
-import threading
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
 from core.inference import gallery_flags, temporary_media
 from core.inference.audio_workflows import workflow_for_audio_type
+from core.inference.sidecar_cache import SidecarCache
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, studio_root
@@ -400,51 +399,13 @@ def _parse_meta(raw: str) -> Optional[dict[str, Any]]:
     return meta
 
 
-# Raw text, not dicts, so a caller mutating a record cannot change the next listing.
-_SIDECAR_CACHE_MAX = 8192
-_SIDECAR_CACHE_ITEM_MAX = 64 * 1024
-_SIDECAR_CACHE_BUDGET = 16 * 1024 * 1024
-_sidecar_cache: OrderedDict[str, tuple[tuple, str]] = OrderedDict()
-_sidecar_cache_chars = 0
-_sidecar_cache_lock = threading.Lock()
+_sidecar_cache = SidecarCache()
 
 
 def _listed_meta(sidecar: Path) -> Optional[dict[str, Any]]:
     """``_read_meta(sidecar)``, reading the file again only once it changed."""
-    global _sidecar_cache_chars
-    try:
-        info = os.stat(sidecar)
-    except OSError:
-        return _read_meta(sidecar)
-    # Stat before the read: a write in between leaves a key that no longer matches.
-    key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    name = str(sidecar)
-    with _sidecar_cache_lock:
-        hit = _sidecar_cache.get(name)
-        if hit is not None and hit[0] == key:
-            _sidecar_cache.move_to_end(name)
-            raw = hit[1]
-        else:
-            raw = None
-    if raw is not None:
-        return _parse_meta(raw)
-    try:
-        raw = sidecar.read_text(encoding = "utf-8")
-    except (OSError, UnicodeError):
-        return None
-    if len(raw) <= _SIDECAR_CACHE_ITEM_MAX:
-        with _sidecar_cache_lock:
-            old = _sidecar_cache.pop(name, None)
-            if old is not None:
-                _sidecar_cache_chars -= len(old[1])
-            _sidecar_cache[name] = (key, raw)
-            _sidecar_cache_chars += len(raw)
-            while (
-                len(_sidecar_cache) > _SIDECAR_CACHE_MAX
-                or _sidecar_cache_chars > _SIDECAR_CACHE_BUDGET
-            ):
-                _sidecar_cache_chars -= len(_sidecar_cache.popitem(last = False)[1][1])
-    return _parse_meta(raw)
+    raw = _sidecar_cache.read(sidecar)
+    return None if raw is None else _parse_meta(raw)
 
 
 def owned_audio_path(audio_id: str, directory: Optional[Path] = None) -> Optional[Path]:

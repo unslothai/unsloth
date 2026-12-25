@@ -30,7 +30,7 @@ class _Plan:
         return "  (fabricated plan)"
 
 
-def _load(planner):
+def _load(planner, monkeypatch):
     ns = {
         "os": os,
         "inspect": inspect,
@@ -55,11 +55,11 @@ def _load(planner):
             exec(ast.get_source_segment(_SRC, node), ns)
     module = types.ModuleType("unsloth_zoo.device_map_planner")
     module.plan_device_map_for_pretrained = planner
-    sys.modules["unsloth_zoo.device_map_planner"] = module
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.device_map_planner", module)
     return ns
 
 
-def test_a_planner_that_takes_a_config_plans_the_text_decoder():
+def test_a_planner_that_takes_a_config_plans_the_text_decoder(monkeypatch):
     seen = {}
     text_config = object()
 
@@ -73,7 +73,7 @@ def test_a_planner_that_takes_a_config_plans_the_text_decoder():
         seen.update(config = config, kwargs = kwargs)
         return _Plan()
 
-    ns = _load(planner)
+    ns = _load(planner, monkeypatch)
     device_map = ns["resolve_unsloth_device_map"](
         "unsloth",
         "org/vlm",
@@ -86,7 +86,7 @@ def test_a_planner_that_takes_a_config_plans_the_text_decoder():
     assert seen["kwargs"] == {"dtype": "bfloat16"}
 
 
-def test_an_older_planner_still_declines_with_the_old_reason(capsys):
+def test_an_older_planner_still_declines_with_the_old_reason(capsys, monkeypatch):
     """A planner without a `config` parameter would plan the whole VLM, so it is not called."""
 
     def old_planner(
@@ -97,7 +97,7 @@ def test_an_older_planner_still_declines_with_the_old_reason(capsys):
     ):
         raise AssertionError("an older planner must not be handed the text config")
 
-    ns = _load(old_planner)
+    ns = _load(old_planner, monkeypatch)
     device_map = ns["resolve_unsloth_device_map"](
         "unsloth", "org/vlm", planner_config = object(), planner_config_reason = _REASON
     )
@@ -105,7 +105,7 @@ def test_an_older_planner_still_declines_with_the_old_reason(capsys):
     assert _REASON in capsys.readouterr().out
 
 
-def test_no_planner_config_leaves_the_planner_call_unchanged():
+def test_no_planner_config_leaves_the_planner_call_unchanged(monkeypatch):
     seen = {}
 
     def old_planner(
@@ -117,14 +117,14 @@ def test_no_planner_config_leaves_the_planner_call_unchanged():
         seen.update(config_kwargs)
         return _Plan()
 
-    ns = _load(old_planner)
+    ns = _load(old_planner, monkeypatch)
     assert ns["resolve_unsloth_device_map"]("unsloth", "org/model", dtype = "bfloat16") == (
         _Plan.device_map
     )
     assert seen == {"dtype": "bfloat16"}
 
 
-def test_a_caller_veto_still_wins_over_the_text_config():
+def test_a_caller_veto_still_wins_over_the_text_config(monkeypatch):
     def planner(
         model_name,
         *,
@@ -133,7 +133,7 @@ def test_a_caller_veto_still_wins_over_the_text_config():
     ):
         raise AssertionError("vetoed loads must not plan")
 
-    ns = _load(planner)
+    ns = _load(planner, monkeypatch)
     assert (
         ns["resolve_unsloth_device_map"](
             "unsloth", "org/vlm", skip_reason = "caller config", planner_config = object()
@@ -159,7 +159,7 @@ def test_vision_loader_hands_the_text_config_to_the_planner():
     assert "if text_only_decoder\n            else None" not in source
 
 
-def test_a_config_in_the_planner_kwargs_does_not_collide_with_the_text_config():
+def test_a_config_in_the_planner_kwargs_does_not_collide_with_the_text_config(monkeypatch):
     seen = {}
     text_config = object()
 
@@ -173,7 +173,7 @@ def test_a_config_in_the_planner_kwargs_does_not_collide_with_the_text_config():
         seen.update(config = config, kwargs = kwargs)
         return _Plan()
 
-    ns = _load(planner)
+    ns = _load(planner, monkeypatch)
     device_map = ns["resolve_unsloth_device_map"](
         "unsloth",
         "org/vlm",
