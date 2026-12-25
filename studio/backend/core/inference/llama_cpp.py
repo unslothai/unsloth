@@ -16589,10 +16589,8 @@ def _argv_gguf_ints_match(
     return read_gguf_ints(str(model), want) == want
 
 
-# Models that cannot step back in a chat cut every prompt in up to three passes to save checkpoints; with 64 a cut that saves a later
-# request at most 64 tokens is left out. Strix Halo, UD-Q4_K_XL, whole on the GPU, prompt time against no switch (new chat / next
-# turn): Inkling-2-Mini 0.76 / 0.92, Qwen4-35B-A3B 0.60 / 0.89, Qwen3.8-27B 0.47 / 0.89, Qwen3.5-9B 0.57 / 0.88, Qwen3.5-4B
-# 0.58 / 0.86. Refreshing a reply reads the last short message again. Qwen4 against its BF16 file: as close as with the passes.
+# Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
+# checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
 
 
