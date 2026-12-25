@@ -14665,8 +14665,12 @@ def test_a_resident_rdna_build_leaves_its_layers_on_the_card(fake_runtime, tmp_p
     monkeypatch.setattr(dmod, "load_krea2_pipeline", lambda *a, **kw: _FakePipe())
     kept = []
     recorded = dmod.quantize_transformer
+    # A stored build that turned out unusable: its room on the card is given back before the layers are built there.
+    room = [17]
+    monkeypatch.setattr(dmod.card_room_ahead, "drop", room.clear)
 
     def _quantize(*args, **kwargs):
+        assert room == []
         kept.append(nq._KEEP_BUILT.get())
         return recorded(*args, **kwargs)
 

@@ -14793,6 +14793,8 @@ class DiffusionBackend:
                                         pipe_kwargs["transformer"] = resident_cached
                                         hosted_native_scheme = native_scheme
                                         native_resident_hit = True
+                                if pipeline_seed_scheme is None and not native_resident_hit:
+                                    card_room_ahead.drop()  # taken for a stored build this load does not read
                                 if (
                                     pipeline_seed_scheme is None
                                     and not _has_active_lora(loras)
