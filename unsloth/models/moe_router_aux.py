@@ -31,7 +31,7 @@ def _enabled() -> bool:
 def _balancing_loss(stats, num_experts):
     """pp_native._load_balancing_from_statistics with the same value and a gradient that survives bfloat16. The router
     probabilities of a token sum to 1, so a constant added to every expert's share changes no gradient, but in
-    bfloat16 the softmax backward subtracts it badly (4% off at 8,192 tokens, 7% at 32,768). Take the mean share out first."""
+    bfloat16 the softmax backward subtracts it badly (19% off on a Radeon with 40 layers). Take the mean share out first."""
     counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
     rows = rows.clamp_min(1)  # an all-masked batch gives 0, not 0 / 0
     share, probs = counts / rows, probs / rows
