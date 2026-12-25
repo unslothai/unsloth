@@ -39,7 +39,9 @@ export function jobNotice(messages: readonly MessageLike[], index: number): JobN
   // The backend's own wording (runner.py), which is never translated.
   if (text.endsWith("is working again.")) return null;
   for (let later = index + 1; later < messages.length; later += 1) {
-    if (deliveryOf(messages[later])?.job === delivery.job) return null;
+    const next = deliveryOf(messages[later]);
+    // A note, such as an item taken off the heartbeat list, says nothing about the run.
+    if (next?.job === delivery.job && next.kind !== "note") return null;
   }
   return {
     state: text.includes(" was paused") ? "paused" : "failed",

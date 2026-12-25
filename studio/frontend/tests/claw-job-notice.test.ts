@@ -22,6 +22,8 @@ test("a job's trouble shows until the job has something newer", () => {
   assert.equal(state([failed, paused], 1), "paused");
   assert.equal(state([failed, from("finding", "x", "other")]), "failed");
   assert.equal(state([failed, works]), undefined);
+  // What a failed heartbeat took off its list, told beside the failure.
+  assert.equal(state([failed, from("note", "Taken off the heartbeat list: `x`")]), "failed");
 });
 
 test("results, and alerts that are not a job's, stay messages", () => {
