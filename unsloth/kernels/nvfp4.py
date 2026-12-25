@@ -1199,6 +1199,24 @@ def _nvfp4_matmul_fwd(
 
 
 @_opaque_under_compile(
+    "nvfp4_linear_add",
+    lambda X, packed, scale, global_scale, delta: delta.new_empty(delta.shape),
+)
+def nvfp4_linear_add(
+    X: torch.Tensor,
+    packed: torch.Tensor,
+    scale: torch.Tensor,
+    global_scale: torch.Tensor,
+    delta: torch.Tensor,
+) -> torch.Tensor:
+    """delta + X @ W.t() for X [M, K], rounded once: nvfp4_linear rounds the base product before a LoRA term is added."""
+    raw = not _fake_or_dispatched(X, packed, scale, global_scale)
+    decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
+    out = torch.addmm(delta, X, decode(packed, scale, global_scale, X.dtype).t())
+    return out if out.dtype == delta.dtype else out.to(delta.dtype)
+
+
+@_opaque_under_compile(
     "nvfp4_matmul_bwd",
     lambda grad, packed, scale, global_scale: grad.new_empty(
         grad.shape[:-1] + (packed.shape[1] * 2,)
