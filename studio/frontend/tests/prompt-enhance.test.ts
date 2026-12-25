@@ -345,6 +345,13 @@ test("a paste never lands under another one's words, nor behind an indent the mo
   assert.equal(indented.text, `Explain:\n${code}\nBriefly.`);
   const joined = await enhance(`explain\n${code}\nin short`, ["Explain: [pasted text 1]\nBriefly."]);
   assert.equal(joined.text, `Explain:\n${code}\nBriefly.`);
+  for (const [reply, expected] of [
+    ["Explain:\n[pasted text 1].\nBriefly.", `Explain:\n[pasted text 1].\nBriefly.\n\n[pasted text 1]\n${code}`],
+    ["Explain:\n[pasted text 1] \nBriefly.", `Explain:\n${code} \nBriefly.`],
+  ]) {
+    assert.equal((await enhance(`explain\n${code}  \nin short`, [reply])).text, expected);
+    assert.equal((await enhance(`explain\n${code}\nin short`, [reply])).text, expected);
+  }
   const typedIndent = await enhance(`explain\n  ${code}\nin short`, ["Explain:\n  [pasted text 1]\nBriefly."]);
   assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
 });

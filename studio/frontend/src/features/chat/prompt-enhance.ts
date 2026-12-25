@@ -280,7 +280,7 @@ export async function enhanceTyped(
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,
   });
-  const endsLine = (text: string, placeholder: string) => `${text}\n`.includes(`${placeholder}\n`);
+  const endsLine = (text: string, placeholder: string) => /^[^\S\n]*(\n|$)/.test(text.slice(text.indexOf(placeholder) + placeholder.length));
   const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));
   // Dropped, repeated, reordered or moved into a sentence: the pastes follow under their names instead.
   return kept.join() === placeholders.join() &&
