@@ -478,7 +478,8 @@ def _scan_content(content: str, filename: str) -> list[Finding]:
     return findings
 
 
-# Every place where a pattern reads on to the end of the file must match _SCAN_STARTS_RE or _SCAN_IN_CHILD_RE.
+# Every place where a pattern reads on to the end of the file (an escaped quote: of its line). Places times length bounds
+# the work, unless a pattern reads on from a second place, too: that one belongs in _SCAN_IN_CHILD_RE.
 _SCAN_STARTS_RE = re.compile(
     r"(?i:/tmp/|/bin/|hkey_|os\.environ|open|path|read_|compile|array|chr|decode|rsa|service|secret|token"
     r"|password|api_key|private_key|\.add|\.write|zipfile|virtualbox|vmware|txt|resolver|glob|exec|eval"
