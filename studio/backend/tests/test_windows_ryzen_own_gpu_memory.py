@@ -83,6 +83,20 @@ def test_weights_for_the_gpus_own_memory_upload_fast(
     assert bool(calls) is fast
 
 
+@pytest.mark.parametrize("set_aside, early", [(96, True), (0.5, False)])
+def test_that_memory_is_taken_while_the_pipeline_is_built(pc, monkeypatch, set_aside, early):
+    from core.inference import card_room_ahead
+
+    pc(set_aside)
+    monkeypatch.setattr(card_room_ahead, "weight_bytes", lambda _paths: 13 * GIB)
+    monkeypatch.setattr(torch, "empty", lambda *_a, **_k: object())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    try:
+        assert card_room_ahead.start([], "cuda") is early
+    finally:
+        card_room_ahead.hand_over()
+
+
 def test_the_refused_int8_video_model_names_the_gguf_that_runs_there(monkeypatch):
     room = 20 * GIB
     cards = [{"vram_total_gb": 107.9}]
@@ -142,7 +156,7 @@ def test_loads_and_clips_are_planned_inside_it(
     pc, monkeypatch, set_aside, used, readable, free_gib, total_gib
 ):
     from core.inference import diffusion_memory as dm
-    from core.inference import video, video_vae_untiled
+    from core.inference import rocm_card_room, video, video_vae_untiled
 
     pc(set_aside, used, readable)
     hip = (int(107.7 * GIB), int(107.9 * GIB))
@@ -163,5 +177,6 @@ def test_loads_and_clips_are_planned_inside_it(
         video._request_available_bytes(card, torch.cuda),
         video._h3_signed_free_device_bytes("cuda"),
         video_vae_untiled._free_bytes(card),
+        rocm_card_room.mem_get_info(card)[0],
     ):
         assert free / GIB == pytest.approx(free_gib, abs = 0.05)
