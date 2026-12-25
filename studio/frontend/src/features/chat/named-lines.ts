@@ -211,24 +211,39 @@ function wrappedFile(text: string): TextFile | null {
   };
 }
 
-// `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
-function namesAnotherFile(before: string, after: string): boolean {
-  if (/$(?<=["'][^"']+["'], ?)/.test(before)) return true;
-  const preceding = /$(?<=([^\s"'`()<>]+)["'`)]*[,:]?(?: (?:on|at))? ?)/.exec(before)?.[1] ?? "";
-  const following = /^["'`)\s:,]*(?:\p{L}+ )?["'`(]*([^\s"'`()<>,;:?!]+)/u.exec(after)?.[1] ?? "";
-  // app.py.bak is a file too.
-  return [preceding.replace(/[,:]+$/, ""), following.replace(/\.$/, "")].some(
-    (name) => isTextAttachmentName(name) || isTextAttachmentName(name.replace(/\.\w+$/, "")),
-  );
-}
-
 type Placed = { start: number; end: number };
 
-// "line 3 of a.py with line 4 of b.py": files and mentions that take turns pair up in order, else each mention means every file.
-function filesOf(line: string, mentions: Mention[], files: TextFile[]): Map<Mention, TextFile[]> {
-  const named = files.flatMap((file) =>
+const IN_FILE =
+  /^(?:of|in|inside|from|at|von|aus|im|de|del|della|di|da|do|du|dans|em|en|van|uit|i|av|från|ur|z|ze|w|v|из|в|з|із|у|dari|của|trong|من|في|از|در)$/;
+
+// app.py.bak is a file too, and so is the one in "other.pyの".
+const trimName = (text: string) => text.replace(/\P{ASCII}+$/u, "").replace(/[,:.]+$/, "");
+const isFileName = (text: string) =>
+  isTextAttachmentName(trimName(text)) || isTextAttachmentName(trimName(text).replace(/\.\w+$/, ""));
+
+// `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
+function namesAnotherFile(line: string, { start, end }: Placed, attached: Placed[]): boolean {
+  const before = line.slice(Math.max(0, start - 200), start);
+  const [, gap = "", word = "", quote = "", next = ""] =
+    /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)([^\s"'`()<>,;:?!]+)/u.exec(line.slice(end, end + 200)) ?? [];
+  const nextStart = end + gap.length + word.length + quote.length;
+  const nextIsAttached = attached.some((file) => file.start < nextStart + next.length && nextStart < file.end);
+  if (IN_FILE.test(word.trim()) && (nextIsAttached || isFileName(next))) return !nextIsAttached;
+  const quoted = /$(?<=["']([^"']+)(["'], ?))/.exec(before);
+  const [, last, tail] = quoted ?? /$(?<=([^\s"'`()<>]+)(["'`)]*[,:]?(?: (?:on|at))? ?))/.exec(before) ?? ["", "", ""];
+  const lastEnd = start - tail.length - last.length + trimName(last).length;
+  if (attached.some((file) => file.start < lastEnd && lastEnd <= file.end)) return false;
+  if (quoted || isFileName(last)) return true;
+  return !nextIsAttached && isFileName(next) && (!word || attached.length === 0);
+}
+
+const placesOf = (line: string, files: TextFile[]) =>
+  files.flatMap((file) =>
     [...line.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: text, index }) => ({ file, start: index, end: index + text.length })),
   );
+
+// "line 3 of a.py with line 4 of b.py": files and mentions that take turns pair up in order, else each mention means every file.
+function filesOf(mentions: Mention[], named: (Placed & { file: TextFile })[], files: TextFile[]): Map<Mention, TextFile[]> {
   const items: (Placed & { file?: TextFile; mention?: Mention })[] = [
     ...named.filter((a) => !named.some((b) => b !== a && b.start <= a.start && a.end <= b.end && b.end - b.start > a.end - a.start)),
     ...mentions.map((mention) => ({ mention, start: mention.start, end: mention.end })),
@@ -269,15 +284,11 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<
   for (const line of text.split("\n")) {
     const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
     if (mentions.length === 0) continue;
-    const beside = named.filter((file) => new RegExp(file.mention(), "u").test(line));
-    const owners = filesOf(line, mentions, beside);
-    for (const mention of mentions) {
-      const { start, end, ranges } = mention;
-      if (beside.length > 0) want(owners.get(mention)!, ranges);
-      else if (!namesAnotherFile(line.slice(Math.max(0, start - 200), start), line.slice(end, end + 200))) {
-        want(named.length > 0 ? named : current, ranges);
-      }
-    }
+    const beside = placesOf(line, named);
+    const own = mentions.filter((mention) => !namesAnotherFile(line, mention, beside));
+    const targets = beside.length > 0 ? [...new Set(beside.map(({ file }) => file))] : named.length > 0 ? named : current;
+    const owners = filesOf(own, beside, targets);
+    for (const mention of own) want(owners.get(mention)!, mention.ranges);
   }
   return wanted;
 }

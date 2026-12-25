@@ -221,6 +221,30 @@ test("an error message about another file adds none of its lines", () => {
     assert.deepEqual(added(user(message, code)), [], message);
   }
   assert.deepEqual(added(user("app.py:12:5: error: bad", code)), lines(row(12)));
+  for (const message of [
+    "I attached app.py, but why does line 12 of other.py fail?",
+    'app.py fails: File "/usr/lib/other.py", line 12, in run',
+    "app.py is fine, yet other.py: line 12: bad",
+    "app.pyではなくother.pyの12行目",
+  ]) {
+    assert.deepEqual(added(user(message, code)), [], message);
+  }
+  for (const message of [
+    "Compare line 12 of app.py with line 30 of other.py",
+    "In app.py, why does line 12 import other.py?",
+    "In app.py line 12 and in other.py line 30",
+    'File "/srv/app.py", line 12, called from other.py',
+    "Unlike other.py, line 12 of app.py fails",
+    "app.py的第12行",
+    "解释第12行在app.py中的作用",
+  ]) {
+    assert.deepEqual(added(user(message, code)), lines(row(12)), message);
+  }
+  const util = file("util.py", rows("util", 50));
+  assert.deepEqual(added(user("line 3 of app.py, line 4 of other.py, line 5 of util.py", code, util)), [
+    ...lines(row(3)),
+    ["util.py", row(5, "util")],
+  ]);
 });
 
 test("a line past the end says where the file ends, and an empty line says so", () => {
