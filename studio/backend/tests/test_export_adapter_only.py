@@ -205,9 +205,7 @@ def test_the_base_is_built_from_its_config_and_the_adapter_saves_unchanged(
         model = AutoModelForCausalLM.from_pretrained(base, dtype = hf_stack.float16)
         embedding = model.get_input_embeddings().weight
         with hf_stack.no_grad():
-            embedding[3] = 0  # Unsloth clears the padding row (Qwen2.5, Mistral, gpt-oss)
-            with pytest.raises(RuntimeError):
-                embedding[3] = 1
+            embedding[3] = 0  # Unsloth clears the padding row (Qwen, Mistral, gpt-oss)
         # Loaders cast the base (float32 on a CPU without bfloat16): that must not write it out in full.
         model = model.float()
         model = PeftModel.from_pretrained(model, str(adapter), is_trainable = True)

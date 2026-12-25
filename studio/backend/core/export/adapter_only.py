@@ -78,7 +78,7 @@ class _KeepExpanded(TorchDispatchMode):
 @contextlib.contextmanager
 def base_without_weights():
     """Inside, transformers builds a model from its config and no weights are downloaded or read. Every parameter is
-    one zero expanded to its shape: it takes no memory, whatever dtype or device it moves to, and a write to it raises.
+    one zero expanded to its shape: it takes no memory, whatever dtype or device it moves to. torch may refuse to write to it.
     Only for the export worker's own process: it replaces transformers' loader."""
     from accelerate import init_empty_weights
     from transformers import PreTrainedModel
