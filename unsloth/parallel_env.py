@@ -15,7 +15,7 @@ is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (
 default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
 UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
 ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts); with cp or with fsdp=1, not with tp / pp yet. If ep=N alone is short of memory, add
+block's routed experts, E / (N x tp) with tp=M); with tp, cp or fsdp=1, not with pp yet. If ep=N alone is short of memory, add
 offload_layers = N to from_pretrained before fsdp=1: on GPUs linked by PCIe it saves about as much, at no visible cost
 in time. transformers' DistributedConfig names are accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size);
 efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
