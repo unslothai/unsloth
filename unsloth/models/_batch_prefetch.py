@@ -6,7 +6,6 @@
 import functools
 import os
 import random
-import statistics
 import sys
 import threading
 import time
@@ -15,9 +14,11 @@ from collections import deque
 import torch
 
 MIN_WAIT_SHARE = 0.01
-MIN_WAIT_SECONDS = 0.005
+MIN_WAIT_SECONDS = (
+    0.04  # per batch: beside a step launched from Python the thread costs up to 30 ms on a slow CPU
+)
+WAITING_STEPS = 3  # in a row: one slow read is no reason to start
 MAX_RAM_SHARE = 0.1
-COMPARED_STEPS = (3, 4)  # without and with the thread
 IDLE_SECONDS = 30.0
 _WATCHED_BATCHES = 64
 _POLL_SECONDS = 0.5  # timed waits: on Windows an untimed one cannot be interrupted by Ctrl+C
@@ -93,7 +94,6 @@ class _Run:
         mode,
         depth,
         on_cpu = False,
-        compare = False,
     ):
         self.mode = mode
         self.most = self.depth = max(1, depth)
@@ -102,12 +102,11 @@ class _Run:
         self.refused = None
         self.last_step = False
         self.waited = 0.0
-        self.batches = 0
+        self.waiting_steps = 0
+        self.batches = self.batches_before = 0
         self.largest = 0
         self.step_began = None
         self.iterator = None
-        self.compare = compare
-        self.steps = ([], [])
 
     def note_inline(self, seconds, batch, drew):
         self.batches += 1
@@ -142,30 +141,21 @@ class _Run:
         guard_tokenizers()
         self.engaged = True
 
-    def keep_or_refuse(self):
-        """Small batches launch their steps from Python all the time, which the thread can slow down by more than the wait
-        it saves."""
-        ahead = self.steps[True][1:]  # the first one still waited for its batch
-        if self.compare and len(ahead) == COMPARED_STEPS[1]:
-            if statistics.median(ahead) >= statistics.median(self.steps[False]):
-                self.refused = "steps do not get shorter"
-
     def step_end(self, last_step = False):
         now = time.perf_counter()
         self.last_step = last_step
         if self.iterator is not None:
             self.iterator.wait_idle()
-        if self.step_began is not None and self.mode == "auto" and self.refused is None:
+        if self.step_began is not None and not self.engaged and self.mode == "auto":
             step = now - self.step_began
-            if self.compare:
-                self.steps[self.engaged].append(step)
-            if self.engaged:
-                self.keep_or_refuse()
-            elif len(self.steps[0]) >= COMPARED_STEPS[0] or not self.compare:
-                if self.waited >= max(MIN_WAIT_SECONDS, MIN_WAIT_SHARE * step):
-                    self.engage()
+            taken = self.batches - self.batches_before
+            waits = self.waited >= max(MIN_WAIT_SECONDS * taken, MIN_WAIT_SHARE * step)
+            self.waiting_steps = self.waiting_steps + 1 if waits and taken else 0
+            if self.waiting_steps >= WAITING_STEPS:
+                self.engage()
         STATS["verdict"] = self.refused or ("ahead" if self.engaged else "inline")
         self.waited = 0.0
+        self.batches_before = self.batches
         self.step_began = now
 
     def close(self):
@@ -435,7 +425,7 @@ def _evaluation_with_prefetch(evaluation_loop):
             or hasattr(_torch_loader(dataloader), "_unsloth_prefetch_run")
         ):
             return evaluation_loop(self, dataloader, *args, **kwargs)
-        run = _Run(mode, 1, on_cpu = _on_cpu(self), compare = True)
+        run = _Run(mode, 1, on_cpu = _on_cpu(self))
         if not attach(dataloader, run):
             return evaluation_loop(self, dataloader, *args, **kwargs)
         callback = _evaluation_callback(run)

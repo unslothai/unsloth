@@ -403,52 +403,11 @@ def test_random_numbers_in_evaluation_stay_on_the_main_thread(make):
 
 def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    for seconds, threads in ((0.0, {True}), (0.02, {True, False})):
+    for seconds, threads in ((0.0, {True}), (0.015, {True}), (0.06, {True, False})):
         trainer = make("auto", evaluate = Rows(20), collator = Collator(seconds))
         trainer.args.per_device_eval_batch_size = 2
         trainer.evaluate()
         assert trainer.data_collator.threads == threads
-
-
-def _timed_run(
-    monkeypatch,
-    without,
-    ahead,
-    steps = 40,
-):
-    """An evaluation whose steps take `without` seconds, or `ahead` once the thread prepares the batches."""
-    now = [0.0]
-    monkeypatch.setattr(prefetch.time, "perf_counter", lambda: now[0])
-    run = prefetch._Run("auto", 1, compare = True)
-    ran_ahead = 0
-    for k in range(steps):
-        with_thread = run.engaged and run.refused is None
-        ran_ahead += with_thread
-        run.waited = 0.001 if with_thread else 0.02
-        now[0] += (ahead if with_thread else without) + (5.0 if k == 0 else 0.001 * (k % 3))
-        run.step_end()
-    return run, ran_ahead
-
-
-def test_evaluation_keeps_the_thread_only_when_steps_get_shorter(monkeypatch):
-    run, ran_ahead = _timed_run(monkeypatch, 0.20, 0.18)
-    assert run.refused is None and ran_ahead == 36
-    run, ran_ahead = _timed_run(monkeypatch, 0.20, 0.21)
-    assert run.refused == "steps do not get shorter" and ran_ahead == 5
-
-
-def test_batches_stay_in_order_when_evaluation_drops_the_thread():
-    run = prefetch._Run("auto", 1, compare = True)
-    ahead = prefetch.BatchesAhead(iter(range(12)), run)
-    out = [next(ahead), next(ahead)]
-    run.engage()
-    out += [next(ahead), next(ahead)]
-    ahead.wait_idle()
-    assert len(ahead._ready) == 1
-    run.refused = "steps do not get shorter"
-    out += list(ahead)
-    ahead.close()
-    assert out == list(range(12))
 
 
 def test_arrays_and_images_count_towards_the_ram_limit():
@@ -489,11 +448,38 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
 
 def test_auto_starts_only_when_steps_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    fast, slow = Collator(), Collator(0.02)
-    for collator in (fast, slow):
+    fast, small, slow = Collator(), Collator(0.015), Collator(0.06)
+    for collator in (fast, small, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
-    assert fast.threads == {True}
+    assert fast.threads == small.threads == {True}
     assert slow.threads == {True, False}
+
+
+@pytest.mark.parametrize(
+    "waits, batches, step, starts",
+    [
+        # Measured waits. RTX 3090 with a slow CPU: the thread made these steps up to 5% slower ...
+        ([0.0095] * 20, 1, 0.381, False),
+        ([0.0184] * 20, 1, 0.388, False),
+        # ... and these up to 26% faster, as on an RTX 5060 Ti and, with 4 batches a step, on a T4.
+        ([0.0625] * 20, 1, 0.297, True),
+        ([0.134] * 20, 1, 1.122, True),
+        ([0.285] * 20, 4, 6.311, True),
+        # Less than 1% of the step, and single slow reads.
+        ([0.13] * 20, 4, 14.4, False),
+        ([0.002, 0.2, 0.2, 0.002, 0.2] * 4, 1, 0.3, False),
+    ],
+)
+def test_auto_weighs_the_wait_for_each_batch(monkeypatch, waits, batches, step, starts):
+    now = [0.0]
+    monkeypatch.setattr(prefetch.time, "perf_counter", lambda: now[0])
+    run = prefetch._Run("auto", 1)
+    for wait in waits:
+        for _ in range(batches):
+            run.note_inline(wait / batches, {"x": torch.zeros(1)}, False)
+        now[0] += step
+        run.step_end()
+    assert run.engaged is starts
 
 
 def test_auto_leaves_cpu_training_and_worker_processes_alone(make, monkeypatch):

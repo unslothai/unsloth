@@ -2610,6 +2610,7 @@ def test_chat_forwards_gguf_runtime_options_to_loader(monkeypatch):
         "connect_studio_server",
         lambda model, **kwargs: (loads.append((model, kwargs)), _FakeHttpBackend())[1],
     )
+    monkeypatch.setattr(chatmod, "find_server_and_warm_gguf", lambda model: ("http://x", None))
     monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: None)
     monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
 
@@ -2642,6 +2643,7 @@ def test_chat_forwards_gguf_runtime_options_to_loader(monkeypatch):
                 "speculative_type": "dspark",
                 "spec_draft_n_max": 3,
                 "llama_extra_args": ["--top-k", "20"],
+                "base_url": "http://x",
             },
         )
     ]
