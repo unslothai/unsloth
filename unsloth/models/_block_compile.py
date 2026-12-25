@@ -13,6 +13,7 @@ import os
 import re
 import statistics
 import sys
+import threading
 import time
 import types
 import weakref
@@ -179,10 +180,44 @@ _COMPILE = "compile"
 _RAN_STOCK = "_unsloth_ran_stock"
 
 
+def _track_saved_tensor_hooks():
+    """torch < 2.8 cannot tell which saved tensor hooks are on: keep each thread's own list of them."""
+    hooks, running = torch.autograd.graph.saved_tensors_hooks, threading.local()
+    enter, leave = hooks.__enter__, hooks.__exit__
+
+    @functools.wraps(enter)
+    def __enter__(self):
+        out = enter(self)
+        running.__dict__.setdefault("pairs", []).append((self.pack_hook, self.unpack_hook))
+        return out
+
+    @functools.wraps(leave)
+    def __exit__(self, *args):
+        pairs = running.__dict__.get("pairs")
+        if pairs:
+            pairs.pop()
+        return leave(self, *args)
+
+    def top(ignore_is_tracing = False):
+        pairs = running.__dict__.get("pairs")
+        return pairs[-1] if pairs else None
+
+    hooks.__enter__, hooks.__exit__ = __enter__, __exit__
+    hooks._unsloth_top = staticmethod(top)
+    return top
+
+
+_top_saved_tensor_hooks = (
+    getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
+    or getattr(torch.autograd.graph.saved_tensors_hooks, "_unsloth_top", None)
+    or _track_saved_tensor_hooks()
+)
+
+
 def _checkpoint_call():
     """torch's record of the non-reentrant checkpoint call that is running, and whether this is its recompute."""
     try:
-        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = _top_saved_tensor_hooks(False)[0]
         pack = getattr(pack, "_torchdynamo_orig_callable", pack)
         if pack.__module__ != "torch.utils.checkpoint":
             return None, False
@@ -292,6 +327,40 @@ def _recompute_runs_stock(layer, forward):
         return False
     piece = _piece(getattr(forward, "__code__", None), {"self": layer}, forward.__closure__)
     return piece in call.__dict__.get(_RAN_STOCK, ())
+
+
+_PENDING_FORWARD = "_unsloth_block_pending_forward"
+_SECOND_FORWARD = "_unsloth_second_forward"
+
+
+def _second_forward_runs_stock(layer):
+    """torch < 2.10 always tries the last used graph first (see _oldest_graph_first). With two forwards of a layer
+    before the first one's backward, the first recompute could take the graph the second forward compiled and save
+    other tensors (CheckpointError): from the second one on they run stock, forward and recompute."""
+    call, recompute = _checkpoint_call()
+    if call is None:
+        return False
+    if not recompute and _SECOND_FORWARD not in call.__dict__:
+        # torch drops its record of a checkpoint call once its backward ran.
+        pending = layer.__dict__.get(_PENDING_FORWARD)
+        pending = pending() if pending is not None else None
+        call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
+        if not call.__dict__[_SECOND_FORWARD]:
+            layer.__dict__[_PENDING_FORWARD] = weakref.ref(call)
+        else:
+            _warn_second_forward(type(layer).__name__)
+    return call.__dict__.get(_SECOND_FORWARD, False)
+
+
+def _warn_second_forward(name):
+    if (name, _SECOND_FORWARD) in _WARNED_CAUSES:
+        return
+    _WARNED_CAUSES.add((name, _SECOND_FORWARD))
+    print(
+        f"Unsloth: {name} runs more than once before the backward pass. With non-reentrant gradient checkpointing, "
+        f"torch {torch.__version__} can compile only the first of these passes; the others run uncompiled, which is "
+        "slower. torch >= 2.10 compiles all of them."
+    )
 
 
 def _note_suppressed_error(error):
@@ -2151,7 +2220,7 @@ def _in_nonreentrant_checkpoint():
     if _IN_TRIAL[0] == "nonreentrant":
         return True
     try:
-        hooks = torch._C._autograd._top_saved_tensors_default_hooks(False)
+        hooks = _top_saved_tensor_hooks(False)
     except Exception:
         return False
     # The trial's own pair is only pushed inside a non-reentrant checkpoint (see _wrap).
@@ -5785,7 +5854,7 @@ def _checkpoint_frame():
     """torch's own record of the non-reentrant checkpoint being run or recomputed: one object for both, which its
     saved-tensor hooks hold. None outside one."""
     try:
-        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = _top_saved_tensor_hooks(False)[0]
         pack = getattr(pack, "__wrapped__", pack)
         if pack.__module__ != "torch.utils.checkpoint":
             return None
@@ -6707,6 +6776,8 @@ def _wrap(
             routers = _router_scratch(self) if ROUTER_COLLECTORS else _NO_SCRATCH
             with scratch, routers, _no_ddp_graph_split():
                 if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
+                    return original(self, hidden_states, *args, **kwargs)
+                if _set_lru_cache is None and _second_forward_runs_stock(self):
                     return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
