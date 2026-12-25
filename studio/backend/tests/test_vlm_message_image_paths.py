@@ -4,7 +4,9 @@
 """String images in messages rows go to the vision collator, which opens them itself: a managed account may
 name only files it may read there, as in flat image columns and video parts. The owner is unchanged."""
 
+import base64
 import io
+import os
 
 import pytest
 from datasets import Dataset
@@ -203,3 +205,143 @@ def test_the_owner_still_names_any_image(tmp_path):
     result = _format(_rows({"type": "image", "image": secret}), OWNER)
 
     assert result["success"] is True, result["errors"]
+
+
+def _refused(result):
+    return result["success"] is False and any(
+        "not readable by this account" in error for error in result["errors"]
+    )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        lambda p: _rows({"type": "audio", "audio": {"array": p}})[0],
+        lambda p: {**_rows({"type": "image"})[0], "images": {p: 1}},
+    ],
+    ids = ["array_name", "column_keys"],
+)
+def test_a_name_kept_in_an_unusual_field_is_checked(tmp_path, row):
+    assert _refused(_format([row(_png(tmp_path / "owner-private" / "scan.png"))], ALICE))
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows trims and folds these names itself")
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+@pytest.mark.parametrize(
+    "planted, checked, written",
+    [
+        ("a.png ", "a.png", "{own}/a.png "),
+        ("a\udcff.png", "a\ufffd.png", "file://{own}/a%FF.png"),
+        ("up", "scan.png", "{own}/up/../scan.png"),
+    ],
+    ids = ["padded", "encoded", "parent"],
+)
+def test_the_name_is_checked_as_the_collator_opens_it(tmp_path, kind, planted, checked, written):
+    secret = _png(tmp_path / "owner-private" / "scan.png")
+    (tmp_path / "owner-private" / "inner").mkdir()
+    own = run_as(ALICE, storage_roots.dataset_uploads_root)
+    _png(own / checked)
+    target = tmp_path / "owner-private" / "inner" if planted == "up" else secret
+    try:
+        os.symlink(target, own / planted)
+    except (OSError, UnicodeError):
+        pytest.skip("this file system cannot hold the name")
+
+    assert _refused(_format(_rows({"type": kind, kind: written.format(own = own)}), ALICE))
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "ffmpeg opens no drive path written this way")
+def test_an_audio_url_is_checked_as_ffmpeg_reads_it(tmp_path):
+    secret = _png(tmp_path / "owner-private" / "scan.wav")
+    own = run_as(ALICE, storage_roots.dataset_uploads_root)
+    _png(own / "a b.wav")
+    os.symlink(secret, own / "a%20b.wav")
+
+    assert _refused(_format(_rows({"type": "audio", "audio": f"file://{own}/a%20b.wav"}), ALICE))
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+@pytest.mark.parametrize(
+    "written",
+    [
+        "HTTPS://a/{up}{secret}",
+        " https://a/{up}{secret}",
+        "data:a/{up}{secret}",
+        "file://other/{up}{secret}",
+        "FILE://{secret}",
+    ],
+    ids = ["upper", "padded", "data", "host", "upper_file"],
+)
+def test_a_string_the_collator_does_not_take_for_a_url_is_checked(tmp_path, kind, written):
+    secret = _png(tmp_path / "owner-private" / "scan.png")
+    text = written.format(up = "../" * 40, secret = secret.lstrip("/"))
+
+    assert _format(_rows({"type": kind, kind: text}), ALICE)["success"] is False
+
+
+def test_a_name_ffmpeg_reads_as_a_protocol_is_refused(tmp_path):
+    secret = _png(tmp_path / "owner-private" / "scan.wav")
+    own = run_as(ALICE, lambda: _png(storage_roots.dataset_uploads_root() / "mine.wav"))
+    text = f"concat:{secret}|{'../' * 40}{own.lstrip('/')}"
+
+    assert _refused(_format(_rows({"type": "audio", "audio": text}), ALICE))
+
+
+def test_a_binary_name_is_never_read_as_a_url(tmp_path):
+    part = {"type": "image", "image": {"bytes": None, "path": b"https://a/../b.png"}}
+
+    assert _refused(_format(_rows(part), ALICE))
+
+
+_PLAYLIST = b"#EXTM3U\n#EXTINF:1,\n/elsewhere/clip.aac\n"
+
+
+def test_an_audio_playlist_is_refused():
+    def _write():
+        path = storage_roots.dataset_uploads_root() / "clip.wav"
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(_PLAYLIST)
+        return str(path)
+
+    inline = "data:audio/wav;base64," + base64.b64encode(_PLAYLIST).decode()
+
+    for audio in (run_as(ALICE, _write), inline):
+        assert _format(_rows({"type": "audio", "audio": audio}), ALICE)["success"] is False
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+@pytest.mark.parametrize("name", ["mine.png", "my photo.png", "näme.png"])
+@pytest.mark.parametrize("uri", [False, True])
+def test_own_files_still_train_as_names_and_file_urls(kind, name, uri):
+    path = run_as(ALICE, lambda: storage_roots.dataset_uploads_root() / name)
+    _png(path)
+    if uri and kind == "audio" and name != "mine.png":
+        pytest.skip("ffmpeg does not decode these, so the file never opened")
+
+    result = _format(_rows({"type": kind, kind: path.as_uri() if uri else str(path)}), ALICE)
+
+    assert result["success"] is True, result["errors"]
+
+
+def test_inline_audio_still_trains():
+    audio = "data:audio/wav;base64," + base64.b64encode(b"RIFF\x24\0\0\0WAVEfmt ").decode()
+
+    assert _format(_rows({"type": "audio", "audio": audio}), ALICE)["success"] is True
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "file:///a/b%20c",
+        "file://localhost/a",
+        "file://host/a",
+        "file://C:/a",
+        "file:///a?b#c",
+        "file:////localhost/a",
+        "file://",
+    ],
+)
+def test_file_urls_name_the_file_the_collator_opens(uri):
+    vision_utils = pytest.importorskip("unsloth_zoo.vision_utils")
+    from utils.datasets.format_conversion import _file_uri_path
+    assert _file_uri_path(uri) == vision_utils.resolve_file_uri_to_path(uri)

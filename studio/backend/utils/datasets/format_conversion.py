@@ -6,6 +6,7 @@
 import contextvars
 import functools
 import os
+import re
 from itertools import islice, repeat
 from numbers import Number
 
@@ -1145,7 +1146,7 @@ def _refuse_hub_playlist(local_path, name):
     except OSError:
         return local_path  # unreadable: the decoder reports it
     if head.startswith(_PLAYLIST_HEADS):
-        raise ValueError(f"Video '{name}' is a playlist or text document, not a video file.")
+        raise ValueError(f"'{name}' is a playlist or text document, not a media file.")
     return local_path
 
 
@@ -1269,7 +1270,11 @@ def _own_video_part(
     resolved = hub.resolve(video) if hub is not None else None
     if resolved is not None:
         return resolved
-    return _own_image_path(video, account)
+    # The collator decodes a file:// name, so a managed account's clip is checked under both spellings.
+    opened = [] if account.is_owner else list(_opened_paths(video))
+    for path in opened or [video]:
+        _own_image_path(path, account)
+    return video
 
 
 def own_message_videos(
@@ -1303,6 +1308,55 @@ def own_message_videos(
 
 _AUDIO_KEYS = ("audio", "audio_url")
 _PART_MEDIA_KEYS = ("image", "image_url", "video", *_AUDIO_KEYS)
+# A protocol as ffmpeg spells it, so not a Windows drive letter.
+_PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
+
+
+def _refuse_media(path):
+    from utils.security.dataset_media import MediaPathRefused
+    raise MediaPathRefused(f"Dataset media path is not readable by this account: {path}")
+
+
+def _file_uri_path(uri):
+    """The file a ``file://`` URI names; must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
+
+    parsed = urlparse(uri)
+    host, path = parsed.netloc, parsed.path
+    if len(host) == 2 and host[0].isalpha() and host[1] in ":|":  # file://C:/x
+        host, path = "", f"/{host}{path}"
+    if host not in ("", "localhost"):
+        return uri
+    return url2pathname(path) or uri
+
+
+def _opened_paths(text, audio = False):
+    """The local files the collator can open for this exact string: it neither trims nor lowercases it, so
+    any other spelling of a URL is a file name there. None for remote and inline media."""
+    if text.startswith(("http://", "https://")):
+        return
+    # Windows folds `..` even after a missing folder.
+    if text.startswith("data:") and ".." not in text:
+        if audio:
+            _refuse_inline_playlist(text)
+        return
+    path = _file_uri_path(text) if text.startswith("file://") else text
+    if _PROTOCOL.match(path):
+        _refuse_media(text)
+    yield path
+    # ffmpeg takes the rest of the URI as written; with a drive letter there it opens nothing.
+    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
+        yield text[7:]
+
+
+def _refuse_inline_playlist(uri):
+    """ffmpeg opens the files a playlist lists, whatever type the data URL claims."""
+    import base64
+
+    payload = re.match(r"data:[^,]*;base64,((?:[A-Za-z0-9+/]{4}){1,16})", uri)
+    if payload is None or base64.b64decode(payload.group(1)).startswith(_PLAYLIST_HEADS):
+        _refuse_media(uri[:64])
 
 
 def _local_media_paths(value, audio = False):
@@ -1317,22 +1371,20 @@ def _local_media_paths(value, audio = False):
         yield from _local_media_paths(value.get("url"), audio)
         # Beside embedded data `path` is only the original filename, but the collator opens it for audio
         # `bytes` and for an image `array`, which it does not read.
-        embedded = value.get("array") is not None if audio else value.get("bytes")
-        if not embedded:
+        array = value.get("array")
+        if audio and isinstance(array, str):
+            yield from _local_media_paths(array, audio)
+        elif not (array is not None if audio else value.get("bytes")):
             path = value.get("path")
-            path = os.fsdecode(path) if isinstance(path, bytes) else path
+            if isinstance(path, bytes):
+                # Opened as a file name, never read as a URL.
+                path = os.fsdecode(path)
+                if _PROTOCOL.match(path):
+                    _refuse_media(path)
             yield from _local_media_paths(path, audio)
         return
-    if not isinstance(value, str) or not value.strip():
-        return
-    text = value.strip()
-    lowered = text.lower()
-    if lowered.startswith(("http://", "https://", "data:")):
-        return
-    if lowered.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        text = unquote(urlparse(text).path)
-    yield text
+    if isinstance(value, str) and value.strip():
+        yield from _opened_paths(value, audio)
 
 
 def require_own_message_images(rows, videos_checked = False) -> None:
@@ -1348,6 +1400,9 @@ def require_own_message_images(rows, videos_checked = False) -> None:
         if not isinstance(row, dict):
             continue
         values = [(key, row.get(key)) for key in ("images", "image", "audio")]
+        if isinstance(row.get("images"), dict):
+            # The collator iterates the column, so it opens the keys.
+            values.append(("images", list(row["images"])))
         for column in ("messages", "conversations", "prompt", "completion"):
             messages = row.get(column)
             for message in messages if isinstance(messages, list) else []:
@@ -1369,8 +1424,11 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                     ):
                         values.extend(("audio", part.get(key)) for key in ("path", "url"))
         for key, value in values:
-            for path in _local_media_paths(value, key in _AUDIO_KEYS):
+            audio = key in _AUDIO_KEYS
+            for path in _local_media_paths(value, audio):
                 _own_image_path(path, account)
+                if audio:
+                    _refuse_hub_playlist(path, path)
 
 
 def convert_video_to_vlm_format(
