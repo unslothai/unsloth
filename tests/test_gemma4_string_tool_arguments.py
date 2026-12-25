@@ -323,6 +323,29 @@ def test_a_tool_without_parameters_stays_without(fixed):
     assert render(tools = filled) == render(tools = written)
 
 
+@pytest.mark.parametrize("parameters", [{}, {"parameters": None}, {"parameters": {}}])
+def test_calls_of_a_tool_without_parameters_lose_every_null(fixed, parameters):
+    # The row lists only this tool: nothing in it names the parameters of the other rows' tools.
+    lights_off = {"type": "function", "function": {"name": "lights_off", **parameters}}
+    render = functools.partial(
+        _tokenizer(_template("qwen3_template")).apply_chat_template,
+        tools = [lights_off],
+        tokenize = False,
+    )
+    assert render(_calling("lights_off", {"city": None})) == render(_calling("lights_off", {}))
+
+
+def test_nothing_is_rebuilt_without_nulls(fixed, monkeypatch):
+    def rebuilt(*_):
+        raise AssertionError("rebuilt")
+
+    monkeypatch.setattr(fixed, "_without_left_out", rebuilt)
+    monkeypatch.setattr(fixed, "_with_clean_parameters", rebuilt)
+    conversations = [_calling("weather", {"city": "Paris"})]
+    result, tools = fixed._without_dataset_nulls(conversations, _TOOLS)
+    assert result is conversations and tools is _TOOLS
+
+
 def test_tools_given_as_functions(fixed):
     def weather(city: str):
         """Weather of a city.

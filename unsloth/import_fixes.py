@@ -2046,8 +2046,8 @@ def _template_misreads_string_arguments(chat_template, render):
 
 
 def _without_null_keys(schema, names = False):
-    """A JSON schema without the keys that hold None, except a null default or const, which its author may have
-    written. names: the keys are parameter names, not schema keywords."""
+    """Keeps a null default or const, which the author may have written. names: the keys are parameter names,
+    not schema keywords."""
     if isinstance(schema, dict):
         return {
             key: _without_null_keys(value, not names and key == "properties")
@@ -2089,37 +2089,53 @@ def _without_left_out(value, schema):
     return value
 
 
+def _function_and_properties(tool):
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    function = function if isinstance(function, dict) else {}
+    schema = function.get("parameters")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return function, properties if isinstance(properties, dict) else None
+
+
 def _without_dataset_nulls(conversations, tools):
-    """datasets gives each row the keys of every row, so definitions and calls come back with the parameters of all
-    the tools in the dataset, None where the author wrote nothing. This cleans the definitions when a parameter in
-    them is None, and a call that has None for a parameter its tool lacks. Other Nones stay: the author may mean them."""
-    schemas, declared, filled = {}, {}, False
-    for tool in tools:
-        function = tool.get("function", tool) if isinstance(tool, dict) else None
-        if not isinstance(function, dict):
-            continue
-        name, schema = function.get("name"), function.get("parameters")
-        schemas[name] = schema
-        properties = schema.get("properties") if isinstance(schema, dict) else None
-        if isinstance(properties, dict):
-            declared[name] = {key for key, value in properties.items() if value is not None}
-            filled = filled or len(declared[name]) < len(properties)
-    every = set().union(*declared.values())
+    """datasets gives each row the parameters of all its tools, None where the author wrote nothing. Cleans the
+    definitions when a parameter in them is None, and a call with None for a parameter its tool lacks. Other Nones
+    stay: the author may mean them."""
+    schemas, declared = {}, {}
 
     def convert(function):
         name, arguments = function.get("name"), function.get("arguments")
-        if name not in schemas or not isinstance(arguments, dict):
+        if not isinstance(arguments, dict) or all(
+            value is not None for value in arguments.values()
+        ):
+            return arguments
+        if not schemas:
+            for tool in tools:
+                definition, properties = _function_and_properties(tool)
+                if not definition:
+                    continue
+                schemas[definition.get("name")] = definition.get("parameters")
+                if properties is not None:
+                    declared[definition.get("name")] = {
+                        key for key, value in properties.items() if value is not None
+                    }
+        if name not in schemas:
             return arguments
         nulls = {key for key, value in arguments.items() if value is None}
-        if name not in declared:
-            foreign = nulls & every
+        if not schemas[name]:
+            foreign = nulls
+        elif name not in declared:
+            foreign = nulls & set().union(*declared.values())
         else:
             foreign = not schemas[name].get("additionalProperties") and nulls - declared[name]
         return _without_left_out(arguments, schemas[name]) if foreign else arguments
 
-    if filled:
-        tools = [_with_clean_parameters(tool) for tool in tools]
-    return _with_arguments(conversations, convert), tools
+    conversations = _with_arguments(conversations, convert)
+    for tool in tools:
+        properties = _function_and_properties(tool)[1]
+        if properties and None in properties.values():
+            return conversations, [_with_clean_parameters(tool) for tool in tools]
+    return conversations, tools
 
 
 # Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
@@ -2204,9 +2220,8 @@ def _decode_tool_schemas(tools):
 
 
 def fix_gemma4_string_tool_arguments():
-    # Before any chat template renders: drop the nulls a dataset adds to tools and calls, decode
-    # JSON-string tool arguments for templates that need a mapping, and copy reasoning to the field
-    # names the template reads.
+    # Before any chat template renders: drop the nulls a dataset adds, decode JSON-string arguments
+    # for templates that need a mapping, and copy reasoning to the field names the template reads.
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
@@ -2229,7 +2244,8 @@ def fix_gemma4_string_tool_arguments():
         if isinstance(tools, list) and conversations is not None:
             tools = [
                 chat_template_utils.get_json_schema(tool)
-                if inspect.isfunction(tool) or inspect.ismethod(tool)
+                if not isinstance(tool, dict)
+                and (inspect.isfunction(tool) or inspect.ismethod(tool))
                 else tool
                 for tool in tools
             ]
