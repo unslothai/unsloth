@@ -84,7 +84,7 @@ def _dense_weight(B, quant_state, dtype):
         if entry[0]() is quant_state and entry[1] == made_from and F._same_bytes(entry, B):
             return entry[3]
         F._forget_cpu_dense(key)
-    if not F._cpu_dense_fits(B.nbytes + 2 * B.nbytes * dtype.itemsize):
+    if not F._cpu_dense_fits(2 * B.nbytes * dtype.itemsize):
         reuse = not torch.is_grad_enabled()  # else a graph may hold it
         return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state, reuse = reuse).to(dtype)
     # Not an inference tensor: training may read the kept weight later.

@@ -509,7 +509,7 @@ def dequantize_4bit(
 # On a CPU a 4-bit step spends most of its time decoding the same frozen weights again. Decoded ones are kept in up to a
 # quarter of the RAM that is free now (counting what they hold), read again several times a second: when free RAM shrinks,
 # kept weights go first. UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
-_CPU_DENSE = {}  # key -> [reference that dies with the weight, what it was made from, its packed bytes, decoded weight]
+_CPU_DENSE = {}  # key -> [reference that dies with the weight, what it was made from, a fingerprint of its packed bytes, decoded weight]
 _CPU_DENSE_USE = {"held": 0, "limit": 0, "checked": None}
 _CPU_DENSE_CHECK_SECONDS = 0.2
 _CPU_DECODED_ONCE = {}
@@ -542,7 +542,7 @@ def _cpu_dense_limit():
 def _forget_cpu_dense(key, _ref = None):
     entry = _CPU_DENSE.pop(key, None)
     if entry is not None:
-        _CPU_DENSE_USE["held"] -= entry[2].nbytes + entry[3].nbytes
+        _CPU_DENSE_USE["held"] -= entry[3].nbytes
 
 
 def _cpu_dense_fits(size):
@@ -550,12 +550,12 @@ def _cpu_dense_fits(size):
 
 
 def _keep_cpu_dense(key, ref, made_from, packed, W):
-    """Keeps W while there is room; the bytes it was made from stay beside it, as `weight.data` hides changes to them."""
-    size = packed.nbytes + W.nbytes
+    """Keeps W while there is room, with a fingerprint of the bytes it was made from: `weight.data` hides changes."""
+    size = W.nbytes
     if not _cpu_dense_fits(size):
         return False
     with torch.inference_mode(False), torch.no_grad():
-        _CPU_DENSE[key] = [ref, made_from, packed.detach().reshape(-1).clone(), W]
+        _CPU_DENSE[key] = [ref, made_from, _fingerprint(packed), W]
     _CPU_DENSE_USE["held"] += size
     return True
 
@@ -565,8 +565,26 @@ def _own_copy(W):
     return (getattr(torch, "_lazy_clone", None) or torch.clone)(W)
 
 
+def _fingerprint(packed):
+    """One number per 8 KB, and the rest as it is. Odd factors, so no single change can cancel out. Four times faster
+    than comparing with a copy, which also took a quarter to an eighth of the decoded weight."""
+    data = packed.detach().reshape(-1)
+    if data.storage_offset() * data.element_size() % 8:
+        return (data.clone(),)
+    data = data.view(torch.uint8)
+    whole = data.numel() // 8192 * 8192
+    if not _FACTORS:
+        generator = torch.Generator().manual_seed(3407)
+        _FACTORS.append(torch.randint(-(2**62), 2**62, (1024,), generator = generator) * 2 + 1)
+    rows = data[:whole].view(torch.int64).view(-1, 1024)
+    return torch.mv(rows, _FACTORS[0]), data[whole:].clone()
+
+
+_FACTORS = []
+
+
 def _same_bytes(entry, packed):
-    return torch.equal(entry[2], packed.detach().reshape(-1))
+    return all(torch.equal(a, b) for a, b in zip(entry[2], _fingerprint(packed)))
 
 
 def _forget_freed_weights(phase, info):

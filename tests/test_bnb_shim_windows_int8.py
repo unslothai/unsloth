@@ -371,7 +371,7 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
             torch.manual_seed(seed)
             made = bnb.nn.Linear4bit(128, 64, bias = False, quant_type = "nf4", compute_dtype = torch.float32)
             return made.to("cpu")
-        one_weight = 128 * 64 * 4 + 128 * 64 // 2
+        one_weight = 128 * 64 * 4
         F._free_ram, F._CPU_DENSE_CHECK_SECONDS = lambda: 4 * (one_weight + 100) - F._CPU_DENSE_USE["held"], 0
         one, two = layer(0), layer(1)
         x = torch.randn(3, 128)
@@ -394,6 +394,31 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
         """
     )
     assert out == {"kept": 1, "full": 1, "same": True, "changed": True, "left": 0, "room": 0}
+
+
+def test_the_fingerprint_of_a_packed_weight_sees_every_change():
+    out = run(
+        """
+        shim.install()
+        import torch
+        import bitsandbytes.functional as F
+        torch.manual_seed(0)
+        def seen(change, size = 3 * 8192 + 100, offset = 0):
+            data = torch.randint(0, 256, (size + offset,), dtype = torch.uint8)[offset:]
+            entry = [None, None, F._fingerprint(data), None]
+            before = F._same_bytes(entry, data) and F._same_bytes(entry, data.view(-1, 1))
+            change(data)
+            return before and not F._same_bytes(entry, data)
+        def one(at): return lambda x: x[at].add_(1)
+        def swap(x): x[:16] = torch.cat([x[8:16], x[:8]])
+        def swap_rows(x): x[:16384] = torch.cat([x[8192:16384], x[:8192]])
+        got = [seen(one(0)), seen(one(8191)), seen(one(20000)), seen(one(-1)), seen(swap), seen(swap_rows),
+               seen(lambda x: x.fill_(0)), seen(one(9000), offset = 3), seen(one(5), size = 40)]
+        size = sum(x.nbytes for x in F._fingerprint(torch.zeros(1 << 20, dtype = torch.uint8)))
+        print("OUT " + json.dumps(dict(got = got, size = size)))
+        """
+    )
+    assert out == {"got": [True] * 9, "size": 1024}
 
 
 def test_image_processes_load_the_kernels_without_unsloth_zoo():
