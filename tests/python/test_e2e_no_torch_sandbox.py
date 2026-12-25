@@ -30,8 +30,6 @@ STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
 sys.path.insert(0, str(STUDIO_DIR))
 
-# Run in the child: the folder as a package, so every relative import of the file under test finds the module
-# that ships, unless the test put a stub of that name into sys.modules.
 _AS_PACKAGE = f"""
 __package__ = "shipped"
 sys.modules["shipped"] = types.ModuleType("shipped")
