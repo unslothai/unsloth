@@ -759,7 +759,11 @@ from .diffusion_transformer_quant import (
     stored_denoiser_precision,
     transformer_is_quantised,
 )
-from .diffusion_native_quant import native_quant_reason, quantise_host_linears_on
+from .diffusion_native_quant import (
+    keep_built_layers_on_card,
+    native_quant_reason,
+    quantise_host_linears_on,
+)
 from utils.paths.path_utils import (
     any_not_appledouble_metadata,
     is_appledouble_metadata,
@@ -15888,6 +15892,7 @@ class DiffusionBackend:
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
+                                        keep_built_layers_on_card(keeps_resident),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
