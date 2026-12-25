@@ -113,6 +113,14 @@ def test_the_discrete_card_counts_beside_an_integrated_one(pc):
     assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags
 
 
+def test_another_librarys_card_number_does_not_pick_the_card(pc):
+    # A load never pins a Vulkan card, so a CUDA number must not make Studio read the other card.
+    files = types.SimpleNamespace()
+    rows = [_row(0, 7800), _row(1, 16_000)]
+    pc(rows)
+    assert bk._offload_card_limit_mib("vulkan", CARD, 1, "/sd/sd-cli", files) == 7800 - 1536
+
+
 def test_an_integrated_gpu_gets_what_the_weights_leave_in_ram(pc):
     flags, _ = pc([_row(0, 30_000, igpu = True)], spare_mib = 20_000)
     assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags

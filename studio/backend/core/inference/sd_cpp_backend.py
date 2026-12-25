@@ -3742,11 +3742,12 @@ VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
 
 
 def _vulkan_card_free_mib(
-    binary: Optional[str], ordinal: Optional[int], files: Any
+    binary: Optional[str], files: Any
 ) -> "tuple[Optional[int], Optional[int]]":
     """Free/total MiB of the Vulkan card this build renders on, asked from its own ggml-vulkan library in a short
-    child process: Windows, Intel and several-card hosts have no other reading. An integrated GPU shares system RAM,
-    so its room is what the offloaded weights leave there. (None, None) when unread."""
+    child process: Windows, Intel and several-card hosts have no other reading. A load never pins a Vulkan card, so it
+    is the one sd.cpp takes: the first discrete GPU, else the first integrated one. An integrated GPU shares system
+    RAM, so its room is what the offloaded weights leave there. (None, None) when unread."""
     if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -3757,11 +3758,7 @@ def _vulkan_card_free_mib(
     from core.inference.llama_cpp import LlamaCppBackend
 
     rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
-    if ordinal is not None:
-        row = next((r for r in rows if r.get("index") == int(ordinal)), None)
-    else:
-        # Unpinned, sd.cpp takes the first discrete GPU, else the first integrated one.
-        row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
+    row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
     if row is None or not row.get("free_mib"):
         return None, None
     if not row.get("is_igpu"):
@@ -3787,7 +3784,7 @@ def _offload_card_limit_mib(
 
         free, total = _unmeasured_card_free_mib(klass, description, ordinal)
         if free is None and klass == "vulkan":
-            free, total = _vulkan_card_free_mib(binary, ordinal, files)
+            free, total = _vulkan_card_free_mib(binary, files)
         if free is None:
             return None
         reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
@@ -3887,6 +3884,24 @@ def _cpu_backend_offload(
                 if size:
                     out += ["--vae-tile-size", str(int(size))]
     return out
+
+
+def _steps_only_on_card(state: Any) -> Any:
+    """``state`` for the restart after a lost Vulkan device: an offload load that also encoded or decoded on the card
+    keeps only the steps there, as with an unread card, so a driver that resets on a long decode still renders on the
+    card. Any other load comes back as the same object."""
+    flags = list(getattr(state, "offload_flags", ()) or ())
+    if (
+        getattr(state, "device", None) != "vulkan"
+        or not {"--offload-to-cpu", "--vae-tile-size"} <= set(flags)
+        or {"--vae-on-cpu", "--backend"} & set(flags)
+    ):
+        return state
+    files, binary = state.files, getattr(state.server, "binary", None)
+    moved = _cpu_backend_offload(flags, files, binary, getattr(state.family, "name", None))
+    if "--mmap" in flags:
+        moved.append("--mmap")
+    return replace(state, offload_flags = tuple(moved))
 
 
 def _native_speed_for(speed_mode: Optional[str]) -> str:
@@ -6369,10 +6384,14 @@ class SdCppDiffusionBackend:
                                     ) from exc
                                 moved_to_cpu = True
                             elif not device_respawned:
+                                steps_only = _steps_only_on_card(state)
                                 server = self._respawn_server_after_device_loss(
-                                    state, str(exc), cancel
+                                    steps_only, str(exc), cancel
                                 )
                                 device_respawned = server is not None
+                                if server is not None and steps_only is not state:
+                                    state = steps_only
+                                    payload.pop("vae_tiling_params", None)
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
