@@ -102,3 +102,25 @@ export function routeNeedsHardware(pathname: string): boolean {
     (base) => pathname === base || pathname.startsWith(base + "/"),
   );
 }
+
+const HARDWARE_PAGE_KEY = "unsloth_hardware_page_opened_at";
+const LATELY_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** Notes that a page that needs the hardware was opened. */
+export function noteHardwarePageOpened(now: number = Date.now()): void {
+  try {
+    localStorage.setItem(HARDWARE_PAGE_KEY, String(now));
+  } catch {
+    // Storage blocked: the next first click waits for the check.
+  }
+}
+
+/** Whether such a page was opened in the last days, so its next first click should find the check done. */
+export function hardwarePageOpenedLately(now: number = Date.now()): boolean {
+  try {
+    const age = now - Number(localStorage.getItem(HARDWARE_PAGE_KEY) ?? Number.NaN);
+    return age >= 0 && age < LATELY_MS;
+  } catch {
+    return false;
+  }
+}

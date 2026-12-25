@@ -54,6 +54,21 @@ def _found(result):
     return notice, [(int(at), text.strip()) for at, text in zip(quotes[::2], quotes[1::2])]
 
 
+def _matches(text, begin, request, chars):
+    columns = cut_matches._best(text, begin, request)
+    return cut_matches._joined(text, cut_matches._picked(text, columns, chars))
+
+
+def _exchange(result):
+    """The notes' view of a page read that returned ``result``."""
+    call = {"id": "c1", "function": {"name": "web_search", "arguments": '{"url": "https://a.b/c"}'}}
+    turn = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": result},
+    ]
+    return turn_record._exchanges(turn)
+
+
 @pytest.mark.parametrize("ctx, room", [(4096, 300), (4096, 1400), (8192, 2800), (131072, 40000)])
 def test_the_answer_further_down_is_shown_with_where_it_is(monkeypatch, ctx, room):
     page = PAGE if room < 5000 else PAGE.replace(FACT, FILLER[:12000] + "\n\n" + FACT)
@@ -125,12 +140,7 @@ def test_a_passage_without_room_is_named_with_where_it_is(monkeypatch):
     assert all(page[int(at) :].startswith(f"## The {thing}\n") for at, thing in places.items())
     assert len(result) // 4 <= 900
     # The notes quote what was shown, not the list of places.
-    call = {"id": "c1", "function": {"name": "web_search", "arguments": '{"url": "https://a.b/c"}'}}
-    turn = [
-        {"role": "assistant", "content": "", "tool_calls": [call]},
-        {"role": "tool", "tool_call_id": "c1", "content": result},
-    ]
-    found = turn_record._further(turn_record._exchanges(turn)[0])
+    found = turn_record._further(_exchange(result)[0])
     assert found and not any("Also on the page" in text for _, _, text in found)
 
 
@@ -191,7 +201,7 @@ def test_many_places_are_given_as_numbers_alone():
 def test_the_things_asked_for_may_be_sentences_or_a_list(between):
     shown = "The mooring fee, a yearly mooring fee, is 412 euros.\n\n" + FILLER[:3000]
     page = shown + "\n\nThe ferry crew has nine sailors."
-    found = cut_matches.matches(page, len(shown), f"mooring fee{between}ferry crew", 400)
+    found = _matches(page, len(shown), f"mooring fee{between}ferry crew", 400)
     assert [text for _, text in found] == ["The ferry crew has nine sailors."]
 
 
@@ -200,24 +210,23 @@ def test_what_the_model_looks_for_on_the_page_counts_too(monkeypatch):
     assert FACT in result
 
 
-def test_words_without_spaces_are_matched(monkeypatch):
-    fact = "灯塔管理员于一九三七年退休。"
-    result = _read(monkeypatch, PAGE.replace(FACT, fact), request = "灯塔管理员什么时候退休？")
+@pytest.mark.parametrize(
+    "fact, request_text",
+    [
+        ("灯塔管理员于一九三七年退休。", "灯塔管理员什么时候退休？"),
+        ("Arlow灯塔的管理员于一九三七年退休。", "Arlow的管理员什么时候退休？"),
+        ("ผู้ดูแลประภาคารเกษียณในปี 1937", "ผู้ดูแลประภาคารเกษียณเมื่อไหร่"),
+    ],
+)
+def test_words_without_spaces_are_matched(monkeypatch, fact, request_text):
+    result = _read(monkeypatch, PAGE.replace(FACT, fact), request = request_text)
     assert fact in result
 
 
 def test_a_page_read_again_after_a_reset_is_quoted_from_its_cut_off_part_too(monkeypatch):
     result = _read(monkeypatch)
     at = next(at for at, text in _found(result)[1] if FACT in text)
-    arguments = '{"url": "https://example.com/harbour"}'
-    call = {"id": "c1", "function": {"name": "web_search", "arguments": arguments}}
-    turn = [
-        {"role": "assistant", "content": "", "tool_calls": [call]},
-        {"role": "tool", "tool_call_id": "c1", "content": result},
-    ]
-    exchanges = turn_record._exchanges(turn)
-    wanted = turn_record._features(ASK)
-    units = turn_record._units(exchanges, [0], wanted)
+    units = turn_record._units(_exchange(result), [0], turn_record._features(ASK))
     assert [unit.where for unit in units if FACT in unit.text] == [at]
 
 
@@ -233,7 +242,7 @@ ROWS = ["| Volcano | Height |", "|---|---|"] + [f"| Volcano {i} | {i} miles |" f
 def test_a_heading_is_quoted_once_with_what_stands_under_it(gap):
     page = f"{FILLER[:3000]}\n\n### The Largest Volcano{gap}" + "\n\n".join(SECTION)
     page += f"\n\n### Tallest cranes\n\n{FILLER[3000:6000]}"
-    found = cut_matches.matches(page, 3000, "How tall is the largest volcano on Mars?", 2000)
+    found = _matches(page, 3000, "How tall is the largest volcano on Mars?", 2000)
     assert [text for _, text in found] == ["### The Largest Volcano\n" + "\n\n".join(SECTION)]
     at, text = found[0]
     assert page[at:].startswith(SECTION[0])
@@ -241,7 +250,7 @@ def test_a_heading_is_quoted_once_with_what_stands_under_it(gap):
 
 def test_a_heading_with_nothing_under_it_is_still_quoted():
     page = f"{FILLER[:3000]}\n\n## The largest volcano is 25 miles tall"
-    found = cut_matches.matches(page, 3000, "How tall is the largest volcano?", 2000)
+    found = _matches(page, 3000, "How tall is the largest volcano?", 2000)
     assert found == [(3002, "## The largest volcano is 25 miles tall")]
 
 
@@ -249,7 +258,7 @@ def test_a_passage_between_two_quotes_keeps_them_apart():
     page = "\n\n".join(
         [FILLER[:3000], "### Tharsis", SECTION[0], "Dust.", SECTION[2], FILLER[:900]]
     )
-    found = cut_matches.matches(page, 3000, "How tall is the largest volcano?", 2000)
+    found = _matches(page, 3000, "How tall is the largest volcano?", 2000)
     assert [text for _, text in found] == [f"### Tharsis\n{SECTION[i]}" for i in (0, 2)]
 
 
@@ -268,12 +277,7 @@ def test_the_notes_know_the_passages_of_a_quote_apart(monkeypatch, lead, gap, un
     asked = "How tall is the largest volcano on Mars?"
     asked = asked if under is SECTION else "Heights of volcano 5, volcano 6, volcano 7, volcano 18"
     result = _read(monkeypatch, page, request = asked)
-    call = {"id": "c1", "function": {"name": "web_search", "arguments": '{"url": "https://a.b/c"}'}}
-    turn = [
-        {"role": "assistant", "content": "", "tool_calls": [call]},
-        {"role": "tool", "tool_call_id": "c1", "content": result},
-    ]
-    found = turn_record._further(turn_record._exchanges(turn)[0])
+    found = turn_record._further(_exchange(result)[0])
     assert result.count(lead) < len(under)
     for passage in under:
         at = next(at for at, above, text in found if (above, text) == (lead, passage))
@@ -292,7 +296,7 @@ def test_the_request_is_the_last_message_that_asks_something():
 
 def test_a_passage_never_costs_more_than_its_room():
     for room in (60, 200, 700):
-        found = cut_matches.matches(PAGE, 1000, ASK, room)
+        found = _matches(PAGE, 1000, ASK, room)
         assert sum(len(text) + 20 for _, text in found) <= room
 
 

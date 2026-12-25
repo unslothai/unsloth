@@ -42,6 +42,8 @@ _ALWAYS_PINNED = (
     "DATA_DESIGNER_MANAGED_ASSETS_PATH",
 )
 
+_BUILD_THREADS = "CUDA_BINARY_LOADER_THREAD_COUNT"
+
 _PORTABLE_ONLY = ("HF_DATASETS_CACHE", "HF_ASSETS_CACHE", "TORCH_HOME")
 
 _HF_ENV = ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "HUGGINGFACE_HUB_CACHE")
@@ -51,6 +53,10 @@ _HF_ENV = ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "HUGGINGFACE_HUB_CACHE")
 def _clean_env(monkeypatch, tmp_path):
     for key in _ALWAYS_PINNED + _PORTABLE_ONLY + _HF_ENV:
         monkeypatch.delenv(key, raising = False)
+    # Set, then removed: monkeypatch then also undoes what the code under test writes.
+    monkeypatch.setenv(_BUILD_THREADS, "")
+    monkeypatch.delenv(_BUILD_THREADS)
+    monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
     for key in ("UNSLOTH_HOME", "UNSLOTH_PORTABLE", "STUDIO_HOME"):
         monkeypatch.delenv(key, raising = False)
     for key in ("TRITON_HOME", "TRITON_OVERRIDE_DIR"):
@@ -1822,3 +1828,103 @@ def test_a_file_where_the_config_dir_belongs_declines_the_pin_on_windows_too(mon
     empty.mkdir()
     assert sr._nothing_at(empty / "matplotlibrc") is True
     assert sr._nothing_at(tmp_path / "never" / "created" / "matplotlibrc") is True
+
+
+def _machine(
+    monkeypatch,
+    cpus,
+    quota = None,
+    platform = "linux",
+):
+    import utils.cpu_threads as threads
+
+    monkeypatch.setattr(threads, "_usable_cpus", lambda: cpus)
+    monkeypatch.setattr(threads, "_cpu_quota_cpus", lambda: quota)
+    monkeypatch.setattr(threads.sys, "platform", platform)
+    return threads
+
+
+@pytest.mark.parametrize(
+    ("cpus", "quota", "expected"),
+    [
+        (12, None, "8"),
+        (64, None, "8"),
+        (8, None, "3"),
+        (6, None, "2"),
+        (4, None, "2"),
+        (3, None, None),
+        (1, None, None),
+        (64, 6, "2"),
+        (64, 1, None),
+    ],
+)
+def test_the_driver_builds_gpu_code_on_several_threads(monkeypatch, cpus, quota, expected):
+    _machine(monkeypatch, cpus, quota)
+
+    _load_storage_roots()._setup_cache_env()
+
+    assert os.environ.get(_BUILD_THREADS) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "1", "16"])
+def test_a_users_own_gpu_code_thread_count_wins(monkeypatch, value):
+    _machine(monkeypatch, 12)
+    monkeypatch.setenv(_BUILD_THREADS, value)
+
+    _load_storage_roots()._setup_cache_env()
+
+    assert os.environ[_BUILD_THREADS] == value
+
+
+def test_a_blank_gpu_code_thread_count_counts_as_unset(monkeypatch):
+    _machine(monkeypatch, 12)
+    monkeypatch.setenv(_BUILD_THREADS, " ")
+
+    _load_storage_roots()._setup_cache_env()
+
+    assert os.environ[_BUILD_THREADS] == "8"
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected"), [("3", "3"), ("1", None), ("32", "8"), ("junk", "8")]
+)
+def test_the_studio_cpu_limit_also_caps_the_gpu_code_threads(monkeypatch, limit, expected):
+    _machine(monkeypatch, 12)
+    monkeypatch.setenv("UNSLOTH_CPU_THREADS", limit)
+
+    _load_storage_roots()._setup_cache_env()
+
+    assert os.environ.get(_BUILD_THREADS) == expected
+
+
+def test_a_mac_gets_no_gpu_code_thread_count(monkeypatch):
+    threads = _machine(monkeypatch, 12, platform = "darwin")
+    env = {}
+
+    assert threads.seed_cuda_build_threads(env) is None
+    assert env == {}
+
+
+def test_a_failed_cpu_count_does_not_stop_the_start(monkeypatch, tmp_path):
+    threads = _machine(monkeypatch, 12)
+
+    def unreadable():
+        raise OSError("no CPU count")
+
+    monkeypatch.setattr(threads, "_usable_cpus", unreadable)
+
+    _load_storage_roots()._setup_cache_env()
+
+    assert _BUILD_THREADS not in os.environ
+    assert os.environ["CUDA_CACHE_PATH"] == str(tmp_path / "studio" / "cache" / "cuda")
+
+
+@pytest.mark.parametrize("entry", ["run.py", "main.py"])
+def test_both_start_paths_seed_the_caches_before_torch(entry):
+    source = (Path(_BACKEND_DIR) / entry).read_text(encoding = "utf-8")
+    call = "        setup_cache_env()" if entry == "run.py" else "    _setup_cache_env()"
+    before = source[: source.index(call)]
+
+    assert not [
+        line for line in before.splitlines() if line.startswith(("import torch", "from torch"))
+    ]

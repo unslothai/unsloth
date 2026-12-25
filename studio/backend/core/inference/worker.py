@@ -1174,6 +1174,22 @@ class _Stops:
         return self._ledger is not None and self._ledger.snapshot(self._written)[1] is not None
 
 
+class _RequestStop:
+    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill."""
+
+    def __init__(self, cancel_event):
+        self._cancel_event = cancel_event
+        self._stopped = False
+
+    def is_set(self) -> bool:
+        if not self._stopped and self._cancel_event.is_set():
+            self._stopped = True
+        return self._stopped
+
+    def set(self) -> None:
+        self._stopped = True
+
+
 class _StopWhileItRuns:
     def __init__(self, cancel_event, stops, request_id: str):
         self._cancel_event = cancel_event
@@ -1333,6 +1349,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
         "response_format",
         "reasoning_is_extracted",
         "forced_tools",
+        "thought_goes_on",
     ):
         if gated in cmd and _backend_declares(backend, gated):
             gen_kwargs[gated] = cmd[gated]
@@ -1353,7 +1370,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
 
 def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """cancel_event is polled between tokens, never during prefill; batching passes a record plus the shared event, one-at-a-time the shared event alone."""
+    """cancel_event is polled between tokens, never during prefill; batching passes a _StopWhileItRuns, one-at-a-time a _RequestStop."""
     request_id = cmd.get("request_id", "")
     # Scoped to this request: cleared when it ends.
     frames = bool(cmd.get("diffusion_frames")) and hasattr(backend, "diffusion_frame_sink")
@@ -2896,7 +2913,7 @@ def run_inference_process(
                 # Re-check drain after the clear: the parent sets drain_event then cancel_event, so a skip here avoids running the outgoing model and stalling the switch.
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
-                _dispatch_generate(backend, cmd, resp_queue, cancel_event)
+                _dispatch_generate(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "count_tokens":
                 _handle_count_tokens(backend, cmd, resp_queue)
@@ -2921,11 +2938,11 @@ def run_inference_process(
             elif cmd_type == "generate_audio":
                 if not _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
                     continue
-                _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "generate_audio_input":
                 cancel_event.clear()
-                _handle_generate_audio_input(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio_input(backend, cmd, resp_queue, _RequestStop(cancel_event))
 
             elif cmd_type == "unload":
                 _handle_unload(backend, cmd, resp_queue)

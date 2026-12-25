@@ -128,7 +128,13 @@ import {
 } from "@/hooks/use-host-class";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
-import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import {
+  type RestoredRecipe,
+  pickKeepsRestored,
+  recipeModelReloadNote,
+  recipeModelToReload,
+  restoredModelLanded,
+} from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
   activePrecisionDenials,
@@ -451,6 +457,7 @@ import {
 import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
+import { controlnetFitNote } from "./lib/controlnet-note";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
   JSON_CAPTION_GUIDE_URL,
@@ -2008,9 +2015,11 @@ export function ImagesPage({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   // The recipe the last pick applied, so a load that reveals the family can replace a fallback.
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
+  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
   // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
     pickDefaults.current = null;
     // Equality alone cannot tell "nobody touched this" from "the user chose the same number": a
@@ -2468,6 +2477,7 @@ export function ImagesPage({
     status?.resolved?.transformer_quant?.source,
   ]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
+    restoredRecipe.current = null;
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
@@ -2499,6 +2509,7 @@ export function ImagesPage({
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -2508,8 +2519,15 @@ export function ImagesPage({
       pickRecipeSuperseded.current = () => imageFormClaimId() !== claimedAt;
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
       const recommended = defaultsFor(recipeKey);
-      pickDefaults.current = recommended;
       setPendingModelDefaults(recommended);
+      if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
+        // Nor may an earlier pick's rollback land on it.
+        pickRecipeSuperseded.current = () => true;
+        pickDefaults.current = null;
+        heldLoraRecipe.current = null;
+        return;
+      }
+      pickDefaults.current = recommended;
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
@@ -2661,6 +2679,7 @@ export function ImagesPage({
   // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);
   const controlnetCapable = !external && controlnetSupported;
+  const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
   const controlnetEngaged =
     controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
@@ -2669,7 +2688,9 @@ export function ImagesPage({
   const guidanceFixed = !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = !external && status?.loaded === true ? maxStepsFor(status.family) : null;
   useEffect(() => {
-    if (maxSteps !== null && steps > maxSteps) setSteps(maxSteps);
+    if (maxSteps === null || steps <= maxSteps) return;
+    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
+    setSteps(maxSteps);
   }, [maxSteps, steps]);
   const effectiveGuidance = guidanceFixed
     ? (status?.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
@@ -3249,6 +3270,9 @@ export function ImagesPage({
       });
       return false;
     }
+    restoredRecipe.current = null;
+    // Newer than a pick still loading, whose defaults and rollback must not land on it.
+    if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = image.model_kind === "connection";
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
@@ -3365,6 +3389,7 @@ export function ImagesPage({
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
+      restoredRecipe.current = { recipe: image, step: "waiting" };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
@@ -3834,6 +3859,13 @@ export function ImagesPage({
           loaded.generation_defaults,
         );
         pickDefaults.current = null;
+        const restored = restoredRecipe.current;
+        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
+          restoredRecipe.current = null;
+          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
+          // Its LoRAs are this family's, so the family change must not drop them.
+          prevLoraFamilyRef.current = loaded.family ?? null;
+        } else if (restored?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
@@ -5548,6 +5580,7 @@ export function ImagesPage({
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
       setQuant(null);
+      restoredRecipe.current = null;
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // Sent with the load: an int8 / fp8 build takes adapters only at load time and refuses one picked after.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
@@ -7878,10 +7911,12 @@ export function ImagesPage({
                       {availableControlNets.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.display_name}
+                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                   {controlnetId && (
                     <>
                       <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />

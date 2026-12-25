@@ -229,6 +229,7 @@ def test_golden_moved_cells_are_exactly_the_measured_scope():
 
 def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
     """UNSLOTH_MOE_PROMPT_GROUP_BATCH=0 relaunches each moved cell with the default batch and nothing else changed."""
+    H.needs_fork()
     golden = _golden()
     out = tmp_path / "plan.json"
     env = dict(
@@ -240,6 +241,7 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -399,6 +401,7 @@ def test_golden_mmap_moved_cells_are_exactly_the_measured_scope():
 
 
 def _run_cells(tmp_path, cells, switch_env):
+    H.needs_fork()
     out = tmp_path / "plan.json"
     env = dict(
         os.environ,
@@ -409,6 +412,7 @@ def _run_cells(tmp_path, cells, switch_env):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

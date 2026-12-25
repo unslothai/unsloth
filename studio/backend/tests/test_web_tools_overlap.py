@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -376,7 +377,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 b"<html><body><main><h1>Page</h1><p>" + b"word " * 80 + b"</p></main></body></html>"
             )
             if host.startswith("pdf"):
-                content_type, body = "application/pdf", b"%PDF-1.4\n" + b"0" * 64
+                content_type, body = "application/pdf", b"%PDF-1.4\n" + host.encode() + b"0" * 64
             if host.startswith("links"):
                 links = b"".join(
                     b'<li><a href="/docs/' + b"section-%d/" % i * 12 + b'">part</a></li>'
@@ -415,6 +416,7 @@ def local_sites(monkeypatch):
 
     monkeypatch.setattr(tools, "_validate_and_resolve_host", resolve)
     monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict(), raising = False)
     yield server.server_address[1]
     server.shutdown()
     server.server_close()
