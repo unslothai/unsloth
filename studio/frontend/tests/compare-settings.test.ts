@@ -570,6 +570,38 @@ test("two panes on one model save the sampling each ran with", async () => {
   assert.deepEqual(PANES.map((row) => threadRows.rows.get(row)?.temperature), [0.6, 0.7]);
 });
 
+test("a prompt first set after both panes ran keeps the sampling each ran with", async () => {
+  const page = await start("compare-ran-unchanged");
+  page.load(QWEN);
+  think(page, true);
+  page.openCompare("pair");
+  page.makeRows("pair");
+  PANES.forEach((row, index) => {
+    think(page, index === 0);
+    page.compare.withCompareSettings(page.newChat(), "pair", index ? "model2" : "model1", row);
+  });
+  page.type(FRENCH);
+  await settle();
+  const saved = PANES.map((row) => threadRows.rows.get(row)).map((row) => [row?.systemPrompt, row?.temperature]);
+  assert.deepEqual(saved, [[FRENCH, 0.6], [FRENCH, 0.7]]);
+});
+
+test("a pane another tab ran with another model keeps that model when the prompt is changed here", async () => {
+  const page = await start("compare-model-elsewhere");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  page.runs("pair");
+  await settle();
+  const elsewhere = { temperature: 1, topK: 64, compare: { ...(threadRows.rows.get(PANES[0])?.compare as object), model: B } };
+  threadRows.rows.set(PANES[0], { ...threadRows.rows.get(PANES[0]), ...elsewhere });
+  await page.compare.refreshCompareSettings("pair");
+  page.type("typed later");
+  await settle();
+  const { systemPrompt, temperature, topK, compare } = threadRows.rows.get(PANES[0]) ?? {};
+  assert.deepEqual([systemPrompt, temperature, topK, (compare as { model?: string }).model], ["typed later", 1, 64, B]);
+});
+
 const turns = async () => {
   for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 };

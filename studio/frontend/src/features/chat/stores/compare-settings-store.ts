@@ -229,12 +229,15 @@ export function withCompareSettings<T extends ChatRuntime>(
   if (pairId === openId) useCompareSettingsStore.setState({ pane });
   const own = byPair[pairId];
   const ran = { ...run, params: paramsIn(run, own) };
-  if (threadId !== undefined) rows.get(pairId)?.set(threadId, run.params.checkpoint);
-  if (own) noteRun(run, pairId, own, threadId);
+  if (threadId !== undefined) {
+    rows.get(pairId)?.set(threadId, run.params.checkpoint);
+    recommendedByRow.set(threadId, pick(recommendation(run), RECOMMENDED_SAMPLING_KEYS));
+  }
+  if (own) noteRun(run, pairId, own);
   return ran;
 }
 
-function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings, rowId: string | undefined): void {
+function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
   const { checkpoint } = run.params;
   const model = recommendation(run);
   const { values, recommended } = modelSettings(run, own);
@@ -246,7 +249,6 @@ function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings, rowId: 
   const follows = RECOMMENDED_SAMPLING_KEYS.filter(
     (key) => recommended.includes(key) || (unpinned.includes(key) && values[key] === model[key]),
   );
-  if (rowId !== undefined) recommendedByRow.set(rowId, pick(model, RECOMMENDED_SAMPLING_KEYS));
   put(pairId, {
     ...own,
     models: { ...own.models, [checkpoint]: { values: without(values, follows), recommended: follows } },
@@ -468,7 +470,10 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
     savedRows.delete(id);
     // Otherwise it ran during the read, which is newer.
     if (recommendedByRow.get(id) === noted[index]) {
-      recallRecommended(id, modelByRow(pairId).get(id), read[index]?.settings);
+      const settings = read[index]?.settings;
+      const models = modelByRow(pairId);
+      models.set(id, (settings as CompareRow | null | undefined)?.compare?.model ?? models.get(id));
+      recallRecommended(id, models.get(id), settings);
     }
   });
   const here = useCompareSettingsStore.getState().byPair[pairId];
