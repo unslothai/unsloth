@@ -4672,7 +4672,7 @@ def _shared_with_columns(
 
     bases = tuple(sp[0] for sp in splits)
     recs = [_swapped_rec(m) for m in bases]
-    if any(r is None for r in recs) or x.dtype != torch.bfloat16 or not x.is_cuda:
+    if any(r is None for r in recs) or x.dtype != torch.bfloat16 or not _lora_columns.on_card(x):
         return None
     if x.numel() < _MIN_ROWS * x.shape[-1]:
         return None

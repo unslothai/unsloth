@@ -40,6 +40,10 @@ def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
+def on_card(x: Any) -> bool:
+    return x.is_cuda
+
+
 class Group:
     """LoRA layers that read one input. ``aq`` [P, K] int8, ``beta`` / ``part`` / ``index`` [P], ``scales`` [S]: column j is
     ``floor((rint((codes . aq[j]) * beta[j] * scales[index[j]]) + part[j]) / copies)``."""
@@ -222,13 +226,14 @@ def quantize(
         _CODES_RMS * math.sqrt(a.shape[1]) * norm
     )  # p = 127 for a row of codes parallel to a
     lo = bs.abs().amax(0) / 127.0
-    least = max(1, math.ceil(float((lo / hi).max()) - 1e-9))
+    # a strong adapter needs more columns once a row at 60 degrees to a would pass 127
+    least = max(1, math.ceil(float((lo / hi).max()) / 2 - 1e-9))
     if least > MAX_COPIES:
         return None
     copies = max(least, copies or 1)
     # p and q take the same error: rms(q) = rms(p), with rows four times as parallel to a as random ones
     want = (bs.pow(2).mean(0).sqrt() / (4.0 * _CODES_RMS * norm)).sqrt()
-    alpha = torch.minimum(torch.maximum(want, lo), hi * copies).clamp_min(1e-30)
+    alpha = torch.maximum(torch.minimum(want, hi * copies), lo).clamp_min(1e-30)
     q = (bs / alpha[None]).round().clamp(-127, 127)
     # p = (codes . a) * strength * alpha
     beta = (top / 127.0 * alpha).float()
@@ -430,7 +435,7 @@ def forward(layer: Any, x: Any) -> Any:
     from . import diffusion_int8_gemm as gemm
 
     group = group_of((layer,))
-    if group is None or x.dtype != torch.bfloat16 or not x.is_cuda:
+    if group is None or x.dtype != torch.bfloat16 or not on_card(x):
         return None
     base = gemm.lora_base(layer)
     rec = gemm._swapped_rec(base)
@@ -541,27 +546,24 @@ def _refresh_merged(transformer: Any) -> None:
     from . import diffusion_flux_convrot_fused as flux
 
     for m in transformer.modules():
-        for key in (flux._QKV_ATTR,):
-            held = m.__dict__.get(key)
-            if held and (group := held[0].__dict__.get(REC)) is not None:
-                w = _joined([weight_of(group, p) for p in held[:3]])
-                rows = held[3]
-                if w is None:
-                    m.__dict__.pop(key)
-                    continue
-                group.merged = w
-                m.__dict__[key] = (*held[:3], (w[:, : group.k], *rows[1:]))
-        if step.REC in m.__dict__:
-            attn = m.attn
-            group = attn.to_q.__dict__.get(REC)
-            if group is None and all(REC not in p.__dict__ for p in step._layers(m)):
-                continue
-            if (
-                group is None
-                or m.ff.linear_in.__dict__.get(REC) is not group
-                or (step.REC_QKV in m.__dict__ and group.merged is None)
-            ):
-                step.drop(m)
+        held = m.__dict__.get(flux._QKV_ATTR)
+        group = held[0].__dict__.get(REC) if held else None
+        if group is None:
+            continue
+        group.merged = _joined([weight_of(group, p) for p in held[:3]])
+        if group.merged is None:
+            m.__dict__.pop(flux._QKV_ATTR)
+        else:
+            m.__dict__[flux._QKV_ATTR] = (*held[:3], (group.merged[:, : group.k], *held[3][1:]))
+    for m in transformer.modules():
+        if step.REC not in m.__dict__:
+            continue
+        layers = step._layers(m)
+        group = layers[0].__dict__.get(REC)
+        if group is None and all(REC not in p.__dict__ for p in layers):
+            continue
+        if group is None or layers[3].__dict__.get(REC) is not group or group.merged is None:
+            step.drop(m)
 
 
 def _joined(ws: list) -> Any:
