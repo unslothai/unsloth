@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 # The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
@@ -18,6 +20,8 @@ from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
 
 logger = get_logger(__name__)
+
+_REPO_ID_RE = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 
 # the image family whose pipeline loads a separate encoder repo its own directory cannot hold
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
@@ -215,7 +219,11 @@ def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dict[str, Any]:
+def _pick_card_rule(
+    owner: Optional[str],
+    pick: Optional[MediaModelPick],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     if pick is None:
         return {}
     from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
@@ -231,6 +239,8 @@ def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dic
             fam = detected_image_family(pick)
     except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
         return {}
+    if settings:
+        pick = SimpleNamespace(**vars(pick), **settings)
     return card_rule(pick, fam) if fam is not None else {}
 
 
@@ -248,8 +258,11 @@ def plan_gpu_ordinal(
         return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
-    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
+def catalog_gpu_ranker(
+    settings: Optional[dict[str, Any]] = None,
+) -> Callable[[str, Optional[MediaModelPick]], Optional[int]]:
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device).
+    ``settings``: the load settings :func:`card_rule` reads, for a pick made on a page."""
     pinned, ordinal = planned_gpu_ordinal()
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
@@ -270,8 +283,8 @@ def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
         pass
     ranked: dict[tuple, Optional[int]] = {}
 
-    def rank(owner: str, pick: MediaModelPick) -> Optional[int]:
-        rule = _pick_card_rule(owner, pick)
+    def rank(owner: str, pick: Optional[MediaModelPick]) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick, settings)
         key = tuple(sorted(rule.items()))
         if key not in ranked:
             with upcoming_load_budget():
@@ -279,6 +292,33 @@ def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
         return ranked[key]
 
     return rank
+
+
+def load_cards(
+    owner: str,
+    models: list[str],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict:
+    """The card an Automatic load of each list row takes, as ``/api/system`` numbers them: ``card`` for a model of
+    unknown size, ``cards`` only for the rows that go elsewhere. A GGUF repo is asked about its 4-bit file. ``card``
+    None = unknown, the lists keep their own rule."""
+    from core.inference.diffusion_device import physical_gpu_id_for_ordinal
+    from utils.hardware import hardware as hw
+
+    if hw.IS_ROCM or not hw._cuda_order_matches_smi():
+        return {"card": None, "cards": {}}
+    rank = catalog_gpu_ranker(settings)
+    # None is the current device, which is ordinal 0.
+    card = physical_gpu_id_for_ordinal(rank(owner, None) or 0)
+    cards: dict[str, int] = {}
+    for repo in models if card is not None else ():
+        if not _REPO_ID_RE.fullmatch(repo):
+            continue
+        file = f"{repo.split('/')[-1]}-Q4_K_M.gguf" if repo.lower().endswith("-gguf") else None
+        index = physical_gpu_id_for_ordinal(rank(owner, MediaModelPick(repo, repo, file)) or 0)
+        if index is not None and index != card:
+            cards[repo] = index
+    return {"card": card, "cards": cards}
 
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
@@ -576,4 +616,5 @@ __all__ = [
     "planned_gpu_ordinal",
     "planners_for",
     "catalog_gpu_ranker",
+    "load_cards",
 ]

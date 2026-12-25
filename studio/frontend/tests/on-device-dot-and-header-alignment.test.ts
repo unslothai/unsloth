@@ -262,13 +262,13 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "and none takes its probe state either",
   );
   assert.equal(
-    PICKERS.split("gpuGb={expanderGpuGb}").length - 1,
+    PICKERS.match(/gpuGb=\{mediaGpuGb\((entry\.id|entry\.repoId|c\.repo_id|id)\) \?\? expanderGpuGb\}/g)?.length,
     6,
     "four expanders and the two quant rows beside them",
   );
   // The memoized On Device rows' two expanders take the same figure through one props object.
   assert.ok(PICKERS.includes("gpuGb: expanderGpuGb,"));
-  assert.equal(PICKERS.split("gpuGb={expander.gpuGb}").length - 1, 2);
+  assert.equal(PICKERS.split(" ?? expander.gpuGb}").length - 1, 2);
   assert.ok(
     HUB_CARD.includes(
       "const showFitInfo = !mediaRuntime && (Boolean(gpuGb) || Boolean(systemRamGb));",

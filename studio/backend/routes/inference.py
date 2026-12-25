@@ -94,7 +94,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -59073,6 +59073,34 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     )
     if reason and _has_active_loras(request.loras):
         raise HTTPException(status_code = 400, detail = reason)
+
+
+class MediaLoadCardsRequest(BaseModel):
+    kind: Literal["image", "video"]
+    models: list[str] = Field(default_factory = list, max_length = 1000)
+    transformer_quant: Optional[str] = Field(None, max_length = 64)
+    text_encoder_quant: Optional[str] = Field(None, max_length = 64)
+    speed_mode: Optional[str] = Field(None, max_length = 64)
+
+
+@studio_router.post("/media/load-cards")
+async def media_load_cards(
+    request: MediaLoadCardsRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Which card an Automatic load of each Images / Video list row takes, for the lists' size labels."""
+
+    def _cards() -> dict:
+        from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+        from core.inference.media_locality import load_cards
+        from utils.torch_warmup import gate_torch_stack_import
+
+        gate_torch_stack_import("media model list", logger)
+        settings = request.model_dump(
+            include = {"transformer_quant", "text_encoder_quant", "speed_mode"}
+        )
+        return load_cards(VIDEO if request.kind == "video" else DIFFUSION, request.models, settings)
+
+    return await asyncio.to_thread(_cards)
 
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
