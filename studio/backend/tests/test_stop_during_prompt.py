@@ -186,6 +186,7 @@ def test_a_stop_is_known_by_name_before_the_shared_event_says_so():
 
 @pytest.mark.parametrize("command", ["generate", "generate_audio_input", "generate_audio"])
 def test_the_worker_hears_a_stop_that_only_the_ledger_holds(monkeypatch, command):
+    pytest.importorskip("transformers")
     from loggers.config import LogConfig
     from utils.hardware import hardware
 
