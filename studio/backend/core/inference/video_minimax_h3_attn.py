@@ -635,6 +635,17 @@ _VIDEO_RACE_STORE = CardStore(
     "h3_rocm_video_attn",
     ("video_minimax_h3_attn.py", "diffusion_attention.py", *_i8.PERSIST_SOURCES),
     extra = _video_race_extra,
+    quant_sources = False,
+    roots = {
+        "video_minimax_h3_attn.py": ("_stored_video_race", "_video_race_ms", "_video_dispatch"),
+        # what Studio puts in front of diffusers' native and flash attention on Radeon
+        "diffusion_attention.py": (
+            "_install_contiguous_native",
+            "install_rocm_contiguous_kv",
+            "_install_rocm_flash_dispatch_guard",
+        ),
+        **_i8.PERSIST_ROOTS,
+    },
 )
 
 

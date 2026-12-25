@@ -663,6 +663,16 @@ def install(
         return 0
 
 
+def _incumbent_call(original: Any, backend: Any) -> Any:
+    """The incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)."""
+
+    def run(q: Any, k: Any, v: Any) -> Any:
+        out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
+        return out if out is not None else original(q, k, v, backend = backend)
+
+    return run
+
+
 def _race_wins(
     device: Any, dtype: Any, heads: int, head_dim: int, incumbent: Any, name: str, tokens: int
 ) -> bool:
@@ -1140,17 +1150,7 @@ def _install(
         if head_dim is None:
             continue
         incumbent = proc._attention_backend
-
-        def run(
-            q: Any,
-            k: Any,
-            v: Any,
-            backend: Any = incumbent,
-        ) -> Any:
-            # the incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)
-            out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
-            return out if out is not None else original(q, k, v, backend = backend)
-
+        run = _incumbent_call(original, incumbent)
         floors: dict = {}
         impl = None
         for card in cards:
