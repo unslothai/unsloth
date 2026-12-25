@@ -1703,6 +1703,17 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
+    """fully_shard, whose FSDP<cls> then names the model's own file instead of torch's: code that finds a model's
+    helpers by its class (the router loss of packed MoE rows, masks) looks there."""
+    sharded = _fully_shard_class(fully_shard, module, **kwargs)
+    for m in module if isinstance(module, (list, tuple)) else (module,):
+        cls = type(m)
+        if cls.__name__.startswith("FSDP") and len(cls.__mro__) > 2:
+            cls.__module__ = cls.__mro__[2].__module__  # FSDP<cls>, FSDPModule, <cls>
+    return sharded
+
+
+def _fully_shard_class(fully_shard, module, **kwargs):
     """fully_shard, retrying with an ABC-compatible FSDPModule for ABC-derived models on torch builds where the
     dynamic `FSDP<cls>` subclass hits a metaclass conflict (verl `maybe_patch_fsdp_module`)."""
     try:
