@@ -12,12 +12,15 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from core.inference import diffusion_gguf_compile as gguf_compile
 from core.inference import diffusion_gguf_int8 as gi8
 from core.inference import diffusion_gguf_w8a8 as w8a8
+from core.inference import diffusion_native_w8a8_cuda as native
 from core.inference import diffusion_native_w8a8_rdna as rdna
 from core.inference import media_row_speed as speed
 from core.inference import rocm_bf16
 from core.inference.diffusion_families import detect_family
+from core.inference.diffusion_speed import rocm_compile_switched_off
 
 _CATALOG = (
     Path(__file__).resolve().parents[2]
@@ -75,23 +78,23 @@ def test_t4_other_radeons_and_a_switched_off_kernel_keep_the_old_labels(monkeypa
     assert speed.slow_media_rows(_target()) == {}
 
 
+def _kernels_on(backend):
+    """What the kernels' own modules say about the environment."""
+    if not gguf_compile._enabled(gguf_compile._ENV_COMPILE_DEQUANT):
+        return False
+    if backend == "rocm":
+        return not (rdna.rdna_triton_disabled() or rocm_compile_switched_off(_target("rocm")))
+    return not native.eager_disabled() and all(native.load_switches())
+
+
 @pytest.mark.parametrize(
-    "backend, switch",
-    [
-        ("cuda", "UNSLOTH_DIFFUSION_INT8_GEMM"),
-        ("cuda", "UNSLOTH_NATIVE_INT8_EAGER"),
-        ("cuda", "UNSLOTH_NATIVE_INT8_GEMM"),
-        ("cuda", "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"),
-        ("rocm", "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"),
-        ("rocm", "UNSLOTH_DIFFUSION_ROCM_COMPILE"),
-        ("rocm", rdna.RDNA_TRITON_ENV),
-    ],
+    "backend, switch", [(b, name) for b, names in speed.SWITCHES.items() for name in names]
 )
 def test_any_switch_that_stops_the_kernels_brings_the_old_labels_back(monkeypatch, backend, switch):
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1151")
-    assert speed.slow_media_rows(_target(backend))
+    assert _kernels_on(backend) and speed.slow_media_rows(_target(backend))
     monkeypatch.setenv(switch, "0")
-    assert speed.slow_media_rows(_target(backend)) == {}
+    assert not _kernels_on(backend) and speed.slow_media_rows(_target(backend)) == {}
 
 
 def test_every_listed_gguf_with_int8_kernels_is_asked_about():

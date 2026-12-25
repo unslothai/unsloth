@@ -7,6 +7,7 @@ here keeps the list's own rule: a GGUF beside a 16-bit row is slow, anything els
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import Any
 
@@ -30,6 +31,20 @@ RYZEN_AI_MAX_FAMILIES = frozenset(
 )
 # NVIDIA only: RTX 3090 9.1 to 10.0 s against 4.4 with the GGUF and 3.2 with the INT8 file.
 SLOW_BNB_ROWS = {"unsloth/Z-Image-Turbo-unsloth-bnb-4bit": "unsloth/Z-Image-Turbo-GGUF"}
+
+# Off in any of these stops the compiled unpacking or the INT8 multiply. Names only: their modules import Triton.
+_COMPILE_DEQUANT = "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"
+SWITCHES = {
+    "cuda": (
+        _COMPILE_DEQUANT,
+        "UNSLOTH_DIFFUSION_INT8_GEMM",
+        "UNSLOTH_DIFFUSION_INT8_ROTQUANT",
+        "UNSLOTH_NATIVE_INT8_ROTQ",
+        "UNSLOTH_NATIVE_INT8_EAGER",
+        "UNSLOTH_NATIVE_INT8_GEMM",
+    ),
+    "rocm": (_COMPILE_DEQUANT, "UNSLOTH_DIFFUSION_ROCM_COMPILE", "UNSLOTH_NATIVE_INT8_RDNA_TRITON"),
+}
 
 
 @lru_cache(maxsize = None)
@@ -70,19 +85,10 @@ def _video_gguf_keeps_up(repo: str, target: Any) -> bool:
 
 
 def _switched_off(target: Any) -> bool:
-    """An environment switch keeps the packed GGUF multiply or its compiled unpacking off on this card."""
-    from . import diffusion_gguf_compile
-
-    if not diffusion_gguf_compile._enabled(diffusion_gguf_compile._ENV_COMPILE_DEQUANT):
-        return True
-    if getattr(target, "backend", None) == "rocm":
-        from .diffusion_native_w8a8_rdna import rdna_triton_disabled
-        from .diffusion_speed import rocm_compile_switched_off
-        return rdna_triton_disabled() or rocm_compile_switched_off(target)
-    from . import diffusion_native_w8a8_cuda
-
-    return diffusion_native_w8a8_cuda.eager_disabled() or not all(
-        diffusion_native_w8a8_cuda.load_switches()
+    switches = SWITCHES.get(getattr(target, "backend", None), ())
+    return any(
+        (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
+        for name in switches
     )
 
 
