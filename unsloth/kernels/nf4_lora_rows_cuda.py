@@ -548,6 +548,9 @@ def _checked(X, row_tiles, W, quant_state, A, B, scale, bias):
         or W.numel() * 2 != N * K
         or W.data_ptr() & 15
         or not isinstance(tensors[0], torch.Tensor)
+        or not tensors[0].is_contiguous()
+        or (tensors[1] is None and tensors[0].dtype is not torch.float32)
+        or not (W.is_contiguous() or W.t().is_contiguous())
         or not isinstance(tensors[4], torch.Tensor)
         or (tensors[1] is not None and not isinstance(tensors[3], torch.Tensor))
         or any(t is not None and t.device != device for t in tensors)

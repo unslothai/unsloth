@@ -141,6 +141,23 @@ def test_the_kept_launch_is_not_copied():
 
 
 @needs_gpu
+def test_a_part_of_a_fused_weight_with_plain_scales(everywhere):
+    """vLLM: q, k and v are parts of one buffer, their scales are unpacked, the weight comes transposed."""
+    dtype = _dtypes()[-1]
+    a, b = _weight(64, 128, False, dtype), _weight(192, 128, False, dtype)
+    fused = torch.cat([a.data.reshape(-1), b.data.reshape(-1)])
+    state = copy.copy(b.quant_state)
+    state.absmax = torch.cat([a.quant_state.absmax, b.quant_state.absmax])[128:]
+    X = torch.randn(12, 128, device = "cuda", dtype = dtype)
+    part = fused[64 * 64 :].reshape(192, 64).t()
+    got = L.nf4_lora_linear(X, part, state, None, None, 0.0)
+    assert torch.equal(got, L.nf4_lora_linear(X, b, b.quant_state, None, None, 0.0))
+    state.absmax = state.absmax.half()  # not the scales the kernel reads
+    assert L.nf4_lora_linear(X, part, state, None, None, 0.0) is None
+    assert everywhere() == {"calls": 2, "refused": 1}
+
+
+@needs_gpu
 def test_rows_that_lie_apart_and_an_output_buffer(everywhere):
     w = _weight(256, 128, True, torch.float16)
     wide = torch.randn(4, 1, 300, device = "cuda", dtype = torch.float16)
