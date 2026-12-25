@@ -508,7 +508,7 @@ _MLX_RUNTIME_REQUIREMENTS: tuple[str, ...] = (
     "platformdirs>=4,<5",
     "toml>=0.10.2,<1",
 )
-# Pillow 13.0.0 breaks every mflux 0.22 import (PIL._typing), so it is refused here, not at load.
+# Pillow 13.0.0 breaks every mflux 0.22 import (PIL._typing).
 _MFLUX_022_REQUIREMENT = "pillow>=12.3.0,<13"
 
 

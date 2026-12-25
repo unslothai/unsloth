@@ -419,7 +419,7 @@ def test_an_incompatible_installed_runtime_falls_back(monkeypatch, versions, nee
     "mflux,mlx,pillow",
     [
         ("0.22.0", "0.32.5", "12.3.0"),
-        ("0.24.0", "0.33.0", "12.3.0"),  # not updated yet: the engine keeps working
+        ("0.24.0", "0.33.0", "12.3.0"),
         ("0.24.0", "0.33.0", "13.0.0"),
     ],
 )
