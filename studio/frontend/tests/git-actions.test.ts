@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { type FolderRead, afterFailedRead, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -80,4 +80,18 @@ test("a drafted message loses the model's wrapping and keeps its body", () => {
     ["  ", ""],
   ])
     assert.equal(draftedMessage(reply), message);
+});
+
+test("a failed read keeps the list, or the way to another one", () => {
+  const changes = [{ path: "a.txt", status: "modified" as const }];
+  const data = { repo: true, branch: "topic", base: "main", changes, truncated: false };
+  const last: FolderRead = { projectId: "p", scope: "uncommitted", refresh: "1", data };
+  assert.equal(afterFailedRead(last, "p", "uncommitted"), last);
+  const branch = afterFailedRead(last, "p", "branch");
+  assert.deepEqual(branch, { projectId: "p", scope: "branch", data: { ...data, changes: [] }, failed: true });
+  assert.equal(afterFailedRead(branch, "p", "branch"), branch);
+  for (const other of [null, { ...last, projectId: "q" }]) {
+    const { data: none, failed } = afterFailedRead(other, "p", "uncommitted");
+    assert.deepEqual([none.repo, none.changes, failed], [false, [], true]);
+  }
 });

@@ -161,7 +161,7 @@ studio = [
     "matplotlib==3.10.9",
     # win_arm64 pandas wheels start at 3.0; the 3.11 floor is pandas 3's own requires-python.
     "pandas==2.3.3 ; sys_platform != 'win32' or platform_machine != 'ARM64' or python_version < '3.11'",
-    "pandas>=3.0,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
+    "pandas>=2.3.3,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
     "nest_asyncio==1.6.0",
     "datasets==4.3.0",
     "pyjwt==2.15.1",

@@ -96,7 +96,6 @@ class Harness:
         model = MODEL,
     ):
         self.clock = FakeClock(STEP_S)
-        self.log_path = None
         self.chatter = chatter
         self.fail_every = fail_every
         self.fail_first = fail_first
@@ -210,7 +209,16 @@ class Harness:
         path,
         lines = 20,
     ):
-        self.log_path = path
+        self.iterations += 1
+        assert self.iterations <= MAX_ITERATIONS, (
+            f"readiness loop still running after {self.iterations} passes "
+            f"({self.clock.elapsed:.0f}s of fake clock); its deadline never expires"
+        )
+        if self.chatter:
+            with open(path, "ab") as handle:
+                handle.write(self.chatter(self.iterations).encode())
+        if self.ready_at is not None and self.iterations >= self.ready_at:
+            self.tail = f"{KEY_LINE}Model loaded: {self.model}\n"
         return self.tail
 
     def studio_healthy(
@@ -218,18 +226,7 @@ class Harness:
         base,
         timeout = 3.0,
     ):
-        self.iterations += 1
-        assert self.iterations <= MAX_ITERATIONS, (
-            f"readiness loop still running after {self.iterations} passes "
-            f"({self.clock.elapsed:.0f}s of fake clock); its deadline never expires"
-        )
-        if self.chatter and self.log_path is not None:
-            with open(self.log_path, "ab") as handle:
-                handle.write(self.chatter(self.iterations).encode())
-        if self.ready_at is not None and self.iterations >= self.ready_at:
-            self.tail = f"{KEY_LINE}Model loaded: {self.model}\n"
-            return True
-        return False
+        return "Model loaded:" in self.tail
 
     def start(self):
         return start_cli._start_studio_server(BASE, self.model, start_cli.LoadOptions())[1]
