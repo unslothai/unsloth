@@ -6,6 +6,7 @@ import functools
 import inspect
 import os
 import sys
+import warnings
 
 import pytest
 
@@ -134,3 +135,44 @@ def test_the_class_keeps_its_decorated_forward():
     M._wrap(cls, {})
     assert cls.forward._unsloth_block_original is decorated
     assert inspect.signature(cls.forward) == inspect.signature(decorated)
+
+
+@pytest.mark.parametrize("name", ["own", "transformers"])
+def test_a_layer_called_with_the_old_keyword(monkeypatch, name):
+    decorator = _own_decorator() if name == "own" else _transformers_decorator()
+    if decorator is None:
+        pytest.skip("this transformers has no deprecate_kwarg")
+    M = P._load()
+    P._counted_compile(monkeypatch)
+    torch._dynamo.reset()
+    got = []
+
+    class KeywordDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        @decorator
+        def forward(
+            self,
+            hidden_states,
+            cache = None,
+            **kwargs,
+        ):
+            got.append((cache, sorted(kwargs)))
+            return self.proj(hidden_states)
+
+    M._wrap(KeywordDecoderLayer, {})
+    layer, value, x = KeywordDecoderLayer(), object(), torch.randn(1, 6, 8)
+    for mode in (layer.train(), layer.eval()):
+        for old in ({"past_key_values": value}, {"past_key_values": object(), "cache": value}):
+            got.clear()
+            with pytest.warns(
+                FutureWarning, match = "`past_key_values` is deprecated.*Use `cache` instead"
+            ):
+                mode(x, **old)
+            assert got == [(value, [])]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        layer(x, cache = value)
+    torch._dynamo.reset()

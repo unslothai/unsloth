@@ -120,7 +120,10 @@ def test_layers_without_a_replay_state_keep_their_trial(monkeypatch, checkpoint)
 
 def test_packed_gguf_layers_use_the_graph_of_the_trial(monkeypatch):
     # gguf_packed mirrors unsloth_zoo's marker into a flag of its own that its compiled Linears read.
-    gguf = pytest.importorskip("unsloth.models.gguf_packed")
+    try:
+        from unsloth.models import gguf_packed as gguf
+    except ImportError as e:
+        pytest.skip(f"unsloth does not import here: {e}")
     if not gguf._mirror_checkpoint_recompute():
         pytest.skip("unsloth_zoo has no recompute marker")
     monkeypatch.setattr(

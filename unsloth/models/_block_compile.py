@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 import weakref
 from collections import UserDict
 from collections.abc import Mapping
@@ -6613,11 +6614,20 @@ def _without_deprecated_names(fn):
         fn = inner
 
 
-def _with_new_names(kwargs, renamed):
-    """What deprecate_kwarg does to a call, without its warning."""
+def _with_new_names(
+    kwargs,
+    renamed,
+    name = "forward",
+):
+    """What deprecate_kwarg does to a call that uses an old keyword: warn, and pass the value on under the new one."""
     kwargs = dict(kwargs)
     for old, new in renamed.items():
-        if old in kwargs and new is not None:
+        if old not in kwargs:
+            continue
+        if not torch.compiler.is_compiling():
+            hint = "" if new is None else f" Use `{new}` instead."
+            warnings.warn(f"`{old}` is deprecated for `{name}`.{hint}", FutureWarning, stacklevel = 3)
+        if new is not None:
             value = kwargs.pop(old)
             kwargs.setdefault(new, value)
     return kwargs
@@ -7094,8 +7104,8 @@ def _wrap(
 
     @functools.wraps(decorated)
     def forward(self, hidden_states, *args, **kwargs):
-        if renamed and not renamed.keys().isdisjoint(kwargs):
-            kwargs = _with_new_names(kwargs, renamed)
+        if renamed and any([old in kwargs for old in renamed]):
+            kwargs = _with_new_names(kwargs, renamed, f"{cls.__name__}.forward")
         if _QUIET_STOCK[0]:
             return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
