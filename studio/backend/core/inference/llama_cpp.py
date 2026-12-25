@@ -15381,6 +15381,8 @@ class _PinOptIn:
     # byte strings one of the globs libraries must also contain
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
+    # compute capabilities of the launch's single NVIDIA GPU (89 = RTX 40), like hip_archs; unknown = off
+    cuda_sms: frozenset = frozenset()
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -15930,6 +15932,9 @@ class _PromptFreeFloor(NamedTuple):
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
+    # Only with a build that reads this switch and while it is not turned off, on these compute capabilities (89 = RTX 40).
+    beside: Optional[str] = None
+    cuda_sms: frozenset = frozenset()
 
 
 def _prompt_free_floor_launch(
@@ -15940,6 +15945,11 @@ def _prompt_free_floor_launch(
     if row.linux_only and not _x86_64_linux():
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    if row.beside and (
+        env.get(row.beside, "1") != "1"
+        or _moe_switch(f"UNSLOTH_{row.beside.split('_', 1)[1]}") == "off"
+    ):
         return False
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
@@ -16438,6 +16448,53 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# What prompt groups and recorded CUDA graphs leave free.
+_PROMPT_ROOM_ENVS = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+# The files and micro-batches whose prompts were timed with uploads from RAM on RTX 40 cards, with the MiB both must leave free on
+# cards of 12 to 16 GB: with less a launch can end under 256 MiB.
+_PROMPTS_FROM_RAM = {
+    "qwen4-35b-a3b-ud-q4_k_xl": {"1024": (288, 224), "1536": (384, 384), "2048": (384, 384)},
+    "qwen4-35b-a3b-ud-iq3_xxs": {"1024": (296, 384), "1536": (384, 384)},
+}
+
+
+def _prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[tuple]:
+    """The entry of a launch in the table above: expert cache on, the other experts in pinned host memory."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    room = next((r.get(ubatch) for m, r in _PROMPTS_FROM_RAM.items() if model.startswith(m)), None)
+    return room if _moe_cache_on(cmd, env) and _argv_loads_pinned(cmd, env) else None
+
+
+def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The 24 GB launch, which keeps over 256 MiB free by itself."""
+    return _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "2048" and bool(
+        _prompts_from_ram(cmd, env)
+    )
+
+
+def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A smaller card's launch, only where it leaves the room of the table."""
+    need = _prompts_from_ram(cmd, env)
+    try:
+        return need is not None and all(
+            int(env.get(name) or 0) >= mib for name, mib in zip(_PROMPT_ROOM_ENVS, need)
+        )
+    except ValueError:
+        return False
+
+
+def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A kept expert cache lies too far from the compute memory to be read in place, unless llama.cpp places it."""
+    return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
+
+
+# Logged only by builds that place a kept expert cache close to the compute memory.
+_MOE_CACHE_PLACED_MARKER = (
+    b"the addresses of the MoE cache and of the compute buffer are too far apart"
+)
+
+
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
@@ -16666,6 +16723,29 @@ _PROMPT_FREE_FLOORS = (
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
     ),
+    # The next two only beside the uploads one tensor ahead (RTX 40): without them the 16 GB row read 2.5 to 4% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        384,
+        384,
+        launch = (131072, 1536, "f16", "draft-mtp"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        296,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -16831,6 +16911,8 @@ _PIN_OPT_INS = (
             sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
             if row.graph_reserve_mib
             else (),
+            cuda_sms = row.cuda_sms,
+            markers = (row.beside.encode(),) if row.beside else (),
         )
         for row in _PROMPT_FREE_FLOORS
     ),
@@ -17069,6 +17151,50 @@ _PIN_OPT_INS = (
         when = _kv_lend_draft_launch,
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
+    ),
+    # The experts a prompt needs from RAM are uploaded one tensor ahead, while the GPU computes, and the cached ones are read
+    # where they are. RTX 4090 and 4060 Ti read 8K to 32K prompts 1.11x to 1.23x as fast with both. They take 0 to 40 MiB, so a
+    # launch that ends under 256 MiB free gets neither. Other cards and Windows were not measured.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_prompts_from_ram_24gb,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _prompts_from_ram_with_room,
+        host = _x86_64_linux,
+        free_mib = (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        when = _moe_cache_near_compute,
+        host = _x86_64_linux,
+        cuda_sms = frozenset({89}),
+    ),
+    # A kept cache: 1.03x / 1.03x / 1.02x over the first switch alone (RTX 4060 Ti held to 12 GB).
+    _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        host = _x86_64_linux,
+        cuda_sms = frozenset({89}),
+        markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -17574,6 +17700,7 @@ def _pin_opt_in_env(
     weights_on_cpu: Union[bool, Callable[[], bool]] = False,
     gpu_free_mib: Optional[Sequence[int]] = None,
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
+    cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
 ) -> list:
     """Set in `env` the opt-in switches of `rows` whose gates pass; returns the names set."""
     binary = binary or (cmd[0] if cmd else None)
@@ -17637,6 +17764,10 @@ def _pin_opt_in_env(
             if switch != "on" and row.hip_archs:
                 gfx = hip_arch() if callable(hip_arch) else hip_arch
                 if str(gfx or "").split(":")[0].strip().lower() not in row.hip_archs:
+                    continue
+            if switch != "on" and row.cuda_sms:
+                sm = cuda_sm() if callable(cuda_sm) else cuda_sm
+                if sm not in row.cuda_sms:
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -42003,6 +42134,12 @@ class LlamaCppBackend:
                     return gfx
             return _hip_listed_arch_for_load(cmd[0], env)
 
+        def _pin_cuda_sm() -> Optional[int]:
+            ids = child_gpu_physical_ids
+            if ids is None:
+                ids = tuple(self._cuda_compute_caps())
+            return self._single_cuda_gpu_sm(ids[0]) if len(ids) == 1 else None
+
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
@@ -42028,6 +42165,7 @@ class LlamaCppBackend:
             weights_on_cpu = _pin_weights_on_cpu,
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
             hip_arch = _pin_hip_arch,
+            cuda_sm = _pin_cuda_sm,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None

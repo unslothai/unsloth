@@ -38,6 +38,8 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -60,6 +62,10 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_EXPERTS_AT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -2408,3 +2414,198 @@ def test_the_prompt_share_is_on_for_strix_halo_under_linux_only(
 def test_a_server_without_the_prompt_share_gets_no_switch(tmp_path, x86):
     old = _build(tmp_path, {"libllama-server-impl.so": ("LLAMA_SERVER_PROMPT_CACHE",)})
     assert _run(old, ["--parallel", "4", *MTP], arch = "gemma4") == ([], {})
+
+
+CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
+EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+Q4_GGUF = "Qwen4-35B-A3B-UD-Q4_K_XL.gguf"
+IQ3_GGUF = "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"
+POOL, GRAPHS = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
+ROOM = {POOL: "384", GRAPHS: "384"}
+ROOM_16 = {POOL: "288", GRAPHS: "224"}
+ROOM_16_IQ3 = {POOL: "296", GRAPHS: "384"}
+
+
+def _from_ram(ubatch, model = Q4_GGUF):
+    return ["-m", model, *CACHE, "--load-mode", "none", "--ubatch-size", ubatch]
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+
+
+def _prompt_switches(
+    tmp_path,
+    args = _from_ram("2048"),
+    *,
+    reads = (CHAIN, EXPERTS_AT),
+    arch = "qwen4exp",
+    sm = 89,
+    free = (24100,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, {"libllama.so.1.1.1": reads, "llama.dll": reads})
+    done, env = _run(binary, args, arch = arch, cuda_sm = sm, gpu_free_mib = free, **kw)
+    return {k: env[k] for k in (CHAIN, EXPERTS_AT) if k in done}
+
+
+@pytest.mark.parametrize(
+    "ubatch, model, free, env",
+    [
+        ("2048", Q4_GGUF, (24100,), {}),
+        ("2048", Q4_GGUF, (12000,), ROOM),
+        ("1536", Q4_GGUF, (11916,), ROOM),
+        ("1024", Q4_GGUF, (16100,), ROOM_16),
+        ("1536", IQ3_GGUF, (11916,), ROOM),
+        ("1024", IQ3_GGUF, (16100,), ROOM_16_IQ3),
+    ],
+)
+def test_prompt_switches_on_the_measured_launches(tmp_path, linux, ubatch, model, free, env):
+    args = _from_ram(ubatch, "/models/" + model)
+    got = _prompt_switches(tmp_path, args, free = free, env = dict(env))
+    assert got == {CHAIN: "1", EXPERTS_AT: "1"}
+
+
+@pytest.mark.parametrize(
+    "ubatch, free, room", [("1024", 16100, ROOM_16), ("1536", 11916, ROOM), ("2048", 12000, ROOM)]
+)
+def test_prompt_switches_need_a_launch_that_keeps_256_mib_free(tmp_path, linux, ubatch, free, room):
+    def switches(**env):
+        return _prompt_switches(tmp_path, _from_ram(ubatch), free = (free,), env = env)
+
+    assert switches() == {}
+    for name in room:
+        assert switches(**{name: room[name]}) == {}, name
+        for less in (str(int(room[name]) - 32), "all"):
+            assert switches(**{**room, name: less}) == {}, (name, less)
+    assert switches(**room) == {CHAIN: "1", EXPERTS_AT: "1"}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": _from_ram("512")},
+        {"args": _from_ram("2048", IQ3_GGUF), "free": (16100,), "env": dict(ROOM)},
+        {"args": _from_ram("1024", IQ3_GGUF), "free": (16100,), "env": dict(ROOM_16)},
+        {"args": _from_ram("1536")},  # no 24 GB launch was timed with it
+        {"args": _from_ram("2048", IQ3_GGUF)},
+        {"args": _from_ram("2048", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
+        {"args": _from_ram("2048", "Qwen4-235B-A22B-UD-Q4_K_XL.gguf")},
+        {"args": ["-m", Q4_GGUF, *CACHE, "--load-mode", "none"]},
+        {
+            "args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "2048"]
+        },  # mapped experts were not measured
+        {"args": [*_from_ram("2048"), "--mlock"]},
+        {"args": [*_from_ram("2048"), "--moe-cache-mib", "0"]},
+        {"args": ["-m", Q4_GGUF, "--load-mode", "none", "--ubatch-size", "2048"]},
+        {"arch": "gemma4"},
+        {"arch": "inkling2"},
+        {"arch": "qwen35moe"},
+        {"sm": 86},
+        {"sm": 120},
+        {"sm": None},
+        {"args": _from_ram("1024"), "free": (7900,), "env": dict(ROOM)},
+        {"args": _from_ram("1536"), "free": (10600,), "env": dict(ROOM)},
+        {"free": None},
+        {"free": (24100, 24100)},
+        {"backend": "rocm"},
+        {"n_gpus": 2},
+        {"reads": ("LLAMA_MOE_PROMPT_UP_DMA",)},  # a llama.cpp without the switches
+        {"env": {CHAIN: "0"}},
+    ],
+)
+def test_prompt_switches_stay_off_elsewhere(tmp_path, linux, case):
+    assert _prompt_switches(tmp_path, **case) == {}
+
+
+@pytest.mark.parametrize(
+    "launch, room",
+    [
+        (_but(IQ3_12, ctx = "131072", target = "1104"), ROOM),
+        (IQ3_16, ROOM_16_IQ3),
+    ],
+)
+def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
+    tmp_path, linux, monkeypatch, launch, room
+):
+    def build(name, *reads):
+        (at := tmp_path / name).mkdir()
+        return _build(at, {"libllama.so.1.1.1": reads, "libggml-cuda.so.1.2.0": (GRAPHS,)})
+
+    new, old = build("new", FLOOR, CHAIN, EXPERTS_AT), build("old", FLOOR)
+
+    def env_of(
+        launch,
+        binary = new,
+        **kw,
+    ):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [launch[1]], "cuda_sm": 89, **kw}
+        return _run(binary, _qwen4(*launch), **kw)[1]
+
+    want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
+    assert {k: v for k, v in env_of(launch).items() if k in want} == want
+    for got in (
+        *(env_of(launch, cuda_sm = sm) for sm in (86, 120, None)),
+        env_of(_but(launch, ubatch = "512")),
+        env_of(_but(launch, more = tuple(DFLASH))),  # mapped experts
+        env_of(launch, backend = "rocm"),
+        env_of(launch, old),  # without the prompt switches these limits would only cost speed
+    ):
+        assert got.get(POOL) != room[POOL] and not {CHAIN, EXPERTS_AT} & set(got), got
+    # Turned off by the user: the limits of the launch without the prompt switches.
+    limits = lambda env: (env.get(POOL), env.get(GRAPHS))
+    off = env_of(launch, env = {CHAIN: "0"})
+    assert limits(off) == limits(env_of(launch, old)) and EXPERTS_AT not in off
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    off = env_of(launch)
+    assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+@pytest.mark.parametrize("keep, placed, second", [("2", 0, False), ("2", 1, True), ("0", 0, True)])
+def test_a_kept_expert_cache_is_read_in_place_only_if_llama_cpp_places_it(
+    tmp_path, linux, keep, placed, second
+):
+    env = {"LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": keep, **ROOM}
+    reads = (CHAIN, EXPERTS_AT, *([lc._MOE_CACHE_PLACED_MARKER.decode()] * placed))
+    args = _from_ram("1536", IQ3_GGUF)
+    got = _prompt_switches(tmp_path, args, free = (11916,), env = env, reads = reads)
+    assert got == ({CHAIN: "1", EXPERTS_AT: "1"} if second else {CHAIN: "1"})
+
+
+def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _prompt_switches(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "off, left",
+    [("UNSLOTH_MOE_PROMPT_CHAIN", {}), ("UNSLOTH_MOE_EXPERTS_AT", {CHAIN: "1"})],
+)
+def test_prompt_switches_kill_switches(tmp_path, linux, monkeypatch, off, left):
+    monkeypatch.setenv(off, "0")
+    assert _prompt_switches(tmp_path) == left
+
+
+@pytest.mark.parametrize(
+    "kw", [{"reads": (CHAIN,)}, {"env": {EXPERTS_AT: "0"}}], ids = ["older llama.cpp", "user value"]
+)
+def test_the_first_prompt_switch_works_alone(tmp_path, linux, kw):
+    assert _prompt_switches(tmp_path, **kw) == {CHAIN: "1"}
+
+
+def test_prompt_switches_ask_for_the_card_last(tmp_path, linux):
+    asked = []
+    binary = _build(tmp_path, {"libllama.so.1.1.1": ("LLAMA_MOE_PROMPT_UP_DMA",)})
+    for args in (_from_ram("2048"), _from_ram("512")):
+        done, _ = _run(
+            binary,
+            args,
+            arch = "qwen4exp",
+            cuda_sm = lambda: asked.append(1) or 89,
+            gpu_free_mib = (24100,),
+        )
+        assert not {CHAIN, EXPERTS_AT} & set(done)
+    assert asked == []  # no nvidia-smi for a build without the switches or another launch
