@@ -17,14 +17,14 @@ _BACKEND = Path(__file__).resolve().parent.parent
 
 _SETUP = """
 import json, sys, types
-sys.path.insert(0, %r)
+sys.path[:0] = %r  # the repo root too, or Core stays out only because it is not found
 from utils.hardware import hardware as hw
 
 def namespace(value):
     if isinstance(value, dict):
         return types.SimpleNamespace(**{k: namespace(v) for k, v in value.items()})
     return value
-""" % str(_BACKEND)
+""" % [str(_BACKEND), str(_BACKEND.parent.parent)]
 
 _START = (
     _SETUP
@@ -48,7 +48,8 @@ hw.get_visible_gpu_utilization = lambda: {
     "devices": [{"index": i, "vram_total_gb": 24.0, "vram_used_gb": 2.0 - i} for i in range(CARDS)]}
 ids, meta = hw.prepare_gpu_selection(
     None, model_name = "unsloth/test", training_type = "LoRA/QLoRA", batch_size = 2, max_seq_length = 2048)
-print("RESULT" + json.dumps([ids, meta["selection_mode"], meta["required_gb"], "unsloth" in sys.modules]))
+print("RESULT" + json.dumps(
+    [ids, meta["selection_mode"], meta["attention_implementation"], "unsloth" in sys.modules]))
 """
 )
 
@@ -121,14 +122,17 @@ def _run(code, *args):
     return json.loads(lines[-1][len("RESULT") :])
 
 
-@pytest.mark.parametrize("model_type", ["llama", "gpt_oss", "a_new_custom_model"])
+@pytest.mark.parametrize(
+    "model_type, attention",
+    [("llama", "sdpa"), ("gpt_oss", "flex_attention"), ("a_new_custom_model", "eager")],
+)
 @pytest.mark.parametrize("cards", [1, 2])
-def test_auto_selection_leaves_core_out_of_the_server(cards, model_type):
+def test_auto_selection_leaves_core_out_of_the_server(cards, model_type, attention):
     pytest.importorskip("transformers.models.gpt_oss")
-    ids, mode, required_gb, core_imported = _run(_START, str(cards), model_type)
+    ids, mode, priced_as, core_imported = _run(_START, str(cards), model_type)
     assert ids == [cards - 1]  # the card with the most free memory
     assert mode == "auto"
-    assert required_gb > 5
+    assert priced_as == attention
     assert not core_imported
 
 
