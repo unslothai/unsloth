@@ -14,6 +14,8 @@ export type Question = {
   host: string;
   name: string;
   detail: string;
+  /** What the action types and then sends: the page can't show it yet, so the panel does. */
+  text?: string;
   /** What Always allow covers besides the site: this button, not the site's others. */
   grant?: string;
 };
