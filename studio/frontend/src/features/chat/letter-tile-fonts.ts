@@ -8,9 +8,10 @@ async function settled(fonts: TileFonts, { family, letter }: TileText) {
   try {
     await fonts.load(`600 16px ${family}`, letter);
   } catch {
-    // No `load` here, or one family of the list failed while its fallback still loads.
-    await fonts.ready;
+    // Missing in this web view, or the font failed.
   }
+  // Imported fonts reach the page a moment later: the repaint picks them up too.
+  await fonts.ready;
 }
 
 /**

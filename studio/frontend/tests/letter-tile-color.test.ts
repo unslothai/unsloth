@@ -168,3 +168,24 @@ test("a web view without a working fonts.load repaints when the fonts are ready,
     assert.equal(paints, 2);
   }
 });
+
+test("the repaint also waits for the page's other fonts", async () => {
+  let ready = () => {};
+  const fonts = {
+    status: "loading" as FontFaceSetLoadStatus,
+    ready: new Promise<void>((resolve) => {
+      ready = resolve;
+    }) as unknown as FontFaceSet["ready"],
+    load: () => Promise.resolve([]),
+  };
+  let paints = 0;
+  const wait = createFontRepaint(() => {
+    paints += 1;
+  });
+  wait(fonts, [{ family: "Inter", letter: "M" }]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(paints, 0);
+  ready();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(paints, 1);
+});
