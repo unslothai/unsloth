@@ -16,6 +16,7 @@ TRANSFORMERS_5 = int(transformers.__version__.split(".")[0]) >= 5
 if TRANSFORMERS_5:
     from transformers.quantizers.quantizers_utils import should_convert_module
 else:
+    pytest.importorskip("bitsandbytes", reason = "BitsAndBytesConfig of transformers 4.x needs it")
 
     def should_convert_module(name, skip):
         """The rule inside transformers 4.x's _replace_with_bnb_linear."""
