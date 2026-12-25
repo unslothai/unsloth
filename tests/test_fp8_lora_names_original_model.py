@@ -150,7 +150,6 @@ def test_checkpoints_name_the_original_and_resume(tmp_path):
 
 @pytest.fixture
 def no_hub(monkeypatch):
-    """Stops a push from creating a repo as the test user: no token, offline, and every connect refused and counted."""
     import socket
 
     import huggingface_hub

@@ -18,8 +18,7 @@ __all__ = [
 ]
 
 FP8_SOURCE_FILE = "unsloth_fp8_source.json"
-# Beside a saved adapter: {"load_in_fp8": true (per row) | "block", "model_name", "revision"}, for from_pretrained.
-# Own file: PEFT warns on unknown keys in adapter_config.json. Unsloth Studio's load_in_4bit records here are not read.
+# Own file: PEFT warns on unknown keys in adapter_config.json.
 ADAPTER_BASE_RECORD = "unsloth_base_precision.json"
 
 _MODEL_ATTR = "_unsloth_fp8_source"
@@ -50,7 +49,6 @@ def _read(path):
 
 
 def fp8_copy_source(path):
-    """{"load_in_fp8", "model_name", "revision", "copy"} of the model an FP8 copy was converted from, else None."""
     if not isinstance(path, (str, os.PathLike)) or not os.path.isdir(path):
         return None
     record = _read(os.path.join(path, FP8_SOURCE_FILE))
@@ -154,7 +152,7 @@ def _name_original_in_card(folder, source):
 
 
 def _install():
-    """Idempotent. On the class: push, checkpoints, GGUF and sharded saves all go through PeftModel.save_pretrained."""
+    """Idempotent. Patched on the class, since push, checkpoint and GGUF saves all go through it."""
     from peft import PeftModel
 
     save = PeftModel.save_pretrained
@@ -176,7 +174,7 @@ def _install():
         for folder in adapter_directories(self, save_directory, bound.get("selected_adapters")):
             record = os.path.join(folder, ADAPTER_BASE_RECORD)
             if source is None:
-                # This folder held an FP8 LoRA before; the one just written trained on something else.
+                # Drop the record an earlier FP8 LoRA left in this folder.
                 if os.path.isfile(record):
                     os.remove(record)
             elif os.path.isfile(os.path.join(folder, "adapter_config.json")):

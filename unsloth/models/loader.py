@@ -383,7 +383,6 @@ def _adapter_base_in_fp8(
 
 
 def _adapter_base_revision(source, fp8_mode, model_name, base, use_exact_model_name, vllm_loads):
-    """The revision an adapter's base was converted from, for a load of `model_name` that converts nothing."""
     revision = (source or {}).get("revision")
     if revision is None or fp8_mode is not None:
         return None
