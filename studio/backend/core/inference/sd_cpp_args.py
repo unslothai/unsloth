@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
 
+from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
@@ -694,7 +695,7 @@ MOSS_BASE_UNCOND_SKIP_END = 0.5
 def moss_is_base_checkpoint(*identities: Optional[str]) -> bool:
     """True when any repo id / folder / filename spells MOSS-Image-Base (separators folded); else the SFT default."""
     for identity in identities:
-        folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+        folded = "".join(c for c in model_identity(str(identity or "")).lower() if c.isalnum())
         if "mossimagebase" in folded:
             return True
     return False
@@ -799,6 +800,13 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     from core.inference.sd_cpp_backend import _sd_cpp_probe_output
     text = _sd_cpp_probe_output(binary, "--help")
     return text is not None and CPU_MMAP_REPACK_HELP in text
+
+
+def metal_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
+    """Whether a Mac runs ``binary`` with --mmap itself; with no binary, ``to_install`` means the pinned install."""
+    if binary or not to_install:
+        return bool(mac_mmap_flags(binary))
+    return os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def gpu_offload_maps_weights(

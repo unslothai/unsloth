@@ -360,7 +360,12 @@ def test_release_is_a_no_op_when_nothing_is_held():
     assert _held_mention_display(strip, "", True) is None
 
 
-def _route_sse_visible(monkeypatch, backend_kind, events):
+def _route_sse_visible(
+    monkeypatch,
+    backend_kind,
+    events,
+    ui = False,
+):
     """POST /chat/completions (stream) on a backend that replays ``events``; returns the streamed content."""
     from types import SimpleNamespace
 
@@ -411,6 +416,7 @@ def _route_sse_visible(monkeypatch, backend_kind, events):
     with TestClient(app) as client:
         response = client.post(
             "/chat/completions",
+            headers = {"X-Unsloth-Events": "1"} if ui else {},
             json = {
                 "messages": [{"role": "user", "content": "How do I call tools?"}],
                 "stream": True,
@@ -465,6 +471,41 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
     events = _turn_events(first) + reset + _turn_events(second)
     visible = _route_sse_visible(monkeypatch, backend_kind, events)
     assert visible == _route(first) + between + _route(second)
+
+
+_CARD = [
+    {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "c1", "arguments": {}},
+    {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "c1", "result": "ok"},
+]
+
+
+@pytest.mark.parametrize("ui", [True, False])
+@pytest.mark.parametrize("backend_kind", ["gguf", "safetensors"])
+@pytest.mark.parametrize(
+    "first, status, second, joined",
+    [
+        ("b66b03", "Nudging tool calls", "Based on it", "b66b03\n\nBased on it"),
+        ("b66b03\n", "Nudging tool calls", "Based on it", "b66b03\n\nBased on it"),
+        ("b66b03\n\n", "Nudging tool calls", "Based on it", "b66b03\n\nBased on it"),
+        ("b66b03", "Nudging tool calls", "", "b66b03"),
+        ("", "Nudging tool calls", "Based on it", "Based on it"),
+        ("The ans", "Continuing the answer...", "wer is 5", "The answer is 5"),
+    ],
+)
+def test_text_after_a_reminder_begins_a_paragraph(
+    monkeypatch, backend_kind, ui, first, status, second, joined
+):
+    between = [{"type": "status", "text": ""}, {"type": "status", "text": status}]
+    events = _turn_events(first) + between + _turn_events(second)
+    assert _route_sse_visible(monkeypatch, backend_kind, events, ui) == joined
+
+
+@pytest.mark.parametrize("backend_kind", ["gguf", "safetensors"])
+def test_a_tool_card_after_a_reminder_is_break_enough_in_the_app(monkeypatch, backend_kind):
+    nudge = [{"type": "status", "text": ""}, {"type": "status", "text": "Nudging tool calls"}]
+    events = _turn_events("One") + nudge + _CARD + _turn_events("Two") + _CARD + nudge
+    events += _turn_events("Three")
+    assert _route_sse_visible(monkeypatch, backend_kind, events, True) == "OneTwoThree"
 
 
 def _messages_stream_text(events):
