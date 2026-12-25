@@ -7,6 +7,7 @@ import {
   prepareCharacterCountRun,
   prepareCharacterRun,
   resolveCharacterTurn,
+  type CharacterRun,
 } from "@/features/characters/chat-runtime";
 import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
@@ -112,6 +113,7 @@ import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
+import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
@@ -125,6 +127,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -225,7 +228,7 @@ import {
   resolveStreamServerTimings,
   type StreamTimingChunk,
 } from "../utils/server-timings";
-import type { ChatModelAdapter } from "@assistant-ui/react";
+import type { ChatModelAdapter, ChatModelRunResult } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
   CLAUDE_AGENT_PROVIDER_TYPE,
@@ -378,6 +381,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  withDeepResearchSpent,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
@@ -409,10 +413,12 @@ import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
 import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
+import { withChatMaxTokens, withCompareSettings } from "../stores/compare-settings-store";
 import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
+  SIDE_CHAT_TOOL_SCOPE,
   toolPaneScope,
   toolThreadScope,
 } from "../tool-output-scope";
@@ -435,6 +441,7 @@ import type {
 import { type InferenceParams, modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
+  getSettledReply,
   getStoredChatThread,
   getStoredChatThreadReadResult,
   getStoredChatProject,
@@ -527,6 +534,7 @@ import {
   forgetServerActiveGenerationRun,
   generationChunkCountsTowardTiming,
   generationChunkHasSubstantiveDelta,
+  generationChunksWereDropped,
   generationIsSettled,
   releaseLiveGenerationRun,
   requestParsesThinkTags,
@@ -561,6 +569,7 @@ import {
   listOpenAIContainers,
 } from "./openai-containers";
 import { isProviderKeyRotationError } from "./providers-api";
+import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
   ingestResearchUpdate,
@@ -741,6 +750,7 @@ interface ResponseDetailsMetadata {
   finishedAt: number;
   durationMs: number;
   sessionId?: string;
+  folder?: number;
   cancelId: string;
   toolCalls: string[];
   tools: {
@@ -2623,7 +2633,7 @@ export async function buildLocalTokenCountExtras(
   rolling = false,
   rawMessages = messages,
 ): Promise<Record<string, unknown>> {
-  const state = useChatRuntimeStore.getState();
+  const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
   const {
     supportsTools,
     toolsEnabled,
@@ -2931,6 +2941,8 @@ function rememberComposerProjectForRun(
   }
 }
 
+const projectBySideThread = new Map<string, string | null>();
+
 export async function resolveProjectId(
   threadId: string | undefined,
   readThreadRecord?: ThreadRecordReader,
@@ -2957,7 +2969,7 @@ export async function resolveProjectId(
     }
     // initialize() does not await the row write; incognito threads are never persisted.
     if (isThreadIncognito(threadId)) {
-      return null;
+      return projectBySideThread.get(threadId) ?? null;
     }
     const pending = composerProjectByPendingThread.get(threadId);
     if (pending !== undefined) {
@@ -2966,6 +2978,25 @@ export async function resolveProjectId(
     // The send records it, not this: a poll landing mid-navigation would pin the run to whichever project is on screen.
   }
   return composerProjectId ?? null;
+}
+
+async function rememberSideChatProject(
+  threadId: string,
+  chat: string,
+  shownProjectId: string | null | undefined,
+  claimedProjectId?: string | null,
+): Promise<void> {
+  // A chat that is not on screen and has no row yet keeps the project its side chat last ran in, or was first sent in.
+  const composerProjectId =
+    shownProjectId !== undefined
+      ? shownProjectId
+      : projectBySideThread.has(threadId)
+        ? projectBySideThread.get(threadId)
+        : (claimedProjectId ?? null);
+  projectBySideThread.set(
+    threadId,
+    await resolveProjectId(threadOfChatKey(chat) ?? undefined, undefined, { composerProjectId }),
+  );
 }
 
 async function resolveSandboxSessionId(
@@ -3105,6 +3136,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedEnginePrecision",
   "loadedEngineParallelism",
   "loadedEngineLaunch",
+  "loadedSampling",
   "loadedContextLength",
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
@@ -5008,6 +5040,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
+  characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5086,13 +5119,15 @@ async function deepResearchRunSettings(
   const projectRagEnabled = researchProjectId
     ? await projectHasSources(researchProjectId)
     : false;
-  const researchInstructions = await resolveChatInstructions(
-    threadId,
-    params.systemPrompt,
-    params.systemVariables,
-    readThreadRecord,
-    { agentsMd: true },
-  );
+  const researchInstructions = characterRun?.assistant
+    ? await withProjectInstructions(threadId, characterRun.researchSystem, readThreadRecord, { agentsMd: true })
+    : await resolveChatInstructions(
+        threadId,
+        params.systemPrompt,
+        params.systemVariables,
+        readThreadRecord,
+        { agentsMd: true },
+      );
   const ragScope =
     runtime.ragEnabled || projectRagEnabled
       ? {
@@ -5143,6 +5178,10 @@ export function createOpenAIStreamAdapter(
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
+      const besideProjectIdAtSend =
+        options.side?.chat() === shownBrowserChat()
+          ? useChatRuntimeStore.getState().activeProjectId
+          : undefined;
       const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
@@ -5183,8 +5222,19 @@ export function createOpenAIStreamAdapter(
         ? isThreadIncognito(resolvedThreadId) ||
           (resolvedThreadId === runtime.activeThreadId && runtime.incognito)
         : runtime.incognito;
+      // A side chat carries the temporary mark too, but its pictures stay in Images.
+      const temporaryChatField =
+        browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
+        if (options.side) {
+          await rememberSideChatProject(
+            resolvedThreadId,
+            options.side.chat(),
+            besideProjectIdAtSend,
+            creationClaim?.projectId,
+          );
+        }
       }
       const sharedThreadRecordRead = resolvedThreadId
         ? createRetryableSharedRead(
@@ -5268,7 +5318,8 @@ export function createOpenAIStreamAdapter(
       );
       if (runtime.deepResearchEnabled && threadAlreadyResearched) {
         if (queuedRunSettings) {
-          runtime = { ...runtime, deepResearchEnabled: false };
+          Object.assign(queuedRunSettings, withDeepResearchSpent(queuedRunSettings));
+          runtime = { ...runtime, ...queuedRunSettings };
         } else {
           runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
@@ -5377,6 +5428,7 @@ export function createOpenAIStreamAdapter(
         const researchSettings = await deepResearchRunSettings(
           runtime,
           resolvedThreadId,
+          characterRun,
           readThreadRecord,
         );
         if (transitionSignal.aborted) return;
@@ -5689,6 +5741,8 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      if (!queuedRunSettings || options.pairId)
+        runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
       // Before params are read: the speaker's model replaces the chat's for this turn.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,
@@ -5762,6 +5816,12 @@ export function createOpenAIStreamAdapter(
       const projectRagEnabled = ragProjectId
         ? await projectHasSources(ragProjectId)
         : false;
+      const projectFolder = ragProjectId
+        ? await getStoredChatProject(ragProjectId, { requireWorkspace: false }).then(
+            (project) => project?.folder,
+            () => undefined,
+          )
+        : undefined;
       const externalSelection = parseExternalModelId(params.checkpoint);
       const isExternalRequest = externalSelection !== null;
       const externalRouting = resolveExternalRouting(params.checkpoint);
@@ -5909,6 +5969,7 @@ export function createOpenAIStreamAdapter(
       const webFetchEnabledForThisTurn = Boolean(
         externalProvider &&
           webFetchToolsEnabled &&
+          !deepResearchArmed &&
           providerSupportsBuiltinWebFetch(externalProvider.providerType),
       );
       const providerShipsWebFetch = Boolean(
@@ -6017,7 +6078,7 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages)
+          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.
       // A character chat's turns carry the speaker names, notes and turn instructions.
@@ -6376,6 +6437,7 @@ export function createOpenAIStreamAdapter(
       const forwardAbort = () => runAbort.abort(abortSignal.reason);
       // Declared here because it doubles as this run's identity token on the per-thread maps.
       const serverCancel = () => runAbort.abort();
+      let stopSandboxNotice: (() => void) | undefined;
       if (abortSignal.aborted) {
         forwardAbort();
       } else {
@@ -6449,6 +6511,7 @@ export function createOpenAIStreamAdapter(
       let generationStopRequested = false;
       // Both this stream and recovery followers persist it, or reload blocks the composer again.
       let generationStalled = false;
+      let savedReply: Awaited<ReturnType<typeof getSettledReply>>;
       let parseThink = true;
       // Recovery and Continue mark tags as this stream does only if they know reasoning arrived split out.
       let reasoningContentSeen = false;
@@ -6503,6 +6566,7 @@ export function createOpenAIStreamAdapter(
               messages: outboundMessages,
               // Same run in both registries, or the stop-chats prompt counts it twice.
               ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+              ...temporaryChatField,
               stream: false,
               temperature: params.temperature,
               top_p: params.topP,
@@ -7351,6 +7415,10 @@ export function createOpenAIStreamAdapter(
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
         noteStoppedByUser(unstable_assistantMessageId);
+        const { toolConfirmations } = useChatRuntimeStore.getState();
+        for (const { toolCallId, toolApprovalId } of toolCallParts) {
+          if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -7438,6 +7506,7 @@ export function createOpenAIStreamAdapter(
             finishedAt -
             streamStartTime,
           ...(sandboxSessionId ? { sessionId: sandboxSessionId } : {}),
+          ...(projectFolder === undefined ? {} : { folder: projectFolder }),
           cancelId,
           toolCalls: Array.from(
             new Set(
@@ -7989,6 +8058,7 @@ export function createOpenAIStreamAdapter(
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
+              requestPayload = { ...requestPayload, ...temporaryChatField };
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
@@ -8046,7 +8116,7 @@ export function createOpenAIStreamAdapter(
                         requestPayload,
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
+                              runtime, resolvedThreadId!, characterRun, readThreadRecord,
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
@@ -8117,6 +8187,14 @@ export function createOpenAIStreamAdapter(
                   generationRun = update.run;
                   generationStatus = update.run.status;
                   if (update.event) {
+                    if (generationChunksWereDropped(generationSeq, update.event.seq)) {
+                      savedReply = await getSettledReply(
+                        resolvedThreadId!,
+                        generationRun.assistantMessageId,
+                        runSignal,
+                      );
+                      if (savedReply) return;
+                    }
                     generationSeq = Math.max(generationSeq, update.event.seq);
                     if (update.event.type === "chunk") {
                       const chunk = update.event.payload as OpenAIChatChunk;
@@ -8180,6 +8258,24 @@ export function createOpenAIStreamAdapter(
               externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE;
             if (claudeStarting) {
               runtime.setLiveStarting(liveThreadKey(serverCancel), true);
+            }
+
+            if (
+              requestPayload.sandbox_level === "high" &&
+              !requestPayload.bypass_permissions &&
+              requestPayload.enabled_tools?.includes("terminal")
+            ) {
+              const checking = translate("sandboxSetup.checking");
+              stopSandboxNotice = watchSandboxCheck((active) => {
+                const key = liveThreadKey(serverCancel);
+                const mine = useChatRuntimeStore
+                  .getState()
+                  .toolStatusByThreadId[key]?.find((entry) => entry.owner === serverCancel);
+                // Never over a tool's own status, nor clearing one that replaced this.
+                if (active ? !mine : mine?.status === checking) {
+                  runtime.setToolStatus(key, active ? checking : null, serverCancel);
+                }
+              });
             }
 
             for await (const chunk of stream) {
@@ -8828,7 +8924,7 @@ export function createOpenAIStreamAdapter(
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
                     // Extracted before __IMAGES__, and only for tools that emit it; elsewhere the line is content.
-                    const { text: withUi, files: createdFiles } =
+                    const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
                         : { text: rawEvent, files: [] as SandboxFile[] };
@@ -8857,6 +8953,7 @@ export function createOpenAIStreamAdapter(
                           images: string[];
                           sessionId: string;
                           files?: SandboxFile[];
+                          folder?: number;
                         }
                       | McpImageToolResult
                       | McpUiToolResult
@@ -8905,6 +9002,7 @@ export function createOpenAIStreamAdapter(
                           images,
                           sessionId,
                           files: createdFiles,
+                          ...ran,
                         };
                       } catch {
                         parsedResult = rawResult;
@@ -8920,6 +9018,7 @@ export function createOpenAIStreamAdapter(
                         images: [],
                         sessionId: sandboxSessionId || "_default",
                         files: createdFiles,
+                        ...ran,
                       };
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
@@ -9704,6 +9803,13 @@ export function createOpenAIStreamAdapter(
             throw streamError;
           }
         }
+        if (savedReply) {
+          yield {
+            content: savedReply.content as ChatModelRunResult["content"],
+            metadata: { custom: savedReply.metadata },
+          };
+          return;
+        }
         // Deep Research card replaces this reply, unless the user already pressed Stop.
         if (deepResearchHandoff.question !== null && !runSignal.aborted) {
           try {
@@ -10208,6 +10314,7 @@ export function createOpenAIStreamAdapter(
         runSignal.removeEventListener("abort", onAbortCancel);
         abortSignal.removeEventListener("abort", forwardAbort);
         // Resolve once: the clears below drop the owner the lookup keys on.
+        stopSandboxNotice?.();
         const cleanupKey = liveThreadKey(serverCancel);
         useChatRuntimeStore.getState().clearUnadoptedChatFullAccessRun(cancelId);
         const confirmStore = useChatRuntimeStore.getState();

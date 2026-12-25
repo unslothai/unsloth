@@ -254,6 +254,28 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
     torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dtype):
+    options = dict(r = 4, lora_alpha = 8, modules_to_save = ["pooler"])
+    folder = str(tmp_path / "lora")
+    model = _load(base_dir)
+    model = FastSentenceTransformer.get_peft_model(model, target_modules = ["query"], **options)
+    _fill(model).save_pretrained(folder)
+    model = FastSentenceTransformer.from_pretrained(folder, dtype = dtype, device_map = "cpu")
+
+    def trainable():
+        return {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+
+    before = trainable()
+    assert before and {p.dtype for p in before.values()} == {torch.float32}
+    with pytest.raises(TypeError, match = "other modules"):
+        FastSentenceTransformer.get_peft_model(model, target_modules = ["value"], **options)
+    after = trainable()
+    assert before.keys() == after.keys()
+    for name in before:
+        torch.testing.assert_close(after[name], before[name], atol = 0, rtol = 0)
+
+
 def test_get_peft_model_refuses_several_adapters(base_dir):
     model = _trained(base_dir)
     encoder = model[0].auto_model

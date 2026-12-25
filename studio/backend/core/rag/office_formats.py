@@ -12,6 +12,7 @@ import decimal
 import email
 import email.policy
 import math
+import os
 import posixpath
 import re
 import struct
@@ -19,12 +20,15 @@ import zipfile
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
+from . import parsers
 from .cfb import CompoundFile, CompoundFileError
+from .parsers import _docx_math_text
 
 Section = tuple[str, "int | None"]
 
 _MAX_MEMBER_BYTES = 128 * 1024 * 1024
 _MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_MIN_READ_COST = 4096  # what a read takes of the total at least: opening a tiny part is not free
 _MAX_COLUMNS = 1024
 _MAX_REPEAT = 1024
 # Parsed XML costs about 100-300 bytes per element, far more than its compressed size.
@@ -42,6 +46,9 @@ _NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
     "dgm": "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "a14": "http://schemas.microsoft.com/office/drawing/2010/main",
+    "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
@@ -60,6 +67,7 @@ _STRICT_NS = {
         ("drawingml/chart", "c"),
         ("drawingml/diagram", "dgm"),
         ("officeDocument/relationships", "r"),
+        ("officeDocument/math", "m"),
     )
 }
 
@@ -78,9 +86,11 @@ def _q(prefix: str, tag: str) -> str:
     return f"{{{_NS[prefix]}}}{tag}"
 
 
-def _row(cells: list[str]) -> str:
+def _row(cells: list[str], budget: _Budget | None = None) -> str:
     while cells and not cells[-1].strip():
         cells.pop()
+    if budget is not None:
+        budget.widen(len(cells))
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
@@ -88,6 +98,34 @@ def _number(value: float) -> str:
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return repr(value)
+
+
+def read_member(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """ZipFile.read, but no more than ``limit`` bytes are ever unpacked, whatever size the file states."""
+    info = archive.getinfo(name)
+    if info.flag_bits & 0x1:
+        raise ValueError("file is password protected")
+    # These formats allow no others, and the bzip2 and LZMA decoders do not stop at a limit.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError("unsupported archive compression")
+    with archive.open(info) as member:
+        data = member.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("archive member is too large")
+    return data
+
+
+def spend_markup(
+    data: bytes,
+    name: str,
+    budget: _Budget | None = None,
+) -> bytes:
+    """``data``, for a parser that cannot be stopped at _MAX_XML_ELEMENTS: its tags are counted first."""
+    # A parsed attribute costs about twice an element, and real markup has about one for each.
+    tags = data.count(b"<") - data.count(b"</")
+    budget = budget or _Budget(_MAX_XML_ELEMENTS)
+    budget.spend(max(tags, data.count(b"=") // 2), f"{name} is too large to index")
+    return data
 
 
 class _Archive:
@@ -98,6 +136,9 @@ class _Archive:
             raise ValueError("file is not a valid archive") from exc
         self._names = {name.lower(): name for name in self._zip.namelist()}
         self._budget = _MAX_TOTAL_BYTES
+        # Real files, up to 2.6 million elements, hold about one per packed byte; prepared ones far more.
+        packed_mb = os.path.getsize(path) / 2**20
+        self._markup = _Budget(int(_MAX_XML_ELEMENTS * min(max(packed_mb, 1), 2)))
 
     def __enter__(self):
         return self
@@ -112,15 +153,13 @@ class _Archive:
         real = self._names.get(name.lower())
         if real is None:
             raise ValueError(f"missing archive member: {name}")
-        if self._zip.getinfo(real).flag_bits & 0x1:
-            raise ValueError("file is password protected")
-        limit = min(_MAX_MEMBER_BYTES, self._budget)
-        with self._zip.open(real) as member:
-            data = member.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("archive member is too large")
-        self._budget -= len(data)
+        data = read_member(self._zip, real, max(min(_MAX_MEMBER_BYTES, self._budget), 0))
+        self._budget -= max(len(data), _MIN_READ_COST)
         return data
+
+    def markup(self, name: str) -> bytes:
+        """A part for another parser; all of them together stay within one limit."""
+        return spend_markup(self.read(name), name, self._markup)
 
     def _xml_events(self, name: str, events: tuple[str, ...]):
         data = self.read(name)
@@ -688,7 +727,7 @@ def xlsx(path: str) -> list[Section]:
                         cells.append(value)
                     else:
                         cells[col] = value
-                line = _row(cells)
+                line = _row(cells, budget)
                 if line:
                     rows.append(line)
             if rows:
@@ -699,29 +738,78 @@ def xlsx(path: str) -> list[Section]:
 def _drawing_lines(root: ET.Element) -> list[str]:
     """Paragraphs of a DrawingML part in document order; table rows as one line each."""
     lines: list[str] = []
+    lists: dict[int, tuple[str, int, int]] = {}
     in_table: set[ET.Element] = set()
+    repeats: set[ET.Element] = set()
     for node in root.iter():
-        if node.tag == _q("a", "tbl"):
+        if node in repeats:
+            continue
+        if node.tag == _q("mc", "AlternateContent"):
+            fallback = node.find(_q("mc", "Fallback"))
+            # The fallback of an equation is a picture that repeats its table with blanks.
+            if (
+                fallback is not None
+                and node.find(f"{_q('mc', 'Choice')}//{_q('a14', 'm')}") is not None
+            ):
+                repeats.update(fallback.iter())
+        elif node.tag == _q("a", "tbl"):
             for tr in node.iter(_q("a", "tr")):
                 cells = []
                 for tc in tr.findall(_q("a", "tc")):
-                    texts = (_drawing_paragraph(p) for p in tc.iter(_q("a", "p")))
+                    cell_lists = {}
+                    texts = (_numbered_paragraph(p, cell_lists) for p in tc.iter(_q("a", "p")))
                     cells.append(" ".join(t for t in texts if t.strip()))
                 line = _row(cells)
                 if line:
                     lines.append(line)
             in_table.update(node.iter(_q("a", "p")))
         elif node.tag == _q("a", "p") and node not in in_table:
-            text = _drawing_paragraph(node)
+            text = _numbered_paragraph(node, lists)
             if text.strip():
                 lines.append(text)
+        elif node.find(_q("a", "p")) is not None:
+            lists = {}
     return lines
+
+
+def _auto_number(kind: str, n: int) -> str:
+    letters = re.match(r"(alpha|roman)([LU])c", kind)
+    fmt = letters and (
+        ("lower" if letters[2] == "L" else "upper")
+        + ("Letter" if letters[1] == "alpha" else "Roman")
+    )
+    number = parsers._list_number(n, fmt)
+    if kind.endswith("ParenBoth"):
+        return f"({number})"
+    return number + (")" if kind.endswith("ParenR") else "" if kind.endswith("Plain") else ".")
+
+
+def _numbered_paragraph(p: ET.Element, lists: dict[int, tuple[str, int, int]]) -> str:
+    text = _drawing_paragraph(p)
+    # Blank and deeper paragraphs keep a list going; a plain one at its level ends it.
+    if not text.strip():
+        return text
+    pr = p.find(_q("a", "pPr"))
+    level = int(pr.get("lvl") or 0) if pr is not None else 0
+    auto = p.find(f"{_q('a', 'pPr')}/{_q('a', 'buAutoNum')}")
+    for deeper in [key for key in lists if key > level]:
+        del lists[deeper]
+    if auto is None:
+        lists.pop(level, None)
+        return text
+    kind, start = auto.get("type", "arabicPeriod"), int(auto.get("startAt") or 1)
+    seen = lists.get(level)
+    n = seen[2] + 1 if seen and seen[:2] == (kind, start) else start
+    lists[level] = (kind, start, n)
+    return f"{_auto_number(kind, n)} {text}"
 
 
 def _drawing_paragraph(p: ET.Element) -> str:
     parts = []
     for node in p.iter():
-        if node.tag == _q("a", "t"):
+        if node.tag == _q("a14", "m"):
+            parts.append(_docx_math_text(node))
+        elif node.tag == _q("a", "t"):
             parts.append(node.text or "")
         elif node.tag == _q("a", "br"):
             parts.append("\n")
@@ -846,15 +934,25 @@ def pptx(path: str) -> list[Section]:
 
 
 class _Budget:
-    """Caps the text repeated cells and rows add, which their source size does not bound."""
+    """Caps what a document adds that its source size does not bound, such as repeated cells and rows."""
 
-    def __init__(self):
-        self.left = _MAX_REPEATED_CHARS
+    def __init__(self, limit: int | None = None):
+        self.left = self.columns = limit or _MAX_REPEATED_CHARS
 
-    def spend(self, chars: int) -> None:
-        self.left -= chars
+    def spend(
+        self,
+        amount: int,
+        message: str = "document repeats too much content",
+    ) -> None:
+        self.left -= amount
         if self.left < 0:
-            raise ValueError("document repeats too much content")
+            raise ValueError(message)
+
+    def widen(self, columns: int) -> None:
+        """One cell far to the right makes a whole row of separators."""
+        self.columns -= columns
+        if self.columns < 0:
+            raise ValueError("document has too many empty cells")
 
 
 def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> str:
@@ -959,7 +1057,7 @@ def _odf_row(row: ET.Element, budget: _Budget) -> list[str]:
         cells += [text] * _odf_repeat(cell, "number-columns-repeated", text, room, budget)
         if len(cells) >= _MAX_COLUMNS:
             break
-    line = _row(cells)
+    line = _row(cells, budget)
     if not line:
         return []
     return [line] * _odf_repeat(row, "number-rows-repeated", line, _MAX_REPEAT, budget)
@@ -1091,7 +1189,7 @@ def epub(path: str, html_text) -> list[Section]:
                 raise ValueError("file is DRM protected")
             if not zf.has(member):
                 continue
-            text = html_text(zf.read(member)).strip()
+            text = html_text(zf.markup(member)).strip()
             if text:
                 sections.append((text, None))
         return sections
@@ -1719,7 +1817,7 @@ def xls(path: str) -> list[Section]:
         rows = []
         for r in sorted(cells):
             row = cells[r]
-            line = _row([row.get(c, "") for c in range(max(row) + 1)])
+            line = _row([row.get(c, "") for c in range(max(row) + 1)], budget)
             if line:
                 rows.append(line)
         if rows:

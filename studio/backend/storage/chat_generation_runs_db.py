@@ -15,15 +15,21 @@ import time
 import weakref
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Optional, Union
 
-from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
+from storage.studio_db import (
+    get_connection,
+    insert_server_chat_message,
+    on_wal_keeper_closed,
+    reclaim_free_space,
+)
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
 ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
+_TERMINAL_EVENTS = frozenset(f"run.{status}" for status in TERMINAL_STATUSES)
 _EVENTS_LOCK = threading.RLock()
 
 
@@ -40,6 +46,13 @@ class _RunWaiters:
 _RUN_WAITERS: dict[str, _RunWaiters] = {}
 _RUN_TOMBSTONE_PREFIX = "chat-generation-run-tombstone:"
 ChatGenerationEventInput = Union[tuple[str, dict[str, Any]], tuple[str, dict[str, Any], int]]
+
+# Long enough for every connected tab to finish its replay.
+_PRUNE_AFTER_MS = 60 * 60 * 1000
+_PRUNE_BATCH_EVENTS = 2000
+# Between batches, so a reply being streamed or saved gets the write lock.
+_PRUNE_PAUSE_SECONDS = 0.01
+_PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
 _schema_ready: set[Path] = set()
@@ -383,6 +396,17 @@ def _run_fields(row: sqlite3.Row, request_payload: Any) -> dict[str, Any]:
     }
 
 
+# A run from an older version holds the whole request in its own row.
+_REQUEST_JSON_SQL = "COALESCE(q.request_json, r.request_json)"
+_RUNS_SQL = "chat_generation_runs r LEFT JOIN chat_generation_requests q ON q.run_id=r.id"
+# Ahead of r.*, which has it without the messages: a lookup by name takes the first match.
+_SELECT_RUN = f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.* FROM {_RUNS_SQL}"
+
+
+def _request_without_messages(request: dict[str, Any]) -> str:
+    return _dumps_payload({key: value for key, value in request.items() if key != "messages"})
+
+
 def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return _run_fields(row, _loads(row["request_json"], {}))
 
@@ -596,7 +620,7 @@ def create_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         if existing is not None:
@@ -708,7 +732,7 @@ def create_run(
                     user_message_id,
                     assistant_message_id,
                     request_hash,
-                    request_json,
+                    _request_without_messages(request_payload),
                     worker_token,
                     created,
                     created,
@@ -726,8 +750,12 @@ def create_run(
                     "This thread already has an active generation"
                 ) from exc
             raise
+        conn.execute(
+            "INSERT INTO chat_generation_requests (run_id, request_json) VALUES (?, ?)",
+            (run_id, request_json),
+        )
         _append_events_locked(conn, run_id, [("run.created", {"status": "queued"})])
-        row = conn.execute("SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(row), True
     except Exception:
@@ -742,12 +770,12 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict[str, Any] | N
     try:
         if owner_subject is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND owner_subject=?",
+                f"{_SELECT_RUN} WHERE id=? AND owner_subject=?",
                 (run_id, owner_subject),
             ).fetchone()
         return _run_from_row(row) if row is not None else None
@@ -782,8 +810,9 @@ def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
     try:
         row = _execute_splice(
             conn,
-            "SELECT *, {} AS splice_ok FROM chat_generation_runs WHERE id=?",
-            "request_json",
+            f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.*, {{}} AS splice_ok"
+            f" FROM {_RUNS_SQL} WHERE id=?",
+            _REQUEST_JSON_SQL,
             (run_id,),
         ).fetchone()
         if row is None:
@@ -820,12 +849,12 @@ def get_worker_run(
     try:
         if worker_token is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+                f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
                 (run_id, worker_token),
             ).fetchone()
         if row is None:
@@ -877,7 +906,7 @@ def list_active(thread_id: str) -> list[dict[str, Any]]:
     conn = _connect()
     try:
         rows = conn.execute(
-            """SELECT * FROM chat_generation_runs
+            f"""{_SELECT_RUN}
                WHERE thread_id=?
                  AND status IN ('queued','running','cancelling')
                ORDER BY created_at, id""",
@@ -958,7 +987,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        sql = "SELECT * FROM chat_generation_runs WHERE id=?"
+        sql = f"{_SELECT_RUN} WHERE id=?"
         args: tuple[Any, ...] = (run_id,)
         if owner_subject is not None:
             sql += " AND owner_subject=?"
@@ -978,9 +1007,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
                 "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
                 (now_ms(), run_id),
             )
-            row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
-            ).fetchone()
+            row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)
@@ -1007,7 +1034,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             _append_events_locked(conn, run_id, [("run.cancelling", {"status": "cancelling"})])
             _sync_assistant_status_locked(conn, run_id, "cancelling")
         updated_row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)
@@ -1035,7 +1062,7 @@ def finish_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+            f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
             (run_id, worker_token),
         ).fetchone()
         if row is None:
@@ -1065,7 +1092,7 @@ def finish_run(
         )
         _sync_assistant_status_locked(conn, run_id, status, quote_cut)
         updated = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)
@@ -1216,3 +1243,90 @@ def reconcile_runs(
 
 def reconcile_orphaned_runs(error: str = "Unsloth restarted during generation") -> int:
     return len(reconcile_runs(error = error))
+
+
+def _saved_in_full(conn: sqlite3.Connection, run_id: str, message_id: str) -> bool:
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    metadata = _loads(row["metadata_json"], {}) if row is not None else {}
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("generationRunId") == run_id
+        and metadata.get("generationSettled") is True
+    )
+
+
+def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], bool]) -> bool:
+    """Newest first, so a run left half done still replays as the start of its reply."""
+    row = conn.execute(
+        """SELECT seq FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' ORDER BY seq DESC LIMIT 1""",
+        (run_id,),
+    ).fetchone()
+    last_chunk = int(row["seq"]) if row is not None else 1
+    for after in range(
+        last_chunk - _PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS
+    ):
+        if should_stop():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """DELETE FROM chat_generation_events
+               WHERE run_id=? AND seq>? AND event_type='chunk'""",
+            (run_id, after),
+        )
+        if after <= 0:
+            conn.execute("DELETE FROM chat_generation_requests WHERE run_id=?", (run_id,))
+            row = conn.execute(
+                "SELECT request_json FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            request = _loads(row["request_json"], {}) if row is not None else {}
+            if isinstance(request, dict) and "messages" in request:
+                conn.execute(
+                    "UPDATE chat_generation_runs SET request_json=? WHERE id=?",
+                    (_request_without_messages(request), run_id),
+                )
+        conn.commit()
+        time.sleep(_PRUNE_PAUSE_SECONDS)
+    return True
+
+
+def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
+    """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
+    An unsaved reply exists only in its chunks."""
+    cutoff = now_ms() - _PRUNE_AFTER_MS
+    conn = _connect()
+    try:
+        runs = conn.execute(
+            """SELECT r.id, r.assistant_message_id FROM chat_generation_runs r
+               WHERE EXISTS (SELECT 1 FROM chat_generation_events e
+                             WHERE e.run_id=r.id AND e.event_type='chunk')
+                  OR EXISTS (SELECT 1 FROM chat_generation_requests q WHERE q.run_id=r.id)"""
+        ).fetchall()
+        for run_id, message_id in runs:
+            last = conn.execute(
+                """SELECT event_type, created_at FROM chat_generation_events
+                   WHERE run_id=? ORDER BY seq DESC LIMIT 1""",
+                (run_id,),
+            ).fetchone()
+            if (
+                last is None
+                or last["event_type"] not in _TERMINAL_EVENTS
+                or last["created_at"] > cutoff
+                or is_followed(run_id)
+                or not _saved_in_full(conn, run_id, message_id)
+            ):
+                continue
+            if not _prune_run(conn, run_id, should_stop):
+                return
+            # As it goes: giving back a long list of free pages at once blocks writers for seconds.
+            reclaim_free_space(max_rewrite_bytes = 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    # Also with nothing pruned: a rewrite is put off while any work runs.
+    if not should_stop():
+        reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)

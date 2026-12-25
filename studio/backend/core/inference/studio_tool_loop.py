@@ -51,6 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
@@ -188,6 +189,10 @@ def _is_transient_provider_error(error: Any) -> bool:
 _TOOL_CHOICE_NONE = (
     "Unsloth did not execute this tool call because tool calls are turned off for this request "
     '(tool_choice is "none").'
+)
+
+_TOOL_ANSWER_PASS = (
+    "Unsloth did not run this call because the model had already been told to answer without tools."
 )
 
 # Card text for a skipped call: the client already drew its card; the long nudge stays in chat.
@@ -1392,6 +1397,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append({"role": "user", "content": content})
 
 
+async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
+    return call(**kwargs)
+
+
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
     try:
         return next(generator)
@@ -2043,6 +2052,8 @@ async def _stream_with_studio_tools(
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
+        elif controller.force_final_answer:
+            unrun_reason = _TOOL_ANSWER_PASS
         if unrun_reason is not None:
             # Close the relayed card via `calls` (runs nothing; mints ids for id-less calls).
             for raw_call in turn.calls(used_call_ids, painted_card_ids):
@@ -2213,7 +2224,10 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            needs_confirmation = needs_tool_confirmation(
+            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
+            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            needs_confirmation = await off_loop(
+                needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2248,7 +2262,7 @@ async def _stream_with_studio_tools(
                 note_host_access(approval_id, name, arguments)
 
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = decision.tool_start_event()
+            start_event = await off_loop(decision.tool_start_event)
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
@@ -2309,6 +2323,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
+                controller.record_refusal(denied_reason)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2600,9 +2615,14 @@ async def _stream_with_studio_tools(
             reprompts = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
-        elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
+        elif (
+            not (held and controller.release_mcp_listing)
+            and not controller.retrying_wrong_name
+            and not controller.refused_unasked
+        ):
             fruitless_turns += 1
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS:
+            # A model told to answer in this round gets one pass for it.
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not controller.force_final_answer:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
         out_of_turns = provider_turns == max_provider_turns - 1
