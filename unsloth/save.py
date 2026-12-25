@@ -2669,7 +2669,7 @@ def _pillow_version():
 
 
 def _put_pillow_back(before, installer):
-    """Undo llm-compressor 0.11.0/0.12.0's Pillow downgrade (pillow<=12.2.0 has known security flaws). Never raises."""
+    """Restore the Pillow llm-compressor downgraded (pillow<=12.2.0 has known security flaws). Never raises."""
     after = _pillow_version()
     try:
         from packaging.version import Version
