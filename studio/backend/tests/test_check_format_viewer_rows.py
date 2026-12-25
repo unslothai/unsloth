@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""check-format takes the Hub dataset viewer's rows only when they are the rows it would stream."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ FEATURES = {"instruction": STRING, "input": STRING, "output": STRING}
 
 @pytest.fixture
 def hub(monkeypatch):
-    """A fake Hub: the repo info, the viewer and the stream, with every call recorded."""
     import httpx
     import huggingface_hub
 
@@ -234,7 +231,6 @@ def test_the_split_is_the_one_the_reader_would_open():
         ]
     }
     files = ["a/train-0.parquet", "b/x.parquet"]
-    # Tier 1 picked a file by name: the config that starts with that file, whatever it is called.
     assert _split(files, configs, tier1_file = files[0]).config == "a"
     assert _split(files, configs, subset = "b").first_file == "b/x.parquet"
 
@@ -242,7 +238,6 @@ def test_the_split_is_the_one_the_reader_would_open():
 @pytest.mark.parametrize(
     "case",
     [
-        # The picked file is not the one the viewer's split starts with.
         dict(files = SHARDS, card = CARD, tier1_file = SHARDS[1]),
         dict(files = [*SHARDS, "data.py"], card = CARD),
         dict(files = [*SHARDS, ".huggingface.yaml"], card = CARD),
@@ -285,7 +280,6 @@ JSONL = ViewerSplit("default", "a.jsonl", False, False)
         (INT, "9223372036854775808", False),
         (FLOAT, 1.0, True),
         (FLOAT, 1, False),
-        # NaN and infinity arrive as null.
         (FLOAT, None, False),
         ({"dtype": "bool", "_type": "Value"}, True, True),
         ({"dtype": "timestamp[ns]", "_type": "Value"}, "2023-01-01T00:00:00", False),

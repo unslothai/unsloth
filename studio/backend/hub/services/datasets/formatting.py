@@ -404,7 +404,6 @@ _VIEWER_MEDIA_TYPES = ("Image", "Audio", "Video", "Pdf")
 
 
 def _viewer_server(split: str) -> Optional[str]:
-    """The dataset viewer to ask, or None where it cannot answer for the configured Hub."""
     import os
 
     from utils.hf_endpoint import _DEFAULT_HF_ENDPOINT, browser_hf_endpoint, get_hf_datasets_server
@@ -444,8 +443,6 @@ def _get_viewer_rows(
 
 
 def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Optional[list]:
-    """The first rows from the Hub dataset viewer, a ~100 KB answer where streaming reads a whole parquet
-    row group or JSON block. None whenever it cannot stand in for the stream exactly."""
     import json
 
     split = request.train_split or "train"
@@ -483,8 +480,6 @@ def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Op
     return [entry["row"] for entry in entries[:preview_size]]
 
 
-# check-format waits at most this long for the viewer, then streams. Two waits in a row that ran out pause
-# the asking, so a network that cannot reach the viewer does not pay on every check.
 _CHECK_VIEWER_WAIT_S = 2.5
 # Longer than the wait, so a slow request counts as a wait that ran out.
 _CHECK_VIEWER_HTTP_S = 2 * _CHECK_VIEWER_WAIT_S
@@ -532,7 +527,6 @@ def _fetch_streamed_rows_from_viewer(
         hf_token,
         _CHECK_VIEWER_HTTP_S,
     )
-    # The viewer answers from its last conversion; only one of the current commit counts.
     if response.status_code != 200 or response.headers.get("x-revision") != info.sha:
         return None
     rows = exact_rows(response.json(), card, source, preview_size)
@@ -553,8 +547,6 @@ def _fetch_streamed_rows_from_viewer(
 def _streamed_rows_from_viewer(
     request: CheckFormatRequest, hf_token, preview_size: int, allow_unlabeled_tier1_fallback: bool
 ) -> Optional[list]:
-    """The rows the stream below would yield, asked of the Hub dataset viewer; None unless certain to be
-    the same ones, and never later than ``_CHECK_VIEWER_WAIT_S``."""
     global _check_viewer_timeouts, _check_viewer_paused_until
     if time.monotonic() < _check_viewer_paused_until:
         return None

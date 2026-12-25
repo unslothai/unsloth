@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decides when the Hub dataset viewer's rows are, value for value, the rows check-format would stream.
-Pure functions over the repo listing, the dataset card and the viewer's answer: anything not recognised
-as identical is refused, so the caller streams as before."""
-
 from __future__ import annotations
 
 import re
@@ -26,11 +22,8 @@ _DATE_LIKE = re.compile(r"\s*\d{4}-\d\d?-\d\d?")
 
 
 class ViewerSplit(NamedTuple):
-    """The viewer split whose first rows the reader would stream."""
-
     config: str
     first_file: str
-    # The reader loads ``first_file`` alone, by name (tier 1), not the whole split.
     file_by_name: bool
     more_files: bool
 
@@ -40,7 +33,6 @@ def _file_ext(path: str) -> Optional[str]:
 
 
 def _files_matching(pattern, files: list[str]) -> list[str]:
-    """``files`` a card pattern selects, in the order datasets reads them; [] for a pattern not handled."""
     if not isinstance(pattern, str) or re.search(r"[\[\]{}?\\:]", pattern) or "***" in pattern:
         return []
     regex = ""
@@ -50,7 +42,6 @@ def _files_matching(pattern, files: list[str]) -> list[str]:
 
 
 def _card_split_files(entry: dict, split: str, files: list[str]) -> list[str]:
-    # Any other key (sep, features, data_dir, ...) changes how the rows are read.
     if entry.keys() - {"config_name", "data_files", "default"}:
         return []
     data_files = entry.get("data_files")
@@ -82,16 +73,12 @@ def _split_words(text: str) -> set[str]:
 
 
 def _uncarded_split_files(split: str, files: list[str]) -> list[str]:
-    """The split's files when the card has no ``configs``, for layouts datasets reads in one way only:
-    ``data/<split>-00000-of-00001`` shards, else no split named anywhere, else every data file in one
-    folder and named after one split."""
     shards = {path: found[1] for path in files if (found := _SHARD.fullmatch(path))}
     if shards:
         same_type = len({_file_ext(path) for path in shards}) == 1
         return sorted(path for path, name in shards.items() if name == split) if same_type else []
     data = sorted(path for path in files if not _NOT_DATA.fullmatch(path))
     if not any(_split_words(path) for path in data):
-        # A logo beside the data is not read: the most common file type decides.
         rows = [path for path in data if not _PICTURE.fullmatch(path)]
         return rows if split == "train" and len(rows) > len(data) - len(rows) else []
     folders = {path.rpartition("/")[0] for path in data}
@@ -112,8 +99,6 @@ def viewer_split(
     split: str,
     tier1_file: Optional[str],
 ) -> Optional[ViewerSplit]:
-    """The viewer split that starts with the rows the reader streams: ``tier1_file``'s when it picked one
-    file by name, else those of the config ``load_dataset`` resolves. None when that is not certain."""
     repo_name = dataset_name.rpartition("/")[2]
     # datasets refuses a script repo (the viewer may still hold old rows); a .huggingface.yaml overrides the card.
     if f"{repo_name}.py" in files or ".huggingface.yaml" in files:
@@ -163,17 +148,13 @@ def _card_columns(card: dict, config: str) -> Optional[list]:
 
 
 def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
-    """Whether the viewer's JSON carries these cells of one column (or nested field) unchanged.
-    ``typed_file`` is False for JSON / CSV files, whose types the reader infers."""
     present = [cell for cell in cells if cell is not None]
     if isinstance(kind, list):
-        # The older spelling of a list feature.
         kind = {"_type": "List", "feature": kind[0]} if len(kind) == 1 else None
     if not isinstance(kind, dict):
         return False
     type_name = kind.get("_type")
     if not isinstance(type_name, str):
-        # A struct. One with no field at all, or a field named _type, is not worth telling apart.
         if not kind or "_type" in kind:
             return False
         if not all(isinstance(cell, dict) and list(cell) == list(kind) for cell in present):
@@ -212,7 +193,6 @@ def _cells_exact(kind, cells: list, typed_file: bool) -> bool:
 def exact_rows(
     body: dict, card: dict, split: ViewerSplit, preview_size: int
 ) -> Optional[list[dict]]:
-    """The viewer's rows when each value is the one the stream yields, else None."""
     entries = body.get("rows") or []
     total = body.get("num_rows_total")
     if type(total) is not int or not entries or len(entries) < min(preview_size, total):
