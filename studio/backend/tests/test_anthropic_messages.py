@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import sys
 import os
+import itertools
 import json
 import threading
 import time
@@ -5638,7 +5639,7 @@ def test_plain_stream_closes_generator_on_disconnect():
 
     class _FakeGen:
         def __init__(self):
-            self._items = iter(["tok0", "tok1", "tok2", "tok3"])
+            self._items = (f"tok{i}" for i in itertools.count())
 
         def __next__(self):
             return next(self._items)
