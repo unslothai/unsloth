@@ -1195,6 +1195,17 @@ def generate(
     return asyncio.run(generate_answer(app, task, run, cancel_event or threading.Event()))
 
 
+def limit_the_answer(monkeypatch, seconds):
+    """Set the short run limit only when the model is asked, so earlier reads can't use it up."""
+    guard = scheduler_module._computer_guard
+
+    def asked(since):
+        monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", seconds)
+        return guard(since)
+
+    monkeypatch.setattr(scheduler_module, "_computer_guard", asked)
+
+
 def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
     producer = FakeProducer(completion("Today's headlines."))
     monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
@@ -3498,7 +3509,7 @@ def test_an_empty_reply_is_a_failure(monkeypatch):
 
 
 def test_a_run_that_never_answers_is_stopped(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.05)
+    limit_the_answer(monkeypatch, 0.05)
     producer = FakeProducer(hang = True)
     cancel_event = threading.Event()
     with pytest.raises(RunFailed) as failure:
@@ -3581,7 +3592,7 @@ def test_a_local_model_without_reasoning_keeps_a_literal_think_block(monkeypatch
 
 
 def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    limit_the_answer(monkeypatch, 0.2)
     monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
     stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
     cancel_event = threading.Event()
@@ -3594,7 +3605,7 @@ def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
 
 
 def test_a_local_run_that_stops_progressing_midway_is_stopped(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    limit_the_answer(monkeypatch, 0.2)
     monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
 
     async def stalls():
@@ -3673,7 +3684,7 @@ def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
 
 
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.05)
+    limit_the_answer(monkeypatch, 0.05)
     monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.01)
     unwound = asyncio.Event()
 
