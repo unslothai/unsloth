@@ -88,8 +88,8 @@ def patch_gpu_code_instead_of_rebuilding(environ = None):
     """Lets NVIDIA's driver patch GPU code built by an older CUDA instead of building it again; True if it set that.
 
     From driver 615 on, RTX 50 cards rebuild PyTorch's GPU code for up to 15 s per process until the driver's cache
-    holds all of it. Patching is the driver's own way for whatever is left after that time. Training steps take the
-    same time either way. Older drivers and other cards ignore the variable, and any value already set wins:
+    holds all of it. Patching is the driver's own way for whatever is left after that time, and training steps took
+    the same time either way. NVIDIA documents the variable for Blackwell cards only. Any value already set wins:
     CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE=DEFAULT brings the rebuild back."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
