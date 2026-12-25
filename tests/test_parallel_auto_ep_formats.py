@@ -435,3 +435,19 @@ def test_no_advice_where_expert_parallel_is_ruled_out(clean, capsys):
     assert auto._ep_advice([dict(need = 1, capacity = 0, ep_why = "vLLM is on")]) is None
     assert _tight(mp, auto, 20.0, 20.0)[0] == "ep"
     assert "would train this model faster" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("choice, offload", [("ep", 12), ("ddp", "auto")])
+def test_a_child_streams_when_its_script_passes_offload_layers_none(clean, choice, offload):
+    _, _, auto = clean
+    for kwargs, want in (
+        ({"offload_layers": None}, offload),
+        ({"block_swap_layers": None}, offload),
+        ({"offload_layers": 4}, 4),
+        ({"offload_layers": 0}, 0),
+        ({"block_swap_layers": 4}, None),
+    ):
+        pending = True if choice == "ddp" else offload
+        auto._STATE.update(choice = choice, offload = pending, offload_pending = pending)
+        assert auto.resolve_for_load(lambda **k: None, (), kwargs) == choice
+        assert kwargs.get("offload_layers") == want

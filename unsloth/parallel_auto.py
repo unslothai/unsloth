@@ -1787,12 +1787,10 @@ def resolve_for_load(loader, args, kwargs):
         if _STATE.get("offload_pending"):
             # A child inheriting a streamed DDP decision: its first load streams like the parent's.
             _STATE["offload_pending"] = False
-            if _STATE["choice"] == DDP:
-                kwargs.setdefault("offload_layers", "auto")
-                if kwargs["offload_layers"] == "auto":
-                    _reserve_streamed_load(loader, args, kwargs)
-            elif _STATE["choice"] == EP:
-                kwargs.setdefault("offload_layers", _STATE["offload"])
+            if kwargs.get("offload_layers") is None and kwargs.get("block_swap_layers") is None:
+                kwargs["offload_layers"] = "auto" if _STATE["choice"] == DDP else _STATE["offload"]
+            if _STATE["choice"] == DDP and kwargs.get("offload_layers") == "auto":
+                _reserve_streamed_load(loader, args, kwargs)
         return _STATE["choice"]
     probe = {}
 
