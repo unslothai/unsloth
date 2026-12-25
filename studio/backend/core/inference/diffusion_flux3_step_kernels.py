@@ -330,13 +330,11 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     if torch.is_grad_enabled() and x.requires_grad:
         return None
     attn, layers = block.attn, _layers(block)
-    # with LoRA columns the block runs these kernels on wider codes, strength 0 or not
+    # with LoRA columns the block runs these kernels on wider codes, at strength 0 with zeros in them
     shared = columns.group_of(layers[:4]) if columns.REC in layers[0].__dict__ else None
-    tail = columns.group_of(layers[4:5]) if columns.REC in layers[4].__dict__ else None
-    # columns that cannot serve this call: the weights here are views of wider ones, which these kernels cannot read
-    if (shared is None and columns.REC in layers[0].__dict__) or (
-        tail is None and columns.REC in layers[4].__dict__
-    ):
+    tail = columns.active_group(layers[4:5]) if columns.REC in layers[4].__dict__ else None
+    # columns that cannot serve this call: Q / K / V / MLP are views of wider weights, which these kernels cannot read
+    if shared is None and columns.REC in layers[0].__dict__:
         return None
     recs = [_plain_rec(m, off = g is None) for m, g in zip(layers, (shared,) * 4 + (tail, layers[5]))]
     if any(r is None for r in recs) or gemm._hooked(attn) or gemm._hooked(block.ff):

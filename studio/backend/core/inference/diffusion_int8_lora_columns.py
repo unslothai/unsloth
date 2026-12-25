@@ -13,7 +13,7 @@ Q / K / V / MLP of FLUX.3 with rank 32), and the output is written once and roun
 ``A`` row at full strength (real ones are nearly orthogonal), the rest goes to q. The error stays far under the int8
 error of the layer itself. The strength is read from a tensor, so a new strength changes no graph.
 
-UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
+RTX 40 class cards only (``CAPS``). UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ _OP_NAME = "int8_lora_codes"
 _QUANT_OP_NAME = "int8_lora_rotq"
 STEP = 64  # the native kernels take K in steps of 64
 MAX_COPIES = 4
+CAPS = ((8, 9),)  # RTX 40, L4
 _CODES_RMS = 40.0  # rms of a row of codes (the row's largest is 127)
 CALLS = [0]
 _OFF_CARDS: set = set()
@@ -45,6 +46,15 @@ def enabled() -> bool:
 
 def on_card(x: Any) -> bool:
     return x.is_cuda
+
+
+def _measured(index: int) -> bool:
+    """Cards of a kind on which whole pictures were timed; UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=1 takes any NVIDIA card."""
+    if (os.environ.get(ENV) or "").strip().lower() in ("1", "on", "force", "true", "yes"):
+        return True
+    import torch
+
+    return tuple(torch.cuda.get_device_capability(index)) in CAPS
 
 
 class Group:
@@ -497,6 +507,12 @@ def _off(group: Group) -> bool:
     return True
 
 
+def active_group(linears: Any) -> Optional[Group]:
+    """``group_of`` while its adapters are on. Off, a layer runs its own weight, a view the GEMMs take as it is."""
+    group = group_of(linears)
+    return None if group is None or _off(group) else group
+
+
 def widen(codes: Any, group: Group) -> Any:
     """``[codes | p]`` for the group's widened weights (``p`` = 0 while its adapters are off)."""
     return _HANDLE(codes, *group.args, group.scales, 0 if _off(group) else group.copies)
@@ -526,7 +542,7 @@ def forward(layer: Any, x: Any) -> Any:
         return None
     from . import diffusion_int8_gemm as gemm
 
-    group = group_of((layer,))
+    group = active_group((layer,))
     if group is None or x.dtype != torch.bfloat16 or not on_card(x):
         return None
     base = gemm.lora_base(layer)
@@ -594,7 +610,12 @@ def install(transformer: Any, logger: Any = None) -> int:
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards
 
-    if not enabled() or transformer is None or not resident_cuda_cards(transformer):
+    if not enabled() or transformer is None:
+        return 0
+    cards = resident_cuda_cards(
+        transformer
+    )  # none on ROCm: Radeon has its own (diffusion_rdna_lora)
+    if not cards or not all(_measured(i) for i in cards):
         return 0
     _HANDLE, _QUANT_HANDLE = _op(), _quant_op()
     if _HANDLE is None or _QUANT_HANDLE is None:
@@ -605,17 +626,13 @@ def install(transformer: Any, logger: Any = None) -> int:
         for parts in _families(transformer):
             if any(REC in p.__dict__ for p in parts):
                 continue
-            group = make_group(parts)
-            if group is None and len(parts) > 1:
-                for p in parts:
-                    group = make_group((p,)) or group
-            for g in {
-                id(p.__dict__[REC]): p.__dict__[REC] for p in parts if REC in p.__dict__
-            }.values():
-                if g.k + g.width not in real:
-                    WIDE_K[g.k + g.width] = g.k
-                count += sum("scaling" in m.__dict__ for m in g.layers)
-                extra += g.width * sum(w.shape[0] for w in g.wide) + g.args[0].numel()
+            g = make_group(parts)
+            if g is None:  # one layer that cannot: all that share its input stay as they were
+                continue
+            if g.k + g.width not in real:
+                WIDE_K[g.k + g.width] = g.k
+            count += sum("scaling" in m.__dict__ for m in g.layers)
+            extra += g.width * sum(w.shape[0] for w in g.wide) + g.args[0].numel()
     _refresh_merged(transformer, logger)
     if count and logger is not None:
         logger.info(

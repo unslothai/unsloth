@@ -4648,7 +4648,7 @@ def shared_rotq_linears(
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
-        columns = _lora_columns.group_of(linears)
+        columns = _lora_columns.active_group(linears)
         if columns is not None:
             outs = _shared_with_columns(x, linears, splits, merged, columns)
             if outs is not None:
@@ -4718,7 +4718,7 @@ def _down_parts(down: Any) -> Optional[tuple]:
     kernel builds; None for a LoRA layer that needs the input itself."""
     base, columns = lora_base(down, off = True), None
     if _lora_columns.REC in down.__dict__:
-        columns = _lora_columns.group_of((down,))
+        columns = _lora_columns.active_group((down,))
         if columns is not None:
             base = lora_base(down)
     rec = None if base is None else _swapped_rec(base)

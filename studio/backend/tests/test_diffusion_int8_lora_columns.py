@@ -17,6 +17,7 @@ pytest.importorskip("peft")
 from core.inference import diffusion_convrot_quant as rotq  # noqa: E402
 from core.inference import diffusion_flux3_step_kernels as step  # noqa: E402
 from core.inference import diffusion_flux_convrot_fused as fused  # noqa: E402
+from core.inference import diffusion_int8_fused as int8_fused  # noqa: E402
 from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_int8_lora_columns as cols  # noqa: E402
 from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
@@ -24,6 +25,8 @@ from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
 BF = torch.bfloat16
 K = 512
 STRENGTH = 0.8
+QKV = ("to_q", "to_k", "to_v")
+REAL_MEASURED, REAL_CARDS = cols._measured, int8_fused.resident_cuda_cards
 
 
 def _quant(x):
@@ -41,6 +44,14 @@ class Weight:
         w = cols._rotated(weight.detach(), group)
         self.scale = (w.abs().amax(1, keepdim = True) / 127.5).float()
         self.qdata = (w / self.scale).round().clamp(-128, 127).to(torch.int8)
+
+
+def _base_forward(self, x):
+    """``gemm._linear_forward`` on a card, in reference math."""
+    q, xs = _quant(x.reshape(-1, x.shape[-1]))
+    w = self.__dict__[gemm._REC][3]
+    y = gemm._OP_HANDLE(q, w.qdata, xs, w.scale.reshape(-1), None)
+    return y.reshape(*x.shape[:-1], y.shape[-1])
 
 
 def _swap(linear):
@@ -92,6 +103,8 @@ def cpu(monkeypatch):
     assert addmm.install()
     gemm.resolve_peft_forward()
     monkeypatch.setattr(cols, "on_card", lambda _x: True)
+    monkeypatch.setattr(cols, "_measured", lambda _i: True)
+    monkeypatch.setattr(gemm, "_linear_forward", _base_forward)
     monkeypatch.setattr(cols, "_HANDLE", cols._op())
     monkeypatch.setattr(cols, "_QUANT_HANDLE", cols._quant_op())
     monkeypatch.setattr(rotq, "_rotq_run", lambda x, group, v2, v2d = None, tail = 0: _quant(x))
@@ -148,7 +161,8 @@ def _separate(m, x, parts):
         layer = getattr(m, p)
         w = gemm.lora_base(layer).weight
         y = gemm.reference(q, w.qdata, xs, w.scale.reshape(-1), None)[None]
-        out.append(y if gemm.lora_base(layer) is layer else addmm.add_adapters(layer, x, y))
+        off = gemm.lora_base(layer) is layer or layer.disable_adapters
+        out.append(y if off else addmm.add_adapters(layer, x, y))
     return out
 
 
@@ -202,10 +216,15 @@ def test_a_new_strength_is_read_at_run_time_and_zero_is_the_plain_layer():
         assert len(graphs) == 1
         for layer in linears:
             layer.__dict__["_disable_adapters"] = True
-        plain = [y[0].double() for y in run(x)]
-    want = [y.to(BF).double() for y in _exact(m, x, ())]
-    assert max(float((a - b).abs().max() / b.abs().max()) for a, b in zip(plain, want)) < 2**-7
-    assert len(graphs) == 2
+        plain = [layer(x) for layer in linears]
+        assert all(map(torch.equal, plain, _separate(m, x, QKV)))
+    assert (
+        max(
+            float(y.double().sub(e.to(BF).double()).abs().max())
+            for y, e in zip(plain, _exact(m, x, ()))
+        )
+        < 0.1
+    )
 
 
 def test_every_weight_stays_readable_at_its_own_width():
@@ -392,3 +411,80 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
         assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
     assert cols.rebuild_replica(_attn(), _attn()) == 0
+
+
+def test_at_strength_zero_only_the_kernels_that_need_the_wide_weight_see_it(monkeypatch):
+    m, x = _attn((*QKV, "to_out")), _x()
+    widths = []
+    monkeypatch.setattr(
+        gemm,
+        "_OP_HANDLE",
+        lambda a, w, *r: widths.append((a.shape[1], w.shape[1])) or gemm.reference(a, w, *r),
+    )
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.active_group((m.to_out,)) is cols.group_of((m.to_out,)) is not None
+        m.to_out(x)
+        assert widths == [(K + 64, K + 64)]
+        for t in (*QKV, "to_out"):
+            getattr(m, t).__dict__["_disable_adapters"] = True
+        assert cols.active_group((m.to_out,)) is None and cols.group_of((m.to_out,)) is not None
+        assert cols.forward(m.to_out, x) is None  # PEFT's own forward runs the base layer alone
+        widths.clear()
+        plain = m.to_out(x)
+        assert widths == [(K, K)]
+        assert torch.equal(plain, _separate(m, x, ("to_out",))[0])
+
+
+@pytest.mark.parametrize("rank, held", [(16, True), (32, True), (48, False)])
+def test_a_rank_past_a_quarter_of_the_width_stays_as_it_was(rank, held):
+    m = _attn(rank = rank)
+    before = [gemm.lora_base(getattr(m, t)).weight.qdata for t in QKV]
+    with torch.no_grad():
+        assert cols.install(m) == (3 if held else 0)
+    after = [gemm.lora_base(getattr(m, t)).weight.qdata for t in QKV]
+    assert all((a is b) != held for a, b in zip(before, after))
+
+
+@pytest.mark.parametrize("change", ["bias", "float16", "lokr"])
+def test_other_adapters_and_float16_cards_keep_their_own_path(change):
+    from peft import LoKrConfig, inject_adapter_in_model
+
+    if change == "lokr":
+        m = torch.nn.Module()
+        for t in QKV:
+            setattr(m, t, torch.nn.Linear(K, 256, bias = False))
+        inject_adapter_in_model(LoKrConfig(r = 8, target_modules = list(QKV)), m, "style")
+        for t in QKV:
+            _swap(getattr(m, t).base_layer)
+    else:
+        m = _attn()
+        if change == "bias":
+            m.to_k.lora_bias["style"] = True
+        else:
+            gemm.lora_base(m.to_k).__dict__[gemm._F16] = True
+    with torch.no_grad():
+        assert cols.install(m) == 0
+    assert not any(cols.REC in x.__dict__ for x in m.modules())
+
+
+def test_only_measured_nvidia_cards_take_it_and_never_radeon(monkeypatch):
+    monkeypatch.setattr(cols, "_measured", REAL_MEASURED)
+    for cap, env, want in (
+        ((8, 9), "", 3),
+        ((8, 6), "", 0),
+        ((12, 0), "", 0),
+        ((12, 0), "1", 3),
+        ((8, 9), "0", 0),
+    ):
+        monkeypatch.setenv(cols.ENV, env)
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i, cap = cap: cap)
+        with torch.no_grad():
+            assert cols.install(_attn()) == want, (cap, env)
+    # ROCm: no resident CUDA card is reported, whatever the switch says; diffusion_rdna_lora makes the sum there
+    monkeypatch.setenv(cols.ENV, "1")
+    monkeypatch.setattr("core.inference.diffusion_int8_fused.resident_cuda_cards", REAL_CARDS)
+    monkeypatch.setattr("core.inference.diffusion_int8_fused.is_rocm_torch", lambda _t: True)
+    monkeypatch.setattr(gemm, "_split_cards", lambda _t: ())
+    with torch.no_grad():
+        assert cols.install(_attn()) == 0
