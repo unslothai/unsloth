@@ -1605,7 +1605,6 @@ def test_hip_fa_wmma_512_gemma4_on_strix_halo_needs_the_exact_sum(
 
 
 F16_PROMPT = "GGML_HIP_MMQ_F16_WMMA"
-WHOLE = ["-ngl", "-1", "--fit", "off"]
 
 
 def test_hip_f16_prompt_gemma4_26b_on_strix_halo_linux(tmp_path, monkeypatch):
