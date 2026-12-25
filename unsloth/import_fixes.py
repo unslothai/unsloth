@@ -7035,6 +7035,15 @@ def refuse_empty_train_dataset(dataset):
         )
 
 
+@contextlib.contextmanager
+def naming_an_empty_dataset(dataset):
+    try:
+        yield
+    except Exception:
+        refuse_empty_train_dataset(dataset)
+        raise
+
+
 def name_empty_train_dataset(cls):
     """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
     renamed: a trainer that brings its own dataloader may hold an empty placeholder."""

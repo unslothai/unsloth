@@ -905,12 +905,8 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 unsloth_default_ddp_find_unused_parameters(args, model)
             except Exception:
                 pass
-        try:
-            super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
-        except Exception:
-            from unsloth.import_fixes import refuse_empty_train_dataset
-            refuse_empty_train_dataset(locals().get("train_dataset"))
-            raise
+        from unsloth.import_fixes import naming_an_empty_dataset
+        with naming_an_empty_dataset(locals().get("train_dataset")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
