@@ -1101,8 +1101,11 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
     }
 
 
-def _would_be_half_removed(name: str) -> bool:
-    """uv deletes the metadata first, so a file in use (Windows) or an unwritable folder would strand the package."""
+def _unsafe_to_remove(name: str) -> bool:
+    """uv deletes the metadata first, so a file in use (Windows) or an unwritable folder would strand the package.
+
+    It also follows linked folders: in our Docker image that would delete the notebooks' CUDA libraries.
+    """
     from importlib.metadata import distributions
 
     folders: set = set()
@@ -1119,7 +1122,12 @@ def _would_be_half_removed(name: str) -> bool:
                     pass
                 except OSError:
                     return True
-    return any(folder.is_dir() and not os.access(folder, os.W_OK) for folder in folders)
+    root = venv_root().resolve()
+    return any(
+        folder.is_dir()
+        and not (os.access(folder, os.W_OK) and folder.resolve().is_relative_to(root))
+        for folder in folders
+    )
 
 
 def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
@@ -1201,7 +1209,7 @@ def dropped_packages(
         ]
         if not free:
             return remove, gone + theirs
-        stuck.update(filter(_would_be_half_removed, free))
+        stuck.update(filter(_unsafe_to_remove, free))
         remove += [name for name in free if name not in stuck]
 
 
