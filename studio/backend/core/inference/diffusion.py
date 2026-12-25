@@ -22341,6 +22341,13 @@ class DiffusionBackend:
                         )
                     if verdict is None:
                         try:
+                            # the room above and the released groups emptied PyTorch's cache just now
+                            guard_kwargs = rocm_card_room.ask_again(
+                                guard_target.torch_device,
+                                guard_kwargs,
+                                _guard_kwargs,
+                                _guard_refuses,
+                            )
                             verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                         except ImageActivationShortfallError:
                             if pictures_refusal is None:
