@@ -7692,7 +7692,7 @@ def _local_extra_args_pick_the_template() -> bool:
         args = (getattr(llama, "extra_args", None) or []) if llama.is_loaded else []
     except Exception:
         return False
-    return any(str(arg).split("=", 1)[0] in _TEMPLATE_EXTRA_FLAGS for arg in args)
+    return _extra_args_set_any_flag(args, _TEMPLATE_EXTRA_FLAGS)
 
 
 def _local_template_system_turn(
@@ -18458,17 +18458,13 @@ def _gguf_memory_breakdown(
     # Op offload copies host weights into the compute buffer, reused split by split.
     host_staging_bytes = 0
     if placement is not None and gpu_fraction > 0.0:
-        from core.inference.llama_server_args import _flag_name
+        from core.inference.llama_server_args import last_toggle
 
         try:
             _op_min_batch = int(os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") or 32)
         except ValueError:
             _op_min_batch = 32
-        _op_offload = True
-        for _token in extras:
-            _flag = _flag_name(str(_token))
-            if _flag in {"--op-offload", "--no-op-offload"}:
-                _op_offload = _flag == "--op-offload"
+        _op_offload = last_toggle(extras, ("--op-offload",), ("--no-op-offload",)) is not False
         _ubatch = runtime.n_ubatch or 512
         if _op_offload and _ubatch >= _op_min_batch:
             host_staging_bytes = placement.host_staging_bytes
