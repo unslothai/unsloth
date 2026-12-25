@@ -36,7 +36,7 @@ _jobs_lock = threading.Lock()
 
 
 def _uploads_in_flight() -> int:
-    """An eighth of the open files allowed (256 on macOS), capped at 128: an upload holds up to three."""
+    """An eighth of the open files allowed (256 on macOS): an upload holds up to three."""
     try:
         import resource
     except ImportError:
