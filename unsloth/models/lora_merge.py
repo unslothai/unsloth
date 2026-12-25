@@ -370,6 +370,17 @@ def _patch_param_wrapper():
             weight.data = round_16bit(rows, before, dtype, key).view(weight.shape)
         else:
             weight.data = weight.data.to(dtype)
+        # PEFT's safe_merge saw float32 values, which can overflow float16.
+        if (
+            kwargs.get("safe_merge", args[0] if args else False)
+            and not torch.isfinite(weight).all()
+        ):
+            adapters = list(self.merged_adapters)
+            self.merged_adapters.clear()
+            _restore_fp8_stack(experts, name)
+            raise ValueError(
+                f"NaNs detected in the merged weights. The adapters {adapters} seem to be broken"
+            )
         if names is not None:
             experts.__dict__[_FP8_STACKS][name] = {}  # frees the codes layer by layer
         return result

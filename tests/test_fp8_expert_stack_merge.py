@@ -196,12 +196,25 @@ def test_a_light_lora_survives_the_rounding_to_16_bit(checkpoint):
     assert 0.85 < kept < 1.15
 
 
-def test_a_refused_merge_leaves_the_codes(checkpoint):
+@pytest.mark.parametrize("final", [False, True])
+@pytest.mark.parametrize("broken", ["nan", "too large for float16"])
+def test_a_refused_merge_leaves_the_codes(checkpoint, broken, final):
     model = _lora(checkpoint)
     wrapper = next(m for m in model.modules() if isinstance(m, layer_module.ParamWrapper))
-    wrapper.lora_B["default"].weight.data[:] = float("nan")
-    with pytest.raises(ValueError, match = "NaN"):
-        wrapper.merge(safe_merge = True)
+    weight = wrapper.lora_B["default"].weight.data
+    if broken == "nan":
+        weight[:] = float("nan")
+    else:
+        weight *= 1e6 / wrapper.get_delta_weight("default").abs().max().item()
+    dtype = lora_merge._MODEL_DTYPE.set(torch.float16)
+    names = lora_merge._FINAL_MERGE.set({id(wrapper): "experts"} if final else None)
+    try:
+        with pytest.raises(ValueError, match = "NaN"):
+            wrapper.merge(safe_merge = True)
+    finally:
+        lora_merge._FINAL_MERGE.reset(names)
+        lora_merge._MODEL_DTYPE.reset(dtype)
+    assert not wrapper.merged_adapters
     experts = wrapper.get_base_layer()
     assert getattr(experts, wrapper.parameter_name).dtype == torch.float8_e4m3fn
     assert f"{wrapper.parameter_name}_scale_inv" in experts._parameters
