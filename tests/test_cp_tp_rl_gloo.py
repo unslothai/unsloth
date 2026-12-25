@@ -130,6 +130,11 @@ def reference(tmp_path_factory):
 
 
 def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
+    if kind == "grpo" and tuple(map(int, importlib.metadata.version("trl").split(".")[:2])) < (
+        0,
+        24,
+    ):
+        pytest.skip(reason = "GRPO context parallelism needs TRL >= 0.24 and is refused below it")
     # GRPO with one group per cp peer: each peer generates its own share, then all of them score every row.
     batch = 4
     compiled = run.pop("compile", False)
