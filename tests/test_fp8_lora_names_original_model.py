@@ -145,30 +145,39 @@ def test_checkpoints_name_the_original_and_resume(tmp_path):
 
 
 def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatch):
+    import huggingface_hub
     import transformers.utils.hub as hub
 
     copy, sent = _copy(tmp_path), {}
-    url = types.SimpleNamespace(repo_id = "me/lora")
-    monkeypatch.setattr(hub, "create_repo", lambda *a, **k: url, raising = False)
+    # Nothing here may reach the Hub, whatever route this Transformers takes.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    created = lambda *_a, **_k: types.SimpleNamespace(repo_id = "some-org/lora")
+    monkeypatch.setattr(huggingface_hub.HfApi, "create_repo", created)
+    monkeypatch.setattr(hub, "create_repo", created, raising = False)
+    card = huggingface_hub.ModelCard("---\nlibrary_name: transformers\n---\n")
+    monkeypatch.setattr(hub, "create_and_tag_model_card", lambda *_a, **_k: card)
 
-    def upload(self, working_dir, repo_id, files_timestamps, *a, **k):
-        import pathlib
-        for path in pathlib.Path(working_dir).iterdir():
-            if path.suffix in (".json", ".md"):
-                sent[path.name] = path.read_text(encoding = "utf-8")
+    def upload(self, working_dir, *_a, **_k):
+        for name in os.listdir(working_dir):
+            if name.endswith((".json", ".md")):
+                with open(os.path.join(working_dir, name), encoding = "utf-8") as f:
+                    sent[name] = f.read()
 
     model = _lora(copy)
     monkeypatch.setattr(type(model), "_upload_modified_files", upload)
-    monkeypatch.setattr(type(model), "_create_repo", lambda self, *a, **k: "me/lora", raising = False)
-    model.push_to_hub("me/lora")
+    model.push_to_hub("some-org/lora")
     assert fp8.ADAPTER_FP8_RECORD in sent
     assert json.loads(sent["adapter_config.json"])["base_model_name_or_path"] == "org/tiny"
     assert not [name for name, text in sent.items() if copy in text]
-    # The Hub refuses a card whose base_model is no repo id, and with it the whole upload.
+
+
+def test_the_hub_accepts_the_saved_model_card(tmp_path):
+    """It refuses a card whose base_model is no repo id, and with it the upload of the folder."""
     from huggingface_hub import ModelCard
     from huggingface_hub.utils import validate_repo_id
 
-    validate_repo_id(ModelCard(sent["README.md"], ignore_metadata_errors = False).data.base_model)
+    _lora(_copy(tmp_path)).save_pretrained(tmp_path / "lora")
+    validate_repo_id(ModelCard.load(tmp_path / "lora" / "README.md").data.base_model)
 
 
 def test_a_local_model_is_named_by_its_own_folder(tmp_path):
