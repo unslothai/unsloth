@@ -7084,7 +7084,8 @@ def _refuse_weight_dependent_lora_init(model):
 def _check_preloaded(path, proj, weight, base, mesh):
     """A pre-sharded projection must carry exactly the layout apply_tensor_parallel derives now."""
     want = (proj.style, tuple(proj.parts), mesh.size())
-    for what, t in (("weight", weight), ("bias", base.bias)):
+    packed = base._parameters.get("weight_packed")
+    for what, t in (("weight", weight), ("weight_packed", packed), ("bias", base.bias)):
         layout = _preloaded(t)
         if layout is None:
             continue

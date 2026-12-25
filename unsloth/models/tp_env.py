@@ -137,11 +137,6 @@ _REFUSED_PIPELINE_LOAD_FLAGS = (
 )
 
 
-def _gguf_packed_asked(values):
-    """The loader's rule (check_gguf_packed_request): `gguf_packed = True` together with a gguf_file."""
-    return bool(values.get("gguf_packed")) and bool(values.get("gguf_file"))
-
-
 def _bound(fn, args, kwargs):
     try:
         signature = inspect.signature(fn)

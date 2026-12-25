@@ -5,7 +5,7 @@
 
 * pipeline parallel splits layers by their logical weight elements, so packed GGUF blocks (uint8, about half a
   byte per element for Q4_K) cost what the dense layer costs and the split matches the dequantized model;
-* tensor parallel refuses packed GGUF Linears by name (not as MXFP4 or a weightless GPTQ layer), and
+* tensor parallel takes packed GGUF Linears whose blocks divide over the ranks and refuses the rest by name, and
   UNSLOTH_TP_SIZE takes a `gguf_packed = True` load whose blocks divide over the ranks;
 * every sharded loader (native FSDP2, pipeline, tensor parallel) names the gguf_file it cannot read and says
   what to do, and the size-triggered (auto) sharded load always loads a GGUF whole;
@@ -143,6 +143,27 @@ def test_tp_takes_packed_gguf_linears_whose_blocks_divide(in_features, tp, style
     message = str(info.value)
     assert problem in message and "without gguf_packed" in message, message
     assert "MXFP4" not in message and "GPTQ" not in message, message
+
+
+def test_tp_refuses_preloaded_gguf_slices_of_another_plan_or_mesh():
+    from types import SimpleNamespace
+
+    from unsloth.models import tp_native
+
+    weight, base = tp_native._weight(_packed_linear(nn.Linear(256, 64, bias = False)))
+    setattr(base.weight_packed, tp_native._PRELOADED, (tp_native.COLWISE, (64,), 2))
+    base.weight_packed._unsloth_tp_preload_ranks = [0, 1]
+
+    def check(parts, ranks):
+        proj = SimpleNamespace(style = tp_native.COLWISE, parts = parts)
+        mesh = SimpleNamespace(size = lambda: 2, mesh = torch.tensor(ranks))
+        tp_native._check_preloaded("q_proj", proj, weight, base, mesh)
+
+    check((64,), [0, 1])
+    with pytest.raises(ValueError, match = "pass the same plan and tp mesh"):
+        check((32, 32), [0, 1])
+    with pytest.raises(ValueError, match = "over ranks"):
+        check((64,), [2, 3])
 
 
 @pytest.fixture
