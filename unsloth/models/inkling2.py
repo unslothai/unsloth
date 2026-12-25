@@ -400,10 +400,7 @@ def _unpack_expert_stack(
     amax = None,
     denominator = None,
 ):
-    """A packed expert stack in bfloat16, the bytes ``Inkling2LoopDequantizeExperts`` gives, several times faster on a CPU.
-
-    Every value depends on one byte of the weight, one of the scale and (NVFP4) its expert's factor, so each expert
-    reads its values from a table of all 65536 pairs. None for a layout this does not know."""
+    """The bytes ``Inkling2LoopDequantizeExperts`` gives for a packed expert stack; None for an unknown layout."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -412,7 +409,6 @@ def _unpack_expert_stack(
     from transformers.core_model_loading import Inkling2LoopDequantizeExperts
 
     nvfp4 = amax is not None
-    # NVFP4: two values per byte, a scale per 16 values. MXFP8: one value per byte, a scale per 32.
     kinds = (torch.uint8, torch.float8_e4m3fn) if nvfp4 else (torch.float8_e4m3fn, torch.uint8)
     group = 8 if nvfp4 else 32
     if (
@@ -442,7 +438,7 @@ def _unpack_expert_stack(
         out = torch.empty(E, R, N, dtype = torch.bfloat16)
         written = out.view(torch.int16).numpy()
     codes, scales = weight.view(torch.uint8).numpy(), scale.view(torch.uint8).numpy()
-    rows = 16  # the index of so many rows stays in the CPU's cache
+    rows = 16
     buffers = threading.local()
 
     def unpack(expert):

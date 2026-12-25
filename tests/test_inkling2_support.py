@@ -231,7 +231,7 @@ def test_expert_stacks_unpack_to_the_bytes_of_the_transformers_op():
         assert torch.equal(got.isnan(), want.isnan()) and numbers.any()
         assert torch.equal(got.view(torch.int16)[numbers], want.view(torch.int16)[numbers])
 
-    # Every pair of a scale and a weight byte: 256 rows (more than one block of 16) and one short block.
+    # Every scale and code byte; 260 rows, so the 16-row chunks end on a short one.
     byte = torch.arange(256, dtype = torch.uint8)
     codes = byte.expand(3, 260, 256)
     scales = torch.cat([byte, byte[:4]])[None, :, None]
@@ -242,7 +242,6 @@ def test_expert_stacks_unpack_to_the_bytes_of_the_transformers_op():
     weights = torch.randn(3, 20, 64) * 0.05
     check(*_nvfp4(weights))
     check(*_mxfp8(weights), None, None)
-    # An unknown layout is left to transformers.
     packed = _nvfp4(weights)
     assert unpack(packed[0].float(), *packed[1:]) is None
     assert unpack(packed[0], packed[1][..., :1], *packed[2:]) is None
