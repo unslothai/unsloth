@@ -85,6 +85,8 @@ def _rocminfo_harness(monkeypatch, tmp_path, rocminfo: str):
         real.replace(
             stub,
             "_ensure_rocm_probe_env() { :; }\n_kfd_gfx_targets() { return 1; }\n"
+            + guards._sh_function_body(src, "_run_bounded")
+            + "\n"
             + guards._sh_function_body(src, "_probe_amd_gfx_arch"),
         ),
     )
