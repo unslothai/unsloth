@@ -496,9 +496,11 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
+        // A file opened from its own card carries no place.
+        const place = projectPlaceOf(file)?.file;
         const attached = composer.getState().attachments.some((held) => {
           const own = (held as { file?: File }).file;
-          return own?.name === file?.name && own?.size === file?.size && projectPlaceOf(own)?.file === projectPlaceOf(file)?.file;
+          return own?.name === file?.name && own?.size === file?.size && (!place || projectPlaceOf(own)?.file === place);
         });
         if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);

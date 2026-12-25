@@ -4049,7 +4049,8 @@ def _report_then_correction(sent_report):
     [
         _REPORT,
         f"{_REPORT_NOTE}\n{_REPORT}",
-        f'{_REPORT_NOTE[:-1]}; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
+        _REPORT_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "ops")
+        + f'; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
     ],
     ids = ["python-off", "python-on", "from-a-project"],
 )

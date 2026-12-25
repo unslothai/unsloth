@@ -226,17 +226,16 @@ async function sentFromProject(path: string, extra = {}) {
 const noteOf = (attachment: { content: Part[] }, sessionId?: string) =>
   withSandboxAttachmentPaths([{ attachments: [attachment] }], sessionId).messages[0]!.attachments[0]!.content[0]!.text;
 
-test("a file picked from the project is named by its path there, as the file to change", async () => {
-  const copy = `.unsloth_attachments/${SHA.slice(0, 12)}`;
+test("a file picked from the project is read and changed at its place there", async () => {
   assert.equal(
     noteOf(await sentFromProject("website/menu/index.html"), "project-shop"),
-    `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "${copy}/index.html"; to change the file, edit "website/menu/index.html" in the project]`,
+    `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "website/menu/index.html"; to change the file, edit "website/menu/index.html" in the project]`,
   );
   assert.match(noteOf(await sentFromProject("notes.md"), "project-shop"), /; to change the file, edit "notes\.md" in the project\]$/);
   const uploaded = { original: { sha256: SHA, sizeBytes: 3 }, content: [{ type: "text", text: "[t.parquet: only the python tool can read this file]" }] };
   assert.match(
     noteOf(await sentFromProject("data/t.parquet", uploaded), "project-shop"),
-    /^\[t\.parquet is saved at .*; to change the file, save your change to "data\/t\.parquet" in the project\]$/,
+    /^\[t\.parquet is saved at data\/t\.parquet in .*where path = "data\/t\.parquet"; to change the file, save your change to "data\/t\.parquet" in the project\]$/,
   );
   assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop"), /; to change the file, save your change to "letters\/offer\.docx" in the project\]$/);
 });
@@ -244,7 +243,7 @@ test("a file picked from the project is named by its path there, as the file to 
 test("a chat that left the project is not sent to the project's file", async () => {
   const sent = await sentFromProject("letters/offer.md");
   for (const session of ["project-other", "thread-1", undefined]) {
-    assert.doesNotMatch(noteOf(sent, session), /to change the file/);
+    assert.match(noteOf(sent, session), /at path = "\.unsloth_attachments\/[0-9a-f]{12}\/offer\.md"\]$/);
   }
 });
 

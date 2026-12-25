@@ -95,14 +95,17 @@ export function withSandboxAttachmentPaths<
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
       const { name = "", content = [], projectPlace } = attachment as Attachment;
-      const edit = projectPlace && projectPlace.sessionId === sessionId ? editHint(name, projectPlace.file) : "";
-      const reader = sandboxReader(copy.path);
-      const path = JSON.stringify(copy.path);
+      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace.file : null;
+      const edit = own ? editHint(name, own) : "";
+      // Read where it is changed: the copy misses the last change, so saving from it undoes that change.
+      const file = own ?? copy.path;
+      const reader = sandboxReader(file);
+      const path = JSON.stringify(file);
       // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
       const textless =
         isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
       const note = textless
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${edit}]`
+        ? `[${name} is saved at ${file} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${edit}]`
         : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}${edit}]`;
       return {
         ...(attachment as object),
