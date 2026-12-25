@@ -469,6 +469,9 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
     network, no file read); left out when unknown. Never raises."""
     rule: dict[str, Any] = {}
     try:
+        from .diffusion_families import named_variant_base
+        from .model_ids import hf_cache_repo_id
+
         repo = str(getattr(request, "model_path", None) or "")
         name = str(getattr(request, "gguf_filename", None) or "").lower()
         if not name and repo.lower().endswith((".safetensors", ".gguf")):
@@ -484,16 +487,26 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         from .diffusion_auto_policy import (
             _MIB_PER_GB,
             _QUANT_STEADY_FACTOR,
+            base_repo_bf16_components_gb,
             family_bf16_components_gb,
         )
         from .diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
 
-        sizes = getattr(fam, "bf16_components_gb", None) or family_bf16_components_gb(fam, repo)
+        # The plan may name the Hub id and the load its snapshot folder: both must size the same variant (klein 9B).
+        display = getattr(request, "display_repo_id", None)
+        sizes = (
+            getattr(fam, "bf16_components_gb", None)
+            or base_repo_bf16_components_gb(hf_cache_repo_id(repo) or repo)
+            or family_bf16_components_gb(
+                fam,
+                getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name),
+            )
+        )
         if not sizes:
             return rule
         if name:
             small = any(t in name for t in ("int8", *_NEWER_CORES)) or (
-                name.endswith(".gguf") and "f16" not in name
+                name.endswith(".gguf") and "f16" not in name and "f32" not in name
             )
         else:
             small = (
@@ -554,7 +567,7 @@ def _faster_card(
 
         if hw._cuda_cards_identical([chosen, *rivals]) is True:
             return chosen
-        speeds = nvidia.get_cuda_card_speeds()
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
         rows = [
             (i, int(free[i]))
             for i in (chosen, *rivals)

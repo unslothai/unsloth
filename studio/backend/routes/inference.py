@@ -45298,7 +45298,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
-            catalog_gpu_ordinal,
+            catalog_gpu_ranker,
             is_edit_only,
             missing_download_bytes,
         )
@@ -45308,29 +45308,29 @@ def _validated_media_picks(catalog_at: float) -> dict:
         )
 
         picks: dict = {}
-        # One placement decision per refresh, never a live ranking per pick.
-        planned = _PLANNED_ORDINAL.set(catalog_gpu_ordinal())
-        try:
-            for task in _MEDIA_MODEL_TASKS:
-                rows = []
-                for model_id in available_media_model_ids(task):
-                    pick = resolve_local_media_model(model_id, task = task)
-                    if pick is None:
-                        continue
-                    # The local catalog tags an instruction-editing checkpoint text-to-image, but it
-                    # ships no txt2img workflow: the switch refuses it with a 400 and a resident one
-                    # is refused by /v1/images/generations too.
-                    if task == "text-to-image" and is_edit_only(pick):
-                        continue
-                    try:
-                        local = missing_download_bytes(_media_owner(task), pick) == 0
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("media locality unavailable for %s: %s", model_id, exc)
-                        local = False
-                    rows.append((model_id, pick, local))
-                picks[task] = rows
-        finally:
-            _PLANNED_ORDINAL.reset(planned)
+        planned_card = catalog_gpu_ranker()
+        for task in _MEDIA_MODEL_TASKS:
+            rows = []
+            for model_id in available_media_model_ids(task):
+                pick = resolve_local_media_model(model_id, task = task)
+                if pick is None:
+                    continue
+                # The local catalog tags an instruction-editing checkpoint text-to-image, but it
+                # ships no txt2img workflow: the switch refuses it with a 400 and a resident one
+                # is refused by /v1/images/generations too.
+                if task == "text-to-image" and is_edit_only(pick):
+                    continue
+                owner = _media_owner(task)
+                planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
+                try:
+                    local = missing_download_bytes(owner, pick) == 0
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("media locality unavailable for %s: %s", model_id, exc)
+                    local = False
+                finally:
+                    _PLANNED_ORDINAL.reset(planned)
+                rows.append((model_id, pick, local))
+            picks[task] = rows
         _MEDIA_PICK_CACHE.update(at = catalog_at, picks = picks)
         return picks
 

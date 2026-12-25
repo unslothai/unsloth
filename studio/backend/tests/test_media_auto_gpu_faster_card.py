@@ -82,7 +82,7 @@ def pc(monkeypatch):
         "get_compute_capabilities",
         lambda: {i: CARDS[n][0] for i, n in enumerate(host.names)},
     )
-    patch(nvidia, "get_cuda_card_speeds", speeds)
+    patch(nvidia, "get_cuda_card_speeds", lambda **_kw: speeds())
     patch(hw, "_cuda_cards_identical", lambda ids = None: len({host.names[i] for i in ids}) == 1)
     patch(hw, "IS_ROCM", False)
     patch(hw, "get_device", lambda: hw.DeviceType.CUDA)
@@ -202,6 +202,50 @@ def test_16_bit_weights_are_sized_as_such(pc):
     assert pc("3090+4090", used, "krea-2", model_path = "/models/krea-2.safetensors") == "3090"
 
 
+def test_the_plan_and_the_load_size_the_same_klein(pc):
+    """The page plans the Hub id and loads its snapshot folder; the 9B is more than twice the 4B."""
+    pair, used = "4070TiS+5080", (0.1, 1.5)
+    hub = "black-forest-labs/FLUX.2-klein-9B"
+    folder = "/hf/models--black-forest-labs--FLUX.2-klein-9B/snapshots/0a1b"
+    for path in (hub, folder, "unsloth/FLUX.2-klein-9B"):
+        assert pc(pair, used, "flux.2-klein", model_path = path) == "4070TiS"
+    gguf = {
+        "model_path": "unsloth/FLUX.2-klein-9B-GGUF",
+        "gguf_filename": "flux-2-klein-9b-Q8_0.gguf",
+    }
+    assert pc(pair, used, "flux.2-klein", **gguf) == "4070TiS"
+    assert pc(pair, used, "flux.2-klein") == "5080"
+
+
+def test_the_model_list_checks_each_pick_on_the_card_it_would_load_on(pc):
+    from core.inference.media_locality import catalog_gpu_ranker
+    from core.inference.media_model_index import MediaModelPick
+
+    pc("3090+4090", (0.1, 1.5))
+    card = catalog_gpu_ranker()
+    repos = [FAMILIES[name].base_repo for name in ("krea-2", "qwen-image-edit")]
+    assert [card("diffusion", MediaModelPick(r, r)) for r in repos] == [1, 0]
+    pc("3090+3090", (0.1, 0.9))
+    assert catalog_gpu_ranker()("diffusion", MediaModelPick(repos[0], repos[0])) is None
+
+
+def test_a_hanging_speed_reading_is_not_repeated_for_every_load(monkeypatch):
+    import subprocess
+
+    waits = []
+
+    def hang(argv, **kw):
+        waits.append(kw["timeout"])
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(nvidia.subprocess, "run", hang)
+    monkeypatch.setattr(nvidia, "_CUDA_CARD_SPEED_CACHE", {})
+    monkeypatch.setattr(nvidia, "_cuda_card_speed_retry_at", 0.0)
+    assert nvidia.get_cuda_card_speeds(timeout = 5) == {}
+    assert nvidia.get_cuda_card_speeds(timeout = 5) == {}
+    assert waits == [5]
+
+
 def test_cards_ticked_by_hand_are_ranked_as_before(pc):
     assert pc("3090+4090", (0.1, 1.5), gpu_ids = [0, 1]) == "3090"
     assert pc("3090+4090", (0.1, 1.5), gpu_ids = [1]) == "4090"
@@ -225,7 +269,7 @@ def test_unknown_speeds_and_the_switch_keep_the_older_rule(pc, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_RANK_FASTER", "0")
     assert pc("5060+3090", (0.9, 0.1)) == "5060"
     monkeypatch.delenv("UNSLOTH_DIFFUSION_RANK_FASTER")
-    monkeypatch.setattr(nvidia, "get_cuda_card_speeds", dict)
+    monkeypatch.setattr(nvidia, "get_cuda_card_speeds", lambda **_kw: {})
     assert pc("5060+3090", (0.9, 0.1)) == "5060"
 
 

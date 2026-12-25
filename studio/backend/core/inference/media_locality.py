@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
@@ -221,6 +221,7 @@ def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dic
     from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
 
     try:
+        pick = normalized_pick(pick)
         if not auto_cuda_ranking_possible():
             return {}
         if owner == VIDEO:
@@ -247,29 +248,41 @@ def plan_gpu_ordinal(
         return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ordinal() -> Optional[int]:
-    """The one ordinal a catalog refresh plans every pick against, ranked once unless the cards are identical.
+def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
+    """``(owner, pick)`` -> the card a catalog refresh plans that pick against, as its load would.
 
     Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh plans against the current device as it always did instead of re-ranking per pick.
+    refresh then plans against the current device; else each distinct card rule is ranked once.
     """
     pinned, ordinal = planned_gpu_ordinal()
-    if pinned:
-        return ordinal
-    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.diffusion_device import (
+        auto_cuda_ordinal_for_load,
+        auto_cuda_ranking_possible,
+    )
+    from core.inference.diffusion_memory import upcoming_load_budget
 
-    if not auto_cuda_ranking_possible():
-        return None
+    if pinned or not auto_cuda_ranking_possible():
+        return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
         # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
-            return None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks once, like mixed cards
+            return lambda _owner, _pick: None
+    except Exception:  # noqa: BLE001 -- unknown identity ranks, like mixed cards
         pass
-    return plan_gpu_ordinal()
+    ranked: dict[tuple, Optional[int]] = {}
+
+    def rank(owner: str, pick: MediaModelPick) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick)
+        key = tuple(sorted(rule.items()))
+        if key not in ranked:
+            with upcoming_load_budget():
+                ranked[key] = auto_cuda_ordinal_for_load(**rule)
+        return ranked[key]
+
+    return rank
 
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
@@ -566,5 +579,5 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
-    "catalog_gpu_ordinal",
+    "catalog_gpu_ranker",
 ]
