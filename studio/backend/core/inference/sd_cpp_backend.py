@@ -119,6 +119,7 @@ from core.inference.sd_cpp_engine import (
     owning_managed_root,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils import binary_scan
@@ -3396,6 +3397,8 @@ class _SdState:
     # UNSLOTH_DIFFUSION_SD_CPP_DEVICE placement: its label, and the env every spawn gets to open only that card.
     off_torch_device: Optional[str] = None
     child_env: tuple[tuple[str, str], ...] = ()
+    # The converted LoRAs of an sd-cli load; an sd-server keeps its own.
+    lora_copies: KeptLoraCopies = field(default_factory = KeptLoraCopies, repr = False, compare = False)
     # The user picked the GPU (a gpu_ids pool or UNSLOTH_DIFFUSION_SD_CPP_DEVICE): never moved to CPU behind their back.
     gpu_explicit: bool = False
     multi_gpu: Optional[dict[str, Any]] = None
@@ -6208,7 +6211,10 @@ class SdCppDiffusionBackend:
 
         def _stage_loras(server: Any) -> Optional[list[dict]]:
             """The ``lora`` block, with the adapters staged into THIS server's lora-model-dir."""
+            copies = getattr(server, "lora_copies", None)
             if not lora_resolved or not server.lora_dir:
+                if copies is not None:
+                    copies.begin(())
                 return None
             stage = Path(server.lora_dir) / f"gen_{os.urandom(6).hex()}"
             lora_stages.append(stage)
@@ -6217,6 +6223,7 @@ class SdCppDiffusionBackend:
                 stage,
                 real_files = True,
                 family = getattr(state.family, "name", None),
+                kept = copies,
             )
             return [
                 {"path": f"{stage.name}/{Path(m.path).name}", "multiplier": float(m.weight)}
@@ -6775,9 +6782,12 @@ class SdCppDiffusionBackend:
                     lora_resolved,
                     Path(tmpdir) / "loras",
                     family = getattr(state.family, "name", None),
+                    kept = state.lora_copies,
                 )
                 eff_prompt = diffusion_lora.inject_prompt_tags(prompt, materialized)
                 lora_dir = str(Path(tmpdir) / "loras")
+            else:
+                state.lora_copies.begin(())
             # Inside the run's temporary directory, so every exit path removes them.
             ref_paths: list[str] = []
             for i, blob in enumerate(ref_pngs or []):
@@ -7060,6 +7070,8 @@ class SdCppDiffusionBackend:
         # Wait for a signalled generation to exit: callers treat return as "device is free".
         with self._generate_lock:
             pass
+        if state is not None:
+            state.lora_copies.close()
         from core.inference import sd_cpp_torch_vae
 
         sd_cpp_torch_vae.release()
