@@ -63,6 +63,20 @@ try:
 except Exception:
     pass
 
+# Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+    )
+    if _apply_linux_shared_ram_copy_default():
+        print(
+            "Unsloth: GPU_PINNED_MIN_XFER_SIZE=4194304, so that ROCm does not pin ordinary memory for copies on "
+            "this chip, which shares the RAM (UNSLOTH_ROCM_PIN_COPIES=1 keeps ROCm's default).",
+            file = sys.stderr,
+        )
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -3309,11 +3323,10 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     nvidia = _nvidia_backend()
     found: dict = {}
+    names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
     # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-
-        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
         tiers = h3_diffusers_fit_tiers(
             nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
         )
@@ -3324,6 +3337,12 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
     try:
         from core.inference.media_fit_rows import measured_fit_tiers
         found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import shared_memory_fit_tiers
+        for repo, rows in shared_memory_fit_tiers(names).items():
+            found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass
     return found
