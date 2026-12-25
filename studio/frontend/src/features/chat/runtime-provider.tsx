@@ -179,7 +179,7 @@ import {
   temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
-import { adoptChatMaxTokens, compareSettingsForRow } from "./stores/compare-settings-store";
+import { adoptChatMaxTokens, compareRowSaved, compareSettingsForRow } from "./stores/compare-settings-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ensureResearchRunFollowed,
@@ -2150,6 +2150,7 @@ export async function ensureThreadRecord({
 
   try {
     await saveStoredChatThread(record);
+    if (pairId) compareRowSaved(pairId);
   } catch (error) {
     // assistant-ui can overlap first-message persistence, so a concurrent create is success.
     const existingAfterRace = await getStoredChatThread(threadId).catch(

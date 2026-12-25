@@ -161,6 +161,7 @@ async function open(scenario: string) {
   const preset = () => [panel().activePreset, panel().activePresetSource];
   const makeRows = (pairId: string) => {
     for (const id of PANES) threadRows.rows.set(id, { ...compare.compareSettingsForRow(pairId, id) });
+    compare.compareRowSaved?.(pairId);
   };
   const readRows = (pairId: string) =>
     compare.adoptCompareSettings(pairId, PANES.flatMap((id) => {
@@ -596,6 +597,36 @@ for (const how of ["still on its way", "that failed"]) {
     assert.deepEqual([before, after], [false, true]);
   });
 }
+
+test("a change whose save failed outlives one from another tab, and is saved with the next try", async () => {
+  const page = await start("compare-failed-then-refreshed");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  await settle();
+  page.type("typed here");
+  threadRows.failNext = true;
+  await page.compare.refreshCompareSettings("pair");
+  assert.equal(page.shown()[0], "typed here");
+  await page.compare.refreshCompareSettings("pair");
+  assert.equal(page.shown()[0], "typed here");
+  assert.deepEqual(PANES.map((row) => threadRows.rows.get(row)?.systemPrompt), ["typed here", "typed here"]);
+});
+
+test("what was set is still in this tab when the first question could not make its row", async () => {
+  const page = await start("compare-row-failed");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  assert.equal(page.compare.compareSettingsForRow("pair", PANES[0])?.systemPrompt, FRENCH);
+  const reloaded = await open("compare-row-failed-reloaded");
+  reloaded.openCompare("pair");
+  assert.equal(reloaded.shown()[0], FRENCH);
+  reloaded.compare.compareSettingsForRow("pair", PANES[0]);
+  reloaded.type("typed after it failed");
+  const again = await open("compare-row-failed-again");
+  again.openCompare("pair");
+  assert.equal(again.shown()[0], "typed after it failed");
+});
 
 test("a slower, older read does not replace what a newer one brought", async () => {
   const page = await start("compare-overlapping-reads");
@@ -1055,6 +1086,7 @@ test("Run settings, a Compare's rows and its runs all use its settings", () => {
   assert.match(readSrc("features/chat/chat-settings-sheet.tsx"), /useRunSettingsStore as useChatRuntimeStore/);
   const provider = readSrc("features/chat/runtime-provider.tsx");
   assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId\) : undefined\)/);
+  assert.match(provider, /await saveStoredChatThread\(record\);\s*if \(pairId\) compareRowSaved\(pairId\);/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
 });

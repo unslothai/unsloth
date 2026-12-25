@@ -368,7 +368,10 @@ function saveNow(leaving = false): void {
       if (leaving) continue;
       mergeThreadScopedSettingsIntoRow(id, row).then(
         () => sending.get(id) === row && sending.delete(id),
-        () => savedRows.delete(id),
+        () => {
+          savedRows.delete(id);
+          unsaved.add(pairId);
+        },
       );
     }
   }
@@ -392,10 +395,9 @@ function put(pairId: string, own: CompareSettings): void {
 
 /** On its rows, or in this tab until its first question makes them. */
 function keep(pairId: string): void {
-  if (modelByRow(pairId).size === 0) {
-    writeSlot({ pairId, own: useCompareSettingsStore.getState().byPair[pairId] });
-    return;
-  }
+  const unasked = modelByRow(pairId).size === 0;
+  if (unasked || readSlot(pairId)) writeSlot({ pairId, own: useCompareSettingsStore.getState().byPair[pairId] });
+  if (unasked) return;
   clearTimeout(saveTimer);
   unsaved.add(pairId);
   saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
@@ -435,12 +437,16 @@ export function settleCompareSettings(pairId: string): void {
   keep(pairId);
 }
 
-/** For a row made by its first question, which ends the copy in this tab. */
+/** For a row made by its first question. */
 export function compareSettingsForRow(pairId: string, rowId: string): ThreadScopedSettings | undefined {
   adoptCompareSettings(pairId, [{ id: rowId }]);
-  writeSlot({ pairId });
   const own = useCompareSettingsStore.getState().byPair[pairId];
   return own && toRow(own);
+}
+
+/** The row is saved, which ends the copy in this tab. */
+export function compareRowSaved(pairId: string): void {
+  writeSlot({ pairId });
 }
 
 /** It may have been changed in another tab. */
@@ -455,11 +461,11 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
   const noted = ids.map((id) => recommendedByRow.get(id));
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((row) => row?.settings));
-  if (!own || edits !== before || turn < (appliedReads.get(pairId) ?? 0)) return;
+  // A row still unsaved, or whose save failed, is newer here.
+  if (!own || edits !== before || ids.some((id) => sending.has(id)) || turn < (appliedReads.get(pairId) ?? 0)) return;
   appliedReads.set(pairId, turn);
   ids.forEach((id, index) => {
     savedRows.delete(id);
-    sending.delete(id);
     // Otherwise it ran during the read, which is newer.
     if (recommendedByRow.get(id) === noted[index]) {
       recallRecommended(id, modelByRow(pairId).get(id), read[index]?.settings);
