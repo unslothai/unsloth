@@ -28,6 +28,7 @@ TEMPLATES = {
     "always thinks": _SWITCH + "<think>",
     "always keeps": _TURNS.replace("KEEP", "true") + "{% if enable_thinking %}<think>{% endif %}",
 }
+ALWAYS_KEEPS = TEMPLATES["always keeps"]
 _USER = [{"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}]
 REQUESTS = {
     "/v1/chat/completions": {
@@ -71,7 +72,7 @@ def _prompt(
     monkeypatch,
     route,
     request,
-    template = TEMPLATES["always keeps"],
+    template = ALWAYS_KEEPS,
 ):
     flags = detect_reasoning_flags(template, "org/model")
     seen = {}
@@ -167,7 +168,7 @@ def _tokens(prompt):
 
 
 def _count(messages, *args, **kwargs):
-    return _tokens(render_template_probe(TEMPLATE, messages = messages, enable_thinking = True))
+    return _tokens(render_template_probe(ALWAYS_KEEPS, messages = messages, enable_thinking = True))
 
 
 @pytest.fixture
@@ -176,7 +177,9 @@ def agent(monkeypatch):
     sent = []
 
     async def passthrough(llama_backend, openai_messages, *args, **kwargs):
-        sent.append(render_template_probe(TEMPLATE, messages = openai_messages, enable_thinking = True))
+        sent.append(
+            render_template_probe(ALWAYS_KEEPS, messages = openai_messages, enable_thinking = True)
+        )
         return JSONResponse({"content": [], "usage": {}})
 
     async def switch(*args, **kwargs):
