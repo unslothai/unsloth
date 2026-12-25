@@ -15248,9 +15248,11 @@ class _AutoCheckpointSkip:
         """The stages agreed on CUDA graphs, which kept activations would end (each waiting micro-batch needs a copy
         of its own). They agree only where recomputing with graphs beats keeping activations without them
         (_pipeline_vote). An explicit checkpoint_skip_layers keeps its layers."""
-        from . import _block_compile
+        import sys
 
-        if not _block_compile.pipeline_graphs_on():
+        # Not imported here: that hooks DDP, and graphs can only be on where it is loaded.
+        _block_compile = sys.modules.get("unsloth.models._block_compile")
+        if _block_compile is None or not _block_compile.pipeline_graphs_on():
             return False
         _block_compile._rank0_note(
             "pp_graphs_recompute",

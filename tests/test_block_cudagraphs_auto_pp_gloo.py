@@ -7,6 +7,7 @@ losses equal the run without graphs. Inductor (aot_eager stands in), launch timi
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -107,7 +108,15 @@ json.dump(
 """
 
 
-def _run(tmp, name, path, case, **extra):
+def _run(
+    tmp,
+    name,
+    path,
+    case,
+    layout = "pp=2",
+    world = 2,
+    **extra,
+):
     from tests._rendezvous_port import free_port
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
@@ -122,17 +131,17 @@ def _run(tmp, name, path, case, **extra):
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
         UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK = "0",  # six steps never win the recording back
-        UNSLOTH_PARALLEL = "pp=2",
+        UNSLOTH_PARALLEL = layout,
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(free_port()),
-        WORLD_SIZE = "2",
-        LOCAL_WORLD_SIZE = "2",
+        WORLD_SIZE = str(world),
+        LOCAL_WORLD_SIZE = str(world),
         **extra,
     )
     script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
     with open(script, "w") as f:
         f.write(RUN)
-    logs = [open(f"{out}.{rank}.log", "w+") for rank in range(2)]
+    logs = [open(f"{out}.{rank}.log", "w+") for rank in range(world)]
     procs = [
         subprocess.Popen(
             [sys.executable, script, path, out, json.dumps(case)],
@@ -141,7 +150,7 @@ def _run(tmp, name, path, case, **extra):
             stdout = logs[rank],
             stderr = subprocess.STDOUT,
         )
-        for rank in range(2)
+        for rank in range(world)
     ]
     try:
         codes = [p.wait(600) for p in procs]
@@ -155,8 +164,8 @@ def _run(tmp, name, path, case, **extra):
             log.seek(0)
             text.append(log.read()[-3000:])
             log.close()
-    assert codes == [0, 0], "\n".join(text)
-    return [json.load(open(f"{out}.{rank}")) for rank in range(2)]
+    assert codes == [0] * world, "\n".join(text)
+    return [json.load(open(f"{out}.{rank}")) for rank in range(world)]
 
 
 def _by_step(res):
@@ -234,6 +243,30 @@ def test_a_stage_with_offloaded_layers_runs_without_graphs(step, path, tmp_path)
     assert not graphs[5] and any(graphs) == (step == 5), graphs
     if step == 0:
         assert first["phase"] == "off" and not any(":graphs:" in key for key in first["calls"])
+
+
+def test_pipelines_beside_data_parallel_replicas_stay_plain(path, tmp_path):
+    """Replica 0 went on and replica 1 stayed off: only one of them then entered the checkpoint plan's collective."""
+    case = {"gpu_bound_rank": 3}
+    for r in _run(str(tmp_path), "dp", path, case, "dp=2,pp=2", 4, UNSLOTH_PP_PACK = "0"):
+        assert r["phase"] == "off" and r["done"] and "part of the ranks" in r["why"], r["why"]
+        assert not r["recomputes"] and not any(":graphs:" in key for key in r["calls"])
+
+
+def test_a_layer_list_of_another_name_trains(path, tmp_path):
+    """transformer.h: find_decoder_layers does not find the list once other stages' layers are empty stand-ins."""
+    from transformers import GPTJConfig, GPTJForCausalLM
+
+    gptj = str(tmp_path / "gptj")
+    shutil.copytree(path, gptj, ignore = shutil.ignore_patterns("*.safetensors*", "*config.json"))
+    shutil.copy(os.path.join(path, "tokenizer_config.json"), gptj)
+    config = GPTJConfig(
+        vocab_size = 128, n_positions = 256, n_embd = 32, n_layer = 4, n_head = 4, rotary_dim = 4,
+        resid_pdrop = 0.0, embd_pdrop = 0.0, attn_pdrop = 0.0, bos_token_id = 3, eos_token_id = 2,
+    )  # fmt: skip
+    GPTJForCausalLM(config).save_pretrained(gptj)
+    for r in _run(str(tmp_path), "gptj", gptj, {}, UNSLOTH_PP_PACK = "0"):
+        assert r["kind"] == "PP" and len(r["loss"]) == 6
 
 
 def test_moe_stages_stay_plain(tmp_path):

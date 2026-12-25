@@ -2294,7 +2294,11 @@ def _graphs_unsafe_moe(layer, note = True):
 def _graphs_unsafe_tensor_parallel(layer, note = True):
     """Tensor parallel layers hold collectives, and their gradients live in graph memory that the next replay reuses:
     the optimizer step raised "accessing gradient tensor output of CUDAGraphs that has been overwritten"."""
-    split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+    params = _block_params(layer)  # a new list once the split replaced the weights
+    seen, split = layer.__dict__.get("_unsloth_block_graphs_tp", (None, False))
+    if seen is not params:
+        split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+        layer.__dict__["_unsloth_block_graphs_tp"] = (params, split)
     if split and note:
         _rank0_note(
             "tensor_parallel",
@@ -4013,6 +4017,9 @@ def _auto_pp_enroll(stage, group, micro):
         why = "torch.compile of the pipeline stage"
     if why is None and _moe_layer(stage.module):
         why = "MoE layers under PP"  # not measured on two cards
+    if why is None and dist.get_world_size(group) != _auto_world():
+        # Each replica's stages vote alone, but the checkpoint plan meets all replicas in one collective.
+        why = "PP over part of the ranks"
     if "nccl" in str(dist.get_backend(group)).lower():
         device = torch.device(stage.device)
     session = {
@@ -4053,11 +4060,9 @@ def pipeline_graphs_on():
     return kind == "PP" and auto["phase"] == "on" and _CUDAGRAPH_STATE["off"] is None
 
 
-def _swapped_layers(model):
+def _swapped_layers(stage):
     """offload_layers keeps some of this stage's layers in host RAM ("auto" may start with that in a later step)."""
-    from ._utils import find_decoder_layers
-
-    swapper = getattr(find_decoder_layers(model), "_unsloth_block_swap", None)
+    swapper = getattr(stage.parts.layers, "_unsloth_block_swap", None)
     return swapper is not None and bool(getattr(swapper, "indices", True))
 
 
@@ -4084,7 +4089,7 @@ def pipeline_step(stage, group, micro):
     if session["auto"].get("packed_windows") and session["why"] is None:
         # Any later accumulation window may come as packed rows, which end the graphs right after they were recorded.
         session["why"] = "accumulation windows may be packed under PP"
-    if session["why"] is None and _swapped_layers(stage.model):
+    if session["why"] is None and _swapped_layers(stage):
         # offload_layers moves the weights, a graph reads them at fixed addresses. Not measured over stages.
         session["why"] = "offload_layers under PP"
         if session["auto"]["phase"] == "on":

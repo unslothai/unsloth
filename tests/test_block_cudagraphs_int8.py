@@ -53,6 +53,16 @@ def test_a_tensor_parallel_block_never_takes_graphs(monkeypatch):
     assert len(seen) == 1 and "UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in seen[0]
 
 
+def test_the_tensor_parallel_check_walks_a_block_once_per_set_of_weights(monkeypatch):
+    layer, walks = _Layer(torch.nn.Linear(8, 8)), []
+    modules = layer.modules
+    monkeypatch.setattr(layer, "modules", lambda: walks.append(1) or modules(), raising = False)
+    assert not any(bc._graphs_unsafe_tensor_parallel(layer) for _ in range(5)) and len(walks) == 1
+    layer.mlp.weight = torch.nn.Parameter(torch.zeros(4, 8))  # the split registers new weights
+    layer.mlp._unsloth_tp_kind = "mlp"
+    assert bc._graphs_unsafe_tensor_parallel(layer, note = False)
+
+
 def test_a_16bit_block_may_still_take_graphs():
     layer = _Layer(torch.nn.Linear(8, 8))
     hidden = torch.zeros(1, 4, 8)
