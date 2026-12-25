@@ -4439,7 +4439,7 @@ def _rebind_class(cls):
 def _without_gaps(obj):
     """The slices among a checkpointed block's inputs as dense copies. Offloaded checkpointing can hand a recompute the
     inputs that require grad back dense, and dynamo guards on strides: the recompute then ran another graph than the
-    forward (CheckpointError with Gemma 4 E2B / E4B over pipeline stages: every layer gets a slice of one per-layer
+    forward (Gemma 3n under DDP, Gemma 4 E2B / E4B over pipeline stages: every layer gets a slice of one per-layer
     input)."""
     if isinstance(obj, torch.Tensor):
         gaps = (
