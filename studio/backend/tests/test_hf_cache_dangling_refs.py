@@ -4564,3 +4564,16 @@ def test_oserror_in_one_repo_does_not_hide_healthy_models(tmp_path, monkeypatch,
     assert all(
         f.file_path != bad_file for r in repos.values() for rev in r.revisions for f in rev.files
     )
+
+
+def test_a_leftover_ref_temp_file_is_not_a_branch(tmp_path, monkeypatch):
+    """huggingface_hub >= 1.18 leaves ``main.<8 hex>.tmp`` where Windows refused to move it over refs/main."""
+    from hub.services.snapshot_progress import _referenced_commits
+
+    repo_dir = _build_repo(tmp_path, ref = SNAPSHOT, extra_refs = {"main.aa2a87de.tmp": UPSTREAM_HEAD})
+    # Upstream drops the whole repo over the commit it cannot find; the model must stay listed.
+    assert _scanned_repo_ids(tmp_path, monkeypatch) == ["Org/Model"]
+    assert not inventory_scan._repo_has_a_dangling_ref(repo_dir)
+    assert inventory_scan._read_refs_by_commit(repo_dir / "refs") == {SNAPSHOT: {"main"}}
+    assert _referenced_commits(repo_dir) == {SNAPSHOT}
+    assert "main.aa2a87de.tmp" in _ref_names(repo_dir)
