@@ -143,8 +143,10 @@ def test_discrete_rdna_kill_switch(registry, monkeypatch):
 
 
 def test_measured_floors():
-    floor = (136 * 1024**2, 8 * 1024)
-    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES == {"gfx1200": floor, "gfx1201": floor}
+    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES == {
+        "gfx1200": (67 * 1024**2, 8 * 1024),
+        "gfx1201": (136 * 1024**2, 8 * 1024),
+    }
 
 
 def test_gfx1151_keeps_the_l2_rule(registry, monkeypatch):

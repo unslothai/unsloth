@@ -107,13 +107,30 @@ def test_the_full_size_steps_of_a_clip_read_dense_keys_and_values(
 
 
 @pytest.mark.parametrize(
-    "tokens, copied",
-    [(REAL_TOKENS, True), (REAL_TOKENS // 4, False)],
-    ids = ["full size", "half size"],
+    "tokens, heads, copied",
+    [
+        (REAL_TOKENS, 32, True),
+        (REAL_TOKENS // 4, 32, False),
+        (16 * 16 * 24, 32, True),
+        (4301, 32, True),
+        (4096, 32, False),
+        (15431, 56, False),
+        (4608, 24, False),
+    ],
+    ids = [
+        "LTX-2.5 1280x704 full size",
+        "LTX-2.5 1280x704 half size",
+        "LTX-2.5 768x512 full size",
+        "Qwen-Image-2.1 1024x1024",
+        "64 MiB",
+        "MiniMax-H3 video",
+        "FLUX.3 klein 1024x1024",
+    ],
 )
-def test_the_real_clip_sizes_on_an_rx_9060_xt(monkeypatch, backends, tokens, copied):
+def test_the_real_sizes_on_an_rx_9060_xt(monkeypatch, backends, tokens, heads, copied):
     monkeypatch.setattr(da, "_rocm_gfx_arch", lambda target: "gfx1200")
     assert da.install_rocm_contiguous_kv(TARGET) is True
     da._ROCM_CONTIGUOUS_KV_BYTES[None] = da._ROCM_CONTIGUOUS_KV_BYTES[0]
-    k = torch.empty(1, tokens, 32, 128, dtype = torch.bfloat16, device = "meta")
+    # diffusers hands (batch, tokens, heads, dim) to the backend, which transposes it for SDPA
+    k = torch.empty(1, tokens, heads, 128, dtype = torch.bfloat16, device = "meta")
     assert da._rocm_contiguous_kv_wanted(k, k) is copied
