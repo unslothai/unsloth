@@ -827,10 +827,11 @@ def dedupe_custom_gguf_rows(rows: Sequence[object]) -> list:
     if not grouped_decisions:
         return deduped
 
+    # One lookup per folder: a second one gives another identity once the folder is deleted.
     grouped_paths = {
-        local_path_physical_identity(str(path)): path
+        identity: path
         for path in gguf_dirs
-        if local_path_physical_identity(str(path)) in grouped_decisions
+        if (identity := local_path_physical_identity(str(path))) in grouped_decisions
     }
     paths_below: dict[Path, list[Path]] = {path: [] for path in grouped_paths.values()}
     for candidate in gguf_dirs:
