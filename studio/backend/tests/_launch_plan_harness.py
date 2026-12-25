@@ -1089,7 +1089,7 @@ def cells(full = None):
         add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
     add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
     add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
-    # Inkling 2 on one NVIDIA card: set on Linux, not on Windows, not for a model that was not measured.
+    # Inkling 2 on NVIDIA: Linux only. The cuda-win and qwen35 rows are negative controls.
     for vram in (16, 24):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ckpt_span")
     add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span_off")
