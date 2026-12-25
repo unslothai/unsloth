@@ -5981,6 +5981,41 @@ def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
     assert len([s for s in scans if s == str(root)]) == 1, scans
 
 
+def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch):
+    """The Library asks for every chat: 33 names tried for each made its list take a second per 2,000 chats."""
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    for n in range(3):
+        tools.get_sandbox_workdir(f"chat-other-{n}")
+    tried = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(tools.os.path, "isdir", lambda p: tried.append(p) or real_isdir(p))
+    assert tools._marked_sandbox_in(str(root), "chat-none-1") is None
+    assert tried == []
+
+
+@pytest.mark.parametrize(
+    "ending", ["", "-suffix", "-suffix-7", ".arriving-abc", "-suffix-7.arriving-abc"]
+)
+def test_every_name_a_chat_can_take_is_still_found(tmp_path, monkeypatch, ending):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    session = "chat-Found-1"
+    folder = Path(root) / (session + ending.replace("suffix", tools._name_suffix(session)))
+    folder.mkdir(parents = True)
+    (folder / tools._SANDBOX_MARKER).write_text(tools._sandbox_name(session), encoding = "utf-8")
+    assert Path(tools._marked_sandbox_in(str(root), session)) == folder
+
+
+def test_a_folder_is_found_when_the_root_cannot_be_listed(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("chat-blind-1"))
+
+    def refused(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(tools.os, "listdir", refused)
+    assert Path(tools._marked_sandbox_in(str(root), "chat-blind-1")) == folder
+
+
 def test_a_deferred_delete_keeps_the_files_when_the_check_cannot_be_made(tmp_path, monkeypatch):
     """If the row check cannot be made, a queued delete keeps the files."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)

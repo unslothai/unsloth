@@ -12570,9 +12570,13 @@ def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
     name = _sandbox_name(session_id)
     # Only names derived from this id: tools can write any owner into the marker.
     candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
-    # Listed once rather than a scan per candidate (33 names).
+    # Listed once rather than a scan per candidate (33 names). All of them start with this chat's name, so
+    # most chats, which have no folder, end here; folded, as some volumes ignore case.
+    start = name.casefold()
     try:
-        entries = sorted(os.listdir(root))
+        entries = sorted(e for e in os.listdir(root) if e.casefold().startswith(start))
+        if not entries:
+            return None
     except OSError:
         entries = []
     for candidate in candidates:
