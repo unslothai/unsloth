@@ -105,6 +105,35 @@ def test_a_lora_on_the_modulation_is_refused_before_the_download(
     assert ("planned" if planned else "about 40 GB of system RAM") in str(loading.error)
 
 
+@pytest.mark.parametrize(
+    "ram_gb, target, kwargs, refused",
+    [
+        (33.4, "norm_out.linear", {}, True),
+        (67.4, "norm_out.linear", {}, False),
+        (33.4, None, {}, False),
+        (33.4, "norm_out.linear", {"allow_device_probe": False}, False),
+        (33.4, "norm_out.linear", {"memory_verdict": False}, False),
+    ],
+)
+def test_the_plan_the_page_downloads_first_says_so_too(
+    host, card, monkeypatch, tmp_path, ram_gb, target, kwargs, refused
+):
+    import test_h3_hosted_video_vae as hosted
+
+    monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
+    hosted._hub(monkeypatch)
+    host(total_gb = ram_gb, available_gb = ram_gb - 4)
+    card(24576)
+    monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "_hub_curve_replaced_target", lambda *a, **k: target)
+    plan = v.VideoBackend().download_plan(
+        H3.base_repo, model_kind = "pipeline", loras = [{"id": "me/one", "weight": 1.0}], **kwargs
+    )
+    assert not plan.get("plan_failed")
+    assert ("about 40 GB of system RAM" in plan.get("incompatible_reason", "")) is refused
+
+
 def test_ram_that_other_programs_hold_does_not_count(host, card):
     host(total_gb = 33.4, available_gb = 22.0)
     card(24576)

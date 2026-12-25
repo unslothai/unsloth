@@ -12908,6 +12908,7 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         loras = load_kwargs.pop("loras", None)
         baking_loras = video_lora.has_active(loras)
+        host_refusal: Optional[str] = None
         if baking_loras:
             # Planned as the load runs: the dense denoiser the adapters merge into, never a hosted quantized one.
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
@@ -12916,9 +12917,30 @@ class VideoBackend:
             video_lora.refuse_other_model(fam, loras, hf_token)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             # From the adapters' headers on the Hub: a plan downloads nothing.
+            asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
                 fam, transformer_quant, loras, hf_token = hf_token
             )
+            if (
+                transformer_quant != asked_quant
+                and allow_device_probe
+                and load_kwargs.get("memory_verdict", True)
+            ):
+                # The page downloads this plan before the load, whose own check would come 66 GB too late.
+                try:
+                    _h3_refuse_host_short_load(
+                        fam,
+                        load_kwargs.get("gpu_ordinal"),
+                        transformer_quant = transformer_quant,
+                        text_encoder_quant = text_encoder_quant,
+                        speed_mode = load_kwargs.get("speed_mode"),
+                        model_kind = kind,
+                        checkpoint_filename = gguf_filename,
+                        checkpoint_repo = repo_id,
+                        base_repo = base_repo,
+                    )
+                except RuntimeError as exc:
+                    host_refusal = str(exc)
         from .video_minimax_h3 import is_h3_native
 
         if is_h3_native(fam, kind):
@@ -13319,6 +13341,7 @@ class VideoBackend:
             "total_bytes": sum(entry["bytes"] for entry in entries.values()),
             "required_bytes": total,
             "checkpoint_bytes": int(checkpoint_bytes),
+            **({"incompatible_reason": host_refusal} if host_refusal else {}),
         }
 
     @staticmethod
