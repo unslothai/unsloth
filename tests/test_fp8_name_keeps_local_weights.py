@@ -51,6 +51,16 @@ def test_offline_uses_what_is_cached(monkeypatch, cached, expected, by_env):
     assert _resolve(SIXTEEN, local_files_only = not by_env) == expected
 
 
+def test_offline_checks_the_requested_revision(monkeypatch):
+    monkeypatch.setattr(
+        loader_utils,
+        "_complete_in_cache",
+        lambda repo, cache_dir = None, revision = None: (repo, revision) == (SIXTEEN, "pinned"),
+    )
+    assert _resolve(SIXTEEN, local_files_only = True, revision = "pinned") == SIXTEEN
+    assert _resolve(SIXTEEN, local_files_only = True) == FP8
+
+
 def test_a_local_folder_of_that_name_is_used(tmp_path, monkeypatch):
     (tmp_path / SIXTEEN).mkdir(parents = True)
     monkeypatch.chdir(tmp_path)

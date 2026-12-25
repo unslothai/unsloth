@@ -2682,7 +2682,7 @@ def get_model_name(
             os.path.isdir(model_name)
             or (
                 (local_files_only or _env_says_offline())
-                and _complete_in_cache(model_name, cache_dir)
+                and _complete_in_cache(model_name, cache_dir, revision)
                 and not _complete_in_cache(new_model_name, cache_dir)
             )
         )
