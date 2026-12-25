@@ -93,6 +93,7 @@ const REPLIES = {
   viewedOther: [chart, view("old/chart.png")],
   viewedThenShown: [chart, view("chart.png"), text("![Chart](chart.png)")],
   viewedThenRedrawn: [chart, view("chart.png"), run("python", ["chart.png"])],
+  viewedInBatch: [chart, view("chart.png"), run("python", ["chart.png", ...frames]), view("chart.png")],
   viewedFrame: [run("python", frames), view("frame-0.png")],
   redrawn: [chart, run("terminal", ["chart.png"])],
   frames: [run("python", frames), run("terminal", frames)],
@@ -146,6 +147,7 @@ test("a chart the model opened afterwards appears once, as the original", async 
 test("the model's copy stays when no run shows that chart below its card", async () => {
   assert.deepEqual(await pictures("viewedThenShown"), { card: 0, reply: 1, view: 1 });
   assert.deepEqual(await pictures("viewedThenRedrawn"), { card: 1, reply: 0, view: 1 });
+  assert.deepEqual(await pictures("viewedInBatch"), { card: 1, reply: 0, view: 1 });
   assert.deepEqual(await pictures("viewedFrame"), { card: 0, reply: 0, view: 1 });
 });
 
@@ -160,7 +162,7 @@ test("a run of many pictures stays in its closed card", async () => {
 
 function picturesOnPage(onPage: Record<string, Blob | "deleted">) {
   const source = readSrc("components/assistant-ui/tool-ui-python.tsx");
-  const code = source.slice(source.indexOf("function PythonToolImage("), source.indexOf("const sameItems"));
+  const code = source.slice(source.indexOf("type RecordedPicture"), source.indexOf("const sameItems"));
   let viewer: { key: string; load: () => Promise<Blob> }[] = [];
   const context = {
     exports: {} as { ToolPictures: Parameters<typeof open>[0] },
@@ -174,7 +176,10 @@ function picturesOnPage(onPage: Record<string, Blob | "deleted">) {
       if (blob === "deleted") return { ref: null, state: { status: "failed" } };
       return { ref: null, state: blob ? { status: "loaded", url: name, blob } : { status: "idle" } };
     },
-    loadSandboxFile: async () => new Blob(["now"]),
+    loadSandboxFile: async (_session: string, name: string) => {
+      if (name.startsWith("deleted")) throw new Error("HTTP 404");
+      return new Blob(["now"]);
+    },
     urlToBlob: async (url: string) => new Blob([url]),
     openImageViewer: (images: typeof viewer) => {
       viewer = images;
@@ -224,6 +229,21 @@ test("the copy the model viewed stands in once the file was overwritten or delet
     }),
     { shown: ["same.png", kept, kept], opened: ["12345", kept, kept, "now"] },
   );
+});
+
+test("a picture not loaded yet opens as its copy once its file was overwritten or deleted", async () => {
+  const show = picturesOnPage({ "a.png": new Blob(["a1"]) });
+  const copy = { data: "QQ==", mimeType: "image/png" };
+  const kept = "data:image/png;base64,QQ==";
+  const { opened } = await show({
+    images: ["a.png", "redrawn.png", "deleted.png", "same.png"],
+    files: [
+      { name: "redrawn.png", size: 5 },
+      { name: "same.png", size: 3 },
+    ],
+    copies: [undefined, copy, copy, copy],
+  });
+  assert.deepEqual(opened, ["a1", kept, kept, "now"]);
 });
 
 test("the copy comes from the view_image call that opened this chart", () => {

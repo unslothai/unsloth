@@ -71,18 +71,24 @@ function isStructuredResult(val: unknown): val is StructuredResult {
   );
 }
 
+type RecordedPicture = { size?: number | null; copy?: PictureCopy };
+
+/** The copy to show once the file, null when it did not load, is no longer the one the run wrote. */
+function keptCopy(file: Blob | null, { size, copy }: RecordedPicture): string | undefined {
+  const same = file !== null && (size == null || file.size === size);
+  return same || !copy ? undefined : `data:${copy.mimeType};base64,${copy.data}`;
+}
+
 function PythonToolImage({
   sessionId,
   filename,
-  size,
-  copy,
+  recorded,
   loaded,
   onOpen,
 }: {
   sessionId: string;
   filename: string;
-  size?: number | null;
-  copy?: PictureCopy;
+  recorded: RecordedPicture;
   loaded: RefObject<Map<string, Blob | string>>;
   onOpen: () => void;
 }) {
@@ -91,8 +97,7 @@ function PythonToolImage({
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
   const blob = state.status === "loaded" ? state.blob : null;
-  const gone = state.status === "failed" || (blob !== null && size != null && blob.size !== size);
-  const kept = gone && copy ? `data:${copy.mimeType};base64,${copy.data}` : undefined;
+  const kept = state.status === "idle" ? undefined : keptCopy(blob, recorded);
   const onPage = kept ?? blob;
 
   useEffect(() => {
@@ -140,20 +145,33 @@ export function ToolPictures({
 }) {
   const loaded = useRef(new Map<string, Blob | string>());
   if (!sessionId || images.length === 0) return null;
-  const open = (index: number) =>
+  const recorded = (index: number): RecordedPicture => ({
+    size: files?.find((file) => file.name === images[index])?.size,
+    copy: copies?.[index],
+  });
+  const loadUnseen = async (index: number) => {
+    const file = await loadSandboxFile(sessionId, images[index]).catch((error: unknown) => {
+      if (copies?.[index]) return null;
+      throw error;
+    });
+    return keptCopy(file, recorded(index)) ?? file!;
+  };
+  const open = (start: number) =>
     openImageViewer(
-      images.map((name) => {
+      images.map((name, index) => {
         // A later run can overwrite the file: open the picture on the page, not the file as it is now.
         const shown = loaded.current.get(name);
         return {
           key: name,
           title: name,
           fileName: name.slice(name.lastIndexOf("/") + 1),
-          load: async () =>
-            typeof shown === "string" ? urlToBlob(shown) : (shown ?? loadSandboxFile(sessionId, name)),
+          load: async () => {
+            const picture = shown ?? (await loadUnseen(index));
+            return typeof picture === "string" ? urlToBlob(picture) : picture;
+          },
         };
       }),
-      index,
+      start,
     );
   return (
     <div className={cn("mt-2 flex flex-col items-start gap-2", className)}>
@@ -162,8 +180,7 @@ export function ToolPictures({
           key={filename}
           sessionId={sessionId}
           filename={filename}
-          size={files?.find((file) => file.name === filename)?.size}
-          copy={copies?.[index]}
+          recorded={recorded(index)}
           loaded={loaded}
           onOpen={() => open(index)}
         />

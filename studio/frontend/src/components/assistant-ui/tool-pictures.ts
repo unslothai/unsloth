@@ -73,9 +73,8 @@ export function viewsPictureBelowCard(parts: readonly Part[], toolCallId: string
     const { toolName, toolCallId: runId = "", result } = parts[i];
     if (!SANDBOX_RUN_TOOLS.has(toolName ?? "") || !isSandboxToolResult(result)) continue;
     const { images, sessionId } = result as unknown as { images: string[]; sessionId: string };
-    if (sessionId === "" || images.length > MAX_PICTURES_BELOW_CARD) continue;
     const viewed = images.filter((name) => isViewOf(view, name));
-    if (viewed.length === 0) continue;
+    if (sessionId === "" || viewed.length === 0) continue;
     const below = picturesBelowCard(parts, runId, images);
     return viewed.some((name) => below.includes(name));
   }
