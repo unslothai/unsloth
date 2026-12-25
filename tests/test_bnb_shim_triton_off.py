@@ -11,6 +11,7 @@ import sys
 import pytest
 import torch
 
+pytest.importorskip("unsloth_zoo")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_triton_off import IMPORT, ROOT
 

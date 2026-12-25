@@ -394,3 +394,23 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
         """
     )
     assert out == {"kept": 1, "full": 1, "same": True, "changed": True, "left": 0, "room": 0}
+
+
+@pytest.mark.parametrize("missing, told", [("unsloth_zoo", True), ("triton", False)])
+def test_missing_package_behind_the_fast_kernels_is_named(missing, told):
+    out = run(
+        f"""
+        shim.install()
+        import contextlib
+        import io
+        from bitsandbytes import _quantize
+        def kernels(name):
+            raise ModuleNotFoundError("No module named {missing}", name = "{missing}.utils")
+        _quantize.kernel_module = kernels
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            usable = [_quantize.triton_quantize_available() for _ in range(2)]
+        print("OUT " + json.dumps(dict(usable = usable, told = text.getvalue().count("need the package {missing}"))))
+        """
+    )
+    assert out == {"usable": [False, False], "told": int(told)}
