@@ -476,3 +476,105 @@ def test_clearing_one_hugging_face_cache_keeps_the_other_sizes(monkeypatch, clea
     walked.clear()
     cache_inventory.purge_caches(["hf_hub"])
     assert walked == ["hf_hub"]
+
+
+MODEL_CACHES = {"hf_xet", "hf_assets", "hf_datasets", "hf_hub", "npu_models"}
+
+
+def _count_walks(monkeypatch, size = lambda key: 1) -> list:
+    walked: list = []
+    monkeypatch.setattr(
+        cache_inventory,
+        "describe_cache",
+        lambda target: (
+            walked.append(target.key),
+            {**_absent(target), "size_bytes": size(target.key)},
+        )[1],
+    )
+    monkeypatch.setattr(cache_inventory, "_free_bytes", lambda: None)
+    monkeypatch.setattr(cache_inventory, "_total_disk_bytes", lambda: None)
+    return walked
+
+
+def test_a_changed_model_walks_only_the_model_caches(monkeypatch, clean_memo):
+    sizes: dict = {}
+    walked = _count_walks(monkeypatch, lambda key: sizes.get(key, 1))
+    cache_inventory.cache_inventory()
+    walked.clear()
+    # Nothing forgot the hub size here: the read itself must not trust it.
+    sizes["hf_hub"] = 7
+    answer = cache_inventory.cache_inventory(refresh = True, group = "models")
+    assert set(walked) == MODEL_CACHES and len(walked) == len(MODEL_CACHES)
+    assert {row["key"]: row["size_bytes"] for row in answer["caches"]}["hf_hub"] == 7
+    assert [row["key"] for row in answer["caches"]] == list(cache_inventory.CACHE_KEYS)
+    assert answer["refreshing"] is False
+    walked.clear()
+    cache_inventory.cache_inventory(refresh = True)
+    assert walked == list(cache_inventory.CACHE_KEYS), "Recheck still walks everything"
+
+
+def test_a_changed_model_does_not_wait_for_other_expired_caches(monkeypatch, clean_memo):
+    """Quick caches add up to seconds, so after a change they too are walked behind the answer."""
+    release = threading.Event()
+    walked: list = []
+
+    def describe(target):
+        if target.key not in MODEL_CACHES and target.key in cache_inventory._size_cache:
+            assert release.wait(10)
+        walked.append(target.key)
+        return _absent(target)
+
+    monkeypatch.setattr(cache_inventory, "describe_cache", describe)
+    monkeypatch.setattr(cache_inventory, "_free_bytes", lambda: None)
+    monkeypatch.setattr(cache_inventory, "_total_disk_bytes", lambda: None)
+    cache_inventory.cache_inventory()
+    for key in cache_inventory.CACHE_KEYS:
+        _expire(key, walk_seconds = 0.01)
+    walked.clear()
+    try:
+        answer = cache_inventory.cache_inventory(refresh = True, group = "models")
+        assert set(walked) == MODEL_CACHES
+        assert answer["refreshing"] is True
+    finally:
+        release.set()
+        _wait_for_background_walks()
+    assert sorted(walked) == sorted(cache_inventory.CACHE_KEYS)
+    assert cache_inventory.cache_inventory()["refreshing"] is False
+
+
+def test_pip_and_npm_are_asked_together(monkeypatch, clean_memo):
+    import subprocess
+
+    for name in ("PIP_CACHE_DIR", "npm_config_cache", "NPM_CONFIG_CACHE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(cache_inventory, "_probed_cache_dirs", {})
+    monkeypatch.setattr(cache_inventory.shutil, "which", lambda name: name)
+    both_running = threading.Barrier(2, timeout = 5)
+    asked: list = []
+    base = Path(os.path.abspath(os.sep))
+
+    def run(command, **kwargs):
+        tool = "pip" if "pip" in command else "npm"
+        asked.append(tool)
+        both_running.wait()
+        assert kwargs["timeout"] == 20
+        return subprocess.CompletedProcess(command, 0, f"{base / tool}\n", "")
+
+    monkeypatch.setattr(cache_inventory.subprocess, "run", run)
+    walked = _count_walks(monkeypatch)
+    cache_inventory.cache_inventory()
+    assert sorted(asked) == ["npm", "pip"]
+    assert cache_inventory._probed_cache_dirs == {"pip": base / "pip", "npm": base / "npm"}
+    cache_inventory.cache_inventory(refresh = True)
+    assert len(asked) == 2 and len(walked) == 2 * len(cache_inventory.CACHE_KEYS)
+
+
+def test_the_tools_are_still_asked_when_no_thread_can_start(monkeypatch):
+    monkeypatch.setattr(cache_inventory, "_probed_cache_dirs", {})
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    monkeypatch.setattr(cache_inventory, "_pip_dirs", lambda: pytest.fail("left to the read"))
+    cache_inventory._probe_tools_together()
