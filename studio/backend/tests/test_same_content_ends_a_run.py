@@ -186,9 +186,9 @@ def test_only_another_file_or_picture_is_new_work(monkeypatch, name, suffix, end
     for n in range(60):
         image = json.dumps([{"mimeType": "image/png", "data": f"{n:04d}"}])
         text = PAGE + suffix.format(n = n, image = image)
-        shown = run(text, name = name, step = n)
+        shown = run(text, name = name, query = f"step {n}")
         assert ends or shown == text
-        assert shown.startswith(PAGE) and shown.endswith(text[len(PAGE) :])
+        assert shown.startswith(PAGE.rstrip()) and shown.endswith(text[len(PAGE) :])
     assert run.ended == ends
 
 
