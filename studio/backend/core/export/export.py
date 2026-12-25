@@ -3694,6 +3694,9 @@ class ExportBackend:
                 fields["unsloth_gguf_file"] = gguf_base
             if fields:
                 _stamp_training_precision(directory, fields)
+            if precision:
+                from core.training.low_precision import copy_base_precision_note
+                copy_base_precision_note(self.current_checkpoint, directory)
             self.current_tokenizer.save_pretrained(directory)
             self._package_drafter_lora(directory)
 

@@ -15852,6 +15852,12 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
     return load_in_4bit
 
 
+def _lora_base_precision(config: ModelConfig, requested_4bit: bool) -> Optional[str]:
+    """FP8 / NVFP4 / MXFP4 for a LoRA trained on such a base, else None: _effective_load_in_4bit then decides alone."""
+    from core.training.low_precision import base_precision_for_chat
+    return base_precision_for_chat(config, requested_4bit)
+
+
 def _projector_survives_vision_off(mmproj_path: str) -> bool:
     """Whether the Vision switch leaves *mmproj_path* loaded (audio-only projectors
     stay). Unreadable reads as image-capable, hence suppressed, matching the loader."""
@@ -20494,6 +20500,7 @@ def _guard_chat_load_against_training(
     placement: _LoadPlacement,
     llama_extra_args: Optional[list[str]] = None,
     n_parallel: int = 1,
+    lora_base_precision: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Guards automatic chat loads against training; manual GGUF placement is not estimated, but diffusion and unclassified GGUFs are."""
     from core.training import get_training_backend
@@ -20717,6 +20724,7 @@ def _guard_chat_load_against_training(
         model_name = getattr(config, "identifier", request.model_path),
         hf_token = request.hf_token,
         load_in_4bit = load_in_4bit,
+        lora_base_precision = lora_base_precision,
         max_seq_length = request.max_seq_length,
         requested_gpu_ids = guard_gpu_ids,
         is_gguf = is_gguf,
@@ -24091,6 +24099,9 @@ async def _load_model_impl(
         effective_load_in_4bit = await asyncio.to_thread(
             _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
+        lora_base_precision = await asyncio.to_thread(
+            _lora_base_precision, config, request.load_in_4bit
+        )
         if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
                 f"Resolved load_in_4bit={effective_load_in_4bit} for '{model_log_label}' "
@@ -24126,6 +24137,7 @@ async def _load_model_impl(
                 placement = guard_placement,
                 llama_extra_args = extra_llama_args,
                 n_parallel = _n_parallel,
+                lora_base_precision = lora_base_precision,
             )
 
         # Apply the training coexistence policy before the unload below frees the resident model.
@@ -24594,6 +24606,7 @@ async def _load_model_impl(
             {"audio_codec_path": speech_codec_path} if speech_codec_path is not None else {}
         )
         mlx_dtype_kw = {"preserve_mlx_dtype": True} if preserve_mlx_dtype else {}
+        precision_kw = {"lora_base_precision": lora_base_precision} if lora_base_precision else {}
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
@@ -24618,6 +24631,7 @@ async def _load_model_impl(
                 config = config,
                 max_seq_length = request.max_seq_length,
                 load_in_4bit = load_in_4bit,
+                **precision_kw,
                 **mlx_dtype_kw,
                 hf_token = request.hf_token,
                 trust_remote_code = request.trust_remote_code,
@@ -25327,6 +25341,9 @@ async def validate_model(
         effective_load_in_4bit = await asyncio.to_thread(
             _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
+        lora_base_precision = await asyncio.to_thread(
+            _lora_base_precision, config, request.load_in_4bit
+        )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
@@ -25433,6 +25450,7 @@ async def validate_model(
                 placement = placement,
                 llama_extra_args = effective_extra_args,
                 n_parallel = _resolve_parallel_slots(request, fastapi_request),
+                lora_base_precision = lora_base_precision,
             )
 
         # GGUF loads ignore auto_map/pickles, so the security preflight is non-GGUF only.
