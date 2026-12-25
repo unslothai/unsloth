@@ -5,13 +5,11 @@
 
 from __future__ import annotations
 
-import importlib
 import queue as _queue
 import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -20,54 +18,16 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-# trainer.py imports unsloth and trl at module level; stub missing ones only for the import.
-_STUBS = {
-    "unsloth": ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"),
-    "unsloth.chat_templates": ("get_chat_template",),
-    "trl": ("SFTTrainer", "SFTConfig"),
-}
-_STUBBED: list[str] = []
-_TRAINER_PRE_IMPORTED = "core.training.trainer" in sys.modules
+from ._stub_unsloth import stubbed_unsloth  # noqa: E402
 
-
-def _stub_if_missing(name, attrs):
-    """Stub ``name`` unless the real package is installed."""
-    if name in sys.modules:
-        return
-    try:
-        importlib.import_module(name)
-        return
-    except Exception:
-        pass
-    _STUBBED.append(name)
-    module = types.ModuleType(name)
-    # A spec-less module reads as "no namespace shadow" to ensure_real_packages.
-    module.__spec__ = None
-    for attr in attrs:
-        setattr(module, attr, MagicMock())
-    sys.modules[name] = module
-    parent, _, child = name.rpartition(".")
-    if parent and parent in sys.modules:
-        setattr(sys.modules[parent], child, module)
-
-
-if not _TRAINER_PRE_IMPORTED:
-    for _name, _attrs in _STUBS.items():
-        _stub_if_missing(_name, _attrs)
-
-from core.training.trainer import UnslothTrainer  # noqa: E402
+# Left loaded: worker.py imports from it while the callbacks run.
+with stubbed_unsloth():
+    from core.training.trainer import UnslothTrainer  # noqa: E402
 from core.training.training import TrainingBackend, _MLXTrainerAdapter  # noqa: E402
 from core.training.worker import (  # noqa: E402
     _create_embedding_progress_callback,
     _create_trainer_progress_callback,
 )
-
-if not _TRAINER_PRE_IMPORTED:
-    for _name in _STUBBED:
-        sys.modules.pop(_name, None)
-    # Drop the stub-bound module so later tests re-import against the real packages.
-    sys.modules.pop("core.training.trainer", None)
-    sys.modules.pop("core.training", None)
 
 ACTIVE = "Training in progress..."
 STARTING = "Starting training loop..."
