@@ -21,6 +21,15 @@ ONLY_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason = "calls Windo
 MODULES = {"pywintypes", "win32api", "win32con", "win32job"}
 
 
+def _mcp_folder():
+    # Not importorskip: without pywin32 this process cannot import mcp, and that is the case to test.
+    spec = importlib.util.find_spec("mcp")
+    folder = Path(spec.origin).parent if spec else None
+    if folder is None or not (folder / "server" / "mcpserver").is_dir():
+        pytest.skip("mcp 2 is not installed")
+    return folder
+
+
 def _what_we_offer():
     offered = {}
     for node in ast.walk(ast.parse(SOURCE.read_text(encoding = "utf-8"))):
@@ -32,8 +41,7 @@ def _what_we_offer():
 
 
 def test_every_name_mcp_uses_is_there():
-    pytest.importorskip("mcp")
-    folder = Path(importlib.util.find_spec("mcp").origin).parent
+    folder = _mcp_folder()
     offered = _what_we_offer()
     imported = {}
     for path in folder.rglob("*.py"):
@@ -154,7 +162,7 @@ asyncio.run(main())
 
 @ONLY_WINDOWS
 def test_a_server_and_its_children_end(tmp_path):
-    pytest.importorskip("mcp")
+    _mcp_folder()
     script = tmp_path / "run.py"
     script.write_text(RUN, encoding = "utf-8")
     done = subprocess.run(
@@ -211,7 +219,7 @@ server.run("stdio")
 
 
 def test_client_and_server_over_stdio(tmp_path):
-    pytest.importorskip("mcp.server.mcpserver")
+    _mcp_folder()
     (tmp_path / "client.py").write_text(STDIO, encoding = "utf-8")
     (tmp_path / "server.py").write_text(SERVER, encoding = "utf-8")
     done = subprocess.run(
