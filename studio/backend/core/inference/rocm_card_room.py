@@ -333,13 +333,16 @@ def shared_ram_room(state: Any) -> Iterator[None]:
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
                 room = _windows_room_mib(state, index, available)
+                held = int(torch.cuda.memory_reserved(index))
                 if room is None:
-                    room = max(0, available - system_ram_reserve_mib(available))
+                    room = available - system_ram_reserve_mib(available)
+                    if room < 0:
+                        torch.cuda.empty_cache()  # what the reserve lacks comes out of the last picture's cache
                 room <<= 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory
-                limit = (torch.cuda.memory_reserved(index) + room) / int(total)
+                limit = max(0, held + room) / int(total)
                 torch.cuda.set_per_process_memory_fraction(min(old, limit), index)
                 before = old
                 _RAM_LIMITED.append(1)

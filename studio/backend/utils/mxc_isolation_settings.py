@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Any
 
+from utils.bool_settings import coerce_bool as _coerce_bool
+
 DACL_SETTING_KEY = "mxc_allow_dacl_fallback"
 GRANTS_SETTING_KEY = "mxc_persistent_read_grants"
 DEFAULT_DACL_FALLBACK = False
@@ -31,18 +33,6 @@ def forget_cached_setting() -> None:
     with _cache_lock:
         _cached = None
         _generation += 1
-
-
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 def _read_only(keys: list[str]) -> dict[str, Any]:
