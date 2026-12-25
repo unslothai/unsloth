@@ -486,6 +486,7 @@ def test_a_trainable_bias_or_lora_leaves_the_peft_layer_to_autograd(card, monkey
         D, "torch", SimpleNamespace(Tensor = _OnCard, nn = torch.nn, is_grad_enabled = torch.is_grad_enabled)
     )  # fmt: skip
     monkeypatch.setattr(D, "_PLAIN_EAGER", [lambda x: True])
+    monkeypatch.setattr(D, "_own_from", lambda device: (1, 0))
     monkeypatch.setattr(D.K, "_nf4_lora_linear", L.nf4_lora_linear)
     monkeypatch.setattr(D.K, "_nf4_lora_takes", L.takes)
     w, state = _layer(128, 128)
