@@ -2475,13 +2475,14 @@ def _packed_base(module):
 
 def _graphs_unsafe_dora(layer, note = True):
     """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
-    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
-    modules = layer.__dict__.get("_unsloth_block_lora_modules")
-    if modules is None:
+    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+    d = layer.__dict__
+    _watch_registrations()
+    gen = _PARAMS_GEN[0]
+    gen_seen, modules = d.get("_unsloth_block_lora_modules", (None, None))
+    if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
-        if modules:  # none yet: adapters may still come
-            layer.__dict__["_unsloth_block_lora_modules"] = modules
+        d["_unsloth_block_lora_modules"] = (gen, modules)
     dora = any(
         any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
         and _packed_base(m)
@@ -7870,7 +7871,6 @@ def patch_block_compile(model):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
             continue
-        layer.__dict__.pop("_unsloth_block_lora_modules", None)
         compiled_layers.append(layer)
     classes = []
     for layer in compiled_layers:
