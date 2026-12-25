@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 from _ep_layout_runs import (
+    _fused_experts,
     _PROBE,
     _close_adapter,
     _router_loss,
@@ -65,6 +66,9 @@ def work(tmp_path_factory):
         ("gc", "ep=2,tp=2", 4, 2),
         ("attention", "ep=2,tp=2", 4, 2),
         ("qlora", "ep=2,tp=2", 4, 2),
+        # A CPU load has wrappers of its own: here the ones of the GPU loaders run.
+        ("loaded", "ep=2,tp=2", 4, 2),
+        ("loaded-qlora", "ep=2,tp=2", 4, 2),
         ("plain", "ep=2,dp=4,tp=2", 8, 4),
         # Without clipping the replicas of an expert are only summed right before the optimizer step.
         ("noclip", "ep=2,dp=4,tp=2", 8, 4),
@@ -74,21 +78,26 @@ def work(tmp_path_factory):
         "ep2_tp2-checkpointing",
         "ep2_tp2-attention",
         "ep2_tp2-4bit",
+        "ep2_tp2-gpu_loaders",
+        "ep2_tp2-gpu_loaders-4bit",
         "ep2_dp4_tp2",
         "ep2_dp4_tp2-noclip",
     ],
 )
 def test_matches_one_process(work, mode, layout, world, dp):
-    if mode == "qlora":
+    if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
-    if mode == "qlora":
+    if "qlora" in mode:
         # One CPU process keeps the experts of a 4-bit load in 16-bit or 32-bit; the same layout with whole experts
         # holds the same codes and rounds the other layers the same way.
-        one = _run(work, "whole-qlora", 4, "dp=2,tp=2", mode = mode, family = _FAMILY)[0]
+        one = _run(work, "whole-qlora", 4, "dp=2,tp=2", mode = "qlora", family = _FAMILY)[0]
     else:
-        one = _run(work, f"one{dp}-{mode}", 1, accumulate = dp, mode = mode, family = _FAMILY)[0]
+        whole = mode.replace("loaded", "plain")
+        one = _run(work, f"one{dp}-{whole}", 1, accumulate = dp, mode = whole, family = _FAMILY)[0]
     ranks = _run(work, f"{layout}-{mode}", world, layout, mode = mode, family = _FAMILY)
     assert one["aux"] == _router_loss() and all(r["aux"] == one["aux"] for r in ranks)
+    if "loaded" in mode and _fused_experts():
+        assert all(r["cut"] for r in ranks), "every rank read all the experts"
     # 8 experts over 4 ranks: 2 each, whatever tensor parallel does with the other layers.
     for r in ranks:
         held = r["frozen"] if mode == "attention" else r["experts"]
@@ -101,10 +110,10 @@ def test_matches_one_process(work, mode, layout, world, dp):
     for r in ranks:
         assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
         assert r["norm"] == pytest.approx(one["norm"], rel = 1e-3)
-    if mode == "qlora":
+    if "qlora" in mode:
         _close_adapter(work, "whole-qlora", f"{layout}-{mode}")
     else:
-        _same_adapter(work, f"one{dp}-{mode}", f"{layout}-{mode}", 5e-4)
+        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
 
 
 @pytest.mark.parametrize(

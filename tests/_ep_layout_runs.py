@@ -35,10 +35,16 @@ from datasets import Dataset
 from transformers import TrainerCallback
 
 rank = int(os.environ.get("RANK", "0"))
+if "loaded" in mode:  # the GPU loaders' wrappers: experts are cut while they load, the rest at get_peft_model
+    from unsloth.models import tp_env
+    FastModel.from_pretrained = tp_env.tensor_parallel_env_load(FastModel.from_pretrained)
+    FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
 model, tok = FastModel.from_pretrained(
     str(out / fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = "qlora" in mode,
     use_gradient_checkpointing = "gc" in mode, local_files_only = True,
 )
+from unsloth.models.tp_native import _holds_unapplied_shards
+cut = bool(_holds_unapplied_shards(model))  # only this rank's experts were read
 model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
@@ -79,6 +85,7 @@ trainer.save_model(str(out / f"{name}_adapter"))
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
+    cut = cut,
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],
     kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
@@ -91,9 +98,13 @@ if torch.distributed.is_initialized():
 """
 
 
-def _needs_fused_experts():
+def _fused_experts():
     import transformers
-    if int(transformers.__version__.split(".")[0]) < 5:
+    return int(transformers.__version__.split(".")[0]) >= 5
+
+
+def _needs_fused_experts():
+    if not _fused_experts():
         pytest.skip("fused expert stacks (transformers >= 5)")
 
 

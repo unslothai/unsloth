@@ -387,12 +387,10 @@ def _ep_tp_load(fn, args, kwargs, values, layout):
     from .ep_native import (
         ep_env_load,
         ep_refuse_fast_inference,
-        ep_refuse_offload_layers,
         ep_refuse_per_expert_lists,
     )
 
     ep_refuse_fast_inference(values, _four_bit(values, fn))
-    ep_refuse_offload_layers(values)
     refused = [what for key, what in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
     if refused:
         raise NotImplementedError(
