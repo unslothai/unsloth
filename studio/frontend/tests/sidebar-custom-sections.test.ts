@@ -66,7 +66,7 @@ test("a new sidebar has no custom sections and hides nothing", () => {
   assert.deepEqual(fresh.hiddenSections, []);
 });
 
-test("a section is created newest first, named, and manual by default", () => {
+test("a section is created newest first, named, and sorted by last activity by default", () => {
   resetStore();
   const store = useSidebarOrganizationStore.getState();
   const first = store.createCustomSection("  Research  ");
@@ -76,8 +76,8 @@ test("a section is created newest first, named, and manual by default", () => {
   assert.deepEqual(
     customSections.map((section) => [section.name, section.sort]),
     [
-      ["Work stuff", "manual"],
-      ["Research", "manual"],
+      ["Work stuff", "updated"],
+      ["Research", "updated"],
     ],
   );
 });
@@ -199,7 +199,7 @@ test("no sidebar list sorts by priority", () => {
   );
   assert.equal(merged.pinnedSort, "manual");
   assert.equal(merged.chatSort, "updated");
-  assert.equal(merged.customSections[0]?.sort, "manual");
+  assert.equal(merged.customSections[0]?.sort, "updated");
 });
 
 test("a dragged section lands on the edge it was dropped against", () => {
@@ -284,7 +284,7 @@ test("a saved payload keeps only well-formed sections and assignments to them", 
   );
   assert.deepEqual(merged.customSections, [
     { id: "s1", name: "Reading", sort: "updated" },
-    { id: "s3", name: "Loose", sort: "manual" },
+    { id: "s3", name: "Loose", sort: "updated" },
   ]);
   assert.deepEqual({ ...merged.sectionByChatId }, { c1: "s1" });
   assert.deepEqual({ ...merged.sectionByProjectId }, { p1: "s3" });
@@ -880,14 +880,19 @@ test("a saved section keyed like Pinned or Projects is dropped, and so are its r
   assert.deepEqual({ ...merged.sectionByProjectId }, {});
 });
 
-test("a saved automatic project sort, no longer offered, falls back to Manual", () => {
-  for (const projectSort of ["updated", "name", "created", "manual", "bogus"]) {
+test("valid saved project sorts are preserved and invalid values default to last activity", () => {
+  for (const projectSort of ["updated", "name", "created", "manual"] as const) {
     const merged = mergePersistedOrganization(
       { projectSort },
       useSidebarOrganizationStore.getInitialState(),
     );
-    assert.equal(merged.projectSort, "manual", projectSort);
+    assert.equal(merged.projectSort, projectSort, projectSort);
   }
+  const fallback = mergePersistedOrganization(
+    { projectSort: "bogus" },
+    useSidebarOrganizationStore.getInitialState(),
+  );
+  assert.equal(fallback.projectSort, "updated");
 });
 
 test("a chat filed from its menu while its drop into a folder is in flight keeps that filing", () => {
