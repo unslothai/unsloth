@@ -1409,7 +1409,22 @@ _MOE_EVIDENCE = {
     **{
         (family, "lora+experts", False, "ep"): (_EP_FAMILY + f"[{family}]",) * 2
         + ("eager: no compiled region",)
-        for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
+        for family in (
+            "qwen3_moe",
+            "olmoe",
+            "glm4_moe",
+            "gpt_oss",
+            "llama4",
+            "qwen3_vl_moe",
+            "gemma4",
+            "qwen4_moe",
+            "qwen4_exp",
+            "qwen3_5_moe",
+            "qwen3_next",
+            "qwen2_moe",
+            "mixtral",
+            "deepseek_v3",
+        )  # fmt: skip
     },
     ("qwen3_moe", "lora+experts", False, "ep_fsdp2"): (
         "tests/test_ep_x_fsdp2_gloo.py::test_matches_one_process",
