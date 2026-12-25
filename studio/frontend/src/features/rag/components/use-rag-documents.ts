@@ -118,6 +118,7 @@ function reportFailureAfterLeaving(
     try {
       while (session === getAuthSessionEpoch()) {
         const job = await getJob(jobId);
+        if (session !== getAuthSessionEpoch()) return;
         const status = terminalJobStatus(job.status);
         if (status === "failed") {
           toast.error(`Couldn't index ${filename}`, {
@@ -568,6 +569,11 @@ export function useRagDocuments(
       session: number,
     ): Promise<boolean> => {
       const name = itemName(item);
+      const cancelled = () =>
+        session !== getAuthSessionEpoch() ||
+        (activeScope.type === "thread" &&
+          activeScope.temporary === true &&
+          generation !== uploadGenerationRef.current);
       try {
         const { ocr, caption } = await resolveVisionOverrides();
         // Leases are short-lived, so mint one per upload rather than at drop time.
@@ -579,7 +585,7 @@ export function useRagDocuments(
                   await consumeNativePathToken(item.token, "attach")
                 ).nativePathLease,
               };
-        if (session !== getAuthSessionEpoch()) return false;
+        if (cancelled()) return false;
         const result =
           activeScope.type === "kb"
             ? await uploadKnowledgeBaseDocument(
@@ -626,8 +632,8 @@ export function useRagDocuments(
         const message = err instanceof Error ? err.message : String(err);
         if (generation !== uploadGenerationRef.current) {
           const { status } = err as { status?: number };
-          // Signed out, or the chat, project or knowledge base was deleted.
-          if (session !== getAuthSessionEpoch() || status === 404 || status === 409) {
+          // Cancelled, or the chat, project or knowledge base was deleted.
+          if (cancelled() || status === 404 || status === 409) {
             return false;
           }
         } else if (item.kind === "file") {

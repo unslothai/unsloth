@@ -48,6 +48,7 @@ function harness(
     session?: () => number;
     failDeletes?: boolean;
     scope?: RagDocumentScope;
+    vision?: () => Promise<object>;
     api?: Record<string, unknown>;
   } = {},
 ) {
@@ -130,7 +131,7 @@ function harness(
           getState: () => ({ isUnavailable: () => false }),
         },
       },
-      "./vision-overrides": { resolveVisionOverrides: async () => ({}) },
+      "./vision-overrides": { resolveVisionOverrides: options.vision ?? (async () => ({})) },
       "../api/rag-api": {
         uploadThreadDocument: async (threadId: string) => {
           if (refusals > 0) {
@@ -728,6 +729,51 @@ test("an upload stops at sign-out and says nothing to the next account", async (
 test("an upload to a temporary chat stops when the chat is left", async () => {
   const { sent } = await leaveDuringUpload({ type: "thread", threadId: "t", temporary: true });
   assert.deepEqual(sent, ["t/note-0.txt"]);
+});
+
+test("a temporary chat left while its file is prepared uploads nothing", async () => {
+  for (const temporary of [true, false]) {
+    for (const fails of [true, false]) {
+      const vision = deferred<object>();
+      const scope = { type: "thread", threadId: "t", temporary } as const;
+      const app = harness({
+        scope,
+        vision: async () => {
+          await vision.promise;
+          if (fails) throw new Error("Server busy");
+          return {};
+        },
+      });
+      const uploaded = app.render().upload([report()]);
+      await flush();
+      app.dispose();
+      vision.resolve({});
+      await uploaded;
+      assert.deepEqual(app.uploads, temporary || fails ? [] : ["t"]);
+      assert.deepEqual(app.errors, !temporary && fails ? ["Couldn't upload report.pdf"] : []);
+    }
+  }
+});
+
+test("a job that answers after sign-out says nothing to the next account", async () => {
+  let session = 1;
+  const job = deferred<IndexJob>();
+  let asked = 0;
+  const { errors } = await leaveDuringUpload(
+    { type: "project", projectId: "p" },
+    {
+      session: () => session,
+      getJob: () => {
+        asked += 1;
+        return job.promise;
+      },
+    },
+  );
+  assert.equal(asked, 1);
+  session += 1;
+  job.resolve({ id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" });
+  await flush();
+  assert.deepEqual(errors, []);
 });
 
 test("a chat reopened during its upload waits for the files still to come", async () => {
