@@ -280,10 +280,12 @@ def _layers(block: Any) -> tuple:
     return attn.to_q, attn.to_k, attn.to_v, ff.linear_in, ff.linear_out, attn.to_out[0]
 
 
-def _plain_rec(linear: Any) -> Optional[tuple]:
+def _plain_rec(linear: Any, off: bool = False) -> Optional[tuple]:
+    """The swap record of ``linear`` or of a LoRA layer's base (``off``: only while its adapters are off)."""
     from . import diffusion_int8_gemm as gemm
 
-    rec = gemm._swapped_rec(linear)
+    linear = gemm.lora_base(linear, off)
+    rec = None if linear is None else gemm._swapped_rec(linear)
     if rec is None or rec[0] != "v2" or rec[1] != GROUP or not rec[2] or linear.bias is not None:
         return None
     return rec
@@ -326,7 +328,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         return None
     if torch.is_grad_enabled() and x.requires_grad:
         return None
-    attn, recs = block.attn, [_plain_rec(m) for m in _layers(block)]
+    attn, recs = block.attn, [_plain_rec(m, off = True) for m in _layers(block)]
     if any(r is None for r in recs) or gemm._hooked(attn) or gemm._hooked(block.ff):
         return None
     proc = attn.processor
@@ -424,9 +426,8 @@ def install(transformer: Any, logger: Any = None) -> int:
         mine = active
         if "qkv" in mine:
             held = attn.__dict__.get(_QKV_ATTR)
-            merged = (
-                held[3] if held else gemm.merge_payloads((attn.to_q, attn.to_k, attn.to_v), logger)
-            )
+            bases = tuple(gemm.lora_base(m) for m in (attn.to_q, attn.to_k, attn.to_v))
+            merged = held[3] if held else gemm.merge_payloads(bases, logger)
             if merged is None:
                 mine = tuple(v for v in mine if v != "qkv")
             else:

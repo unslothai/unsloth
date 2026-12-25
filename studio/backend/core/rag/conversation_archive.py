@@ -465,8 +465,9 @@ def _cached_vectors(identity: Optional[str], texts: list[str]) -> list:
 
 
 def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
-    global _rest_s
+    global _rest_s, _UNREACHABLE
     _rest_s = 0.0
+    _UNREACHABLE = False
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
@@ -1436,6 +1437,7 @@ def _log_embedder_pending(model, exc: Exception) -> None:
 
 # Set when an archive write fails, cleared by the next success. Process-wide: the embedder or store fails, not one thread.
 _INGEST_FAILED = False
+_UNREACHABLE = False
 
 
 def degraded() -> bool:
@@ -1443,9 +1445,20 @@ def degraded() -> bool:
     return _INGEST_FAILED
 
 
+def known_degraded() -> bool:
+    """As far as is known: a new probe can take seconds, since it loads the embedder."""
+    return _INGEST_FAILED or _UNREACHABLE or _resting()
+
+
 # Short enough to notice a returning store within a turn or two; long enough to share one probe.
 def reachable() -> bool:
     """Probes with a real encode of x, never empty (empty input upsets llama); never memoised across requests, callers memoise per fit."""
+    global _UNREACHABLE
+    _UNREACHABLE = not _can_encode_and_store()
+    return not _UNREACHABLE
+
+
+def _can_encode_and_store() -> bool:
     if not enabled() or _resting():
         return False
     conn = None
@@ -2885,6 +2898,38 @@ def _transcript_records(messages):
                 yield turn, record, role, call.get("id"), redact_studio_credentials(text)
 
 
+NO_TURNS_MATCHED = "No earlier turns of this conversation matched that query."
+_CURSOR = re.compile(
+    r"(?<![\w.])[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}(?!\w|\.\w)", re.ASCII
+)
+
+
+def cursor_in(value) -> Optional[str]:
+    """The cursor a result gave, also when copied with its label ("cursor=2.1.0", "[2.1.0 user]")."""
+    found = _CURSOR.search(value) if isinstance(value, str) else None
+    return found and found.group()
+
+
+def _without_the_question(messages: list[dict]) -> list[dict]:
+    """The message still being answered without its text: the model reads it anyway, and a copied
+    question would only find itself. The turns keep their numbers."""
+    from core.inference.context_window import _attachment_body_chars
+    from core.inference.mcp_images import is_synthetic_image_turn
+
+    for at in range(len(messages) - 1, -1, -1):
+        role = messages[at].get("role")
+        if is_injected(messages[at]) or is_synthetic_image_turn(messages[at]):
+            continue
+        if role == "user":
+            # The prompt may hold only the start of a long file.
+            if _attachment_body_chars(messages[at]):
+                break
+            return [*messages[:at], {**messages[at], "content": ""}, *messages[at + 1 :]]
+        if role == "assistant" and not messages[at].get("tool_calls"):
+            break
+    return messages
+
+
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
@@ -2901,22 +2946,25 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                 ]
     query = arguments["query"]
     # A model that spells out every optional argument sends "", 0 or null, not nothing.
-    role = arguments.get("role") or None
-    first = arguments.get("turn") or 1
-    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    role = arguments.get("role")
+    if role not in ("user", "assistant", "tool"):
+        role = None
+
+    def number(name, least):
+        n = arguments.get(name)
+        return n if type(n) is int and n >= least else None
+
+    turn = number("turn", 1)
+    first = turn or 1
+    last = number("end_turn", first) or turn or 1 << 60
     context = arguments.get("context")
-    context = 96 if context in (None, "") else context
-    cursor = arguments.get("cursor") or "1.1.0"
-    if (
-        role not in (None, "user", "assistant", "tool")
-        or any(type(n) is not int for n in (first, last, context))
-        or not (1 <= first <= last and 0 <= context <= 1024)
-        or not isinstance(cursor, str)
-        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
-    ):
-        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    context = min(max(context, 0), 1024) if type(context) is int else 96
+    # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
+    cursor = cursor_in(arguments.get("cursor")) or "1.1.0"
     start_turn, start_record, offset = map(int, cursor.split("."))
     limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+    if query.strip():
+        branch = _without_the_question(branch)
 
     width = 512
 
@@ -2940,7 +2988,7 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
 
     hits = list(itertools.islice(matches(), limit + 1))
     if not hits:
-        return "No earlier turns of this conversation matched that query."
+        return NO_TURNS_MATCHED
     partial = None
     while True:
         rows = []

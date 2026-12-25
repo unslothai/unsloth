@@ -21,6 +21,8 @@ from core.training.worker import (
 )
 from models.training import TrainingStartRequest
 
+from ._stub_unsloth import stubbed_unsloth
+
 GIB = 1024**3
 
 
@@ -211,7 +213,8 @@ def _trainer(
     prefetch_depth = 2,
     model = None,
 ):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     t = UnslothTrainer.__new__(UnslothTrainer)
     t._offload_layers, t._prefetch_depth, t.model = offload_layers, prefetch_depth, model
@@ -249,7 +252,9 @@ def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
 
 def test_every_offload_capable_load_path_passes_the_kwargs():
     import inspect
-    from core.training import trainer
+
+    with stubbed_unsloth():
+        from core.training import trainer
 
     src = inspect.getsource(trainer.UnslothTrainer.load_model)
     # Text, Orpheus (snac), audio VLM and vision; the codec / Whisper paths have no decoder stack to stream.
@@ -267,7 +272,8 @@ def test_snapshot_is_none_without_a_swapper():
 
 
 def test_snapshot_keys_layers_as_strings(monkeypatch):
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     monkeypatch.setattr(trainer.torch.cuda, "is_available", lambda: False)
     swapper = SimpleNamespace(
@@ -302,7 +308,8 @@ def _zoo_block_swap(monkeypatch):
 
 def test_snapshot_reports_every_card_and_each_layers_card(monkeypatch):
     zoo_block_swap = _zoo_block_swap(monkeypatch)
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     cuda = trainer.torch.cuda
     allocated, peak = {0: 5 * GIB, 1: 3 * GIB}, {0: 6 * GIB, 1: 4 * GIB}

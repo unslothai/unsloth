@@ -18,6 +18,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference import pc_restart_guard
 from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
@@ -794,6 +795,7 @@ class InferenceOrchestrator:
                 daemon = True,
             )
             self._proc = _spawned_proc
+            self._note_restart_guard(config)
             _spawned_proc.start()
         from utils.process_lifetime import adopt_pid
 
@@ -949,6 +951,7 @@ class InferenceOrchestrator:
             self._worker_stopped_deliberately = exitcode == 0
             self._stop_shutdown_drainer()
             self._proc = None
+            pc_restart_guard.note_unload(self)
             return True
 
         self._teardown_going_out()
@@ -1002,6 +1005,7 @@ class InferenceOrchestrator:
         # Without this flag every model switch replayed a healthy worker's stderr at ERROR.
         self._worker_stopped_deliberately = True
         self._proc = None
+        pc_restart_guard.note_unload(self)
         self._cmd_queue = None
         self._resp_queue = None
         self._cancel_event = None
@@ -2789,6 +2793,14 @@ class InferenceOrchestrator:
         finally:
             self._release_load_downloads()
 
+    def _note_restart_guard(self, config: dict) -> None:
+        pc_restart_guard.note_load(
+            self,
+            config.get("model_name") or "",
+            config.get("gguf_variant"),
+            config.get("max_seq_length") or 0,
+        )
+
     def _retune_in_place(
         self,
         sub_config: dict,
@@ -2861,6 +2873,7 @@ class InferenceOrchestrator:
                 entry.update(fields)
                 self._worker_load_settings = (proc, wanted)
                 self._worker_kept = True
+                self._note_restart_guard(sub_config)
                 self.load_generation += 1
                 self._loaded_by_user_action = False
             logger.info("Model '%s' took %s in place", model_name, sorted(fields))
@@ -2984,6 +2997,7 @@ class InferenceOrchestrator:
             if cache_environment:
                 env.update(cache_environment)
             apply_token_to_child_env(env, False if anonymous else hf_token)
+            pc_restart_guard.note_load(self, model, None, context or 0)
             managed.start(
                 model,
                 context,
@@ -4288,7 +4302,7 @@ class InferenceOrchestrator:
                 messages_without_unpriced_media,
             )
             from core.inference.llama_cpp import (
-                _archive_is_degraded,
+                _archive_known_degraded,
                 _can_reset_epoch,
                 _fit_without_reset,
                 _memory_tool_withheld,
@@ -4348,7 +4362,7 @@ class InferenceOrchestrator:
                     recalled_message_ids = _epoch_recall_ids,
                     turn_record = _turn_record.preview(),
                     checkpoint_source = _request_branch,
-                    can_reset = lambda: not _archive_is_degraded(),
+                    can_reset = lambda: not _archive_known_degraded(),
                     searchable = "search_conversation"
                     in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
                     force_reset = True,
