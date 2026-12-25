@@ -6,6 +6,8 @@ when the weights behind the same name changed."""
 
 import json
 import os
+import subprocess
+import sys
 import types
 
 import pytest
@@ -111,8 +113,32 @@ def test_a_model_saved_to_the_same_folder_again_is_converted_again(convert, tmp_
     assert second != first and os.path.isdir(first)
 
 
-def test_a_new_commit_of_a_repository_is_converted_again():
-    version = loader_utils._fp8_source_version
-    old, new = (types.SimpleNamespace(_commit_hash = commit) for commit in ("a" * 40, "b" * 40))
-    assert version("org/model", old) == version("org/model", old) != version("org/model", new)
-    assert version("org/model", types.SimpleNamespace()) == ""
+def test_a_new_commit_of_a_repository_is_converted_again(tmp_path):
+    # A real hub cache read by the installed Transformers: its configs do not always carry the commit.
+    repo = tmp_path / "hub" / "models--org--model"
+    commits = ["a" * 40, "b" * 40]
+    for commit in commits:
+        (repo / "snapshots" / commit).mkdir(parents = True)
+        (repo / "snapshots" / commit / "config.json").write_text('{"model_type": "qwen3"}')
+    (repo / "refs").mkdir()
+    code = f"""
+import pathlib
+from unsloth.models.loader_utils import _fp8_source_version as version
+main = pathlib.Path({str(repo / "refs" / "main")!r})
+for commit in {commits!r}:
+    main.write_text(commit)
+    assert version("org/model") == version("org/model", commit) == "\\n" + commit, version("org/model")
+assert version("org/absent") == ""
+"""
+    cache = {
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "TRANSFORMERS_CACHE",
+        "PYTORCH_TRANSFORMERS_CACHE",
+    }
+    env = {**{k: v for k, v in os.environ.items() if k not in cache}, "UNSLOTH_ALLOW_CPU": "1"}
+    env.update(HF_HOME = str(tmp_path), HF_HUB_CACHE = str(tmp_path / "hub"), HF_HUB_OFFLINE = "1")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    result = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, text = True)
+    assert result.returncode == 0, result.stderr[-3000:]
