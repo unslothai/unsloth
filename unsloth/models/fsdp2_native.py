@@ -1710,7 +1710,7 @@ def _fully_shard(fully_shard, module, **kwargs):
         cls = type(m)
         if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
             own = cls.__bases__[1].__module__
-            # torch.compile traces a class of torch.nn.modules without guarding its hooks: FSDP2's live there.
+            # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
             if not own.startswith("torch."):
                 cls.__module__ = own
     return sharded

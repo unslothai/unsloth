@@ -123,7 +123,7 @@ for module in (layer, table, model):
     assert own.__module__.startswith("torch.") or _class_before_fully_shard(module) is own
 home = Qwen3MoeForCausalLM.__module__
 assert type(model).__module__ == type(layer).__module__ == home, (type(model), type(layer))
-# torch.compile skips the hook guards of classes named after torch.nn.modules.
+# torch.compile takes a class named under torch.nn for torch's own.
 assert not type(table).__module__.startswith("torch.nn"), type(table)
 assert Qwen3MoeForCausalLM.__module__ == home and torch.nn.Embedding.__module__.startswith("torch.nn")
 for whole in (pickle.dumps, lambda m: torch.save(m, io.BytesIO()), copy.deepcopy):
