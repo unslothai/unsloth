@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
@@ -572,7 +572,3 @@ def upscale_with_model(
         seconds = time.perf_counter() - t0,
         released = released,
     )
-
-
-def iter_catalog() -> Iterator[CatalogUpscaler]:
-    return iter(CATALOG)

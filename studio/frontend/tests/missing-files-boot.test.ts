@@ -73,6 +73,14 @@ test("a page someone types in is not reloaded", () => {
   assert.deepEqual([tab.loseLazyPart(), tab.page.reloads], [false, 0]);
 });
 
+test("files lost because the page is being left do not reload it", () => {
+  const stored = new Map<string, string>();
+  const tab = load(stored);
+  tab.send("beforeunload");
+  assert.deepEqual([tab.loseLazyPart(), tab.loseAppFile(), tab.page.reloads], [false, false, 0]);
+  assert.equal(stored.size, 0);
+});
+
 test("a file that is missing for good does not reload the page again", () => {
   const stored = new Map<string, string>();
   load(stored).loseAppFile();

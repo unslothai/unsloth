@@ -98,7 +98,7 @@ def on_card(fake_runtime, tmp_path, monkeypatch):  # noqa: F811
     return backend
 
 
-def _generate(backend, side):
+def _generate(backend, side, **kwargs):
     return backend.generate(
         prompt = "a house",
         width = side,
@@ -106,6 +106,7 @@ def _generate(backend, side):
         steps = 2,
         seed = 1,
         controlnet = ("qwen-union", _png(), "passthrough", 1.0, 0.0, 1.0),
+        **kwargs,
     )
 
 
@@ -116,6 +117,20 @@ def test_a_controlnet_picture_that_fits_is_rendered(on_card):
 def test_a_controlnet_picture_that_does_not_fit_is_still_refused(on_card):
     with pytest.raises(dm.ImageActivationShortfallError, match = "with ControlNet"):
         _generate(on_card, 2048)
+
+
+def test_a_windows_controlnet_batch_is_priced_again_for_one_picture(on_card, monkeypatch):
+    monkeypatch.setattr(diff, "_activation_guard_batch", lambda chunks: max(map(len, chunks)))
+    priced = []
+    check = diff.raise_on_image_activation_shortfall
+    monkeypatch.setattr(
+        diff,
+        "raise_on_image_activation_shortfall",
+        lambda **kw: priced.append((kw["batch_size"], kw["controlnet_mib"])) or check(**kw),
+    )
+    out = _generate(on_card, 1024, batch_size = 4)
+    assert len(out["images"]) == 4 and out["seeds"] == [1, 2, 3, 4]
+    assert priced == [(1, dm.controlnet_denoise_mib(_pipe(QWEN), 1024, 1024, 1) + WINDOW)]
 
 
 @pytest.mark.parametrize("streams, quadratic", [(True, False), (False, False), (True, True)])

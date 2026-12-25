@@ -400,9 +400,10 @@ def get_document(conn: sqlite3.Connection, document_id: str) -> dict | None:
 
 
 def document_rewrite_identity(conn: sqlite3.Connection, document_id: str) -> dict | None:
-    """What a re-embed carries over (rowid, archive_ordinal, created_at); SELECT * would omit rowid."""
+    """What a re-embed needs of the row it replaces; SELECT * would omit rowid."""
     row = conn.execute(
-        "SELECT rowid, archive_ordinal, created_at FROM documents WHERE id=?", (document_id,)
+        "SELECT rowid, archive_ordinal, created_at, embedding_model FROM documents WHERE id=?",
+        (document_id,),
     ).fetchone()
     return dict(row) if row else None
 
@@ -698,11 +699,7 @@ def replace_document_vectors(
                     (scope, f"{document_id}:", f"{document_id};"),
                 )
             ]
-        for start in range(0, len(stale_rowids), _ID_BATCH):
-            batch = stale_rowids[start : start + _ID_BATCH]
-            conn.execute(
-                f"DELETE FROM chunks_vec WHERE rowid IN ({','.join('?' * len(batch))})", batch
-            )
+        _delete_vec_rowids(conn, stale_rowids)
         rowids = [
             conn.execute(
                 "INSERT INTO chunks_vec(scope, chunk_id, embedding) VALUES(?,?,?)",
@@ -746,6 +743,12 @@ def _verified_vec_rowids(conn, scope: str, chunk_ids: list[str], rowids) -> list
     return list(rowids) if found == sorted(chunk_ids) else None
 
 
+def _delete_vec_rowids(conn: sqlite3.Connection, rowids: list[int]) -> None:
+    for start in range(0, len(rowids), _ID_BATCH):
+        batch = rowids[start : start + _ID_BATCH]
+        conn.execute(f"DELETE FROM chunks_vec WHERE rowid IN ({','.join('?' * len(batch))})", batch)
+
+
 def delete_document(
     conn: sqlite3.Connection,
     document_id: str,
@@ -754,6 +757,56 @@ def delete_document(
 ) -> None:
     """Remove a document and all its chunks (+ fts + vec rows)."""
     delete_documents(conn, [document_id], commit = commit)
+
+
+def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, list[int]]:
+    by_document: dict[str, list[int]] = {}
+    if not rag_db.fts_scope_index_exists(conn):
+        return by_document
+    for r in conn.execute(
+        f"SELECT id, c1 FROM chunks_fts_content INDEXED BY {rag_db.FTS_SCOPE_INDEX} WHERE c2=?",
+        (scope,),
+    ):
+        by_document.setdefault(r["c1"].rpartition(":")[0], []).append(r["id"])
+    return by_document
+
+
+def delete_document_by_rowids(
+    conn: sqlite3.Connection,
+    document_id: str,
+    fts_rowids: list[int] | None,
+    vec_rowids: list[int] | None = None,
+) -> None:
+    """Uncommitted ``delete_document``; the rowids may be stale, current ones spare the full scan."""
+    row = conn.execute(
+        "SELECT scope, COALESCE(embedding_model, '') AS model FROM documents WHERE id=?",
+        (document_id,),
+    ).fetchone()
+    ids = [
+        r["id"] for r in conn.execute("SELECT id FROM chunks WHERE document_id=?", (document_id,))
+    ]
+    # The prefix is written only where no vectors are left.
+    vec = row is None or not row["model"].startswith(rag_db.VECTORS_DROPPED)
+    if not vec:
+        vec_rowids = []
+    elif row is None or not vec_rowids:
+        vec_rowids = None
+    else:
+        vec_rowids = _verified_vec_rowids(conn, row["scope"], ids, vec_rowids)
+    if vec_rowids is not None and fts_rowids and len(fts_rowids) == len(ids):
+        gone = 0
+        for start in range(0, len(ids), _ID_BATCH):
+            batch = fts_rowids[start : start + _ID_BATCH]
+            gone += conn.execute(
+                f"DELETE FROM chunks_fts WHERE rowid IN ({','.join('?' * len(batch))}) "
+                "AND chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",
+                (*batch, document_id),
+            ).rowcount
+        if gone == len(ids):
+            _delete_vec_rowids(conn, vec_rowids)
+            conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
+    # Scans only if chunks are left.
+    delete_documents(conn, [document_id], commit = False, vec = vec)
 
 
 def delete_documents(

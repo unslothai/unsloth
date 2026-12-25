@@ -281,8 +281,9 @@ def test_windows_build_markers(tmp_path):
     assert _pin(GEMMA_FIT_1SLOT_CMD, lib_dir = _build(tmp_path, libs)) == BOTH
 
 
-def test_golden_cells_wait_for_the_prebuilt():
-    text = GOLDEN.read_text(encoding = "utf-8")
-    assert "|gemma4_" in text
+def test_golden_cells_carry_the_pins():
+    rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
-        assert key not in text
+        got = [r for r in rows if r.startswith("cuda-") and f"{key}=1" in r]
+        assert got, key
+        assert all("|gemma4_" in r for r in got), key

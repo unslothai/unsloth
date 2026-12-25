@@ -7951,7 +7951,10 @@ function Get-TritonRuntimeState {
     # Paired = healthy, a final 3.8.x release (no dev / rc) and make_block_ptr present, not 3.9's raise-only stub
     # (its message is a constant of the function body; a docstring that mentions the removal does not count).
     # A failing import exits non-zero, which reads as neither. No double quotes: the probe helper wraps $Code in them.
-    $code = "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
+    # Smart App Control refuses Triton's rocm-sdk.exe with an error Triton does not catch: ask rocm_sdk via Python instead.
+    $code = "import subprocess as s, sys; o = s.check_output; " +
+        "s.check_output = lambda c, *a, **k: o([sys.executable, '-m', 'rocm_sdk', *c[1:]] if c[0] == 'rocm-sdk' else c, *a, **k); " +
+        "import importlib, inspect, re; t = importlib.import_module('triton'); tl = importlib.import_module('triton.language'); " +
         "v = getattr(t, '__version__', '') or ''; " +
         "h = getattr(tl, '__file__', None) is not None and callable(getattr(t, 'jit', None)) and callable(getattr(tl, 'program_id', None)); " +
         "f = getattr(tl, 'make_block_ptr', None); c = getattr(inspect.unwrap(f), '__code__', None) if callable(f) else None; " +
@@ -9251,6 +9254,7 @@ if (Test-SetupScriptReplaced) {
         } catch {}
     }
     Invoke-HnswBackfill
+    try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --add-missing-triton-helper } catch {}
     $ErrorActionPreference = $prevEAP
 }
 Complete-FrontendBuildBackground -IfDone
@@ -9283,13 +9287,18 @@ if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
             }
         }
         if ($_mxcExit -eq 0) {
-            if ($_mxcOutput -match "already matches") {
+            if ($_mxcOutput -match "\[mxc-prebuilt\] skipped:") {
+                step "MXC Preview" "needs Windows 11 24H2 or newer; Unsloth Studio will use software safeguards"
+            } elseif ($_mxcOutput -match "\[mxc-prebuilt\] windows update: ([^\r\n]+)") {
+                step "MXC Preview" "installed, but the sandbox is off until Windows is updated" "Yellow"
+                substep "$($Matches[1]) (Settings > Windows Update)"
+            } elseif ($_mxcOutput -match "already matches") {
                 step "MXC Preview" "prebuilt up to date and validated"
             } else {
                 step "MXC Preview" "prebuilt installed and validated"
             }
         } elseif ($_mxcExit -eq 3) {
-            step "MXC Preview" "install blocked by an active MXC process; existing runtime kept" "Yellow"
+            step "MXC Preview" "files in use by a running tool call or a virus scanner; run the update again later" "Yellow"
         } else {
             step "MXC Preview" "prebuilt unavailable; Unsloth Studio will use software safeguards" "Yellow"
         }

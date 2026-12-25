@@ -47,6 +47,7 @@ class _Load:
         self.account = account
         self.files: list[str] = []
         self.loaded = False
+        self.speed_off = False
 
 
 _lock = threading.Lock()
@@ -87,6 +88,23 @@ def load_started(kind: str) -> None:
         reader = _reader
     if reader is not None:
         reader.make_way(load.account)
+
+
+def speed_chosen(mode: Optional[str]) -> None:
+    """The Speed setting of the load on this thread (None: Auto)."""
+    load = _mine.get()
+    if load is not None:
+        load.speed_off = str(mode or "").strip().lower() == "off"
+
+
+def last_speed_off(account: Optional[str] = None) -> bool:
+    """Whether this account's last image or video load had Speed off by hand."""
+    account = _account_here() if account is None else account
+    for kind in ("images", "video"):
+        with contextlib.suppress(Exception):
+            if json.loads(_record_path(kind, account).read_text(encoding = "utf-8")).get("speed_off"):
+                return True
+    return False
 
 
 def note(paths: Iterable[Any]) -> None:
@@ -144,7 +162,7 @@ def _save(load: _Load) -> None:
         handle, name = tempfile.mkstemp(dir = target.parent, suffix = ".tmp")
         try:
             with os.fdopen(handle, "w", encoding = "utf-8") as out:
-                json.dump({"format": _FORMAT, "files": rows}, out)
+                json.dump({"format": _FORMAT, "files": rows, "speed_off": load.speed_off}, out)
             os.replace(name, target)
         except BaseException:
             with contextlib.suppress(OSError):

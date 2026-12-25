@@ -13,6 +13,7 @@ import math
 import os
 import threading
 import time
+from functools import partial
 from typing import Any, AsyncIterator, Iterator
 
 from starlette.exceptions import HTTPException
@@ -25,7 +26,7 @@ from utils.account_context import current_account_id, run_as
 from utils.first_token_timeout import FirstTokenWait, track_first_token_wait
 from loggers import get_logger
 from models.inference import ChatCompletionRequest
-from state import active_generations
+from state import active_generations, run_subscribers
 from storage import chat_generation_runs_db as db
 
 logger = get_logger(__name__)
@@ -45,6 +46,7 @@ _MAX_ADMISSION_INTERVAL_SECONDS = 24.0 * 60.0 * 60.0
 _LEASE_TIMEOUT_SECONDS = 1200.0
 _LEASE_SWEEP_INTERVAL_SECONDS = 60.0
 _LEASE_ERROR = "Generation stopped making progress"
+_PRUNE_BUDGET_SECONDS = 10.0
 
 
 def _background_request(
@@ -264,6 +266,12 @@ class ChatGenerationLeaseSweeper:
             except Exception as exc:
                 # A failed sweep (locked DB, torn-down home in tests) must not retire the watchdog for process life
                 logger.warning("chat_generation_lease_sweep_failed", error = repr(exc))
+            try:
+                await self.prune_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("chat_generation_prune_failed", error = repr(exc))
 
     async def sweep_once(self) -> list[str]:
         if not self.enabled:
@@ -313,6 +321,21 @@ class ChatGenerationLeaseSweeper:
                 name = f"chat-generation-lease-force-cancel:{run_id}",
             )
         return [run_id for _account, run_id in settled]
+
+    async def prune_once(self) -> None:
+        deadline = time.monotonic() + _PRUNE_BUDGET_SECONDS
+
+        def should_stop() -> bool:
+            return self._stop_event.is_set() or time.monotonic() >= deadline
+
+        for account in sweepable_job_accounts():
+            await _sweep_in_daemon_thread(
+                run_as,
+                account,
+                db.prune_saved_runs,
+                partial(run_subscribers.is_attended, account_id = account.account_id),
+                should_stop,
+            )
 
     async def _force_cancel_after_grace(
         self,
@@ -398,7 +421,6 @@ def _minimum_lease_seconds() -> float:
 
 
 def _applied_lease_timeout(configured: float) -> float:
-    """Kept separate from the warning wrapper, since renewal consults it on every keep-alive."""
     if configured <= 0.0:
         return 0.0
     return max(configured, _minimum_lease_seconds())
@@ -796,6 +818,7 @@ class ChatGenerationSupervisor:
                 raise RuntimeError("Local generation did not return an event stream")
             decoder = SSEDecoder()
             last_keepalive = time.monotonic()
+            renew_interval = _renew_interval_seconds()
             next_raw_task = asyncio.create_task(iterator.__anext__())
             while True:
                 timeout = None
@@ -806,7 +829,6 @@ class ChatGenerationSupervisor:
                     else:
                         timeout = _EVENT_FLUSH_SECONDS - since_flush
                 # Wake to renew the lease across a first-token wait the backend is still inside its own deadline for.
-                renew_interval = _renew_interval_seconds()
                 timeout = renew_interval if timeout is None else min(timeout, renew_interval)
                 waiting = {next_raw_task} if len(pending) < _MAX_PENDING_EVENTS else set()
                 if write_task is not None:
@@ -848,7 +870,7 @@ class ChatGenerationSupervisor:
                         or _PREFILL_PROGRESS_MARKER in text
                     ):
                         now_s = time.monotonic()
-                        if now_s - last_keepalive >= _renew_interval_seconds():
+                        if now_s - last_keepalive >= renew_interval:
                             last_keepalive = now_s
                             await self._try_touch_progress(run_id)
                 for encoded in events:

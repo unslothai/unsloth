@@ -1696,11 +1696,15 @@ class UnslothTrainer:
             import tempfile
 
             from utils.paths import tmp_root
+
             self._audio_rows_dir = tempfile.TemporaryDirectory(
                 prefix = "audio-rows-",
                 dir = str(ensure_dir(tmp_root())),
                 ignore_cleanup_errors = True,
             )
+            from core.export.reap import _register_staging
+
+            _register_staging(self._audio_rows_dir.name)
         return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
 
     def _cleanup_audio_artifacts(self):
@@ -1761,6 +1765,9 @@ class UnslothTrainer:
                 gpu_ids = gpu_ids,
             )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
+        if not self._offload_layers:
+            # Off (chosen, or GRPO) stays off: Core would offload a 4-bit load that does not fit.
+            os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
         self._full_finetuning = bool(full_finetuning)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.

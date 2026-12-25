@@ -28,14 +28,13 @@
       sessionStorage.removeItem(key);
     } catch (error) {}
   }, 30000);
+  function inUse() {
+    starting = false;
+  }
   // Someone who types already uses the page.
-  addEventListener(
-    "input",
-    function () {
-      starting = false;
-    },
-    true,
-  );
+  addEventListener("input", inUse, true);
+  // Leaving the page also cancels its requests (Firefox, Safari): a reload would undo the click or the user's own reload.
+  addEventListener("beforeunload", inUse);
   addEventListener("vite:preloadError", lost);
   // A file the app itself starts with fails its module script or stylesheet. That event does not bubble.
   addEventListener(

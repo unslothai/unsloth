@@ -241,6 +241,7 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -411,6 +412,7 @@ def _run_cells(tmp_path, cells, switch_env):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

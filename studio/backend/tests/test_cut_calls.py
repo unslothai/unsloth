@@ -183,8 +183,19 @@ def _module(part, functions = 9):
     )
 
 
-_TESTED = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
+# As long as a text has to be before it can count as begun again.
+_LONG = _module("first", 25)
+_TESTED = _LONG + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
 _TWICE = _TESTED + "\n" + _module("second")
+_BEFORE_AND_AFTER = "\n".join(
+    f"## {when}\n\n```python\n"
+    + "".join(f"def {name}(x):\n    return {how}\n\n" for name in ("load", "store", "parse"))
+    + "```\n"
+    for when, how in (("Before", "x + 1"), ("After", "1 + x"))
+)
+_RULES = "".join(
+    f".{n} {{\n  color: red;\n}}\n" for n in ("header", "footer", "sidebar", "content")
+)
 
 
 # The call goes on where it stopped
@@ -583,24 +594,35 @@ def test_a_call_that_goes_round_in_a_circle_keeps_one_round(tmp_path, go):
         {"code": _module("first", 30)},
         # The same few openings again and again, as pages and scripts have them.
         {
-            "code": '<div class="row">\n  <p>a</p>\n</div>\n<section class="b">\n  <p>c</p>\n</section>\n'
+            "code": _LONG
+            + '<div class="row">\n  <p>a</p>\n</div>\n<section class="b">\n  <p>c</p>\n</section>\n'
             * 30
         },
         {
-            "code": "with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\n"
-            * 20
+            "code": _LONG
+            + "".join(
+                f"with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\nshow({n})\n"
+                for n in range(60)
+            )
         },
         # Parts with the same headings and another text in each.
         {
-            "code": "".join(
+            "code": _LONG
+            + "".join(
                 f"## Dish {n}\n\nIngredients:\n  - {n} eggs\n\nPreparation:\n  1. bake {n} minutes\n\n"
                 f"Nutrition:\n  - {n}0 kcal\n\n"
-                for n in range(1, 15)
+                for n in range(1, 40)
             )
         },
         {"code": "a sentence of a long text\n" * 90},
         {"code": ""},
-        {"path": "a", "edits": [{"old_string": _module("first"), "new_string": _module("second")}]},
+        {
+            "path": "a",
+            "edits": [{"old_string": _module("first", 30), "new_string": _module("second", 30)}],
+        },
+        # An example shown twice in a short text, one way and the other, and a few rules written twice.
+        {"code": _BEFORE_AND_AFTER},
+        {"code": _RULES * 2 + ".menu {"},
     ],
 )
 def test_a_call_that_only_goes_on_is_left_alone(arguments):
@@ -608,9 +630,7 @@ def test_a_call_that_only_goes_on_is_left_alone(arguments):
 
 
 def test_a_command_that_writes_two_files_alike_goes_on(go):
-    style = "".join(
-        f".{name} {{\n    color: red;\n}}\n" for name in ("container", "header", "footer", "button")
-    )
+    style = "".join(f".container-{n} {{\n    color: red;\n}}\n" for n in range(70))
     command = "".join(
         f"cat > {name}.html <<'EOF'\n<style>\n{style}</style>\n<p>{name}</p>\nEOF\n"
         for name in ("index", "about")

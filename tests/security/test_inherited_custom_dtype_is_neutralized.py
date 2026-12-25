@@ -87,7 +87,8 @@ def test_a_value_this_process_registered_is_untouched(monkeypatch):
         trusted_custom_dtype,
     )
 
-    monkeypatch.delenv(_ENV_KEY, raising = False)
+    monkeypatch.setenv(_ENV_KEY, "")  # delenv alone would not undo the write below
+    monkeypatch.delenv(_ENV_KEY)
     ours = "all;torch.float16;torch.float16;pass  # only this test;pass  # only this test"
     register_custom_dtype(ours)
     assert neutralize_inherited_custom_dtype() == ours
