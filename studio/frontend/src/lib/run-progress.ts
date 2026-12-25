@@ -3,8 +3,7 @@
 
 import { useLayoutEffect, useState } from "react";
 
-/** The progress of a running image or video job, kept outside the page's own state: a step redraws the
- *  parts that show it, not the whole page. */
+/** A running job's progress, outside the page's state so a step redraws only the parts that show it. */
 export interface RunProgress<T> {
   get(): T | null;
   set(next: T | null | ((previous: T | null) => T | null)): void;

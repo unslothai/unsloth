@@ -21,7 +21,7 @@ export function useImageQueue(active: boolean, onFinished: (jobs: ImageQueueJob[
   const apply = useCallback((next: ImageQueueJob[]) => {
     const finished = newlyFinished(jobsRef.current, next);
     jobsRef.current = next;
-    // An idle poll finds the queue empty again: keep the list, or the whole page renders for it.
+    // Still empty: keep the list, or every idle poll renders the whole page.
     setJobs((shown) => (shown.length || next.length ? next : shown));
     if (finished.length) finishedRef.current(finished);
   }, []);

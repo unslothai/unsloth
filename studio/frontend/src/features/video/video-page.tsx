@@ -1139,7 +1139,7 @@ const VideoStripTile = memo(function VideoStripTile({
             />
           </span>
         ) : (
-          // A tile scrolled out of the strip waits with its spinner: stop it from turning unseen.
+          // Rests the spinner while the tile is scrolled out of view.
           <span className="absolute inset-0 flex items-center justify-center [content-visibility:auto]">
             <Spinner className="size-4 text-muted-foreground" />
           </span>
