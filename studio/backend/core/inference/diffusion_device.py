@@ -535,6 +535,7 @@ def _faster_card(
     *,
     keep_generation: bool = False,
     need_mib: Optional[int] = None,
+    quiet: bool = False,
 ) -> int:
     """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
     the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks."""
@@ -569,7 +570,7 @@ def _faster_card(
             if caps[i] >= caps[chosen] or speeds[i][1] >= _OLDER_CARD_COMPUTE * speeds[chosen][1]
         ]
         card = lead_card(rows, total, room, speeds, chosen)
-        if card != chosen:
+        if card != chosen and not quiet:
             from loggers import get_logger
             get_logger(__name__).info(
                 "diffusion.device: GPU %d is faster than GPU %d and holds the model, so it goes there (%s=0: most free memory)",
