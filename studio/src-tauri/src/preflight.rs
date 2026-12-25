@@ -199,34 +199,6 @@ fn choose_owned_transitional_preflight(
     }
 }
 
-fn choose_ownerless_spawned_preflight(
-    managed: &ManagedProbe,
-    backend: &BackendProbe,
-    port: Option<u16>,
-) -> DesktopPreflightResult {
-    match (port, backend) {
-        (Some(owned_port), BackendProbe::Ready { port }) if owned_port == *port => {
-            DesktopPreflightResult {
-                disposition: DesktopPreflightDisposition::OwnedReady,
-                reason: None,
-                port: Some(*port),
-                can_auto_repair: false,
-                managed_bin: managed_bin_for_result(managed),
-            }
-        }
-        (Some(owned_port), BackendProbe::Old { port, reason }) if owned_port == *port => {
-            DesktopPreflightResult {
-                disposition: DesktopPreflightDisposition::OwnedStale,
-                reason: Some(stale_reason(managed, reason)),
-                port: Some(*port),
-                can_auto_repair: stale_auto_repair(managed),
-                managed_bin: managed_bin_for_result(managed),
-            }
-        }
-        _ => choose_owned_transitional_preflight(managed, port),
-    }
-}
-
 fn mutation_blocker_from_probe(
     probe: BackendProbe,
     live_local_backend: &dyn Fn(u16) -> Option<u32>,
@@ -298,20 +270,8 @@ pub async fn desktop_preflight_result_with_state(
     );
 
     if let Some(snapshot) = crate::process::owned_backend_snapshot(state)? {
-        let Some(owner) = snapshot.owner.clone() else {
-            // Fallback for legacy ownerless handles: wait for full health so auth is ready.
-
-            let probe = match snapshot.port {
-                Some(port) => backend::probe_ownerless_spawned_backend(port).await,
-                None => backend,
-            };
-            return Ok((
-                choose_ownerless_spawned_preflight(&managed, &probe, snapshot.port),
-                None,
-            ));
-        };
         match crate::desktop_backend_owner::probe_owned_backend_state(
-            owner,
+            snapshot.owner,
             snapshot.port,
             snapshot.is_adopted,
         )
@@ -544,20 +504,8 @@ mod tests {
                 },
             },
         );
-        let ownerless = choose_ownerless_spawned_preflight(
-            &busy,
-            &BackendProbe::Old {
-                port: 8000,
-                reason: "backend_outdated".to_string(),
-            },
-            Some(8000),
-        );
 
-        for result in [
-            owned,
-            ownerless,
-            choose_preflight(busy, BackendProbe::Missing),
-        ] {
+        for result in [owned, choose_preflight(busy, BackendProbe::Missing)] {
             assert!(!result.can_auto_repair, "{result:?}");
             assert_eq!(
                 result.reason.as_deref(),
@@ -635,43 +583,31 @@ mod tests {
                 },
             )
         };
-        let ownerless = |managed: &ManagedProbe| {
-            choose_ownerless_spawned_preflight(
-                managed,
-                &BackendProbe::Old {
-                    port: 8000,
-                    reason: "backend_outdated".to_string(),
-                },
-                Some(8000),
-            )
-        };
 
         for managed in &unreachable {
             assert!(managed_profile_unreachable(managed), "{managed:?}");
             assert!(!stale_auto_repair(managed), "{managed:?}");
-            for result in [owned(managed), ownerless(managed)] {
-                assert_eq!(result.disposition, DesktopPreflightDisposition::OwnedStale);
-                assert_eq!(result.port, Some(8000));
-                assert!(!result.can_auto_repair, "{managed:?}");
-                assert_eq!(
-                    result.reason.as_deref(),
-                    Some(managed::WORKING_DIRECTORY_UNAVAILABLE),
-                    "{managed:?}"
-                );
-            }
+            let result = owned(managed);
+            assert_eq!(result.disposition, DesktopPreflightDisposition::OwnedStale);
+            assert_eq!(result.port, Some(8000));
+            assert!(!result.can_auto_repair, "{managed:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some(managed::WORKING_DIRECTORY_UNAVAILABLE),
+                "{managed:?}"
+            );
         }
 
         for managed in &reachable {
             assert!(!managed_profile_unreachable(managed), "{managed:?}");
             assert_eq!(stale_auto_repair(managed), release_auto_repair());
-            for result in [owned(managed), ownerless(managed)] {
-                assert_eq!(result.can_auto_repair, release_auto_repair(), "{managed:?}");
-                assert_eq!(
-                    result.reason.as_deref(),
-                    Some("backend_outdated"),
-                    "{managed:?}"
-                );
-            }
+            let result = owned(managed);
+            assert_eq!(result.can_auto_repair, release_auto_repair(), "{managed:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("backend_outdated"),
+                "{managed:?}"
+            );
         }
     }
 

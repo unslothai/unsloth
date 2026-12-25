@@ -214,76 +214,6 @@ pub async fn desktop_preflight(
     Ok(result)
 }
 
-/// Runs `unsloth -h` so a partial install (deps missing) reports false.
-#[tauri::command]
-pub async fn check_install_status() -> bool {
-    let Some(bin) = process::find_unsloth_binary() else {
-        return false;
-    };
-
-    let mut cmd = match process::build_managed_cli_command_tokio(&bin, &["-h"]) {
-        Ok(cmd) => cmd,
-        Err(e) => {
-            warn!(
-                "Install check: cannot run the managed CLI for {:?}: {}",
-                bin, e
-            );
-            return false;
-        }
-    };
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-
-    if let Err(error) = process::apply_managed_cli_context_tokio(&mut cmd) {
-        warn!("Install check: no usable working directory: {}", error);
-        return false;
-    }
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
-    }
-
-    #[cfg(target_os = "linux")]
-    crate::process::scrub_appimage_python_env_tokio(&mut cmd);
-
-    // Inherited roots are dropped; the desktop's own root is passed instead, as in process.rs.
-    cmd.env_remove("UNSLOTH_STUDIO_HOME");
-    cmd.env_remove("STUDIO_HOME");
-    if let Some(root) = crate::studio_home::chosen_root() {
-        cmd.env(crate::studio_home::STUDIO_HOME_ENV, root);
-    }
-
-    let mut child = match process::with_studio_runtime_launch_guard(|| {
-        cmd.spawn().map_err(|error| error.to_string())
-    }) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Install check: failed to spawn {:?}: {}", bin, e);
-            return false;
-        }
-    };
-
-    match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await {
-        Ok(Ok(status)) => {
-            let ok = status.success();
-            if !ok {
-                warn!("Install check: `unsloth -h` exited with {}", status);
-            }
-            ok
-        }
-        Ok(Err(e)) => {
-            warn!("Install check: wait failed: {}", e);
-            false
-        }
-        Err(_) => {
-            warn!("Install check: `unsloth -h` timed out after 10s");
-            let _ = child.kill().await;
-            false
-        }
-    }
-}
-
 /// Start the backend and spawn a health watchdog that emits `server-crashed` if it hangs.
 #[tauri::command]
 pub async fn start_server(
@@ -622,9 +552,6 @@ async fn check_watchdog_health(
         }
         _ => return BackendLiveness::default(),
     };
-    let Some(owner) = snapshot.owner else {
-        return BackendLiveness::default();
-    };
     // Classify the failure here first: the ownership probe folds every transport error into not-verified.
     let served = match check_health_inner(port, budget).await {
         Ok(liveness) => liveness,
@@ -632,7 +559,7 @@ async fn check_watchdog_health(
     };
     // HEALTH_PROBE_TIMEOUT, not the 2s default, or every request times out during the GIL stall.
     let ownership = crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
-        owner,
+        snapshot.owner,
         Some(port),
         false,
         budget,
@@ -663,18 +590,6 @@ fn adopted_backend_liveness(
         // makes it a stall.
         probe_timed_out: adopted_failure_is_a_stall(verified, served.alive, different_owner),
         answered: served.answered || served.alive,
-    }
-}
-
-/// Return buffered server logs.
-#[tauri::command]
-pub fn get_server_logs(state: tauri::State<'_, BackendState>) -> Vec<String> {
-    match state.lock() {
-        Ok(proc) => proc.logs.iter().cloned().collect(),
-        Err(e) => {
-            error!("Failed to lock state for logs: {}", e);
-            vec![]
-        }
     }
 }
 

@@ -583,7 +583,6 @@ def test_desktop_startup_waits_for_auth_without_intermediate_handoff():
     assert "Signing in to desktop session" not in source
     assert "desktopBooting" not in source
     assert "showInteractiveApp" not in source
-    assert "<NativeIntentDrain />" in source
     assert "{children}" in source
 
 

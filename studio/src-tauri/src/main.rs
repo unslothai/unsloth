@@ -122,12 +122,15 @@ fn native_termination(native_seen: &AtomicBool, requested: &AtomicBool) -> Nativ
 
 const IN_APP_RELAUNCH_MARKER_FILE: &str = "in-app-relaunch-v1";
 
-const CLOSE_TO_TRAY_PREFERENCE_FILE: &str = "close-to-tray-v1";
+const CLOSE_TO_TRAY_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("close-to-tray-v1", "close-to-tray");
 
 /// Absent or unreadable = shown, so a hidden start never loses its only way back (see `.setup`).
-const TRAY_ICON_VISIBLE_PREFERENCE_FILE: &str = "tray-icon-visible-v1";
+const TRAY_ICON_VISIBLE_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("tray-icon-visible-v1", "tray icon visibility");
 
-const HIDE_FROM_DOCK_PREFERENCE_FILE: &str = "hide-from-dock-v1";
+const HIDE_FROM_DOCK_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("hide-from-dock-v1", "hide-from-Dock");
 
 const TRAY_ID: &str = "main";
 
@@ -140,7 +143,8 @@ static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 /// quarantine or a registry cleaner takes it the same way. Reading the setting back off the
 /// registry alone, as this file used to, turns every one of those into a silent, permanent
 /// "off" that the user only discovers the next morning.
-const LAUNCH_AT_LOGIN_PREFERENCE_FILE: &str = "launch-at-login-v1";
+const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("launch-at-login-v1", "launch-at-login");
 
 struct CloseToTrayState(AtomicBool);
 
@@ -249,92 +253,69 @@ fn reveal_main_window(app: tauri::AppHandle) {
     show_main_window(&app);
 }
 
-fn close_to_tray_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(CLOSE_TO_TRAY_PREFERENCE_FILE)
+/// An on / off setting in a file of its own; `label` names it in log and error texts.
+struct OnOffPreference {
+    file: &'static str,
+    label: &'static str,
+}
+
+impl OnOffPreference {
+    const fn new(file: &'static str, label: &'static str) -> Self {
+        Self { file, label }
+    }
+
+    fn path(&self, config_dir: &Path) -> PathBuf {
+        config_dir.join(self.file)
+    }
+
+    /// None is not false: there is no usable record, and the caller decides what that means.
+    fn read(&self, config_dir: &Path) -> Option<bool> {
+        let path = self.path(config_dir);
+        match fs::read_to_string(&path) {
+            Ok(value) => match value.trim().parse::<bool>() {
+                Ok(enabled) => return Some(enabled),
+                Err(error) => warn!(
+                    "Ignoring invalid {} preference {}: {error}",
+                    self.label,
+                    path.display()
+                ),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => warn!(
+                "Could not read {} preference {}: {error}",
+                self.label,
+                path.display()
+            ),
+        }
+        None
+    }
+
+    fn write(&self, config_dir: &Path, enabled: bool) -> Result<(), String> {
+        fs::create_dir_all(config_dir).map_err(|error| {
+            format!(
+                "Failed to create app configuration directory {}: {error}",
+                config_dir.display()
+            )
+        })?;
+        let path = self.path(config_dir);
+        fs::write(&path, format!("{enabled}\n")).map_err(|error| {
+            format!(
+                "Failed to save {} preference {}: {error}",
+                self.label,
+                path.display()
+            )
+        })
+    }
 }
 
 fn read_close_to_tray_preference(config_dir: &Path) -> bool {
-    let path = close_to_tray_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(enabled) => enabled,
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid close-to-tray preference {}: {error}",
-                    path.display()
-                );
-                false
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            warn!(
-                "Could not read close-to-tray preference {}: {error}",
-                path.display()
-            );
-            false
-        }
-    }
-}
-
-fn write_close_to_tray_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = close_to_tray_preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save close-to-tray preference {}: {error}",
-            path.display()
-        )
-    })
-}
-
-fn tray_icon_visible_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(TRAY_ICON_VISIBLE_PREFERENCE_FILE)
+    CLOSE_TO_TRAY_PREFERENCE.read(config_dir).unwrap_or(false)
 }
 
 fn read_tray_icon_visible_preference(config_dir: &Path) -> bool {
-    let path = tray_icon_visible_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(visible) => visible,
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid tray icon visibility preference {}: {error}",
-                    path.display()
-                );
-                true
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => {
-            warn!(
-                "Could not read tray icon visibility preference {}: {error}",
-                path.display()
-            );
-            true
-        }
-    }
-}
-
-fn write_tray_icon_visible_preference(config_dir: &Path, visible: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = tray_icon_visible_preference_path(config_dir);
-    fs::write(&path, format!("{visible}\n")).map_err(|error| {
-        format!(
-            "Failed to save tray icon visibility preference {}: {error}",
-            path.display()
-        )
-    })
+    TRAY_ICON_VISIBLE_PREFERENCE
+        .read(config_dir)
+        .unwrap_or(true)
 }
 
 fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
@@ -347,45 +328,8 @@ fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
         })
 }
 
-fn hide_from_dock_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(HIDE_FROM_DOCK_PREFERENCE_FILE)
-}
-
 fn read_hide_from_dock_preference(config_dir: &Path) -> bool {
-    let path = hide_from_dock_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => value.trim().parse::<bool>().unwrap_or_else(|error| {
-            warn!(
-                "Ignoring invalid hide-from-Dock preference {}: {error}",
-                path.display()
-            );
-            false
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            warn!(
-                "Could not read hide-from-Dock preference {}: {error}",
-                path.display()
-            );
-            false
-        }
-    }
-}
-
-fn write_hide_from_dock_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = hide_from_dock_preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save hide-from-Dock preference {}: {error}",
-            path.display()
-        )
-    })
+    HIDE_FROM_DOCK_PREFERENCE.read(config_dir).unwrap_or(false)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -424,60 +368,15 @@ fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, Stri
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
-    write_hide_from_dock_preference(&config_dir, enabled)?;
+    HIDE_FROM_DOCK_PREFERENCE.write(&config_dir, enabled)?;
     Ok(enabled)
-}
-
-fn launch_at_login_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(LAUNCH_AT_LOGIN_PREFERENCE_FILE)
-}
-
-/// None is not false: with no record, inventing one could enable autostart nobody asked for.
-fn read_launch_at_login_preference(config_dir: &Path) -> Option<bool> {
-    let path = launch_at_login_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(enabled) => Some(enabled),
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid launch-at-login preference {}: {error}",
-                    path.display()
-                );
-                None
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            warn!(
-                "Could not read launch-at-login preference {}: {error}",
-                path.display()
-            );
-            None
-        }
-    }
-}
-
-fn write_launch_at_login_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = launch_at_login_preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save launch-at-login preference {}: {error}",
-            path.display()
-        )
-    })
 }
 
 /// A failed write must not fail the toggle: the OS entry is already written.
 fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
     match app.path().app_config_dir() {
         Ok(dir) => {
-            if let Err(error) = write_launch_at_login_preference(&dir, enabled) {
+            if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(&dir, enabled) {
                 warn!("Could not record the launch-at-login preference: {error}");
             }
         }
@@ -489,7 +388,7 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
     app.path()
         .app_config_dir()
         .ok()
-        .and_then(|dir| read_launch_at_login_preference(&dir))
+        .and_then(|dir| LAUNCH_AT_LOGIN_PREFERENCE.read(&dir))
 }
 
 fn close_to_tray_available() -> bool {
@@ -531,7 +430,7 @@ fn set_close_to_tray(
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
-    write_close_to_tray_preference(&config_dir, enabled)?;
+    CLOSE_TO_TRAY_PREFERENCE.write(&config_dir, enabled)?;
     state.0.store(enabled, Ordering::SeqCst);
     Ok(enabled)
 }
@@ -577,7 +476,7 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
-        .and_then(|config_dir| write_tray_icon_visible_preference(&config_dir, enabled));
+        .and_then(|config_dir| TRAY_ICON_VISIBLE_PREFERENCE.write(&config_dir, enabled));
     if let Err(error) = persisted {
         // Keep the icon matching the preference the next launch will read.
         if let Err(restore_error) = apply_tray_icon_visible(&tray, previous) {
@@ -2792,7 +2691,6 @@ fn main() {
             app_layout::mark_app_window_layout_initialized,
             app_layout::reset_app_window_layout_initialized,
             app_layout::take_native_layout_restored,
-            commands::check_install_status,
             studio_home::studio_install_location,
             studio_home::choose_studio_install_location,
             studio_home::reset_studio_install_location,
@@ -2804,7 +2702,6 @@ fn main() {
             commands::check_health,
             commands::check_backend_present,
             commands::check_backend_is_gone,
-            commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
             commands::attached_update_blocker,
@@ -2850,7 +2747,6 @@ fn main() {
             elevated_file_picker::desktop_file_picker_elevated,
             elevated_file_picker::pick_elevated_files,
             elevated_file_picker::read_elevated_file,
-            native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
             native_intents::register_native_dataset_path,
@@ -3316,16 +3212,16 @@ media-src 'self' https:"
         let dir = tempfile::tempdir().unwrap();
 
         assert!(!read_close_to_tray_preference(dir.path()));
-        write_close_to_tray_preference(dir.path(), false).unwrap();
+        CLOSE_TO_TRAY_PREFERENCE.write(dir.path(), false).unwrap();
         assert!(!read_close_to_tray_preference(dir.path()));
-        write_close_to_tray_preference(dir.path(), true).unwrap();
+        CLOSE_TO_TRAY_PREFERENCE.write(dir.path(), true).unwrap();
         assert!(read_close_to_tray_preference(dir.path()));
     }
 
     #[test]
     fn invalid_close_to_tray_preference_falls_back_to_disabled() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(close_to_tray_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(CLOSE_TO_TRAY_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
         assert!(!read_close_to_tray_preference(dir.path()));
     }
@@ -3335,9 +3231,13 @@ media-src 'self' https:"
         let dir = tempfile::tempdir().unwrap();
 
         assert!(read_tray_icon_visible_preference(dir.path()));
-        write_tray_icon_visible_preference(dir.path(), false).unwrap();
+        TRAY_ICON_VISIBLE_PREFERENCE
+            .write(dir.path(), false)
+            .unwrap();
         assert!(!read_tray_icon_visible_preference(dir.path()));
-        write_tray_icon_visible_preference(dir.path(), true).unwrap();
+        TRAY_ICON_VISIBLE_PREFERENCE
+            .write(dir.path(), true)
+            .unwrap();
         assert!(read_tray_icon_visible_preference(dir.path()));
     }
 
@@ -3346,9 +3246,9 @@ media-src 'self' https:"
         let dir = tempfile::tempdir().unwrap();
 
         assert!(!read_hide_from_dock_preference(dir.path()));
-        write_hide_from_dock_preference(dir.path(), true).unwrap();
+        HIDE_FROM_DOCK_PREFERENCE.write(dir.path(), true).unwrap();
         assert!(read_hide_from_dock_preference(dir.path()));
-        fs::write(hide_from_dock_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(HIDE_FROM_DOCK_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
         assert!(!read_hide_from_dock_preference(dir.path()));
     }
 
@@ -3363,7 +3263,7 @@ media-src 'self' https:"
     #[test]
     fn invalid_tray_icon_visible_preference_falls_back_to_visible() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(tray_icon_visible_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(TRAY_ICON_VISIBLE_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
         assert!(read_tray_icon_visible_preference(dir.path()));
     }
@@ -3372,19 +3272,19 @@ media-src 'self' https:"
     fn launch_at_login_preference_round_trips_and_starts_with_no_record() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(read_launch_at_login_preference(dir.path()), None);
-        write_launch_at_login_preference(dir.path(), true).unwrap();
-        assert_eq!(read_launch_at_login_preference(dir.path()), Some(true));
-        write_launch_at_login_preference(dir.path(), false).unwrap();
-        assert_eq!(read_launch_at_login_preference(dir.path()), Some(false));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), None);
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), false).unwrap();
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(false));
     }
 
     #[test]
     fn an_unreadable_launch_at_login_preference_restores_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(launch_at_login_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(LAUNCH_AT_LOGIN_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
-        assert_eq!(read_launch_at_login_preference(dir.path()), None);
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), None);
         assert!(!should_restore_autostart_entry(None, false, false));
     }
 

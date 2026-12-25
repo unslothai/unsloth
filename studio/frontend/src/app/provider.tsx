@@ -35,7 +35,6 @@ import {
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
 import { FloatingStopReading } from "@/components/floating-stop-reading";
-import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
@@ -1106,12 +1105,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               externalServerPort={externalServerPort}
               stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
               takeUpdateIntent={takeUpdateIntent}
-              appContent={
-                <>
-                  {showApp && <NativeIntentDrain />}
-                  {children}
-                </>
-              }
+              appContent={children}
             >
               <LlamaUpdateBanner
                 positioned={false}

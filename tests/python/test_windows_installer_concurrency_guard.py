@@ -1008,10 +1008,7 @@ def test_every_tauri_managed_child_spawn_uses_the_runtime_gate():
 
     assert "pub(crate) fn with_studio_runtime_launch_guard<T>" in process_source
 
-    install_check = commands_source.index("pub async fn check_install_status()")
-    install_guard = commands_source.index("with_studio_runtime_launch_guard", install_check)
-    install_spawn = commands_source.index("cmd.spawn()", install_guard)
-    assert install_guard < install_spawn
+    assert "cmd.spawn()" not in commands_source
 
     first_probe = preflight_source.index("async fn run_cli_probe(")
     first_guard = preflight_source.index("with_studio_runtime_launch_guard", first_probe)
