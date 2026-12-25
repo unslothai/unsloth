@@ -677,9 +677,16 @@ def _w8a8_block_fp8_matmul_tma(
 
 @functools.lru_cache(maxsize = None)
 def _fp8_tma_gemm_arch_at(index):
-    # Measured on B200 only (2.2-2.4x over the pointer kernel at 8192-token training shapes): 4 stages
-    # of 128 x 128 fp8 A and B tiles need 128 KB of shared memory, more than sm_120 / sm_89 have.
-    return not _is_rocm_torch(torch) and torch.cuda.get_device_capability(index)[0] == 10
+    # B200: 2.2-2.4x over the pointer kernel at 8192-token training shapes. RTX 50 with the smaller tile below.
+    if _is_rocm_torch(torch):
+        return False
+    return torch.cuda.get_device_capability(index)[0] == 10 or _fp8_fixed_tile_at(index)
+
+
+def _fp8_tma_tile(device):
+    """(rows per tile, pipeline stages): 4 stages of 128 x 128 fp8 A and B tiles need 128 KB of shared memory, more
+    than sm_120 has. On an RTX 5060 Ti 64 rows and 3 stages take 0.85-1.13x (mean 0.96x) the time of the best of torchao's tiles."""
+    return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
 def _fp8_tma_gemm_disable(reason):
@@ -751,7 +758,7 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
 
 
 def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
-    BLOCK_SIZE_M = 128
+    BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
     c_desc = _fp8_tma_descriptor(C, M, N, (BLOCK_SIZE_M, block_n))
@@ -773,7 +780,7 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
         BLOCK_SIZE_N = block_n,
         BLOCK_SIZE_K = block_k,
         GROUP_SIZE_M = 8,
-        NUM_STAGES = 4,
+        NUM_STAGES = stages,
         OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
         num_warps = 8,
         enable_fp_fusion = True,
@@ -980,8 +987,12 @@ def _fp8_block_tile(device, M, N, block_n, block_k):
         # Default 4 warps starve 128x128 tiles (8 is 1.3-2.1x faster from M >= 128); smaller decode tiles gain nothing.
         return tile_m, block_n, {"num_warps": 8 if tile_m == 128 else 4}
     if tile_m == 128:
-        tile_n = block_n * max(128 // block_n, 1) if 128 % block_n == 0 else block_n
-        return tile_m, tile_n, {"num_warps": 8, "num_stages": 3 if block_k >= 128 else 4}
+        # RTX 5060 Ti, 200 to 8192 rows, against the best of torchao's tiles: 0.61-1.14x for blocks of 32. Blocks of 128 go to
+        # the TMA kernel; this tile (0.99-1.30x) only serves the calls that one refuses.
+        tile_n = 64 if block_k >= 128 else 128
+        if tile_n % block_n and block_n % tile_n:
+            tile_n = block_n
+        return 64, tile_n, {"num_warps": 8, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
@@ -1031,7 +1042,7 @@ def w8a8_block_fp8_matmul_triton(
 
     LONG_INDEXING = long_indexing(A, B, C)
     with _fp8_triton_device_context(A):
-        if _fp8_tma_gemm_ok(A, B, C, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING):
+        if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
                 _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
                 return C

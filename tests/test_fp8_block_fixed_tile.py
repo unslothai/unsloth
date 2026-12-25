@@ -88,8 +88,9 @@ def test_torchao_is_not_called(card, monkeypatch, rows, searched):
 @pytest.mark.parametrize(
     "capability, rows, block, expected",
     [
-        ((12, 0), 2048, 32, (128, 128, {"num_warps": 8, "num_stages": 4})),
-        ((12, 0), 65, 128, (128, 128, {"num_warps": 8, "num_stages": 3})),
+        ((12, 0), 2048, 32, (64, 128, {"num_warps": 8, "num_stages": 3})),
+        ((12, 0), 65, 64, (64, 128, {"num_warps": 8, "num_stages": 3})),
+        ((12, 0), 65, 128, (64, 64, {"num_warps": 8, "num_stages": 3})),
         ((8, 9), 2048, 32, (128, 32, {"num_warps": 8})),
         ((8, 9), 40, 128, (64, 128, {"num_warps": 4})),
         ((10, 0), 1, 128, (16, 128, {"num_warps": 4})),
@@ -112,7 +113,47 @@ def test_short_prompts_give_every_part_of_the_card_work(card, monkeypatch, sms, 
 def test_tile_never_splits_an_odd_block(card):
     card((12, 0))
     assert F8._fp8_block_tile(CUDA, 2048, 4096, 48, 48)[1] == 48
-    assert F8._fp8_block_tile(CUDA, 2048, 4096, 256, 256)[1] == 256
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 96, 128)[1] == 96
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 256, 256)[1] == 64  # a part of one block
+
+
+@pytest.mark.parametrize(
+    "capability, keep_torchao, routed, tile",
+    [
+        ((12, 0), False, True, (64, 3)),
+        ((12, 0), True, False, (128, 4)),
+        ((10, 0), False, True, (128, 4)),
+        ((9, 0), False, False, (128, 4)),
+    ],
+)
+def test_the_descriptor_kernel_and_its_tile(
+    card, monkeypatch, capability, keep_torchao, routed, tile
+):
+    card(capability, keep_torchao = keep_torchao)
+    assert F8._fp8_tma_gemm_arch_at(0) is routed
+    assert F8._fp8_tma_tile(CUDA) == tile
+
+
+def test_a_launch_covers_every_row_with_the_smaller_tile(card, monkeypatch):
+    card((12, 0))
+    seen = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            return lambda *args, **kwargs: seen.append((grid, args, kwargs))
+
+    monkeypatch.setattr(F8, "_w8a8_block_fp8_matmul_tma", Kernel())
+    monkeypatch.setattr(F8, "_fp8_tma_tile", lambda device: (64, 3))
+    a = torch.zeros(200, 512, dtype = torch.float8_e4m3fn)
+    w = torch.zeros(384, 512, dtype = torch.float8_e4m3fn)
+    out = torch.empty(200, 384, dtype = torch.bfloat16)
+    F8._launch_fp8_tma_gemm(
+        a, w, out, torch.ones(200, 4), torch.ones(3, 4), 200, 384, 512, 128, 128
+    )
+    ((grid, args, kwargs),) = seen
+    assert grid == (4 * 3,)
+    assert (kwargs["BLOCK_SIZE_M"], kwargs["NUM_STAGES"]) == (64, 3)
+    assert [list(d.block_shape) for d in args[:3]] == [[64, 128], [128, 128], [64, 128]]
 
 
 @pytest.mark.skipif(
