@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import transformers
+from real_accelerator import has_real_cuda
 from torch.utils.checkpoint import checkpoint
 
 
@@ -136,7 +137,7 @@ def test_a_non_finite_channel_is_null_and_is_not_pinned():
     assert seen[0]["pinned"] == [50]
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
 def test_data_parallel_replicas_match_one_gpu():
     x = torch.arange(4.0 * 2 * 4).reshape(4, 2, 4).cuda(0)
     model = _Model().cuda(0)
