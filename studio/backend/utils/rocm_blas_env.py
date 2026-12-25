@@ -15,7 +15,8 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
     env.pop(HIPBLASLT_LIBPATH_ENV, None)
 
 
-# hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (#17314); #16097's waits only date the build.
+# hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (rocm-libraries#17314).
+# The waits it added only date the build (57 in this file, 0 before); they are not a proven cure.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 
