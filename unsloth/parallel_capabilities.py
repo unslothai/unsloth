@@ -1585,7 +1585,8 @@ def _moe_cells():
                             "pp": (2,),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
-                            "packing": (False, True),
+                            # NemoChonk lays packed documents out as rows inside a stage: refused.
+                            "packing": (False,) if family == "nemochonk" else (False, True),
                         }
                         note = (
                             ""

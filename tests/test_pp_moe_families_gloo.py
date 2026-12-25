@@ -182,10 +182,10 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     aux = family != "gemma4" and mode == "padding_free"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
-    assert any("position_ids" in keys for keys in one["seen"]), one["seen"][:1]
-    if (
-        mode == "padding_free"
-    ):  # state of a recurrent layer must not run into the next document in one process either
+    # The Qwen families have recurrent (linear attention) layers: Unsloth pads their documents, on one GPU and on two.
+    packs = family == "gemma4"
+    assert any("position_ids" in keys for keys in one["seen"]) == packs, one["seen"][:1]
+    if packs and mode == "padding_free":  # one process itself must keep the documents apart
         extra["TEST_ARGS"] = json.dumps(dict(args, padding_free = False))
         [padded] = _train(str(tmp_path), "padded", 1, path, case, aux, **extra)
         assert not any("position_ids" in keys for keys in padded["seen"]), padded["seen"][:1]
@@ -194,7 +194,8 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
         extra["TEST_ARGS"] = json.dumps(args)
     two = _train(str(tmp_path), "two", 2, path, case, aux, **extra)
     for rank, res in enumerate(two):
-        assert f"stage {rank}" in res["stage"] and res["fold"].get("packed", 0) >= 1, res["fold"]
+        assert f"stage {rank}" in res["stage"] and res["seen"] == one["seen"]
+        assert not packs or res["fold"]["windows"] == 4, res["fold"]  # rows cut between documents
         assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
     for step, want in one["grads"].items():
         _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, 5e-3 if step else 1e-5)
