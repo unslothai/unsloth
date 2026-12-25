@@ -7,7 +7,7 @@ process. CPU gloo, fp32, tiny random checkpoints."""
 
 import pytest
 import torch
-from pp_gloo_train import checkpoint, same_training, train
+from tests.pp_gloo_train import checkpoint, same_training, train
 
 MODES = {
     "padding_free": dict(padding_free = True, packing = False, per_device_train_batch_size = 12),
@@ -111,6 +111,20 @@ def test_documents_of_a_packed_batch():
     labels[0, 5:9] = -100
     assert [r[0] for r in env._document_rows(ids, labels, want, real = real)] == [5]
     assert [r[0] for r in env._document_rows(ids, labels, want, True, real)] == [5, 4]
+
+
+@pytest.mark.parametrize("rope", ["default", "longrope"])
+def test_longest_document_without_a_target_still_sets_the_rope_length(rope):
+    from types import SimpleNamespace as NS
+
+    env = _env()
+    ids = torch.arange(1, 13)[None]
+    labels = ids.clone()
+    labels[0, :7] = -100
+    stage = NS(ctx = None, model = NS(config = NS(rope_scaling = {"rope_type": rope})))
+    extra = {"packed_seq_lengths": torch.tensor([7, 5])}
+    rows = env._batch_documents(NS(), stage, ids, labels, extra)
+    assert [r[0] for r in rows] == ([7, 5] if rope == "longrope" else [5])
 
 
 @pytest.mark.parametrize("pack", [True, False])

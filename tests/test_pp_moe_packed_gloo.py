@@ -5,7 +5,7 @@
 checkpointing: losses, every gradient and the weights equal one process. CPU gloo."""
 
 import pytest
-from pp_gloo_train import MOE, checkpoint, same_training, train
+from tests.pp_gloo_train import MOE, checkpoint, same_training, train
 
 ROWS = {
     "padding_free": dict(padding_free = True, packing = False, per_device_train_batch_size = 12),

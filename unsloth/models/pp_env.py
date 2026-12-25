@@ -1149,7 +1149,7 @@ def _document_rows(
     """Each document of a packed batch as a row of its own, as _window_rows lists them: (length, input_ids [1, n],
     labels [1, n], {"attention_mask"}). Its first token is never a target (the token before it is another
     document's). Documents without any target add nothing to the loss and are left out, unless the router auxiliary
-    loss counts their tokens. `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
+    loss counts their tokens or RoPE takes its frequencies from the longest document. `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
     collator appended as a document of its own is dropped."""
     if real is not None:
         used = real.sum(dim = 1).tolist()  # padding is a tail
@@ -2160,7 +2160,7 @@ def _batch_documents(trainer, stage, input_ids, labels, extra):
         input_ids,
         labels,
         found,
-        keep_unlabelled = _router_aux_on(trainer, stage),
+        keep_unlabelled = _router_aux_on(trainer, stage) or _length_dependent_rope(stage),
         real = extra.get(_REAL_TOKENS),
     )
 

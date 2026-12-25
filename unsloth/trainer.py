@@ -2314,11 +2314,23 @@ def _patch_sft_trainer_auto_packing(trl_module):
             and not getattr(config_arg, "packing", False)
             and getattr(config_arg, "padding_free", None) is not True
         )
+        pipeline_keeps_padding = False
+        if _env_size_above_one("UNSLOTH_PP_SIZE"):
+            from .parallel_capabilities import pipeline_packs_rows
+            pipeline_keeps_padding = not pipeline_packs_rows(
+                type(self),
+                model,
+                config_arg,
+                kwargs.get("peft_config"),
+                asked = bool(getattr(config_arg, "packing", False))
+                or getattr(config_arg, "padding_free", None) is True,
+            )
         blocked = (
             (data_collator is not None)
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
             or auto_off_cp_tp
+            or pipeline_keeps_padding
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
             or is_vision_dataset
@@ -2412,6 +2424,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             is_ring_context_parallel
             or ulysses_packing_blocker is not None
+            or pipeline_keeps_padding
             or boundary_blocker is not None
         ) and getattr(config_arg, "eval_packing", None):
             setattr(config_arg, "eval_packing", False)
@@ -2441,6 +2454,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 reason = (
                     f"Ulysses context parallelism: {ulysses_packing_blocker} refuses packed batches"
                 )
+            elif pipeline_keeps_padding:
+                reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
                 reason = f"{boundary_blocker} mixes tokens across packed documents"
             elif forward_rejects_packing:

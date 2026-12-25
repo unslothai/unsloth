@@ -174,11 +174,10 @@ def checkpoint(
     """A tiny random checkpoint with a word tokenizer."""
     import transformers
 
-    if family in MOE:
-        from test_pp_moe_checkpoint_gloo import _checkpoint
-        return _checkpoint(family, path)
-    from test_pp_moe_checkpoint_gloo import _checkpoint
+    from tests.test_pp_moe_checkpoint_gloo import _checkpoint
 
+    if family in MOE:
+        return _checkpoint(family, path)
     _checkpoint("qwen3_moe", path)  # its tokenizer
     os.unlink(os.path.join(path, "model.safetensors"))
     prefix, extra = DENSE[family]
