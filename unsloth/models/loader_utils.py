@@ -2681,6 +2681,22 @@ def get_model_name(
     _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
 
     if (
+        load_in_fp8 != False
+        and type(new_model_name) is str
+        and new_model_name.lower() != str(model_name).lower()
+        and (
+            os.path.isdir(model_name)
+            or (
+                (local_files_only or _env_says_offline())
+                and _complete_in_cache(model_name, cache_dir, revision)
+                and not _complete_in_cache(new_model_name, cache_dir)
+            )
+        )
+    ):
+        # A local folder of that name, or an offline machine that holds only the 16bit repo: convert those weights.
+        new_model_name = str(model_name)
+
+    if (
         load_in_4bit
         and type(new_model_name) is str
         and new_model_name.lower() in _BARE_4BIT_EXPERT_REPOS
@@ -3029,6 +3045,36 @@ def _private_fp8_cache_dir():
     return directory
 
 
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
+    from ._meta_init import init_empty_weights_no_alloc
+    from ._utils import resolve_remote_code_model_class
+
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    # from_config cannot take a token or revision for remote code.
+    is_remote, remote_class = resolve_remote_code_model_class(
+        auto_model, config, model_name, trust_remote_code, **hub_kwargs
+    )
+    if is_remote and remote_class is None:
+        return None  # from_pretrained reports why
+    with init_empty_weights_no_alloc():
+        model = (
+            remote_class._from_config(config)
+            if is_remote
+            else auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        )
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+    ]
+    return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3095,8 +3141,6 @@ def _offline_quantize_to_fp8(
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
-        qconfig = _get_torchao_fp8_config(fp8_mode)
-        qconfig = TorchAoConfig(qconfig)
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
         device_map = (
@@ -3107,7 +3151,6 @@ def _offline_quantize_to_fp8(
         load_kwargs = dict(
             torch_dtype = "auto",
             device_map = device_map,
-            quantization_config = qconfig,
             trust_remote_code = trust_remote_code,
         )
         if text_config is not None:
@@ -3115,6 +3158,16 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        skips = None
+        if fp8_mode == "block":
+            skips = _fp8_block_skips(
+                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+            )
+        qconfig = TorchAoConfig(
+            _get_torchao_fp8_config(fp8_mode),
+            **({"modules_to_not_convert": skips} if skips else {}),
+        )
+        load_kwargs["quantization_config"] = qconfig
         with sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
@@ -5816,25 +5869,54 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously)."""
+    tensors on the card faster than they are quantized."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
         with gguf_packed_load():
             yield
         return
-    if (
-        quantization_config is None
-        or getattr(model_config, "quantization_config", None) is not None
-        or _ASYNC_LOAD_ENV in os.environ
-    ):
+    with keep_compile_settings():
+        if (
+            quantization_config is None
+            or getattr(model_config, "quantization_config", None) is not None
+            or _ASYNC_LOAD_ENV in os.environ
+        ):
+            yield
+            return
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+        try:
+            yield
+        finally:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+
+
+@contextlib.contextmanager
+def keep_compile_settings():
+    """Restore torch.compile settings torchao changes process-wide; left on, the first training step takes minutes."""
+    try:
+        from torch._inductor import config
+    except ImportError:
         yield
         return
-    os.environ[_ASYNC_LOAD_ENV] = "1"
+    names = (
+        "coordinate_descent_tuning",
+        "coordinate_descent_check_all_directions",
+        "force_fuse_int_mm_with_mul",
+        "fx_graph_cache",
+    )
+    before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    precision = (
+        torch.get_float32_matmul_precision()
+    )  # older torchao (0.16) lowers it to "high" as well
     try:
         yield
     finally:
-        os.environ.pop(_ASYNC_LOAD_ENV, None)
+        if torch.get_float32_matmul_precision() != precision:
+            torch.set_float32_matmul_precision(precision)
+        for name, value in before.items():
+            if getattr(config, name) != value:
+                setattr(config, name, value)
 
 
 def gptq_trainable_quantization_config(model_config, user_quantization_config):
