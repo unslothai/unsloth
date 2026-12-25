@@ -96,10 +96,10 @@ router = APIRouter()
 openai_router = APIRouter()
 
 
-def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True):
+def _selected_gpu_ordinal(gpu_ids, **kwargs):
     """The images route's resolver, shared so both media routes apply one rule."""
     from routes.inference import _selected_gpu_ordinal as _resolve
-    return _resolve(gpu_ids, allow_ranking = allow_ranking)
+    return _resolve(gpu_ids, **kwargs)
 
 
 def _training_is_active() -> bool:
@@ -254,7 +254,9 @@ async def video_download_plan(
         gpu_ordinal = None
         training = fam is not None and await asyncio.to_thread(_training_is_active)
         if fam is not None:
-            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
+            gpu_ordinal = await _selected_gpu_ordinal(
+                request.gpu_ids, allow_ranking = not training, request = request, fam = fam
+            )
         if fam is not None and not training:
             from core.inference.video_ltx2 import ltx23_identity_without_hashing
             def _plan_precision_check(*args, **kwargs):
@@ -526,7 +528,7 @@ async def load_video_model_gated(
         # Refuse while training runs, BEFORE the precision check, whose GPU probe opens a CUDA context.
         _guard_video_load_against_training()
         # begin_load repeats this check, but inside acquire_for after chat is evicted. `auto` never refused.
-        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
+        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, request = request, fam = fam)
         await asyncio.to_thread(
             assert_video_precision_available,
             fam,

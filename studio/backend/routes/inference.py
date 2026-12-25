@@ -58592,7 +58592,13 @@ def _fallback_gate_kwarg(begin_load, gate) -> dict:
     return {}
 
 
-async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optional[int]:
+async def _selected_gpu_ordinal(
+    gpu_ids,
+    *,
+    allow_ranking: bool = True,
+    request: Any = None,
+    fam: Any = None,
+) -> Optional[int]:
     """The torch ordinal for a request's ``gpu_ids``, or None when there is nothing to honour.
 
     Physical ids have no applicator off CUDA / ROCm, which the contract says to ignore rather than
@@ -58602,6 +58608,7 @@ async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optio
     ``allow_ranking = False`` drops only the free-VRAM comparison, for the plan routes while a
     trainer holds the cards: the ids are still validated and translated (mask plus nvidia-smi, no
     CUDA context), so a bad pick is refused at the plan rather than tens of gigabytes later.
+    ``request`` and ``fam`` tell Automatic whether a faster card holds this model (``card_rule``).
     """
     from core.inference import diffusion_device
     from core.inference.diffusion_device import (
@@ -58631,7 +58638,8 @@ async def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True) -> Optio
             return None
         # Automatic ranks the visible cards too (#8235); the current device is PCI slot 0.
         # Pinned for this request, so begin_load's own fallback reuses it (None included).
-        ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal)
+        rule = diffusion_device.card_rule(request, fam) if fam is not None else {}
+        ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal, **rule)
         diffusion_device._PLANNED_ORDINAL.set(ordinal)
         return ordinal
     device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
@@ -58889,7 +58897,9 @@ async def diffusion_download_plan(
         gpu_ordinal = None
         training = fam is not None and await asyncio.to_thread(_training_is_active)
         if fam is not None:
-            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
+            gpu_ordinal = await _selected_gpu_ordinal(
+                request.gpu_ids, allow_ranking = not training, request = request, fam = fam
+            )
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
         outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
@@ -59280,7 +59290,7 @@ async def load_diffusion_model_gated(
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
         needs_gpu = device != "cpu"
         # Refuse bad picks before eviction or staging; begin_load re-checks only after the arbiter takes GPU
-        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
+        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, request = request, fam = fam)
 
         def _preflight(target):
             # Gated/unreadable-companion refusal, asked of ONE engine (they check different repos).

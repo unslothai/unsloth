@@ -215,7 +215,27 @@ def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def plan_gpu_ordinal() -> Optional[int]:
+def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dict[str, Any]:
+    if pick is None:
+        return {}
+    from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
+
+    try:
+        if not auto_cuda_ranking_possible():
+            return {}
+        if owner == VIDEO:
+            from core.inference.video import _detect_load_family
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None, pick.model_id)
+        else:
+            fam = detected_image_family(pick)
+    except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
+        return {}
+    return card_rule(pick, fam) if fam is not None else {}
+
+
+def plan_gpu_ordinal(
+    owner: Optional[str] = None, pick: Optional[MediaModelPick] = None
+) -> Optional[int]:
     """The card the load route ranks for itself, since automatic precision can differ per card."""
     pinned, ordinal = planned_gpu_ordinal()
     if pinned:
@@ -224,7 +244,7 @@ def plan_gpu_ordinal() -> Optional[int]:
     from core.inference.diffusion_memory import upcoming_load_budget
 
     with upcoming_load_budget():
-        return auto_cuda_ordinal_for_load()
+        return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
 def catalog_gpu_ordinal() -> Optional[int]:
