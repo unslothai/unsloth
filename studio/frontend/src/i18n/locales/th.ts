@@ -5103,6 +5103,7 @@ export const th = {
       modelLabel: "โมเดล",
       modelTooltip: "โมเดลฐานที่คุณต้องการปรับแต่ง",
       methodLabel: "วิธีการ",
+      methodNeedsTextDataset: "ต้องใช้ชุดข้อมูลข้อความที่ไม่มีรูปภาพหรือเสียง",
       methodTooltip:
         "วิธีเทรนโมเดล LoRA และ QLoRA จะอัปเดตอะแดปเตอร์ขนาดเล็กแทนการอัปเดตน้ำหนักทั้งหมด",
       trainAsLabel: "เทรนเป็น",
@@ -5802,8 +5803,8 @@ export const th = {
         grpoGroupSize: "ขนาดแบตช์คูณการสะสมเกรเดียนต์ต้องเป็นพหุคูณของจำนวนการสร้าง GRPO ต่อพรอมต์",
         grpoPatternRequired: "รางวัล regex ทุกรายการต้องมีรูปแบบที่ถูกต้อง",
         grpoCompletionLength: "ความยาวคำตอบสูงสุดของ GRPO ต้องสั้นกว่าความยาวบริบท",
-        grpoTextOnly: "GRPO ฝึกโมเดลข้อความบน GPU ด้วยชุดข้อมูลข้อความ โปรดเลือกโมเดลข้อความ (ไม่รองรับบน Mac)",
-        preferenceTextOnly: "DPO, ORPO และ KTO ฝึกโมเดลข้อความบน GPU จากชุดข้อมูลข้อความ โปรดเลือกโมเดลข้อความ (ไม่รองรับบน Mac)",
+        grpoTextOnly: "GRPO ฝึกโมเดลข้อความและโมเดลภาพบน GPU ด้วยชุดข้อมูลข้อความที่ไม่มีรูปภาพ เสียง หรือสตรีมมิง (ไม่รองรับบน Mac)",
+        preferenceTextOnly: "DPO, ORPO และ KTO ฝึกโมเดลข้อความและโมเดลภาพบน GPU ด้วยชุดข้อมูลข้อความที่ไม่มีรูปภาพ เสียง หรือสตรีมมิง (ไม่รองรับบน Mac)",
         preferenceBeta: "เบต้าต้องมากกว่า 0 และไม่เกิน 10",
         preferenceKtoBatchSize: "KTO ต้องใช้ขนาดแบตช์อย่างน้อย 2",
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
@@ -8457,8 +8458,6 @@ export const th = {
     loadingSelectedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่เลือก",
     loadingDroppedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่วาง",
     replacingWithDroppedGguf: "กำลังแทนที่ด้วยโมเดล GGUF ภายในเครื่องที่วาง",
-    imageSnippet: "รูปภาพ",
-    audioSnippet: "เสียง",
     project: {
       newChatIn: "แชทใหม่ใน {name}",
       chats: "แชท",

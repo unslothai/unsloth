@@ -738,6 +738,29 @@ def test_lora_scale_changes_the_fingerprint(host, llama):
     assert GG._fingerprint(model) != first
 
 
+def test_a_kept_graph_reads_updated_adapters_through_their_16_bit_copies(host):
+    """A 4-bit LoRA layer's captured step reads bf16 copies of float32 adapters: new values in place (an optimizer
+    step, peft.set_peft_model_state_dict) must reach them before a kept graph replays."""
+    peft = pytest.importorskip("peft")
+    from unsloth.kernels import utils as K
+
+    model = peft.get_peft_model(
+        AutoModelForCausalLM.from_pretrained(LLAMA, dtype = torch.float32).eval(),
+        peft.LoraConfig(r = 4, init_lora_weights = False, target_modules = ["o_proj"]),
+    )
+    proj = model.base_model.model.model.layers[0].self_attn.o_proj
+    A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    with torch.no_grad():
+        read = K._fast_lora_weights(A, B, torch.bfloat16)
+        first = GG._fingerprint(model)
+        A.mul_(2)
+        B.add_(1)
+        assert GG._fingerprint(model) == first
+        assert torch.equal(read[0], A.bfloat16()) and torch.equal(read[1], B.bfloat16())
+        del A._fast_lora
+        assert GG._fingerprint(model) != first
+
+
 def test_model_on_two_devices_stays_eager_for_the_call(host, llama, monkeypatch):
     monkeypatch.setattr(GG, "_fingerprint", lambda model, state = None: None)
     s = _both(llama, *_ids(llama))

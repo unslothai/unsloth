@@ -23,6 +23,14 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_transformers_index import install as _install_transformers_index
+
+_install_transformers_index()
+del _install_transformers_index
+
+_trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+_import_runs = True  # until all is imported; read by models._lazy_trainers
+
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()
@@ -87,10 +95,12 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-del _build_gpu_code_on_several_threads
+_patch_gpu_code_instead_of_rebuilding()
+del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -743,9 +753,13 @@ if _IS_MLX:
 
             def reset_peak_memory_stats(device = None):
                 """Scope later max_* calls to the run, not earlier model-load peaks."""
+                import mlx.core as mx
+
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
+                    # mlx zeroes the peak; this allocation re-raises it to current usage, like torch.
+                    mx.array(0)
 
             def synchronize(device = None):
                 """Wait for queued MLX work when torch.cuda.synchronize() is called."""
@@ -2682,6 +2696,8 @@ from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 
 _uninstall_metadata_cache(_metadata_cache_token)
 del _uninstall_metadata_cache, _metadata_cache_token
+
+_import_runs = False
 
 from ._import_gc import restore_gc_threshold as _restore_gc_threshold
 

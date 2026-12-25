@@ -23,6 +23,7 @@ on:
       - 'tests/test_*gloo*.py'
       - 'tests/test_tp_*.py'
       - 'tests/test_pp*.py'
+      - 'tests/pp_*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
       - 'tests/test_cp_*.py'
@@ -54,6 +55,7 @@ on:
       - 'tests/test_*gloo*.py'
       - 'tests/test_tp_*.py'
       - 'tests/test_pp*.py'
+      - 'tests/pp_*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
       - 'tests/test_cp_*.py'
@@ -239,12 +241,21 @@ jobs:
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
+          # test_cp_tp_rl_gloo.py (DPO / GRPO on every family) is over 100 test minutes: four parts.
           - shard: gloo-cp-files-1
-            split: 1/2
+            split: 1/4
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/2
+            split: 2/4
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-3
+            split: 3/4
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-4
+            split: 4/4
             selection: >-
               tests/test_cp_*gloo*.py
           # Gloo hit its 2100 s cap after 17886, 17930, DeepSeek-V4.1 tests; non-native TP files
