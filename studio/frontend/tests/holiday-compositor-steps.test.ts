@@ -459,11 +459,13 @@ test("embers that start or are resized while the window is covered are drawn, on
   setup(CHROME, false);
   try {
     let clears = 0;
-    let arcs = 0;
+    let dots = 0;
+    let paths = 0;
     const ctx: object = new Proxy({}, {
       get: (_, k) => () => {
         if (k === "clearRect") clears++;
-        if (k === "arc") arcs++;
+        if (k === "fillRect") dots++;
+        if (k === "fill" || k === "stroke") paths++;
         return ctx;
       },
       set: () => true,
@@ -472,11 +474,14 @@ test("embers that start or are resized while the window is covered are drawn, on
     holdHoliday(true);
     const embers = createEmbers(new FakeElement("div") as unknown as HTMLElement, { ambient: true });
     assert.equal(clears, 0);
+    dots = 0; // the flame sprites
     for (const n of [1, 2]) {
       resized();
       assert.equal(clears, n);
-      assert.ok(arcs >= n * 12, `${arcs} arcs`);
+      assert.ok(dots >= n * 12, `${dots} dots`);
     }
+    // One filled path, and Chromium keeps a multisampled copy of the window-sized canvas.
+    assert.equal(paths, 0);
     assert.equal(timers.size, 0);
     embers?.destroy();
   } finally {

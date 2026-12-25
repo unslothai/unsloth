@@ -61,6 +61,7 @@ except Exception:
     use_experts_implementation = None
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 
 __all__ = [
@@ -964,8 +965,9 @@ class _DeepseekV41Experts(nn.Module):
             self._register_state_dict_hook(packed_experts_state_dict_hook)
             self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
             return
-        self.gate_up_proj = nn.Parameter(torch.zeros(E, 2 * I, H))
-        self.down_proj = nn.Parameter(torch.zeros(E, H, I))
+        # empty, not zeros: init_empty_weights_no_alloc keeps only empty tensors out of RAM (36 GB per layer).
+        self.gate_up_proj = nn.Parameter(torch.empty(E, 2 * I, H))
+        self.down_proj = nn.Parameter(torch.empty(E, H, I))
 
     def finalize_packed(self):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
@@ -2019,12 +2021,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             kwargs["config"] = deepcopy(kwargs["config"])
         if released and not released_needs_conversion():
             from . import _register_conversions
+
             if not _register_conversions():
                 raise RuntimeError(
                     "Unsloth: could not register the DeepSeek-V4.1 checkpoint conversions with transformers."
                 )
             # A passed-in config lacks the release's FP8 quantization_config: take the checkpoint's.
             _attach_release_quantization_config(cls, pretrained_model_name_or_path, kwargs, hub)
+            from ..nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
+            install_nvfp4_experts_as_mxfp4()
         if released and released_needs_conversion():
             # the conversion consumes the subfolder
             pretrained_model_name_or_path = convert_released_checkpoint(
@@ -2124,6 +2130,43 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 if target not in out:
                     out.append(target)
         return out
+
+    def unsloth_expert_lora_cost_note(
+        self,
+        lora_config,
+        bf16 = False,
+    ):
+        """What LoRA on the routed experts costs, or None when `lora_config` reaches no expert stack. `bf16`: the
+        caller asked for bfloat16 adapters."""
+        from peft.utils.other import get_pattern_key
+
+        targets = tuple(map(str, getattr(lora_config, "target_parameters", None) or ()))
+        ranks = getattr(lora_config, "rank_pattern", None) or {}
+        count, held, seen = 0, {}, set()
+        for name, param in self.named_parameters():
+            if ".experts." not in name or not any(
+                name == t or name.endswith("." + t) for t in targets
+            ):
+                continue
+            shape = getattr(param, "_original_shape", param.shape)
+            if len(shape) != 3:  # a flat placeholder: offload_layers keeps the stack in host RAM
+                config = self.config.get_text_config()
+                width = config.moe_intermediate_size * (1 + name.endswith("gate_up_proj"))
+                shape = (config.n_routed_experts, width, config.hidden_size)
+            experts, rows, columns = shape
+            rank = ranks.get(get_pattern_key(ranks.keys(), name), lora_config.r)
+            count += rank * experts * (rows + columns)
+            held[name.rpartition(".")[0]] = experts
+            seen.add(rank)
+        if not count:
+            return None
+        # The weight, its gradient and AdamW's two moments (one byte each with adamw_8bit).
+        dtype, size = ("bfloat16", 2) if bf16 else ("float32", 4)
+        return (
+            f"Unsloth: LoRA on {sum(held.values()):,} routed experts at rank {'/'.join(map(str, sorted(seen)))} adds "
+            f"{count:,} parameters: about {count * size * 4 / 1e9:.1f} GB with gradients and AdamW, "
+            f"{count * (size * 2 + 2) / 1e9:.1f} GB with adamw_8bit ({dtype} LoRA). Pass target_parameters = [] to leave these experts frozen."
+        )
 
     def _autobind_tokenizer(
         self,
@@ -2523,7 +2566,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
         # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
         # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
         min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
@@ -2533,6 +2576,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
+        report_relayout(self, lengths, groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
@@ -2693,6 +2737,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         past_key_values = cache if cache is not None else past_key_values
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         # Continue the cache only when it holds everything but the newest token; else start over.
         if not (
             isinstance(past_key_values, DeepseekV41Cache)

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 # The DiT attributes every denoise loop may run, in the order the speed / attention layers have always visited them.
 DIT_ATTRS: tuple[str, ...] = ("transformer", "transformer_2", "unconditional_transformer")
@@ -134,9 +134,3 @@ def discovered_only(pipe: Any, family: Any = None) -> list:
     """Denoisers the by-type resolver finds that the attribute contracts above miss (what the generic path adds)."""
     known = guarded_dits(pipe) + [m for m in [getattr(pipe, "unet", None)] if m is not None]
     return [m for m in denoisers(pipe, family) if not any(m is k for k in known)]
-
-
-# ------------------------------------------------------------------------------------------------------- runners
-def runner_for(base: Any, runner: Optional[Any] = None) -> Any:
-    """Pipe that runs a call: runner if a workflow swapped one in (img2img, I2V), else base."""
-    return runner if runner is not None else base

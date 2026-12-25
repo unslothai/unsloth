@@ -43,6 +43,7 @@ import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
+import { type MessageWithFiles, addNamedLines } from "../named-lines";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
@@ -776,6 +777,7 @@ type OpenAIStreamAdapterOptions = {
   toolScope?: string;
   side?: {
     context: () => { role: "user" | "assistant"; content: string }[];
+    messages: () => readonly MessageWithFiles[];
     chat: () => string;
   };
 };
@@ -2554,6 +2556,7 @@ export async function buildLocalTokenCountHistory(
     uncapped: compactingLlamaCppChat(runtimeState),
   });
   const survivingMessages = pruneOutboundHistory(messages, true);
+  addNamedLines(survivingMessages);
   if (!localTargetReadsImages(runtimeState)) omitEarlierImages(survivingMessages);
   // Counted as it would be sent, so a character chat's meter includes the cards.
   const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
@@ -5197,6 +5200,7 @@ export function createOpenAIStreamAdapter(
           ? useChatRuntimeStore.getState().activeProjectId
           : undefined;
       const sideContext = options.side?.context() ?? [];
+      const mainMessages = options.side?.messages() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6059,6 +6063,7 @@ export function createOpenAIStreamAdapter(
         externalProvider?.baseUrl,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      addNamedLines(survivingMessages, mainMessages);
       const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
       // A character chat sends its own prompt: the cast's cards, the persona and the scene.
       const characterRun = await prepareCharacterRun({
