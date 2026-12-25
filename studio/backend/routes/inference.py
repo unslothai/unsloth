@@ -30647,6 +30647,8 @@ async def stt_status(
 
     ``model`` extends the Transformers ``downloaded_models`` check to a
     custom Hugging Face repository beyond the curated defaults.
+    ``check_transformers = false`` skips importing PyTorch and Transformers;
+    their ``available`` is then null.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
