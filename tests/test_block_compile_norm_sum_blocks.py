@@ -28,6 +28,8 @@ _PATH = os.path.join(
 )
 PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
 WIDTHS = [1536, 2560]
+# What Inductor asks of a card: an RTX 3090 and an RTX 50 card, whose default block is smaller.
+CARDS = [dict(cc = 86, major = 8), dict(cc = 120, major = 12)]
 
 
 def _load(name):
@@ -99,8 +101,8 @@ def _options(M):
 
 
 def _norm_kernels(monkeypatch, run):
-    """[sizes, half the block too?] of every norm kernel Inductor writes for the first graph `run` compiles. More than
-    one size, or half the block too: Inductor times them at first use and keeps the fastest."""
+    """[sizes, half the block too?] of every norm kernel Inductor writes for the first graph `run` compiles, on each of
+    CARDS. More than one size, or half the block too: Inductor times them at first use and keeps the fastest."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
@@ -124,14 +126,14 @@ def _norm_kernels(monkeypatch, run):
         type = "cuda",
         index = 0,
         multi_processor_count = 82,
-        cc = 86,
-        major = 8,
         regs_per_multiprocessor = 65536,
         max_threads_per_multi_processor = 2048,
         warp_size = 32,
     )
     known = inspect.signature(DeviceProperties).parameters
-    device = DeviceProperties(**{k: v for k, v in card.items() if k in known})
+    devices = [
+        DeviceProperties(**{k: v for k, v in {**card, **c}.items() if k in known}) for c in CARDS
+    ]
     choose, found = triton_heuristics._reduction_configs, []
     known = inspect.signature(choose).parameters
     for kernel in re.findall(
@@ -140,16 +142,17 @@ def _norm_kernels(monkeypatch, run):
         # The whole record, not only the counts: the offer of a larger block is one of its entries.
         meta = eval(re.search(r"^\s*inductor_meta=(\{.*\}),?$", kernel, re.M)[1])
         assert {"num_load", "num_reduction", "dynamic_scale_rblock"} <= set(meta)
-        given = dict(
-            size_hints = eval(re.search(r"size_hints=(\{.*?\})", kernel)[1]),
-            inductor_meta = {**meta, "reduction_hint": ReductionHint.INNER},
-            triton_meta = {"device": device},
-            num_dynamic = 0,
-        )
-        configs = choose(**{k: v for k, v in given.items() if k in known})
-        found.append(
-            ([(dict(c.kwargs), c.num_warps) for c in configs], meta["dynamic_scale_rblock"])
-        )
+        for device in devices:
+            given = dict(
+                size_hints = eval(re.search(r"size_hints=(\{.*?\})", kernel)[1]),
+                inductor_meta = {**meta, "reduction_hint": ReductionHint.INNER},
+                triton_meta = {"device": device},
+                num_dynamic = 0,
+            )
+            configs = choose(**{k: v for k, v in given.items() if k in known})
+            found.append(
+                ([(dict(c.kwargs), c.num_warps) for c in configs], meta["dynamic_scale_rblock"])
+            )
     return found
 
 
@@ -187,8 +190,9 @@ def test_models_wider_than_2048_are_offered_two_sizes(monkeypatch):
     """Without this offer the hook would not be needed for them: then the count of 9 in it can go."""
     M = _hooked(monkeypatch, "_ublock_offer", "0")
     M._COMPILE_OPTIONS["dynamic_scale_rblock"] = False
-    ((sizes, half_too),) = _small_layer(monkeypatch, M, 2560, 1, True, True)
-    assert len(sizes) > 1 and not half_too
+    kernels = _small_layer(monkeypatch, M, 2560, 1, True, True)
+    assert len(kernels) == len(CARDS)
+    assert all(len(sizes) > 1 and not half_too for sizes, half_too in kernels), kernels
 
 
 def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
@@ -255,6 +259,6 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
 
         found[adapter, grad] = _norm_kernels(monkeypatch, run)
     training = found[True, True]
-    assert len(training) >= 3
+    assert len(training) >= 3 * len(CARDS)
     assert all(kernels == training for kernels in found.values()), found
     assert not _timed(training)
