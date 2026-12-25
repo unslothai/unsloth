@@ -12,7 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "studio" / "backend"
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
-SHARD = "a-f"
+SHARD = "a-g"
 AREAS = {
     "frontend": ("studio/frontend/", "studio/src-tauri/"),
     "unsloth": ("unsloth/",),

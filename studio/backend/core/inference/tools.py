@@ -9,7 +9,7 @@ import codecs
 import copy
 import dataclasses
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import fnmatch
 import functools
 import hashlib
@@ -13863,7 +13863,6 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
-# What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 
@@ -13937,8 +13936,8 @@ def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
 def _edit_not_found(
     before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
 ) -> str:
-    """Names every edit of the call that has no match and shows the text each comes nearest to: one
-    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    """Names each edit without a match and the text nearest to it: told only that it is off, a model
+    sends it again as it was."""
     missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
     error = (
         f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
@@ -15685,7 +15684,13 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
 
 
 def _mcp_search_limit(limit) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit):
+    # Some models write 0 for what they leave out.
+    if (
+        not limit
+        or not isinstance(limit, (int, float))
+        or limit is True
+        or not math.isfinite(limit)
+    ):
         return _MCP_TOOL_SEARCH_LIMIT
     return max(1, min(_MCP_TOOL_SEARCH_MAX_LIMIT, int(limit)))
 
@@ -16759,15 +16764,15 @@ def execute_tool(
             read_skill_resource,
         )
 
-        # A model that spells out every optional argument sends null, not nothing.
-        resource = arguments.get("resource")
-        offset = arguments.get("offset")
+        # A model that spells out every optional argument sends null or "", not nothing.
+        resource = arguments.get("resource") or "SKILL.md"
+        offset = arguments.get("offset") or 0
 
         def page_that_fits(page_chars):
             page = read_skill_resource(
                 arguments.get("name") or "",
-                "SKILL.md" if resource is None else resource,
-                0 if offset is None else offset,
+                resource,
+                offset,
                 page_chars = page_chars,
             )
             return page if _fit_result_to_room(page, name) == page else None
@@ -17213,7 +17218,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     transcript = (
         query == ""
         or arguments.get("exact") is True
-        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+        or any(arguments.get(key) for key in ("role", "turn", "end_turn", "context", "cursor"))
     )
     if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
@@ -17232,7 +17237,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
-    requested = _opt_int((arguments or {}).get("top_k"))
+    requested = _opt_int((arguments or {}).get("top_k")) or None
     # Omitted top_k falls through to the configured default, not the ceiling.
     top_k = (
         None if requested is None else max(1, min(_MAX_CONVERSATION_SEARCH_TOP_K, int(requested)))
@@ -17498,6 +17503,55 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     return min(budget, max(0, available))
 
 
+_DOCUMENT_MOVED_NOTE = (
+    "The full text of the attached files is in the newest search_knowledge_base result."
+)
+
+
+def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
+    # What follows the attachments is project passages that nothing newer repeats.
+    return [
+        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
+        for msg in conversation
+        if msg.get("role") == "tool"
+        and msg.get("name") == "search_knowledge_base"
+        and isinstance(msg.get("content"), str)
+        and msg["content"].startswith(document)
+    ]
+
+
+def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
+    shorter = {id(msg): content for msg, content in copies}
+    return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
+
+
+def _document_chunks(text: str) -> list[tuple[str, str]]:
+    chunks = [chunk.partition(">\n") for chunk in re.split(r'\n\n(?=<chunk id=")', text)]
+    return [(head, rest.rpartition("\n</chunk>")[0]) for head, _, rest in chunks]
+
+
+def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
+    """The passages a search finds in a sent document, under the numbers already cited."""
+    # On, the search has no budget of its own, which would charge turns the prompt has dropped.
+    scope = {**(rag_scope or {}), "autoinject": True}
+    found = build_rag_autoinject(conversation, scope, passages_only = True)
+    if not found:
+        return ""
+    chunks = _document_chunks(document)
+    kept: dict[int, str] = {}
+    for head, passage in _document_chunks(found["messages"][1]["content"]):
+        place = head.partition(" source=")[2]
+        # The document leaves out what a chunk repeats from the one before it.
+        same = [
+            i
+            for i, (at, body) in enumerate(chunks)
+            if body and passage.endswith(body) and at.partition(" source=")[2] == place
+        ]
+        if same:
+            kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
+    return "\n\n".join(f"{chunks[i][0]}>\n{kept[i]}\n</chunk>" for i in sorted(kept))
+
+
 def _last_searchable_text(messages):
     """The most recent EARLIER user turn that names something to search for, or None."""
     try:
@@ -17753,18 +17807,28 @@ def build_rag_autoinject(
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
     # The thread retry, the hybrid retry and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
 
 
@@ -17815,11 +17879,24 @@ def _cover_thread_attachments(
     return [dict(hit) for hit in required + extra[:remaining]], len(required)
 
 
+def _document_exchange(query: str, text: str, sources: list[dict] | None) -> dict:
+    return build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = query,
+        text = text,
+        sources = sources,
+    )
+
+
 def _build_rag_autoinject(
     conversation: list[dict],
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
@@ -17856,14 +17933,17 @@ def _build_rag_autoinject(
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
     )
 
+    # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
+    def price(text) -> float:
+        return _text_token_cost(text, ctx_tokens)
+
     def _fits(candidate_text, max_tokens) -> bool:
         # None means the estimate itself failed; zero is a measured no room left.
         if max_tokens is None:
             return True
         if max_tokens <= 0:
             return False
-        # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
-        return _text_token_cost(candidate_text, ctx_tokens) <= max_tokens
+        return price(candidate_text) <= max_tokens
 
     def _trim(
         hit_text,
@@ -17880,10 +17960,48 @@ def _build_rag_autoinject(
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
     # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
+    copies: list[tuple[dict, str]] = []
+    long_document = False
     if whole_doc_requested:
         try:
+            from core.rag import config as _rag_config
+
             budget = _whole_doc_budget(rag_scope, conversation)
-            whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            whole = None
+            if not passages_only:
+                whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            # Counting the prompt is for files over WHOLE_DOC_MAX_TOKENS only, so nothing else pays for it.
+            if (
+                whole is None
+                and not passages_only
+                and prompt_room is not None
+                and _rag_config.WHOLE_DOC_FILLS_CONTEXT
+                and _thread_document_ids(thread_id)
+                and not whole_document_context(
+                    scope_thread_id = thread_id, max_tokens = _rag_config.WHOLE_DOC_MAX_TOKENS
+                )
+            ):
+                document = whole_document_context(
+                    scope_thread_id = thread_id,
+                    max_tokens = prompt_room([{"role": "user", "content": query}]),
+                    count_tokens = lambda _text: 0,
+                )
+                if document is not None:
+                    copies = _document_copies(conversation, document[0])
+                    rest = with_shorter_copies(conversation, copies)
+                    free = prompt_room(rest)
+
+                    def price_in_prompt(text) -> float:
+                        exchange = _document_exchange(query, text, None)["messages"]
+                        try:
+                            return free - prompt_room([*rest, *exchange])
+                        except Exception:  # noqa: BLE001
+                            return float("inf")
+
+                    room = free - 512
+                    if room > 0 and price_in_prompt(document[0]) <= room:
+                        whole, budget, price = document, room, price_in_prompt
+                        long_document = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
@@ -18076,16 +18194,11 @@ def _build_rag_autoinject(
     if text is None:
         return None
 
-    built = build_synthetic_search_exchange(
-        tool_name = "search_knowledge_base",
-        call_prefix = "rag_auto_",
-        status_label = "Searching documents",
-        query = query,
-        text = text,
-        sources = sources,
-    )
+    built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
+    built["earlier_copies"] = copies if whole_document else []
+    built["long"] = long_document
     return built
 
 
@@ -20291,8 +20404,7 @@ _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), r
 
 
 def _between_lines(text: str, cut: int) -> int:
-    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
-    over two reads is whole in neither."""
+    """``cut`` moved back to the end of a line, sentence or word: a fact split over two reads is lost."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
     since = cut - min(cut // 8, 400)
@@ -20325,15 +20437,13 @@ def _truncate_page_text(
 
 
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
-    """Where the page ends with ``beside`` characters of matches: they take room the window has
-    left, else the page's own."""
+    """Where the page ends beside ``beside`` characters of matches."""
     room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
     return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
-    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
-    from all of the rest, so the reads that follow need not say them again."""
+    """Passages from all of the page past ``cut`` that bear on the request."""
     request = _REQUEST_TEXT.get()
     if not request or cut <= 0:
         return ""
@@ -24985,8 +25095,6 @@ def _truncate(
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
         from .tool_call_parser import starved_result_message  # noqa: PLC0415
-
-        # What is said instead takes as much room as the result itself.
         if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
             return text + hint
     if reader in _TOOL_TEXT_READERS:

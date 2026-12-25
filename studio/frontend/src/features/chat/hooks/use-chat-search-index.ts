@@ -146,7 +146,9 @@ interface ChatSearchIndexBuild {
 export async function buildChatSearchIndex(
   obsolete = () => false,
 ): Promise<ChatSearchIndexBuild> {
-  const active = await listStoredChatThreads({ includeArchived: false });
+  // Archived ones too: the dialog asks for this list at the same moment, so one request serves both.
+  const listed = await listStoredChatThreads({ includeArchived: true });
+  const active = listed.filter((thread) => !thread.archived);
 
   const itemThreadIds = new Map<
     string,
