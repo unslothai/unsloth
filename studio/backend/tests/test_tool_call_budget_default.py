@@ -181,7 +181,7 @@ def test_something_new_beside_the_tenth_refusal_starts_the_count_again(refused_f
     for _ in range(10):
         _refused(controller, DECISION_UNATTENDED)
     assert controller.force_final_answer
-    # The end stays: a call sent without tools cannot bring them back.
+    # Only something new in the same reply as the refusal lifts the end.
     controller.begin_batch()
     call["function"]["arguments"] = {"query": "other"}
     controller.record_result(controller.prepare_call(call), "another page")

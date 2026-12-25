@@ -2008,7 +2008,7 @@ class ToolLoopController:
         return completion
 
     def record_refusal(self, reason: str | None) -> None:
-        """Nobody was there to ask, so the next such call ends the same way, whatever it says."""
+        """With nobody to approve, each unattended refusal counts as a failure; enough end the run."""
         from state.tool_approvals import DECISION_UNATTENDED
 
         if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
