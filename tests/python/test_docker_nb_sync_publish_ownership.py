@@ -286,7 +286,7 @@ def test_an_existing_notebook_directory_is_left_alone(tmp_path: Path):
 
 
 def test_every_directory_creating_site_routes_through_the_helper():
-    """Four sites create $DEST or a directory inside it; none may call bare mkdir."""
+    """Three sites create $DEST or a directory inside it; none may call bare mkdir."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     # Scan the whole file: the root `mkdir -p "$DEST"` sits above the helper.
     stray = [
@@ -299,9 +299,8 @@ def test_every_directory_creating_site_routes_through_the_helper():
     calls = [
         line.strip() for line in body.splitlines() if line.strip().startswith("mkdir_keep_owner ")
     ]
-    assert len(calls) == 4, (
-        "expected the notebook root, populate, restore and publish to route "
-        f"through the helper: {calls}"
+    assert len(calls) == 3, (
+        "expected the notebook root, restore and publish to route " f"through the helper: {calls}"
     )
 
 
@@ -383,16 +382,16 @@ def test_an_existing_notebook_still_inherits_from_the_file_not_the_directory(tmp
     )
 
 
-def test_both_template_copies_hand_the_file_to_the_host_user():
-    """Populate and restore both cp -a from the template, preserving its root:root 0644, so each
-    needs the ownership fix; fixing only the publish path lets this bug recur."""
+def test_the_restore_copy_hands_the_file_to_the_host_user():
+    """Restore uses cp -a from the template, preserving its root:root 0644, so it needs the
+    ownership fix; the first start's copy is covered in test_docker_nb_first_start.py."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     copies = [
         i
         for i, line in enumerate(source.splitlines())
         if 'cp -a "$TEMPLATE/$rel" "$DEST/$rel"' in line
     ]
-    assert len(copies) == 2, f"expected the populate and restore copies, got {copies}"
+    assert len(copies) == 1, f"expected the restore copy, got {copies}"
     lines = source.splitlines()
     for i in copies:
         window = "\n".join(lines[i : i + 4])
