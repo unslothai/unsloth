@@ -167,6 +167,15 @@ def test_identical_viewer_rows_replace_the_stream(hub):
         {"viewer_sha": "older"},
         {"file_size": 1000},
         {"files": [*SHARDS, "data.py"]},
+        {
+            "card": {
+                **CARD,
+                "dataset_info": {
+                    "config_name": "b",
+                    "features": [{"name": "x", "dtype": "not_a_type"}],
+                },
+            }
+        },
         {"body": {"error": "not ready"}},
         {"body": _body(ROWS[:4], FEATURES, total = 500)},
         {"body": _body(ROWS, {**FEATURES, "output": {"_type": "Image"}}, total = 500)},

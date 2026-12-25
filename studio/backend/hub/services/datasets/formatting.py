@@ -13,6 +13,7 @@ from core.training.account_jobs import (
 )
 import base64
 import contextvars
+import copy
 import errno
 import io
 import re
@@ -523,6 +524,7 @@ def _fetch_streamed_rows_from_viewer(
     server: str,
     allow_unlabeled_tier1_fallback: bool,
 ) -> Optional[list]:
+    from datasets.info import DatasetInfosDict
     from huggingface_hub import HfApi
 
     split = request.train_split or "train"
@@ -530,6 +532,8 @@ def _fetch_streamed_rows_from_viewer(
     info = api.dataset_info(request.dataset_name, token = hf_token, timeout = _CHECK_VIEWER_HTTP_S)
     files = [item.rfilename for item in info.siblings or []]
     card = info.card_data.to_dict() if info.card_data else {}
+    # Raises for a column type the installed datasets cannot load; the stream then reports it.
+    DatasetInfosDict.from_dataset_card_data(copy.deepcopy(card))
     source = viewer_split(
         request.dataset_name,
         files,
