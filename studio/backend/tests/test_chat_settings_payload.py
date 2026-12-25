@@ -82,12 +82,14 @@ def test_research_mcp_sources_round_trip_and_clear():
     ) == {"researchMcpSources": []}
 
 
-def test_mcp_chat_server_ids_round_trip_and_reject_duplicates():
-    ids = ["alpha", "beta"]
-    payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
-    assert payload.model_dump(exclude_unset = True) == {"mcpChatServerIds": ids}
-    with pytest.raises(ValueError):
-        ChatSettingsPayload.model_validate({"mcpChatServerIds": ["dup", "dup"]})
+def test_default_chat_apps_replace_the_saved_list():
+    for ids in (["alpha", "beta"], ["beta"], []):
+        payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
+        patch = payload.model_dump(exclude_unset = True)
+        assert _deep_merge_settings({"mcpChatServerIds": ["old"]}, patch) == {"mcpChatServerIds": ids}
+    for bad in (["a"] * 65, ["a" * 257]):
+        with pytest.raises(ValueError):
+            ChatSettingsPayload.model_validate({"mcpChatServerIds": bad})
 
 
 def test_rag_source_replaces_rather_than_merges():

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import dataclasses
 import importlib.util
 import os
 import sys
@@ -61,7 +62,7 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         trainer = "sft",
         family = "qwen3_moe",
         torch = (2, 10),
-        cp = 2,
+        cp = 4,
         cp_backend = "ulysses",
         moe = True,
         compile = "block",
@@ -73,3 +74,5 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         if "block compile' differs in" in part
     ]
     assert named and all("(supported: 2.13+)" in part for part in named), message
+    message = caps.cell_status(dataclasses.replace(query, cp = 2))[1]
+    assert "two ranks, block' is proven on torch >= 2.13 only" in message, message

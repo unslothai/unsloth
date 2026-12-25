@@ -94,6 +94,7 @@ export const MIRRORED_SETTING_KEYS = [
   ) as (keyof typeof MIRRORED_NUMBER_BOUNDS)[]),
   "researchWebsitePolicy",
   "researchMcpSources",
+  "mcpChatServerIds",
   "ragSource",
 ] as const satisfies readonly (keyof PersistedChatSettings)[];
 

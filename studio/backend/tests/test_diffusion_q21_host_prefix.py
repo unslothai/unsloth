@@ -412,3 +412,292 @@ def test_the_price_covers_what_a_radeon_measured(pictures, measured, streamed):
     assert measured - stored <= need.card <= 1.2 * (measured - stored)
     assert streamed <= need.card + hp._STREAMED_BLOCKS * 424
     assert hp.need_mib(_real_sizes(), **sizes, branches = 2).on_card == need.on_card + stored
+
+
+# --- the next block's share is copied while a block runs
+
+
+@pytest.fixture
+def card(monkeypatch):
+    """A stand-in card: notes every event, wait and copy in the order they are queued, with the stream they run on."""
+    log, current = [], ["compute"]
+
+    class Stream:
+        def __init__(self, device = None):
+            self.name = "copies"
+
+        def wait_event(self, event):
+            log.append((self.name, "wait", event.after))
+
+    class Compute(Stream):
+        def __init__(self):
+            self.name = "compute"
+
+    class Event:
+        def record(self, stream):
+            self.after = (
+                stream.name,
+                sum(1 for e in log if e[0] == stream.name and e[1] != "wait"),
+            )
+
+    class On:
+        def __init__(self, stream):
+            self.name = stream.name
+
+        def __enter__(self):
+            current.append(self.name)
+
+        def __exit__(self, *exc):
+            current.pop()
+
+    monkeypatch.setattr(torch.cuda, "Stream", Stream)
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch.cuda, "stream", On)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device = None: Compute())
+    return types.SimpleNamespace(log = log, current = current, home = types.SimpleNamespace(type = "cuda"))
+
+
+class _Entry:
+    """A block's stored keys and values; ``pinned`` answers for memory this host cannot page-lock."""
+
+    def __init__(
+        self,
+        value,
+        tokens = 6,
+        pinned = True,
+    ):
+        self.name = value
+        self.pinned = pinned
+        self.k = self._tensor(value, tokens)
+        self.v = self._tensor(-value, tokens)
+
+    def _tensor(self, value, tokens):
+        t = torch.full((1, tokens, 2, 4), float(value), dtype = torch.bfloat16)
+        t.is_pinned = lambda: self.pinned
+        return t
+
+
+def _ahead(card, entries, monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "on_host", lambda entry: True)
+    real_empty = torch.empty
+    monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: real_empty(*a, **k))
+    fill = hp._Slot.fill
+    monkeypatch.setattr(
+        hp._Slot,
+        "fill",
+        lambda slot, entry: (
+            card.log.append((card.current[-1], "copy", entry.name)),
+            fill(slot, entry),
+        )[1],
+    )
+    ahead = hp.Ahead()
+    for entry in entries:
+        ahead.note_stored(entry)
+    return ahead
+
+
+def _run(ahead, card, order):
+    """The blocks read ``order``; every read has to give the entry's own values."""
+    for entry in order:
+        k, v = ahead.onload(entry, card.home)
+        assert torch.equal(k, entry.k) and torch.equal(v, entry.v)
+        assert k.storage_offset() == 0 and k.stride() == entry.k.stride()
+        card.log.append(("compute", "block", entry.name))
+
+
+def test_no_block_waits_for_its_own_share_after_the_first(card, monkeypatch):
+    entries = [_Entry(i + 1) for i in range(5)]
+    ahead = _ahead(card, entries, monkeypatch)
+    with torch.inference_mode():
+        _run(ahead, card, entries * 3)
+    assert ahead.stats == {"ahead": 14, "waited": 1}
+    assert [e for e in card.log if e[1] == "copy" and e[0] == "compute"] == [("compute", "copy", 1)]
+    # a place is filled again only behind the block that read it: block 1 ran before its place takes block 3
+    copies = [i for i, e in enumerate(card.log) if e[:2] == ("copies", "copy")]
+    done = [e for e in card.log if e[0] == "compute" and e[1] != "wait"]
+    for i in copies[1:]:
+        assert card.log[i - 1][:2] == ("copies", "wait")
+        stream, count = card.log[i - 1][2]
+        reader = card.log[i][2] - 2 if card.log[i][2] > 2 else card.log[i][2] + 3
+        assert stream == "compute" and done[count - 1] == ("compute", "block", reader)
+    assert len(ahead.slots) == 2
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_both_guidance_branches_are_read_ahead(card, monkeypatch, paired):
+    """Prompt and negative prompt differ in length; the branches run one after the other or block by block."""
+    yes, no = [_Entry(i + 1) for i in range(4)], [_Entry(i + 11, tokens = 9) for i in range(4)]
+    ahead = _ahead(card, yes + no, monkeypatch)
+    order = [e for pair in zip(yes, no) for e in pair] if paired else yes + no
+    with torch.inference_mode():
+        _run(ahead, card, order * 2)
+        learned = ahead.stats["waited"]
+        _run(ahead, card, order * 2)
+    assert learned == (6 if paired else 1)  # block by block is seen in the first step
+    assert ahead.stats["waited"] == learned
+    copies = sum(1 for e in card.log if e[1] == "copy")
+    assert copies <= 4 * 8 + 2  # nothing is copied for nothing
+
+
+def test_the_order_may_change_in_the_middle(card, monkeypatch):
+    """Guidance that ends early: the second branch is no longer read."""
+    yes, no = [_Entry(i + 1) for i in range(4)], [_Entry(i + 11) for i in range(4)]
+    ahead = _ahead(card, yes + no, monkeypatch)
+    with torch.inference_mode():
+        _run(ahead, card, [e for pair in zip(yes, no) for e in pair] * 2)
+        _run(ahead, card, yes * 2)
+        waited = ahead.stats["waited"]
+        _run(ahead, card, yes * 2)
+    assert ahead.stats["waited"] == waited
+
+
+def test_a_stop_waits_for_the_copy_before_the_memory_goes_back(card, monkeypatch):
+    entries = [_Entry(i + 1) for i in range(3)]
+    ahead = _ahead(card, entries, monkeypatch)
+    with torch.inference_mode():
+        _run(ahead, card, entries[:2])
+    assert ahead.slots[0].ready is not None
+    card.log.clear()
+    ahead.close()
+    assert [e[:2] for e in card.log] == [("compute", "wait")] and ahead.slots == []
+    # the next picture stores anew and starts from the first block
+    fresh = [_Entry(i + 21) for i in range(3)]
+    for entry in fresh:
+        ahead.note_stored(entry)
+    with torch.inference_mode():
+        _run(ahead, card, fresh * 2)
+
+
+def test_an_entry_stored_again_is_copied_again(card, monkeypatch):
+    entries = [_Entry(i + 1) for i in range(3)]
+    ahead = _ahead(card, entries, monkeypatch)
+    with torch.inference_mode():
+        _run(ahead, card, entries)
+        entries[0].k.fill_(77)
+        ahead.note_stored(entries[0])
+        _run(ahead, card, entries)
+
+
+def test_memory_that_is_not_page_locked_and_other_devices_take_the_plain_copy(card, monkeypatch):
+    entries = [_Entry(1, pinned = False), _Entry(2)]
+    ahead = _ahead(card, entries, monkeypatch)
+    assert ahead.onload(entries[0], card.home) is None
+    assert ahead.onload(entries[1], types.SimpleNamespace(type = "cpu")) is None
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_ASYNC_PREFETCH", "0")
+    assert ahead.onload(entries[1], card.home) is None
+    assert card.log == [] and ahead.slots == []
+
+
+def test_no_room_for_two_places_takes_the_plain_copy(card, monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    entries = [_Entry(1), _Entry(2)]
+    ahead = _ahead(card, entries, monkeypatch)
+
+    def full(*args):
+        raise torch.OutOfMemoryError("full")
+
+    monkeypatch.setattr(hp, "_Slot", full)
+    assert ahead.onload(entries[0], card.home) is None
+    assert ahead.onload(entries[1], card.home) is None
+
+
+# --- part of the blocks keep their share on the card
+
+
+@pytest.mark.parametrize(
+    "card_name, pictures, low, high", [("12 GB", 2, 24, 48), ("8 GB", 2, 6, 12), ("8 GB", 3, 0, 5)]
+)
+def test_room_that_is_left_keeps_part_of_the_store_on_the_card(
+    on_card, monkeypatch, card_name, pictures, low, high
+):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    backend, seen = on_card(CARDS[card_name]), []
+    init, info = hp.Store.__init__, []
+    monkeypatch.setattr(
+        hp.Store, "__init__", lambda s, *args: (seen.append(args), init(s, *args))[1]
+    )
+    monkeypatch.setattr(diff.logger, "info", lambda *a, **k: info.append(a), raising = False)
+    _edit(backend, pictures)
+    ((keep, entries),) = seen
+    share = (pictures * 2_048 << 20) // 32
+    assert low <= keep // share <= high and entries == 32
+    # with what the edit itself needs, never more than the plan has room for
+    ((_, _, planned, need, room),) = [
+        a for a in info if str(a[0]).startswith("diffusion.host_prefix")
+    ]
+    assert planned == keep >> 20 and need + planned <= room
+
+
+def test_the_kept_blocks_are_spread_evenly(fast_forward):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    entries = [_Entry(i + 1) for i in range(32)]
+    size = 2 * entries[0].k.numel() * 2
+    for keep, want in ((0, 0), (size - 1, 0), (8 * size, 8), (24 * size + 5, 24), (99 * size, 32)):
+        store = hp.Store(keep, 32)
+        for _ in range(2):  # the second picture of a request, too
+            on_card = [store.keeps(e) for e in entries]
+            assert sum(on_card) == want
+            if want == 8:
+                assert [i for i, on in enumerate(on_card) if on] == list(range(3, 32, 4))
+            store.end_render()
+
+
+def test_a_render_with_part_of_the_store_on_the_card_has_the_same_bits(fast_forward, monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    from .test_diffusion_qwenimage21 import _inputs, _model, _render
+
+    model = _model()
+    want = _render(model, _inputs(cond = (4, 4)))
+    store, kept = hp.Store(), []
+    monkeypatch.setattr(
+        store, "keeps", lambda entry: (kept.append(len(kept) % 2 == 0), kept[-1])[1]
+    )
+    model.__dict__[hp._ACTIVE_ATTR] = store
+    assert all(torch.equal(a, b) for a, b in zip(want, _render(model, _inputs(cond = (4, 4)))))
+    assert True in kept and False in kept and store.used
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch, stored):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    backend, keeps = on_card(CARDS["12 GB"]), []
+    pipe = backend._state.pipe
+    call = type(pipe).__call__
+
+    def full_once(
+        self,
+        *,
+        prompt = None,
+        image = None,
+        true_cfg_scale = 1.0,
+        height = None,
+        width = None,
+        num_inference_steps = 40,
+        num_images_per_prompt = 1,
+        generator = None,
+        callback_on_step_end = None,
+        output_resolution = 1024,
+    ):
+        store = self.transformer.__dict__[hp._ACTIVE_ATTR]
+        keeps.append(store.keep_bytes)
+        if keeps[-1]:
+            if stored:
+                assert any([store.keeps(_Entry(1)) for _ in range(32)])
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return call(self, prompt = prompt, image = image, height = height, width = width)
+
+    monkeypatch.setattr(type(pipe), "__call__", full_once)
+    if not stored:  # nothing of the store was on the card: the same edit would fail again
+        with pytest.raises(torch.OutOfMemoryError):
+            _edit(backend, 2)
+        assert len(keeps) == 1
+        return
+    assert len(_edit(backend, 2)["images"]) == 1
+    assert keeps[0] > 0 and keeps[1:] == [0]

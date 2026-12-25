@@ -89,7 +89,7 @@ test("remote research revokes full access and conflicting tools without echoing"
   assert.equal(state.bypassPermissions, false);
   assert.equal(state.confirmToolCalls, true);
   assert.deepEqual([state.toolsEnabled, state.codeToolsEnabled, state.mcpEnabledForChat,
-    state.webFetchToolsEnabled], [false, false, false, false]);
+    state.webFetchToolsEnabled], [false, false, false, true]);
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
   deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "true" }));
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
@@ -635,6 +635,8 @@ test("remote Search mirrors Kimi thinking without overriding a chat's own choice
   open("no-thinking", { reasoningEnabled: false });
   assert.deepEqual(search(false), [false, false]);
   open(null, null);
+  useChatRuntimeStore.setState({ supportsTools: true, reasoningEnabled: true, deepResearchEnabled: true });
+  assert.deepEqual(search(true), [true, false], "Search picked over Research");
   useExternalProvidersStore.setState({ providers: [] });
 });
 
@@ -1428,9 +1430,26 @@ test("another tab changes the MCP default without switching off draft apps", asy
   useChatRuntimeStore.setState({ params: { ...state().params, checkpoint } });
   state().selectMcpServers(["telegram"]);
   localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
-  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: 1, nonce: 1 }));
+  localStorageFake.set("unsloth_chat_pills_by_model", JSON.stringify({ [checkpoint]: { mcpEnabledForChat: false } }));
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: Number.MAX_SAFE_INTEGER - 1, nonce: 1 }));
   assert.equal(state().mcpEnabledForChat, true);
   assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
   state().resetDraftChatSettings();
   assert.equal(state().mcpEnabledForChat, false);
+});
+
+test("apps picked in another tab reach an untouched New chat as that list, not every app", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().resetDraftChatSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["notion"]));
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "true");
+  deliver(JSON.stringify({
+    key: CHAT_MCP_ENABLED_KEY, raw: "true", checkpoint: state().params.checkpoint,
+    revision: Number.MAX_SAFE_INTEGER - 1, nonce: 2,
+  }));
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["notion"]);
 });
