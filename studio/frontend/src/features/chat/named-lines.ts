@@ -234,8 +234,10 @@ function filesOf(line: string, mentions: Mention[], files: TextFile[]): Map<Ment
   const mentionRuns: Mention[][] = [];
   for (const [index, { file, mention }] of items.entries()) {
     const starts = index === 0 || !items[index - 1].file !== !file;
-    if (file) starts ? fileRuns.push([file]) : fileRuns.at(-1)!.push(file);
-    if (mention) starts ? mentionRuns.push([mention]) : mentionRuns.at(-1)!.push(mention);
+    if (starts && file) fileRuns.push([]);
+    if (starts && mention) mentionRuns.push([]);
+    if (file) fileRuns.at(-1)!.push(file);
+    if (mention) mentionRuns.at(-1)!.push(mention);
   }
   const paired = fileRuns.length === mentionRuns.length;
   return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? [...new Set(fileRuns[index])] : files] as const)));
