@@ -82,10 +82,8 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
-# Safe to cache: a process moved to another group gets another ``relative``.
 @functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
-    """``relative`` as the mount at ``root`` shows it; the mount may start inside the tree or above this cgroup namespace."""
     base = "/"
     try:
         point = os.path.realpath(root)
@@ -99,7 +97,7 @@ def cgroup_path_in_mount(root: str, relative: str) -> str:
     if relative == base or relative.startswith(base.rstrip("/") + "/"):
         return relative[len(base.rstrip("/")) :] or "/"
     if base.strip("/.") == "":
-        # "/../..": our group is two levels below the mount under a name the namespace hides, so find the one we are in.
+        # "/../..": our group sits under names the namespace hides; find the cgroup.procs listing our pid.
         pid = str(os.getpid())
         ours = "/*" * base.count("..") + glob.escape(relative)
         for procs in glob.iglob(f"{glob.escape(root)}{ours}/cgroup.procs"):

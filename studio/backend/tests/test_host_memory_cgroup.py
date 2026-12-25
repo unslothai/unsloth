@@ -564,7 +564,6 @@ def test_limit_below_a_mount_that_starts_inside_the_tree(
     assert host_memory.usable_host_ram_mib() == 44 * 1024
     assert host_memory.cgroup_swap_allowance_bytes(GIB) == 0
     assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 2.0
-    # A name that only starts alike is another group: the limit at the mount itself still counts.
     _mounted(fake_cgroup, monkeypatch, f"/{escaped[:-1]}")
     assert host_memory.cgroup_limit_mib() == 64 * 1024
 
@@ -587,7 +586,7 @@ def test_limit_of_a_container_that_sees_the_hosts_tree(fake_cgroup, host, monkey
     assert host_memory.usable_host_ram_mib() == 12 * 1024
     assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 4.0
     _write(ours / relative.strip("/") / "cgroup.procs", "0\n")
-    assert host_memory.cgroup_limit_mib() == 16 * 1024  # the tree is searched once
+    assert host_memory.cgroup_limit_mib() == 16 * 1024
     host_memory.cgroup_path_in_mount.cache_clear()
     assert host_memory.cgroup_limit_mib() is None
 

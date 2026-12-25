@@ -26,7 +26,7 @@ def _load(monkeypatch, name):
 
 @pytest.fixture
 def tree(tmp_path, monkeypatch):
-    # The package itself is not imported: its start would patch transformers for the tests after this one.
+    # Load by path: importing the package would patch transformers for the tests after this one.
     monkeypatch.setitem(sys.modules, "unsloth", types.ModuleType("unsloth"))
     helper = _load(monkeypatch, "unsloth._cgroup_path")
     root = Path(os.path.realpath(tmp_path)) / "cg"
@@ -96,8 +96,6 @@ def test_fsdp2_merged_save_room(tree, monkeypatch):
 
 
 def test_studio_has_the_same_rule():
-    """Studio's backend cannot import this package, so it carries a copy of the function."""
-
     def shape(path):
         body = ast.parse((ROOT / path).read_text(encoding = "utf-8")).body
         function = next(n for n in body if getattr(n, "name", "") == "cgroup_path_in_mount")

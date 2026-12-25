@@ -1014,8 +1014,7 @@ _cg_rel() {
     return 0
 }
 
-# The host's tree bound into a container has the root "/../..": our group is that many levels down
-# under a name the namespace hides, so take the one that lists this shell.
+# "/../..": our group sits under names the namespace hides; take the cgroup.procs listing this shell.
 _cg_find() {
     local _root=$1 _point=$2 _rel=${3%/} _found
     [[ "$_root" =~ ^(/\.\.)+$ ]] || return 0
