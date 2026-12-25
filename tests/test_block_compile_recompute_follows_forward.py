@@ -228,6 +228,40 @@ def test_every_piece_of_a_split_layer_follows_its_forward(
         assert runs
 
 
+def test_limit_reached_in_a_recompute_warns_and_a_reset_compiles_again(blocks, monkeypatch, capsys):
+    M, runs = blocks
+    _set_limit(M, monkeypatch, 1)
+    if not M._torch_supported():
+        pytest.skip("blocks are not compiled on this torch")
+
+    class ResetDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up, self.tag = torch.nn.Linear(16, 16), "1"
+
+        def forward(self, hidden_states, **kwargs):
+            return hidden_states + torch.sigmoid(self.up(hidden_states)) * int(self.tag)
+
+    M._wrap(ResetDecoderLayer, {})
+    layer = ResetDecoderLayer().double().train()
+
+    def differs(x):
+        layer.tag = " 1" if torch._C._current_graph_task_id() != -1 else "1"
+        return layer(x)
+
+    x = torch.randn(1, 7, 16, dtype = torch.float64).requires_grad_()
+    checkpoint(differs, x, use_reentrant = False).sum().backward()
+    assert M.get_block_compile_stats()["ResetDecoderLayer"]["recompile_limit"] == 1
+    assert "ResetDecoderLayer block compile hit" in capsys.readouterr().out
+    layer.tag = "2"
+    runs.clear()
+    layer(x)
+    assert not runs
+    torch.compiler.reset()
+    layer(x)
+    assert runs
+
+
 CALLS = {}
 
 

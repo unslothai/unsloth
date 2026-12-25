@@ -152,9 +152,6 @@ def _note_recompile_limit(
     new = [name for name in sorted(names) if code not in _FULL_BLOCKS.setdefault(name, set())]
     for name in new:
         _FULL_BLOCKS[name].add(code)
-    if _forward_ran_compiled(piece or code):
-        return _COMPILE
-    for name in new:
         _class_stats(name)["recompile_limit"] += 1
         cause = f"Dynamo {limit_type}"
         if (name, cause) not in _WARNED_CAUSES:
@@ -168,7 +165,7 @@ def _note_recompile_limit(
                 # Names a forward hook that changes Python values, with its source line.
                 reason = " ".join(reason.split("User stack trace")[0].split())
                 print(f"Unsloth: a compiled version did not fit because of: {reason[:300]}")
-    return None
+    return _COMPILE if _forward_ran_compiled(piece or code) else None
 
 
 _RUNNING_BLOCK = [None]
@@ -264,6 +261,16 @@ def _refuse_at_limit():
 
     callback_from_stance._unsloth_block_blocks = _FULL_BLOCKS
     eval_frame._callback_from_stance = callback_from_stance
+
+    reset = torch._dynamo.reset
+
+    @functools.wraps(reset)
+    def reset_blocks(*args, **kwargs):
+        # The graphs are gone, so every limit starts again.
+        _FULL_BLOCKS.clear()
+        return reset(*args, **kwargs)
+
+    torch._dynamo.reset = reset_blocks
 
 
 def _stance_at_limit():
