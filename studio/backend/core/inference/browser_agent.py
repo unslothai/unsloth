@@ -100,7 +100,7 @@ _POINT_NOTE = (
     "CSS pixels of the visible page."
 )
 
-# For the model families that answer on a 0-1000 grid whatever the picture's size, as computer use asks them.
+# Some model families answer on this grid whatever the picture's size (policy.coordinate_mode).
 _GRID = 1000
 _GRID_POINT_NOTE = (
     "x and y run from 0 to 1000 across the latest browser_screenshot: x from its left edge to its "
@@ -1194,6 +1194,8 @@ def execute_browser_tool(
             "hidden; ask the user to keep the chat open."
         )
     text = format_result(name, result, website_policy, grid)
-    if grid and name == BROWSER_SCREENSHOT and not text.startswith("Error:"):
-        note_screenshot(account_id, chat_id, _image_size(result.get("image")))
+    if name == BROWSER_SCREENSHOT:
+        # In pixels too: the chat may switch to a grid model, whose points are read off this one.
+        shown = not text.startswith("Error:")
+        note_screenshot(account_id, chat_id, _image_size(result.get("image")) if shown else None)
     return text

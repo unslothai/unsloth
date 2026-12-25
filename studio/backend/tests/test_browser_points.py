@@ -26,12 +26,13 @@ def _png(width, height):
 def tab(monkeypatch):
     """execute_browser_tool with a tab that answers at once, and the requests it was sent."""
     sent = []
+    state = types.SimpleNamespace(sent = sent, size = (800, 600))
 
     def post(event):
         request = event["browser_action"]
         sent.append(request)
         slot = browser_actions._pending[request["id"]]
-        slot["result"] = {"ok": True, "text": "page", "image": _png(800, 600)}
+        slot["result"] = {"ok": True, "text": "page", "image": _png(*state.size)}
         slot["event"].set()
 
     def act(name, arguments, chat_id):
@@ -40,7 +41,8 @@ def tab(monkeypatch):
         )
 
     monkeypatch.setattr(browser_actions, "_points", type(browser_actions._points)())
-    return types.SimpleNamespace(sent = sent, act = act)
+    state.act = act
+    return state
 
 
 def test_a_grid_model_points_across_the_screenshot_and_the_tab_still_gets_pixels(tab):
@@ -65,6 +67,18 @@ def test_chats_of_one_project_each_point_as_their_own_model_does(tab):
     assert "800x600" in tab.act("browser_screenshot", {}, "other")
     tab.act("browser_click", {"x": 500, "y": 250}, "other")
     assert (tab.sent[-1]["x"], tab.sent[-1]["y"]) == (500, 250)
+
+
+def test_a_grid_model_reads_the_screenshot_a_pixel_model_took_last(tab):
+    account = current_account_id()
+    browser_actions.set_point_grid(account, "chat", True)
+    tab.act("browser_screenshot", {}, "chat")
+    browser_actions.set_point_grid(account, "chat", False)
+    tab.size = (400, 300)
+    tab.act("browser_screenshot", {}, "chat")
+    browser_actions.set_point_grid(account, "chat", True)
+    tab.act("browser_click", {"x": 500, "y": 500}, "chat")
+    assert (tab.sent[-1]["x"], tab.sent[-1]["y"]) == (200.0, 150.0)
 
 
 def test_the_rule_a_model_reads_follows_how_it_points():
