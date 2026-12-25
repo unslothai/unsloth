@@ -2413,7 +2413,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
         """The prompt (cache None) or one more token per row with a DeepseekV41Cache; None when the cache cannot
         serve this call (right padding, packed rows, no token ids)."""
-        from .decode_cache import DeepseekV41Cache, one_token_step
+        from .decode_cache import DeepseekV41Cache, one_token_step, prompt_step
 
         if input_ids is None or (cache is None and any(l.training for l in self.layers)):
             return None
@@ -2471,7 +2471,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             return self.norm(hc_pre(h, pre_mix))
 
         if cache.prefilling:
-            h = through_the_layers(inputs_embeds, engram_rows)
+            with prompt_step(cache.limit is not None):
+                h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
             with one_token_step():

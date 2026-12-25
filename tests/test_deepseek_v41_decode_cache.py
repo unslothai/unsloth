@@ -185,6 +185,26 @@ def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
     assert counters["stats"]["unique_graphs"] > before
 
 
+@pytest.mark.parametrize("flag, new_graphs", [("0", False), ("1", True)])
+def test_a_prompt_in_generate_builds_no_graph(monkeypatch, flag, new_graphs):
+    from torch._dynamo.utils import counters
+
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", flag)
+    torch._dynamo.reset()
+    counters.clear()
+    model = _model()
+    norm = model.model.layers[0].post_attention_layernorm
+    norm.forward = torch.compile(norm.forward, dynamic = True, backend = "eager")
+    ids, mask = _batch((9, 9))
+    with torch.no_grad():
+        model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 2, do_sample = False)
+        assert (counters["stats"]["unique_graphs"] > 0) is new_graphs
+        before = counters["stats"]["unique_graphs"]
+        model(input_ids = ids, attention_mask = mask)  # evaluation compiles
+    if not new_graphs:
+        assert counters["stats"]["unique_graphs"] > before
+
+
 def test_overlapping_steps_restore_the_compile_stance():
     from torch._dynamo import eval_frame
 

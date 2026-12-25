@@ -30,7 +30,7 @@ import torch
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 from .recorded_token import TokenRecorder
 
-__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
+__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step", "prompt_step"]
 
 # Rows are reserved for this many more tokens at a time: a call that may write 100,000 tokens does not take their memory
 # up front, and a recorded step scores no more than that many empty columns.
@@ -72,6 +72,15 @@ def one_token_step():
             if not _EAGER["users"]:
                 _EAGER.pop("stance").__exit__(None, None, None)
                 _EAGER["stance"] = None
+
+
+def prompt_step(in_generate):
+    """The prompt of generate runs eagerly too: torch.compile builds graphs for a minute at the first prompt and for
+    ten seconds at the next length, a prompt takes a fraction of a second without. Evaluation stays compiled, its
+    lengths repeat. UNSLOTH_DSV41_COMPILE_PROMPT=1 compiles prompts."""
+    if in_generate and os.environ.get("UNSLOTH_DSV41_COMPILE_PROMPT", "0") != "1":
+        return one_token_step()
+    return contextlib.nullcontext()
 
 
 def _take_rows(x, columns):
