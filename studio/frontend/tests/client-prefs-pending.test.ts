@@ -28,6 +28,7 @@ const none = {
   timeFormat: false,
   spellcheck: false,
   globalSystemPrompt: false,
+  keyboardShortcuts: false,
 };
 
 test("an unconfirmed preference edit survives a reload until the server takes it", () => {
