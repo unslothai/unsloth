@@ -498,6 +498,11 @@ class Mxfp4PackedLinear(nn.Linear):
         metadata = weight_metadata(
             self.weight_packed, (self.out_features, self.in_features), self.compute_dtype
         )
+        if metadata is None and self.weight_packed.dim() != 2:
+            # offload_layers holds the bytes in host RAM.
+            return torch.empty(
+                (self.out_features, self.in_features), dtype = self.compute_dtype, device = "meta"
+            )
         return self.dequantize_weight() if metadata is None else metadata
 
     def reset_parameters(self):

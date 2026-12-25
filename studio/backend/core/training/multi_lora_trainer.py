@@ -418,6 +418,16 @@ def _enable_training(model, gradient_checkpointing, max_seq_length: int) -> None
         model.train()
 
 
+def _model_device(model):
+    """Where the layers run. On a full card the input embedding stays in host RAM (offload_embedding = "auto")."""
+    device = model.get_input_embeddings().weight.device
+    if device.type != "cpu":
+        return device
+    return next(
+        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), device
+    )
+
+
 def _check_routed(model, device) -> None:
     """One tiny forward must reach every injected layer, else the patched forwards bypass them."""
     import torch
@@ -804,7 +814,7 @@ def _packed_forward_isolated(model) -> bool:
     import torch
 
     embeddings = model.get_input_embeddings()
-    device, vocab = embeddings.weight.device, embeddings.num_embeddings
+    device, vocab = _model_device(model), embeddings.num_embeddings
     generator = torch.Generator().manual_seed(0)
     first = torch.randint(0, vocab, (48,), generator = generator).to(device)
     second = torch.randint(0, vocab, (32,), generator = generator).to(device)
@@ -1389,7 +1399,7 @@ def _run(
         normalize_gradient_checkpointing(config.get("gradient_checkpointing", "unsloth")),
         max_length,
     )
-    device = model.get_input_embeddings().weight.device
+    device = _model_device(model)
     _check_routed(model, device)
 
     layers = _multi_lora_layers(model)
