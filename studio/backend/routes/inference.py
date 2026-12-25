@@ -45315,9 +45315,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 pick = resolve_local_media_model(model_id, task = task)
                 if pick is None:
                     continue
-                # The local catalog tags an instruction-editing checkpoint text-to-image, but it
-                # ships no txt2img workflow: the switch refuses it with a 400 and a resident one
-                # is refused by /v1/images/generations too.
+                # Edit-only checkpoints are tagged text-to-image, yet the switch and /v1/images/generations refuse them.
                 if task == "text-to-image" and is_edit_only(pick):
                     continue
                 owner = _media_owner(task)
@@ -58608,7 +58606,6 @@ async def _selected_gpu_ordinal(
     ``allow_ranking = False`` drops only the free-VRAM comparison, for the plan routes while a
     trainer holds the cards: the ids are still validated and translated (mask plus nvidia-smi, no
     CUDA context), so a bad pick is refused at the plan rather than tens of gigabytes later.
-    ``request`` and ``fam`` tell Automatic whether a faster card holds this model (``card_rule``).
     """
     from core.inference import diffusion_device
     from core.inference.diffusion_device import (

@@ -456,17 +456,14 @@ def _outgoing_vram_bytes() -> dict[int, int]:
 RANK_FASTER_ENV = "UNSLOTH_DIFFUSION_RANK_FASTER"
 # A faster card may show the desktop, but must have about the room of the roomiest one.
 _FASTER_CARD_ROOM = 0.9
-# bf16 and INT8 run natively from Ampere on, so an older card down to here renders what a newer one does.
+# bf16 and INT8 run natively from Ampere on; an older card down to here renders the same.
 _AMPERE = (8, 0)
-# Memory speed alone does not carry an older card: a 3090 has 1.4x that of an RTX 5070 and is no faster on FLUX.3 klein.
+# Memory speed alone misleads: a 3090 has 1.4x an RTX 5070's and is no faster on FLUX.3 klein.
 _OLDER_CARD_COMPUTE = 1.25
 _NEWER_CORES = ("fp8", "nvfp4", "mxfp8")
 
 
 def card_rule(request: Any, fam: Any) -> dict[str, Any]:
-    """What :func:`_faster_card` has to know about a load. ``keep_generation``: it names a precision older cards refuse
-    or run without cores of their own. ``need_mib``: the denoiser and its working memory, from the size tables (no
-    network, no file read); left out when unknown. Never raises."""
     rule: dict[str, Any] = {}
     try:
         from .diffusion_families import named_variant_base
@@ -492,7 +489,7 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         )
         from .diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
 
-        # The plan may name the Hub id and the load its snapshot folder: both must size the same variant (klein 9B).
+        # A Hub id and its snapshot folder must size the same variant (klein 9B).
         display = getattr(request, "display_repo_id", None)
         sizes = (
             getattr(fam, "bf16_components_gb", None)
@@ -524,7 +521,7 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
             work = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
         factor = _QUANT_STEADY_FACTOR["int8"] if small else 1.0
         rule["need_mib"] = int(sizes[0] * factor * _MIB_PER_GB) + work
-    except Exception:  # noqa: BLE001 -- an unsized load keeps today's card
+    except Exception:  # noqa: BLE001
         pass
     return rule
 
@@ -539,10 +536,8 @@ def _faster_card(
     keep_generation: bool = False,
     need_mib: Optional[int] = None,
 ) -> int:
-    """``chosen`` (an nvidia-smi index), or an idle card that is clearly faster (chat's rule, #25189) with about as much
-    room. It must hold the denoiser (``need_mib``): one cut across two cards leaves the first card fewer blocks, since
-    that card also needs the working memory, so there the slower card goes first. Twice the room wins either way.
-    Never raises; unknown speeds keep ``chosen``."""
+    """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
+    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks."""
     if (os.environ.get(RANK_FASTER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return chosen
     try:
@@ -674,9 +669,8 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     shared host pool, which would outrank a discrete card), a CUDA order other than nvidia-smi's (its rows are
     then not torch's ordinals), an integrated GPU (its rows are a carve-out or N/A, and its real budget is the
     shared host pool), missing nvidia-smi telemetry and any failure. Never raises. Only cards at least as
-    capable as the current one compete for the most room; a clearly faster one that holds the model then wins, also an
-    older one from Ampere on (:func:`_faster_card`; ``rule``: :func:`card_rule`). A pinned plan (auto-switch, or the
-    route's own ranking) is returned as is.
+    capable as the current one compete for the most room; :func:`_faster_card` may then move
+    to a faster one with enough room.
     """
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:

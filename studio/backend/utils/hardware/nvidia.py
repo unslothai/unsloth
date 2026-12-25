@@ -1090,8 +1090,7 @@ _cuda_card_speed_retry_at = 0.0
 
 
 def get_cuda_card_speeds(*, timeout: float = 15) -> dict[int, tuple[float, float]]:
-    """nvidia-smi index -> (memory GB/s, SM x GHz), only good for comparing cards; a card without an answer is left out.
-    A driver that hangs is asked again only after a while, so it cannot hold up every load."""
+    """nvidia-smi index -> (memory GB/s, SM x GHz) for comparing; unanswered cards are left out, a hang retries later."""
     global _cuda_card_speed_retry_at
     import sys
 
@@ -1103,7 +1102,6 @@ def get_cuda_card_speeds(*, timeout: float = 15) -> dict[int, tuple[float, float
         if time.monotonic() < _cuda_card_speed_retry_at:
             return {}
         try:
-            # Its wait ends on time even if the killed child is stuck in the driver.
             child = gpu_query.run_nvidia_smi(
                 [sys.executable, "-c", _CUDA_CARD_SPEED_SCRIPT],
                 cache = False,

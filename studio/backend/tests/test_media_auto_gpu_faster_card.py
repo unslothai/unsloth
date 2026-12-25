@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two different NVIDIA cards: Automatic put image and video models on the slower one, for two reasons. A newer small
-card in the first slot ruled out every older card (RTX 5060 beside a 3090), and most free VRAM alone takes a 3090 over a
-4090 that shows the desktop. The faster card must hold the denoiser: one cut across both cards leaves the first card
-fewer blocks, so there the slower card goes first. Card values: published bus width, memory clock, SM count, boost."""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +19,8 @@ from utils.hardware import nvidia  # noqa: E402
 
 GIB = 1024**3
 FAMILIES = {f.name: f for f in (*IMAGE_FAMILIES, *VIDEO_FAMILIES)}
-CARDS = {  # name: (compute capability, GB, memory GB/s, SM x GHz)
+# name: (compute capability, GB, memory GB/s, SM x GHz)
+CARDS = {
     "2080Ti": ((7, 5), 11, 616.0, 105.1),
     "3060": ((8, 6), 12, 360.0, 49.8),
     "3080Ti": ((8, 6), 12, 912.1, 133.2),
@@ -42,7 +38,6 @@ CARDS = {  # name: (compute capability, GB, memory GB/s, SM x GHz)
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A PC with the named cards; the real route and the real ranking, faked nvidia-smi and torch readings."""
     from routes import inference as routes
 
     patch = monkeypatch.setattr
@@ -112,7 +107,7 @@ def pc(monkeypatch):
     ):
         host.names, host.used = names.split("+"), list(used)
         load = {}
-        if hasattr(dd, "card_rule"):  # main ranks without looking at the model
+        if hasattr(dd, "card_rule"):
             fam = FAMILIES[model]
             request = types.SimpleNamespace(**{"model_path": fam.base_repo, **request})
             load = {"request": request, "fam": fam}
@@ -123,7 +118,6 @@ def pc(monkeypatch):
     return pick
 
 
-# First slot + second slot; 0.9 GB is a desktop, 0.1 GB an idle card.
 @pytest.mark.parametrize(
     "names, used, card",
     [
@@ -153,14 +147,14 @@ def test_the_faster_of_two_cards_with_the_same_room_wins(pc, names, used, card):
 @pytest.mark.parametrize(
     "names, used, card",
     [
-        ("4090+3090", (1.5, 0.1), "4090"),  # the roomier 3090 is slower
-        ("4070TiS+3090", (0.9, 0.1), "4070TiS"),  # neither card wins on both counts
-        ("5070+3090", (0.9, 0.1), "5070"),  # measured level, in spite of the 3090's memory speed
+        ("4090+3090", (1.5, 0.1), "4090"),
+        ("4070TiS+3090", (0.9, 0.1), "4070TiS"),
+        ("5070+3090", (0.9, 0.1), "5070"),
         ("4070+3090", (0.9, 0.1), "4070"),
-        ("5060Ti+3090", (0.1, 12.0), "5060Ti"),  # another program holds the 3090
-        ("3090+4090", (0.1, 8.0), "3090"),  # and here the 4090
-        ("3090+5080", (0.1, 0.1), "3090"),  # faster, but a third less room
-        ("3060+2080Ti", (0.1, 0.1), "3060"),  # no bf16 on the 2080 Ti
+        ("5060Ti+3090", (0.1, 12.0), "5060Ti"),
+        ("3090+4090", (0.1, 8.0), "3090"),
+        ("3090+5080", (0.1, 0.1), "3090"),
+        ("3060+2080Ti", (0.1, 0.1), "3060"),
         ("3060+3090", (0.1, 0.1), "3090"),
         ("3090+3090", (0.1, 0.1), "3090"),
     ],
@@ -172,20 +166,16 @@ def test_other_pairs_keep_their_card(pc, names, used, card):
 @pytest.mark.parametrize(
     "names, used, model, card",
     [
-        # Two 12 GB cards run klein cut in two: 15 blocks on a 3060 and 28 on a 3080 Ti, or 12 on the 3080 Ti and 31 on
-        # the 3060 when the faster card goes first.
         ("3080Ti+3060", (0.9, 0.1), "flux.3-klein", "3060"),
         ("3080Ti+3060", (0.9, 0.1), "qwen-image-2.1", "3060"),
         ("3080Ti+3060", (0.9, 0.1), "z-image", "3060"),
         ("3090+4090", (0.1, 1.5), "qwen-image-edit", "3090"),
         ("5060Ti+3090", (0.9, 0.1), "qwen-image-edit", "5060Ti"),
         ("3090+4090", (0.1, 1.5), "minimax-h3", "3090"),
-        # Models the faster card holds.
         ("3080Ti+3060", (0.9, 0.1), "wan2.1-t2v-1.3b", "3080Ti"),
         ("3060+4070", (0.1, 0.9), "wan2.1-t2v-1.3b", "4070"),
         ("3090+4090", (0.1, 1.5), "krea-2", "4090"),
         ("3090+4090", (0.1, 1.5), "wan2.2-ti2v-5b", "4090"),
-        # 8 GB beside 24 GB: whatever the model.
         ("5060+3090", (0.9, 0.1), "qwen-image-edit", "3090"),
         ("5060+3090", (0.9, 0.1), "sdxl", "3090"),
     ],
@@ -203,7 +193,6 @@ def test_16_bit_weights_are_sized_as_such(pc):
 
 
 def test_the_plan_and_the_load_size_the_same_klein(pc):
-    """The page plans the Hub id and loads its snapshot folder; the 9B is more than twice the 4B."""
     pair, used = "4070TiS+5080", (0.1, 1.5)
     hub = "black-forest-labs/FLUX.2-klein-9B"
     folder = "/hf/models--black-forest-labs--FLUX.2-klein-9B/snapshots/0a1b"
@@ -274,7 +263,6 @@ def test_unknown_speeds_and_the_switch_keep_the_older_rule(pc, monkeypatch):
 
 
 def test_begin_load_takes_the_card_the_route_ranked(pc):
-    """The loader's own fallback answers like the route when no route ran (auto-switch, sd.cpp)."""
     pc("5060+3090", (0.9, 0.1))
     assert dd.auto_cuda_ordinal_for_load() == 1
 
@@ -293,7 +281,6 @@ def test_an_api_model_switch_takes_the_card_the_page_takes(pc, owner, repo):
 
 @pytest.mark.parametrize("quant, card", [("auto", "3090"), ("fp8", "5060Ti")])
 def test_the_images_page_loads_on_that_card(pc, monkeypatch, quant, card):
-    """The real load route and the real ``begin_load`` down to the worker."""
     import threading
 
     import core.inference.diffusion_engine_router as router

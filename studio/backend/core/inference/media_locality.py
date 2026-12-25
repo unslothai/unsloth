@@ -249,11 +249,7 @@ def plan_gpu_ordinal(
 
 
 def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
-    """``(owner, pick)`` -> the card a catalog refresh plans that pick against, as its load would.
-
-    Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh then plans against the current device; else each distinct card rule is ranked once.
-    """
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
     pinned, ordinal = planned_gpu_ordinal()
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
@@ -270,7 +266,7 @@ def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
             return lambda _owner, _pick: None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks, like mixed cards
+    except Exception:  # noqa: BLE001
         pass
     ranked: dict[tuple, Optional[int]] = {}
 
