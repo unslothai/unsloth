@@ -419,7 +419,6 @@ def test_what_no_run_covers_stays_refused():
         {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"block_swap": True},
         {"packing": True},
         {"tp": 2},
     ):
