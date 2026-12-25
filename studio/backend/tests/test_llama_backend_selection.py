@@ -49,6 +49,25 @@ def _choice(install_kind: str, name: str = "bundle.tar.gz") -> ilp.AssetChoice:
     )
 
 
+def _linux_host(machine: str) -> ilp.HostInfo:
+    """A Linux host without a GPU, with every field the installer can read."""
+    return ilp.HostInfo(
+        system = "Linux",
+        machine = machine,
+        is_windows = False,
+        is_linux = True,
+        is_macos = False,
+        is_x86_64 = machine == "x86_64",
+        is_arm64 = machine == "aarch64",
+        nvidia_smi = None,
+        driver_cuda_version = None,
+        compute_caps = [],
+        visible_cuda_devices = None,
+        has_physical_nvidia = False,
+        has_usable_nvidia = False,
+    )
+
+
 def test_every_install_kind_the_installer_can_select_names_a_backend():
     """Every install_kind the installer selects must map to a backend in INSTALL_KIND_BACKENDS."""
     source = Path(ilp.__file__).read_text(encoding = "utf-8")
@@ -531,11 +550,7 @@ def test_backend_resolver_labels_auto_rocm_on_a_mixed_rocm_torch_host(monkeypatc
 
 
 def test_backend_resolver_does_not_turn_a_switch_into_a_version_update(monkeypatch):
-    monkeypatch.setattr(
-        ilp,
-        "detect_host",
-        lambda: SimpleNamespace(is_macos = False, system = "Linux", machine = "x86_64"),
-    )
+    monkeypatch.setattr(ilp, "detect_host", lambda: _linux_host("x86_64"))
     monkeypatch.setattr(
         ilp, "load_prebuilt_metadata", lambda install_dir: {"release_tag": "b9900-mix-old"}
     )
@@ -561,7 +576,7 @@ def test_backend_resolver_does_not_turn_a_switch_into_a_version_update(monkeypat
 
 
 def test_backend_resolver_rejects_cross_repository_switches(monkeypatch):
-    host = SimpleNamespace(is_macos = False, system = "Linux", machine = "aarch64")
+    host = _linux_host("aarch64")
     monkeypatch.setattr(ilp, "detect_host", lambda: host)
     monkeypatch.setattr(
         ilp,
@@ -606,11 +621,7 @@ def test_backend_resolver_rejects_cross_repository_switches(monkeypatch):
 
 
 def test_backend_resolver_fails_when_every_option_hits_an_unexpected_error(monkeypatch):
-    monkeypatch.setattr(
-        ilp,
-        "detect_host",
-        lambda: SimpleNamespace(is_macos = False, system = "Linux", machine = "x86_64"),
-    )
+    monkeypatch.setattr(ilp, "detect_host", lambda: _linux_host("x86_64"))
     monkeypatch.setattr(ilp, "load_prebuilt_metadata", lambda install_dir: None)
 
     def _offline(**kwargs):

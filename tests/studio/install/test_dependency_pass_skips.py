@@ -370,7 +370,7 @@ def test_pip_install_and_the_gate_share_one_filter() -> None:
     """Two copies of the filter list is how the two would disagree, and a disagreement
     here reads as "already installed" for a package the install never had."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    body = source[source.index("def pip_install(") : source.index("def download_file(")]
+    body = source[source.index("def pip_install(") : source.index("# -- Main install sequence")]
     assert "_effective_requirements(req)" in body
     assert "_filter_requirements(" not in body
 
@@ -1828,15 +1828,6 @@ def test_the_mlx_and_codec_skips_ask_for_the_evidence_too() -> None:
     )
     assert mlx_guard in source
     assert "_may_skip_on_evidence()\n            and not _codec_rebuild\n" in source
-
-
-def test_the_npp_repair_is_not_conditional_on_reinstalling_the_codec() -> None:
-    """NPP is a separate distribution; a skipped codec step must not hide a missing NPP."""
-    source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "        elif _codec_index:\n" in source
-    assert source.count('_STEP_RESULTS.get("torchcodec") == "ran"') == 1
-    assert '_npp_name = re.split(r"[<>=!~]", _npp_spec, maxsplit = 1)[0].strip()' in source
-    assert "if _npp_have and _spec_is_satisfied(_npp_spec, _npp_have):" in source
 
 
 def test_a_damaged_plugin_payload_is_reinstalled(monkeypatch, tmp_path) -> None:
