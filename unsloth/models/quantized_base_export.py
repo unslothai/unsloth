@@ -391,8 +391,7 @@ def saved_as_dense(
 
 
 def patch_packed_experts_save():
-    """save_pretrained of a model with packed experts writes them in 16 bit, also after merge_and_unload. Then the whole
-    file is 16-bit: other loaders look up quantized experts under the names and the format the config gives."""
+    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names."""
     from transformers import PreTrainedModel
 
     original = PreTrainedModel.save_pretrained
@@ -410,7 +409,7 @@ def patch_packed_experts_save():
         bound = inspect.signature(original).bind(self, save_directory, *args, **kwargs)
         try:
             dense = dense_state_dict(self, bound.arguments.get("state_dict"))
-        except RuntimeError as error:  # another layer holds a format this export cannot decode
+        except RuntimeError as error:
             print(
                 f"Unsloth: the experts are saved in 16 bit next to quantized layers; vLLM may not read this. {error}"
             )

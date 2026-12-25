@@ -5046,7 +5046,7 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         from unsloth.models.loader_utils import checkpoint_folder_quant_method
         from unsloth.models.quantized_base_export import quantized_base_format
 
-        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4, MXFP8 or bitsandbytes files: those are written as 16-bit first.
+        # llama.cpp's converter reads FP8 but not NVFP4, MXFP8 or bitsandbytes: write those as 16-bit first.
         if (
             quantized_base_format(model)
             in (

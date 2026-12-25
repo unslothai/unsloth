@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""save_pretrained of a model with packed experts, after merge_and_unload or without a LoRA: a plain 16-bit checkpoint
-with one weight per expert. vLLM refuses other names (NVFP4) or answers wrongly without an error (MXFP8)."""
+"""Plain 16-bit save of packed experts, one weight per expert: vLLM refuses NVFP4 names, misreads MXFP8 silently."""
 
 import json
 import os
@@ -42,7 +41,6 @@ def _merged(path, parameters):
 
 
 def _pack_attention(path):
-    """The attention layers in NVFP4 too, as most released checkpoints have them."""
     from safetensors.torch import load_file, save_file
 
     file = os.path.join(path, "model.safetensors")
@@ -100,7 +98,6 @@ def test_the_saved_model_is_plain_16bit(tmp_path, fmt, parameters):
     for key, value in want.items():
         assert torch.equal(got[key], value), key
 
-    # The model in memory is as it was.
     assert model.config.quantization_config is quantized
     assert {k: type(p) for k, p in model.named_parameters()} == before
     if parameters == BOTH:  # a stack that is still packed runs another kernel
@@ -125,9 +122,7 @@ def test_layers_that_cannot_be_decoded_stay_quantized(tmp_path, monkeypatch, cap
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
 def test_gguf_converter_gets_a_16bit_checkpoint(tmp_path, fmt):
-    """llama.cpp's converter refuses both formats, so the loaded folder must not be handed to it as it is."""
     from unsloth.save import _gguf_reused_checkpoint_dir
-
     packed._write_checkpoint(str(tmp_path), fmt)
     assert _gguf_reused_checkpoint_dir(_merged(str(tmp_path), [])) is None
 
