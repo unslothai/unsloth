@@ -91,6 +91,11 @@ case "${UNSLOTH_INSTALL_NO_ROLLBACK:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_ROLLBA
 case "${UNSLOTH_INSTALL_SYSTEMD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_SYSTEMD=true ;; esac
 case "${UNSLOTH_INSTALL_LAUNCHD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_LAUNCHD=true ;; esac
 [ -z "$_USER_PYTHON" ] && [ -n "${UNSLOTH_PYTHON:-}" ] && _USER_PYTHON="$UNSLOTH_PYTHON"
+# Input from /dev/null: nobody answers, even where a terminal is attached (`curl | sh` has a pipe here).
+# The WSL reroute pipes the script into another distro and sets the variable instead.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
+if [ /dev/stdin -ef /dev/null ]; then _UNATTENDED=true; fi
 
 if [ "$_VERBOSE" = true ]; then
     export UNSLOTH_VERBOSE=1
@@ -1439,7 +1444,7 @@ _apt_distro_description() {
 # `test -r` passes in containers where open() fails with ENXIO, so probe with a real open.
 # Subshell required: in dash a failed redirection on `:` exits the script.
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "${_UNATTENDED:-false}" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _resolve_systemd_install_script() {
@@ -3093,6 +3098,7 @@ _maybe_reroute_strixhalo_to_2404() {
     [ -n "${UNSLOTH_TORCH_INDEX_FAMILY:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_FAMILY=$(_rr_q "$UNSLOTH_TORCH_INDEX_FAMILY")"
     [ -n "${UNSLOTH_MIRROR_FALLBACK:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_MIRROR_FALLBACK=$(_rr_q "$UNSLOTH_MIRROR_FALLBACK")"
     [ "$_SKIP_AUTOSTART" = true ] && _rr_exports="$_rr_exports; export UNSLOTH_SKIP_AUTOSTART=1"
+    [ "${_UNATTENDED:-false}" = true ] && _rr_exports="$_rr_exports; export _UNSLOTH_UNATTENDED=true"
     if [ "$_INSTALL_SYSTEMD" = true ]; then
         _rr_exports="$_rr_exports; export UNSLOTH_INSTALL_SYSTEMD=1"
         [ -n "${UNSLOTH_SYSTEMD_HOST:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_SYSTEMD_HOST=$(_rr_q "$UNSLOTH_SYSTEMD_HOST")"
@@ -6655,7 +6661,8 @@ _persist_rocm_wsl_dropin() {
     if [ "$(id -u)" = "0" ]; then
         printf '%s\n' "$_rw_dropin" > /etc/profile.d/unsloth-rocm-wsl.sh 2>/dev/null || true
     elif command -v sudo >/dev/null 2>&1; then
-        printf '%s\n' "$_rw_dropin" | sudo tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
+        _rw_n=""; [ "${_UNATTENDED:-false}" != true ] || _rw_n="-n"
+        printf '%s\n' "$_rw_dropin" | sudo $_rw_n tee /etc/profile.d/unsloth-rocm-wsl.sh >/dev/null 2>&1 || true
     fi
 }
 
@@ -6738,6 +6745,12 @@ _maybe_bootstrap_rocm_wsl() {
     if [ "${TAURI_MODE:-false}" = "true" ] && [ "${UNSLOTH_ROCM_WSL_AUTO:-0}" != "1" ]; then
         tauri_log "ROCM_WSL_AVAILABLE" "strixhalo"
         substep "Enable the GPU from the desktop app (or set UNSLOTH_ROCM_WSL_AUTO=1)." "$C_WARN"
+        _rw_go=0
+    fi
+    # sudo asks on the terminal whatever our input is, so the helper would wait there for a password.
+    if [ "$_rw_go" = "1" ] && [ "${_UNATTENDED:-false}" = true ] && [ "$(id -u)" != "0" ] &&
+        ! sudo -n -k true </dev/null >/dev/null 2>&1; then
+        substep "Nobody is there to type the sudo password it needs; using CPU fallback. Re-run in a terminal to enable this GPU." "$C_WARN"
         _rw_go=0
     fi
 
@@ -8824,6 +8837,7 @@ if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 else
     # Reset STUDIO_LOCAL_* so a stale value cannot flip a normal install onto the local-dev path.
@@ -8836,6 +8850,7 @@ else
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 fi
 
