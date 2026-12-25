@@ -508,6 +508,49 @@ def _case_incomplete_checkpoint(rank, world, tmp):
     }
 
 
+def _case_experts_per_rank(rank, world, tmp):
+    """E == ep: a rank state saved at 2 experts per rank (before #20726, or UNSLOTH_EP_ONE_EXPERT_SHARD=0) and
+    resumed at 1 is another layout, which the resume reshards from the 1-GPU checkpoint; a replicated tensor of
+    another shape is not."""
+    build, tpn, epn = _modules()
+    mesh = _flat_mesh(world)
+
+    def model():
+        m = build(OLMOE, overrides = {"num_experts": 2}, **EXPERT_LORA).train()
+        return epn.apply_expert_parallel(m, mesh)
+
+    directory = os.path.join(tmp, "ckpt")
+    os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "0"
+    try:
+        epn._save_rank_state(model(), None, directory)
+        saved_rows = tpn.min_local_experts()
+    finally:
+        del os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"]
+    fresh = model()
+
+    def attempt(load, where):
+        try:
+            load(fresh, where)
+            return None
+        except ValueError as exc:
+            return f"{type(exc).__name__}: {exc}"
+
+    # The same rows, one replicated (non expert) LoRA tensor cut to another shape: corrupt, not another layout.
+    corrupt = os.path.join(tmp, "corrupt")
+    epn._save_rank_state(fresh, None, corrupt)
+    payload = torch.load(epn._rank_path(corrupt), weights_only = False)
+    attn = next(n for n in sorted(payload["weights"]) if "self_attn" in n and "lora_A" in n)
+    payload["weights"][attn] = payload["weights"][attn][:1]
+    torch.save(payload, epn._rank_path(corrupt))
+    return {
+        "error": None,
+        "rows": (saved_rows, tpn.min_local_experts()),
+        "per_rank": attempt(epn._read_rank_state, directory),
+        "corrupt_read": attempt(epn._read_rank_state, corrupt),
+        "corrupt_load": attempt(epn._load_rank_weights, corrupt),
+    }
+
+
 def _all_names(model):
     import torch.distributed as dist
 
@@ -708,3 +751,15 @@ def test_incomplete_rank_state_is_refused_before_any_copy():
         assert r["missing"]["changed"] == [], r
         # A renamed tensor was refused only after the tensors before it had been overwritten.
         assert r["renamed"]["error"] is not None and r["renamed"]["changed"] == [], r
+
+
+def test_resume_on_another_number_of_experts_per_rank_is_a_layout_change():
+    results = _spawn("_case_experts_per_rank")
+    assert all(r is not None and r["error"] is None for r in results), results
+    for r in results:
+        assert r["rows"] == (2, 1), r
+        # mode_of reshards from the 1-GPU checkpoint only on EPLayoutChanged; a plain ValueError aborts the resume.
+        assert r["per_rank"] is not None and r["per_rank"].startswith("EPLayoutChanged"), r
+        assert r["corrupt_read"] is None, r
+        assert r["corrupt_load"] is not None and r["corrupt_load"].startswith("ValueError"), r
+        assert "does not hold with that shape" in r["corrupt_load"], r
