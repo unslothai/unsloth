@@ -262,6 +262,18 @@ def test_a_third_card_can_make_room_for_a_cut(pc):
     assert pc("3060+5070+3060", (0.1, 0.9, 0.1), "ltx-2.5", **LTX_Q4) == "3060"
 
 
+def _weigh(monkeypatch, file, size):
+    """``file`` reads as ``size`` bytes: a real one that large fills a Windows disk, which has no sparse truncate."""
+    from core.inference import diffusion_memory
+
+    file.touch()
+    monkeypatch.setattr(
+        diffusion_memory,
+        "file_size_mib",
+        lambda path: int(size) >> 20 if str(path) == str(file) else None,
+    )
+
+
 @pytest.mark.parametrize("where", ["folder", "file", "hub"])
 def test_a_gguf_on_disk_is_sized_by_its_file(pc, monkeypatch, tmp_path, where):
     from core.inference import gpu_residency
@@ -275,17 +287,15 @@ def test_a_gguf_on_disk_is_sized_by_its_file(pc, monkeypatch, tmp_path, where):
     if where == "hub":
         monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: str(file))
     for size, card in ((4.2e9, "5080"), (7.64e9, "5060Ti")):
-        with open(file, "wb") as f:
-            f.truncate(int(size))  # sparse
+        _weigh(monkeypatch, file, size)
         assert pc(*MID, "qwen-image-2.1", **pick) == card
 
 
-def test_both_experts_of_a_wan_a14b_gguf_count(pc, tmp_path):
+def test_both_experts_of_a_wan_a14b_gguf_count(pc, monkeypatch, tmp_path):
     file = tmp_path / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
     pick = {"model_path": str(tmp_path), "gguf_filename": file.name}
     for size, card in ((4.0e9, "3060"), (9.65e9, "5070")):
-        with open(file, "wb") as f:
-            f.truncate(int(size))
+        _weigh(monkeypatch, file, size)
         assert pc(*SMALL, "wan2.2-t2v-a14b", **pick) == card
 
 
