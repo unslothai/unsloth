@@ -2824,7 +2824,8 @@ def run_server(
         from main import app, setup_frontend, _desktop_owner, _IS_COLAB
     finally:
         gc.set_threshold(*_gc_threshold)
-    # Not in a notebook: its models would freeze too, and frozen cycles never free.
+    # Full collections over the app's own modules stop every reply, so keep them out. Not in a notebook: Unsloth's
+    # gc_thawed() refreezes a frozen heap with the user's models in it, and those are then never freed.
     if not _shared_process:
         gc.freeze()
 
