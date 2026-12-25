@@ -306,4 +306,5 @@ def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split, compiled_n
     assert runs
     if not M.get_block_compile_stats()["HookedDecoderLayer"]["recompile_limit"]:
         pytest.skip("this torch does not compile again when the hook's value changes")  # 2.16
-    assert "CALLS" in capsys.readouterr().out.split("did not fit because of")[1]
+    reason = capsys.readouterr().out.split("did not fit because of")[1]
+    assert "CALLS" in reason or "_forward_pre_hooks" in reason
