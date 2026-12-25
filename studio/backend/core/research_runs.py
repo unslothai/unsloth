@@ -344,16 +344,21 @@ def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
 
 
+def _typed_text(message: dict) -> str:
+    return content_to_text(message.get("content")).strip()
+
+
 def _research_question_context(
     thread_id: str,
     user_message_id: str,
     override: str = "",
+    text_of: Callable[[dict], str] = _extract_text,
 ) -> tuple[str, str, str]:
     """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
-    user_text = _extract_text(user or {})
+    user_text = text_of(user or {})
     question = override.strip() or user_text
     if not user:
         return question, "[]", user_text
@@ -373,7 +378,7 @@ def _research_question_context(
     remaining = _MAX_CONTEXT_CHARS
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
-        text = _extract_text(message).strip()
+        text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
@@ -395,17 +400,18 @@ def _in_own_words(run: dict, question: str, conversation_context: str) -> tuple[
     # A small model ignores "answer in English" when it plans a request in another language.
     if names_english(str(run["config"].get("instructions") or "")):
         return None
-    message = get_chat_message(run["threadId"], run["userMessageId"]) or {}
-    typed = content_to_text(message.get("content")).strip() or _extract_text(message)
-    # A picture alone has no words of its own: the handed-off question is the request.
+    # Only typed text is the user's own: a turn of just a picture or a paste keeps the handed-off question.
+    _, earlier, typed = _research_question_context(
+        run["threadId"], run["userMessageId"], "", _typed_text
+    )
     if not typed:
         return None
-    turns = json.loads(conversation_context)
-    words = own_words(typed, question, turns)
+    words = own_words(typed, question, json.loads(earlier))
     if not words:
         return None
     if not str(run["config"].get("question") or "").strip():
         return question, conversation_context
+    turns = json.loads(conversation_context)
     if words != question:
         turns.append({"role": "assistant", "content": question})
     return words, json.dumps(turns, ensure_ascii = False)

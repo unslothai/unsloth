@@ -73,5 +73,6 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str
             break
         # "Yes please" does not show a language.
         if turn["role"] == "user":
-            said = f"{turn['content']}\n{said}"
+            room = max(0, _MAX_OWN_WORDS_CHARS - len(said) - 1)
+            said = f"{turn['content'][:room]}\n{said}"
     return "" if _is_english(said, question) else said[:_MAX_OWN_WORDS_CHARS]

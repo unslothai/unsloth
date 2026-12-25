@@ -28,20 +28,23 @@ def _prompts(
     attachments = None,
     instructions = "",
     earlier = None,
+    earlier_attachments = None,
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     studio_db.upsert_chat_thread(
         {"id": "t", "title": "Research", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
-    if earlier:
+    has_earlier = bool(earlier or earlier_attachments)
+    if has_earlier:
         studio_db.upsert_chat_message(
             {
                 "id": "e",
                 "threadId": "t",
                 "role": "user",
                 "parentId": None,
-                "content": [{"type": "text", "text": earlier}],
+                "content": [{"type": "text", "text": earlier}] if earlier else [],
+                "attachments": earlier_attachments,
                 "createdAt": 5,
             }
         )
@@ -50,7 +53,7 @@ def _prompts(
             "id": "q",
             "threadId": "t",
             "role": "user",
-            "parentId": "e" if earlier else None,
+            "parentId": "e" if has_earlier else None,
             "content": [{"type": "text", "text": message}] if message else [],
             "attachments": attachments,
             "createdAt": 10,
@@ -203,6 +206,47 @@ def test_a_picture_alone_keeps_the_handed_off_question(tmp_path, monkeypatch):
         f"<research_question>\n{question}\n</research_question>"
         in (prompts["synthesis"][-1]["content"])
     )
+
+
+@pytest.mark.parametrize("reply", ["", "yes please"])
+def test_a_pasted_document_is_not_the_users_own_words(tmp_path, monkeypatch, reply):
+    letter = "Sehr geehrte Frau Miller, die Miete erhöht sich ab dem 1. März. " * 20
+    paste = {
+        "id": "p",
+        "type": "document",
+        "name": "Pasted text.txt",
+        "content": [
+            {"type": "text", "text": f'<pasted_text name="Pasted text">\n{letter}\n</pasted_text>'}
+        ],
+    }
+    question = "Check whether this rent increase is legal"
+    turns = (
+        {"earlier_attachments": [paste]}
+        if reply
+        else {"attachments": [paste], "earlier": "I want to check a letter from my landlord."}
+    )
+    prompts = _prompts(tmp_path, monkeypatch, reply, question, **turns)
+
+    assert prompts["planning"][-1]["content"].endswith(f"Latest research request:\n{question}")
+    report = prompts["synthesis"][-1]["content"]
+    assert f"<research_question>\n{question}\n</research_question>" in report
+    assert report.endswith("\n</untrusted_evidence>")
+
+
+def test_a_follow_up_to_a_long_request_is_kept(tmp_path, monkeypatch):
+    prompts = _prompts(
+        tmp_path,
+        monkeypatch,
+        "Und Hamburg?",
+        "Is a balcony power plant worth it in Hamburg?",
+        earlier = f"{GERMAN} " * 50,
+    )
+
+    plan, report = prompts["planning"][-1]["content"], prompts["synthesis"][-1]["content"]
+    request = plan.split("Latest research request:\n")[1].split("\n\n")[0]
+    assert request.startswith(GERMAN) and request.endswith("\nUnd Hamburg?")
+    assert len(request) <= 2_000
+    assert f"<research_question>\n{request}\n</research_question>" in report
 
 
 def test_a_long_request_without_a_handoff_is_kept_whole(tmp_path, monkeypatch):
