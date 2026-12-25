@@ -4528,8 +4528,10 @@ def _temporary_merge_parent(beside = None):
         return temp
     if beside is not None:
         return os.path.dirname(os.path.abspath(beside))
+    if not _in_ram(temp):
+        return temp
     here = os.getcwd()
-    return here if _in_ram(temp) and not _in_ram(here) and os.access(here, os.W_OK) else temp
+    return here if not _in_ram(here) and os.access(here, os.W_OK) else temp
 
 
 def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
