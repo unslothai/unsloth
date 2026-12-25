@@ -3654,6 +3654,11 @@ export const ar = {
         carveoutTipRestoreError: "تعذّر إعادة تشغيل النصيحة.",
         unusableDevice: "غير قابل للاستخدام",
         unknownDevice: "GPU غير معروف",
+        otherVendorNote:
+          "موجودة أيضًا على هذا الجهاز. لا يمكن لـ PyTorch المثبت ({backend}) التدريب عليها.",
+        vendorDevice: "GPU من {vendor}",
+        notTrainable: "غير مخصص للتدريب",
+        runsGguf: "يشغّل دردشة GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} مستخدم",

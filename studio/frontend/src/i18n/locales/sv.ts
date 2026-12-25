@@ -3783,6 +3783,11 @@ export const sv = {
         carveoutTipRestoreError: "Det gick inte att slå på tipset igen.",
         unusableDevice: "oanvändbar",
         unknownDevice: "Okänd GPU",
+        otherVendorNote:
+          "Finns också i den här datorn. Den installerade {backend}-PyTorch kan inte träna på dessa.",
+        vendorDevice: "{vendor}-GPU",
+        notTrainable: "inte för träning",
+        runsGguf: "kör GGUF-chatt",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} används",

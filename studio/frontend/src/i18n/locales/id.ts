@@ -3861,6 +3861,11 @@ export const id = {
         carveoutTipRestoreError: "Tidak dapat mengaktifkan tips lagi.",
         unusableDevice: "tidak dapat digunakan",
         unknownDevice: "GPU tidak dikenal",
+        otherVendorNote:
+          "Juga ada di mesin ini. PyTorch {backend} yang terpasang tidak dapat melatih di sini.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "bukan untuk pelatihan",
+        runsGguf: "menjalankan chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} digunakan",

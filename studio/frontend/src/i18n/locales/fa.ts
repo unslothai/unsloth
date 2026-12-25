@@ -3842,6 +3842,11 @@ export const fa = {
         carveoutTipRestoreError: "روشن کردن دوبارهٔ نکته ممکن نشد.",
         unusableDevice: "غیرقابل استفاده",
         unknownDevice: "GPU ناشناخته",
+        otherVendorNote:
+          "همچنین روی این دستگاه. PyTorch نصب‌شده برای {backend} نمی‌تواند روی این‌ها آموزش دهد.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "نه برای آموزش",
+        runsGguf: "گفتگوی GGUF را اجرا می‌کند",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} استفاده‌شده",
