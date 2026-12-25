@@ -4885,6 +4885,9 @@ class LanAccessResponse(BaseModel):
     state: Literal["off", "online", "error"]
     urls: list[str] = []
     public_urls: list[str] = []
+    # listening, but no reply comes back from them (macOS firewall)
+    silent_urls: list[str] = []
+    firewall_program: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
 

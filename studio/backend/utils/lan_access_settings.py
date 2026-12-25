@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import sys
 
 import threading
 from typing import Any, Optional
@@ -534,7 +535,7 @@ def _has_keyless_lan_url(urls: list[str]) -> bool:
 
 def lan_access_status(app) -> dict:
     """Everything Settings > LAN access renders, resolved for the current launch."""
-    from lan_access import lan_listener_status
+    from lan_access import lan_listener_status, silent_lan_addresses
 
     app_state = app.state
     listener = lan_listener_status()
@@ -558,6 +559,7 @@ def lan_access_status(app) -> dict:
     running = bool(listener["running"])
     configured_port = get_lan_access_port()
     configured_addresses = get_lan_access_addresses()
+    silent_urls: list[str] = []
     if launch_managed:
         state, urls, managed_by = "online", _launch_urls(app_state), "launch"
         active_port = getattr(app_state, "lan_access_port", None)
@@ -568,6 +570,9 @@ def lan_access_status(app) -> dict:
             "settings",
         )
         active_port = listener["port"]
+        # the check speaks plain HTTP
+        if _url_scheme(app_state) == "http":
+            silent_urls = _listener_urls(silent_lan_addresses(), active_port)
     else:
         state = "error" if listener["error"] else "off"
         urls, managed_by, active_port = [], None, None
@@ -591,6 +596,11 @@ def lan_access_status(app) -> dict:
             urls,
             getattr(app_state, "lan_access_launch_addresses", ()) if launch_managed else (),
         ),
+        "silent_urls": silent_urls,
+        # the name macOS shows: its firewall follows the venv's symlink to the real interpreter
+        "firewall_program": os.path.basename(os.path.realpath(sys.executable))
+        if silent_urls
+        else None,
         "error": listener["error"],
         "auto_start": get_lan_access_auto_start(),
         "configured_port": configured_port,
