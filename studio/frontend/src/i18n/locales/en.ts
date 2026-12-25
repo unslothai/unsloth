@@ -5013,6 +5013,7 @@ export const en = {
       modelLabel: "Model",
       modelTooltip: "The base model you want to fine-tune.",
       methodLabel: "Method",
+      methodNeedsTextDataset: "Needs a text dataset, without images or audio",
       methodTooltip:
         "How the model is trained. LoRA and QLoRA update small adapters instead of every weight.",
       trainAsLabel: "Train as",
@@ -5722,8 +5723,8 @@ export const en = {
         grpoGroupSize: "Batch size times gradient accumulation must be a multiple of the GRPO generations per prompt.",
         grpoPatternRequired: "Every regex reward needs a valid pattern.",
         grpoCompletionLength: "The GRPO max completion length must be shorter than the context length.",
-        grpoTextOnly: "GRPO trains text models on a GPU from a text dataset; pick a text model (not on Mac).",
-        preferenceTextOnly: "DPO, ORPO and KTO train text models on a GPU from a text dataset; pick a text model (not on Mac).",
+        grpoTextOnly: "GRPO trains text and vision models on a GPU from a text dataset, without images, audio or streaming (not on Mac).",
+        preferenceTextOnly: "DPO, ORPO and KTO train text and vision models on a GPU from a text dataset, without images, audio or streaming (not on Mac).",
         preferenceBeta: "Beta must be greater than 0 and at most 10.",
         preferenceKtoBatchSize: "KTO needs a batch size of at least 2.",
         preferencePromptLength: "The max prompt length must be shorter than the context length.",

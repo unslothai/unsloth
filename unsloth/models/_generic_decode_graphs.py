@@ -2147,6 +2147,24 @@ def _multidevice_reason(model, devices):
     return None
 
 
+def _refreshed_lora_casts(module):
+    """A 4-bit LoRA layer's step reads 16-bit copies of its adapters (kernels.utils._fast_lora_weights), not the
+    parameters: brings them up to date in place and returns their addresses."""
+    from ..kernels import utils as K
+
+    out = []
+    lora_A, lora_B = (module._modules.get(name) for name in ("lora_A", "lora_B"))
+    if type(lora_A) is not torch.nn.ModuleDict or type(lora_B) is not torch.nn.ModuleDict:
+        return out
+    for name, part in lora_A.items():
+        A = getattr(part, "weight", None)
+        cast = getattr(A, "_fast_lora", None)
+        if cast is not None and name in lora_B:
+            A, B = K._fast_lora_weights(A, lora_B[name].weight, cast[1].dtype)
+            out.append((A.data_ptr(), B.data_ptr()))
+    return out
+
+
 def _fingerprint(model, state = None):
     """Keys graphs by parameter address, dtype, shape, quant state and adapter state; None for
     non-CUDA, offload or other hooks; state gets the other cards and refusal"""
@@ -2195,6 +2213,7 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+            items.extend(_refreshed_lora_casts(module))
         for name in ("_unsloth_fp8_lora", "_unsloth_gguf_int8_codes"):
             codes = module.__dict__.get(name)
             if codes is not None:

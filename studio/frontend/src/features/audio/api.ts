@@ -108,10 +108,6 @@ export function audioSlotRoutingId(
     : null;
 }
 
-export function isAudioSlotModel(model: string | null | undefined): boolean {
-  return audioSlotRoutingId(model) !== null;
-}
-
 function withAudioSlotModel<T extends object>(body: T): T {
   return audioSlotModel ? { ...body, model: audioSlotModel } : body;
 }

@@ -9085,6 +9085,11 @@ class VideoStatusResponse(BaseModel):
         False,
         description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
+    switchable_loras: list[str] = Field(
+        default_factory = list,
+        description = "Ids of the LoRAs in this build that a load can leave out or bring back, in this order, without a "
+        "reload; empty when it cannot",
+    )
     lora_refusal: Optional[str] = Field(
         None,
         description = "Why a reload of this model with VideoLoadRequest.loras would be refused (GGUF or "

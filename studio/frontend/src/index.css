@@ -2414,22 +2414,6 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	--animate-shiny-text: shiny-text 8s infinite;
-
-	@keyframes shiny-text {
-
-		0%,
-		90%,
-		100% {
-			background-position: calc(-100% - var(--shiny-width)) 0;
-		}
-
-		30%,
-		60% {
-			background-position: calc(100% + var(--shiny-width)) 0;
-		}
-	}
-
 	--animate-icon-pop: icon-pop 0.3s ease-out;
 
 	@keyframes icon-pop {
@@ -3307,9 +3291,7 @@ html[data-chat-font] .aui-root {
 			[data-slot="dropdown-menu-content"],
 			[data-slot="dropdown-menu-sub-content"],
 			[data-slot="context-menu-content"],
-			[data-slot="context-menu-sub-content"],
-			[data-slot="menubar-content"],
-			[data-slot="menubar-sub-content"]
+			[data-slot="context-menu-sub-content"]
 		)
 		:is(
 			[role="menuitem"],
@@ -7291,7 +7273,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	[data-slot='combobox-trigger'],
 	[data-slot='context-menu-content'],
 	[data-slot='context-menu-sub-content'],
-	[data-slot='menubar-content'],
 	[data-slot='popover-content'],
 	[data-slot='command'],
 	[data-sonner-toast],

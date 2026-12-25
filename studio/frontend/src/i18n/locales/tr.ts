@@ -5283,6 +5283,7 @@ export const tr = {
       modelLabel: "Model",
       modelTooltip: "İnce ayar yapmak istediğiniz temel model.",
       methodLabel: "Yöntem",
+      methodNeedsTextDataset: "Görsel veya ses içermeyen bir metin veri kümesi gerekir",
       methodTooltip:
         "Modelin nasıl eğitileceği. LoRA ve QLoRA tüm ağırlıklar yerine küçük adaptörleri günceller.",
       trainAsLabel: "Eğitim türü",
@@ -6022,8 +6023,8 @@ export const tr = {
         grpoGroupSize: "Batch boyutu çarpı gradyan biriktirme, prompt başına GRPO üretim sayısının katı olmalıdır.",
         grpoPatternRequired: "Her regex ödülünün geçerli bir deseni olmalıdır.",
         grpoCompletionLength: "GRPO en fazla yanıt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
-        grpoTextOnly: "GRPO, metin modellerini bir GPU'da metin veri kümesiyle eğitir; bir metin modeli seçin (Mac'te değil).",
-        preferenceTextOnly: "DPO, ORPO ve KTO metin modellerini bir metin veri kümesiyle GPU üzerinde eğitir; bir metin modeli seçin (Mac'te değil).",
+        grpoTextOnly: "GRPO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
+        preferenceTextOnly: "DPO, ORPO ve KTO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
         preferenceBeta: "Beta 0'dan büyük ve en fazla 10 olmalıdır.",
         preferenceKtoBatchSize: "KTO en az 2 toplu iş boyutu gerektirir.",
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",

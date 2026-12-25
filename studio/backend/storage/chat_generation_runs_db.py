@@ -52,7 +52,15 @@ _PRUNE_AFTER_MS = 60 * 60 * 1000
 _PRUNE_BATCH_EVENTS = 2000
 # Between batches, so a reply being streamed or saved gets the write lock.
 _PRUNE_PAUSE_SECONDS = 0.01
-_PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
+# The rewrite that shrinks a database from an older version holds up every write until it ends, and a message
+# sent meanwhile fails after 5 seconds. So a large one waits until nobody has used the chats for a while.
+_PRUNE_MAX_REWRITE_BYTES = 128 * 1024 * 1024
+_PRUNE_MAX_UNUSED_REWRITE_BYTES = 1024 * 1024 * 1024
+_PRUNE_UNUSED_SECONDS = 30 * 60
+# The computer may have slept between two sweeps, so each adds no more than this.
+_PRUNE_UNUSED_STEP_SECONDS = 2 * 60
+# Per database: the chat history's revision, when it was read, and for how long it has been the same.
+_chat_use: dict[Path, tuple[Optional[int], float, float]] = {}
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
 _schema_ready: set[Path] = set()
@@ -376,14 +384,14 @@ def canonical_request(
     return request_json, hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-def _run_fields(row: sqlite3.Row, request_payload: Any) -> dict[str, Any]:
+def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "threadId": row["thread_id"],
         "userMessageId": row["user_message_id"],
         "assistantMessageId": row["assistant_message_id"],
         "requestHash": row["request_hash"],
-        "requestPayload": request_payload,
+        "requestPayload": _loads(row["request_json"], {}),
         "status": row["status"],
         "cancelRequested": bool(row["cancel_requested"]),
         "lastEventSeq": int(row["last_event_seq"]),
@@ -405,27 +413,6 @@ _SELECT_RUN = f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.* FROM {_RUNS_SQL}
 
 def _request_without_messages(request: dict[str, Any]) -> str:
     return _dumps_payload({key: value for key, value in request.items() if key != "messages"})
-
-
-def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
-    return _run_fields(row, _loads(row["request_json"], {}))
-
-
-def _run_json_from_row(row: sqlite3.Row) -> str:
-    """json.dumps(_run_from_row(row), ensure_ascii=False, separators=(",", ":")) without parsing
-    request_json: canonical_request's output is a fixed point of loads then dumps with these options."""
-    fields = _run_fields(row, None)
-    keys = list(fields)
-    split = keys.index("requestPayload")
-    head, tail = (
-        json.dumps(
-            {key: fields[key] for key in part},
-            ensure_ascii = False,
-            separators = (",", ":"),
-        )
-        for part in (keys[:split], keys[split + 1 :])
-    )
-    return f'{head[:-1]},"requestPayload":{row["request_json"]},{tail[1:]}'
 
 
 def _apply_anthropic_workspace_event(
@@ -798,33 +785,6 @@ def get_run_state(run_id: str) -> dict[str, Any] | None:
             "lastEventSeq": int(row["last_event_seq"]),
             "updatedAt": int(row["updated_at"]),
         }
-    finally:
-        conn.close()
-
-
-def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
-    """get_run_state fields plus get_run row as compact JSON text, without parsing request_json; an
-    invalid request_json is re-encoded so the route never splices unparseable or frame-splitting
-    text."""
-    conn = _connect()
-    try:
-        row = _execute_splice(
-            conn,
-            f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.*, {{}} AS splice_ok"
-            f" FROM {_RUNS_SQL} WHERE id=?",
-            _REQUEST_JSON_SQL,
-            (run_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        state = {
-            "status": row["status"],
-            "lastEventSeq": int(row["last_event_seq"]),
-            "updatedAt": int(row["updated_at"]),
-        }
-        if row["splice_ok"]:
-            return state, _run_json_from_row(row)
-        return state, json.dumps(_run_from_row(row), ensure_ascii = False, separators = (",", ":"))
     finally:
         conn.close()
 
@@ -1430,6 +1390,21 @@ def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], 
     return True
 
 
+def _chats_unused() -> bool:
+    """Not from the chats' own times: those are the browser's clock, and a long reply keeps its start."""
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT revision FROM chat_history_revisions WHERE scope=''").fetchone()
+    finally:
+        conn.close()
+    revision = row["revision"] if row is not None else None
+    path, now = studio_db_path(), time.monotonic()
+    seen, checked, unused = _chat_use.get(path, (revision, now, 0.0))
+    unused = unused + min(now - checked, _PRUNE_UNUSED_STEP_SECONDS) if revision == seen else 0.0
+    _chat_use[path] = (revision, now, unused)
+    return unused >= _PRUNE_UNUSED_SECONDS
+
+
 def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
     """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
     An unsaved reply exists only in its chunks."""
@@ -1467,4 +1442,6 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
         conn.close()
     # Also with nothing pruned: a rewrite is put off while any work runs.
     if not should_stop():
-        reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)
+        reclaim_free_space(
+            _PRUNE_MAX_UNUSED_REWRITE_BYTES if _chats_unused() else _PRUNE_MAX_REWRITE_BYTES
+        )
