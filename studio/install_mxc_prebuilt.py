@@ -145,7 +145,7 @@ def _acl_blocks_inheritance(path: Path) -> bool:
             wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD),
         ]
-        dacl = 0x4
+        dacl = 0x4  # DACL_SECURITY_INFORMATION
         read(str(path), dacl, None, 0, ctypes.byref(needed))
         descriptor = ctypes.create_string_buffer(needed.value)
         if not needed.value or not read(str(path), dacl, descriptor, needed, ctypes.byref(needed)):
@@ -155,9 +155,7 @@ def _acl_blocks_inheritance(path: Path) -> bool:
             descriptor, ctypes.byref(control), ctypes.byref(revision)
         ):
             return False
-        return bool(
-            control.value & 0x1000
-        )  # SE_DACL_PROTECTED: the DACL does not inherit from the parent.
+        return bool(control.value & 0x1000)  # SE_DACL_PROTECTED
     except (AttributeError, OSError):
         return False
 
