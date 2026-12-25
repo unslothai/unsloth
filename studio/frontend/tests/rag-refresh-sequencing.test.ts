@@ -408,7 +408,7 @@ test("dropping the scope clears the flags no request will", () => {
 test("a folder job drops the cached answer before the gate", () => {
   assert.match(
     RAG_API,
-    /announceProjectSourcesUpdated\(projectId\);\s*holdSends\(projectId, watched, false\);/,
+    /if \(!hold\) announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, hold \? 1 : -1\);/,
   );
 });
 
@@ -534,7 +534,7 @@ test("a project composer picks up a folder sync already running", () => {
   );
   assert.match(
     RAG_API,
-    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId, \{\s*background: Boolean\(folder\.lastSyncedAt\),\s*\}\);/,
+    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId, \{\s*background: Boolean\(folder\.lastSyncedAt\),\s*holdUntilRead: !quiet,\s*\}\);/,
   );
   assert.match(
     RAG_API,

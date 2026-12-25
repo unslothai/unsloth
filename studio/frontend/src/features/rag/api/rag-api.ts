@@ -578,6 +578,8 @@ const watchedFolderJobs = new Map<string, WatchedFolderJob>();
 function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean): void {
   if (watched.holding === hold) return;
   watched.holding = hold;
+  // Announce before releasing the gate, or a released send reads the cached "no sources".
+  if (!hold) announceProjectSourcesUpdated(projectId);
   noteProjectWork(projectId, hold ? 1 : -1);
 }
 
@@ -585,11 +587,15 @@ function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean):
  * Tied to the backend job, not its starter, since leaving the Sources tab does not stop the sync.
  * The backend also rescans every folder on a timer: such a `background` pass holds a send only
  * while it has files left to index, or a slow rescan would keep the chat waiting for nothing.
+ * `holdUntilRead` also holds until the first read says whether it has any.
  */
 export function watchProjectFolderJob(
   projectId: string,
   jobId: string,
-  { background = false }: { background?: boolean } = {},
+  {
+    background = false,
+    holdUntilRead = false,
+  }: { background?: boolean; holdUntilRead?: boolean } = {},
 ): void {
   const known = watchedFolderJobs.get(jobId);
   if (known) {
@@ -602,7 +608,7 @@ export function watchProjectFolderJob(
   }
   const watched: WatchedFolderJob = { awaited: !background, holding: false };
   watchedFolderJobs.set(jobId, watched);
-  holdSends(projectId, watched, watched.awaited);
+  if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
   void (async () => {
     // A failed read is not a finished job: a backend restart can miss a tick.
     let consecutiveFailures = 0;
@@ -614,6 +620,8 @@ export function watchProjectFolderJob(
           if (terminalJobStatus(job.status)) {
             break;
           }
+          // The timer only starts plain syncs, so a rebuild found after a reload is the user's.
+          if (job.mode === "rebuild") watched.awaited = true;
           holdSends(projectId, watched, watched.awaited || folderJobHasWorkLeft(job));
         } catch (error) {
           // An answered 4xx means the job rows are gone (unlink or history prune).
@@ -627,9 +635,8 @@ export function watchProjectFolderJob(
       }
     } finally {
       watchedFolderJobs.delete(jobId);
-      // Announce before releasing the gate, or a released send reads the cached "no sources".
-      announceProjectSourcesUpdated(projectId);
-      holdSends(projectId, watched, false);
+      if (watched.holding) holdSends(projectId, watched, false);
+      else announceProjectSourcesUpdated(projectId);
     }
   })();
 }
@@ -659,6 +666,7 @@ export async function reconcileProjectFolderJobs(
       if (folder.activeJobId) {
         watchProjectFolderJob(projectId, folder.activeJobId, {
           background: Boolean(folder.lastSyncedAt),
+          holdUntilRead: !quiet,
         });
       }
     }
