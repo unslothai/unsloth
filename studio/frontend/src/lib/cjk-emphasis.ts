@@ -57,7 +57,7 @@ export const cjk: CjkPlugin = {
   remarkPlugins: [remarkCjkEmphasis],
 };
 
-const MARK = "(?!\\*)[\\p{P}\\p{S}]";
+const MARK = "(?![*_])[\\p{P}\\p{S}]";
 const CLOSING = `${MARK}(?=\\*+[${CJK}])|(?=[${CJK}])${MARK}(?=\\*)`;
 const OPENING = `(?<=[${CJK}]\\*+)${MARK}|(?<=\\*)(?=[${CJK}])${MARK}`;
 const BESIDE_EMPHASIS = new RegExp(`${CLOSING}|${OPENING}`, "gu");

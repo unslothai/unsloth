@@ -15,6 +15,7 @@ const BOLD = {
   "**「A」**と**「B」**の2点": "<strong>「A」</strong>と<strong>「B」</strong>の2点",
   "これは*「斜体」*です": "これは<em>「斜体」</em>です",
   "NHK**「ニュース」**is on": "NHK<strong>「ニュース」</strong>is on",
+  "_**日本語**_": "<em><strong>日本語</strong></em>",
   "*「**(重要)**」*": "<em>「<strong>(重要)</strong>」</em>",
 };
 const AS_WRITTEN = ['a**"b"**c', "2 ** 3 ** 4", "** 太字ではない **", "`**「コード」**が`"];
