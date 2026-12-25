@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""refs/<branch> of a Hub cache can be updated while something on Windows reads it."""
-
 import importlib.util
 import os
 import sys
@@ -120,7 +118,6 @@ def test_huggingface_hub_updates_a_ref_that_is_open(refs_module, ref, monkeypatc
 
 @windows_only
 def test_reading_a_ref_that_is_being_updated_never_fails(refs_module, ref, monkeypatch):
-    """The other half of the race: a move over the ref also locks readers out for a moment."""
     file_download = pytest.importorskip("huggingface_hub.file_download")
     monkeypatch.setattr(os, "replace", os.replace)
     refs_module.install()

@@ -4567,7 +4567,6 @@ def test_oserror_in_one_repo_does_not_hide_healthy_models(tmp_path, monkeypatch,
 
 
 def test_a_leftover_ref_temp_file_is_not_a_branch(tmp_path, monkeypatch):
-    """huggingface_hub >= 1.18 leaves ``main.<8 hex>.tmp`` where Windows refused to move it over refs/main."""
     from hub.services.snapshot_progress import _referenced_commits
 
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT, extra_refs = {"main.aa2a87de.tmp": UPSTREAM_HEAD})

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A download whose refs/main is open elsewhere finishes in every kind of process Studio downloads from."""
-
 import hashlib
 import http.server
 import os
@@ -100,7 +98,6 @@ def test_download_while_the_ref_is_open(tmp_path, kind):
     }
     env.pop("HF_HUB_OFFLINE", None)
     try:
-        # What a second download comparing commits, or an antivirus scan, does for a moment.
         with open(ref):
             done = subprocess.run(
                 [sys.executable, str(script), kind],

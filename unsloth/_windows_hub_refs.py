@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Lets several Hub downloads on Windows share ``refs/<branch>``.
-
-huggingface_hub >= 1.18 moves a temp file over the ref. Windows refuses the move while anything has the ref open, and
-refuses to open it during the move, so one of several files fetched side by side failed with "Access is denied". Here
-the ref is written in place, as before 1.18: readers and writers then share it."""
+"""Windows refuses huggingface_hub >= 1.18's move over an open ``refs/<branch>``, so the ref is written in place."""
 
 import os
 import random
