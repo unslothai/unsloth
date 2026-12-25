@@ -97,7 +97,7 @@ def test_tool_call_only_first_assistant_still_uses_first_user_message():
     assert (
         "(await generateTitleWithModel({ checkpoint: titleCheckpoint( answeredWith, "
         "useChatRuntimeStore.getState().params.checkpoint, ), userText, assistantText, })) "
-        "|| fallbackTitleFromUserText(userText);" in generate_block
+        "|| shortTitleFromUserText(userText);" in generate_block
     )
 
 
@@ -105,7 +105,7 @@ def test_auto_title_disabled_uses_deterministic_user_text_fallback():
     block = _title_resolution_block(RUNTIME_TSX.read_text(encoding = "utf-8"))
     auto_title_off = _balanced_block(block, "if (!autoTitle)")
 
-    assert "fallbackTitleFromUserText(userText)" in auto_title_off
+    assert "shortTitleFromUserText(userText)" in auto_title_off
     assert "generateTitleWithModel" not in auto_title_off
 
 
