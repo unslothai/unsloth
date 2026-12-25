@@ -3415,6 +3415,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
 
     extra_args = ""
+    if "train_dataset" in call_args:
+        extra_args += (
+            "from unsloth.import_fixes import refuse_empty_train_dataset\n"
+            "refuse_empty_train_dataset(train_dataset)\n"
+        )
     if "args" in call_args and "model" in call_args:
         mixed_precision = (
             "_unsloth_precision_requested = tuple(getattr(args, k, False) for k in ('fp16', 'bf16', 'fp16_full_eval', 'bf16_full_eval'))\n"

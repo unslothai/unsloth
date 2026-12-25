@@ -6893,6 +6893,69 @@ def patch_trainer_max_steps_none():
     Trainer.__init__ = __init__
 
 
+_FILTERED_ROWS_HINT = "If you filter rows by length, compare len(dataset) before and after the filter, and raise the limit."
+
+
+def refuse_empty_train_dataset(dataset):
+    """TRL reads the first row of an empty dataset and stops with a bare StopIteration."""
+    try:
+        empty = len(dataset) == 0
+    except Exception:
+        return  # None, a stream, or a dataset that knows no length
+    if empty:
+        raise ValueError(
+            f"Unsloth: train_dataset has no rows, so there is nothing to train on. {_FILTERED_ROWS_HINT}"
+        )
+
+
+def _refuse_zero_step_training(trainer):
+    """With fewer rows than one full batch, GRPO and dataloader_drop_last skip that batch: training ends at step 0."""
+    args = trainer.args
+    try:
+        rows = len(trainer.train_dataset)
+    except Exception:
+        return
+    refuse_empty_train_dataset(trainer.train_dataset)
+    batch = getattr(args, "generation_batch_size", None)
+    generations = getattr(trainer, "num_generations", None)
+    if batch and generations:
+        needed = batch // generations
+        sampler = trainer._get_train_sampler() if rows < needed else None
+        if sampler is None or len(sampler):
+            return
+        why = f"{needed} prompts (a batch of {batch} completions, num_generations = {generations})"
+        lower = "per_device_train_batch_size or gradient_accumulation_steps"
+    elif getattr(args, "dataloader_drop_last", False):
+        needed = args.train_batch_size * args.world_size
+        why, lower = f"{needed} rows (dataloader_drop_last = True)", "per_device_train_batch_size"
+        if rows >= needed:
+            return
+    else:
+        return
+    raise ValueError(
+        f"Unsloth: train_dataset has only {rows} row{'s' * (rows > 1)}, but one full batch takes {why}. Smaller "
+        f"batches are skipped, so training would end after 0 steps. Add rows or lower {lower}. {_FILTERED_ROWS_HINT}"
+    )
+
+
+def patch_trainer_zero_steps():
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.train
+    if getattr(original, "_unsloth_zero_steps", False):
+        return
+
+    @functools.wraps(original)
+    def train(self, *args, **kwargs):
+        _refuse_zero_step_training(self)
+        return original(self, *args, **kwargs)
+
+    train._unsloth_zero_steps = True
+    Trainer.train = train
+
+
 def _fused_head_backbone_attr(model):
     """The decoder attribute TRL's fused LM head should run when `model.base_model` is the causal LM itself, else
     None. Llama4ForCausalLM declares base_model_prefix = "language_model" (the multimodal checkpoints' key prefix)
