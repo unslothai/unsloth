@@ -5184,8 +5184,7 @@ def _h3_place_whole_set(
 
     components = getattr(pipe, "components", None)
     modules = list(components.values()) if isinstance(components, dict) else []
-    # Tensor by tensor the files, as large as what goes onto the card, use up the pages make_room_for_load freed, and the
-    # last weights land in the file cache's memory again: 43 s per step with free pages alone.
+    # Tensor by tensor, reading the files uses up the pages make_room_for_load freed before the last weights are placed.
     with mapped_upload(
         modules, device, logger = log if log is not None else logger, shared_radeon = True
     ):
@@ -17689,18 +17688,20 @@ class VideoBackend:
         admitted: list[Any] = []
 
         def make_room(plan: Any = None) -> None:
-            """Ryzen AI Max, Windows: a clip takes up to 1.4 times as long when any of the card's memory comes out of a
-            full file cache. So pages are freed for the weights, and once the files are read, which uses up what is left
-            of them, for the clip's own memory. LTX-2.5 wins only 6 s per clip and pays 26 s for this: not there."""
+            """Ryzen AI Max, Windows: free pages for the weights, and again for the clip once the files are read, which
+            uses up the rest. LTX-2.5 wins only 6 s per clip and pays 26 s for this: not there."""
             part = "model_dense_mib" if plan is not None else "runtime_headroom_mib"
             admitted.extend([plan] if plan is not None else [])
-            make_room_for_load(
-                (getattr(admitted[0], "estimates", None) or {}).get(part) if admitted else None,
-                umem_target,
-                (repo_id, base, fetch_base),
-                logger,
-                check = lambda: self._raise_if_video_load_superseded(_load_token),
-            )
+            try:
+                make_room_for_load(
+                    (getattr(admitted[0], "estimates", None) or {}).get(part) if admitted else None,
+                    umem_target,
+                    (repo_id, base, fetch_base),
+                    logger,
+                    check = lambda: self._raise_if_video_load_superseded(_load_token),
+                )
+            finally:
+                stop_check()  # a stopped load also lets go of the placed weights
 
         te_from_file = self._raise_on_modular_unified_shortfall(
             fam,
