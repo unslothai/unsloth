@@ -71,6 +71,14 @@ trainer = SFTTrainer(model = model, processing_class = tok, args = args, train_d
 if case.get("checkpoint", True):
     trainer.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     trainer.model.enable_input_require_grads()
+if case.get("swap_from_step") is not None and rank == 1:  # what offload_layers leaves on a stage's layer list
+    from transformers import TrainerCallback
+    from types import SimpleNamespace
+    class Swap(TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            if state.global_step == case["swap_from_step"]:
+                _utils.find_decoder_layers(model)._unsloth_block_swap = SimpleNamespace(indices = [0])
+    trainer.add_callback(Swap())
 trainer.train()
 auto = bc._CUDAGRAPH_STATE["auto"]
 session = auto["ddp"] or {}
@@ -216,6 +224,16 @@ def test_accumulation_windows_that_may_be_packed_record_no_graphs(path, tmp_path
         )  # no bucket padding either
         assert r["phase"] == "off" and r["done"] and "may be packed" in r["why"], r["why"]
         assert not any(":graphs:" in key for key in r["calls"])
+
+
+@pytest.mark.parametrize("step", [0, 5])
+def test_a_stage_with_offloaded_layers_runs_without_graphs(step, path, tmp_path):
+    first, second = _run(str(tmp_path), "swap", path, {"swap_from_step": step}, UNSLOTH_PP_PACK = "0")
+    assert "offload_layers under PP" in second["why"], second["why"]
+    graphs = [any(key.startswith(f"{i}:graphs:") for key in second["calls"]) for i in range(6)]
+    assert not graphs[5] and any(graphs) == (step == 5), graphs
+    if step == 0:
+        assert first["phase"] == "off" and not any(":graphs:" in key for key in first["calls"])
 
 
 def test_moe_stages_stay_plain(tmp_path):

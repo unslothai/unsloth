@@ -4053,6 +4053,14 @@ def pipeline_graphs_on():
     return kind == "PP" and auto["phase"] == "on" and _CUDAGRAPH_STATE["off"] is None
 
 
+def _swapped_layers(model):
+    """offload_layers keeps some of this stage's layers in host RAM ("auto" may start with that in a later step)."""
+    from ._utils import find_decoder_layers
+
+    swapper = getattr(find_decoder_layers(model), "_unsloth_block_swap", None)
+    return swapper is not None and bool(getattr(swapper, "indices", True))
+
+
 @contextlib.contextmanager
 def pipeline_step(stage, group, micro):
     """Around the schedule of one training step (the same call on every stage): agree on CUDA graphs, then own the blocks."""
@@ -4076,6 +4084,11 @@ def pipeline_step(stage, group, micro):
     if session["auto"].get("packed_windows") and session["why"] is None:
         # Any later accumulation window may come as packed rows, which end the graphs right after they were recorded.
         session["why"] = "accumulation windows may be packed under PP"
+    if session["why"] is None and _swapped_layers(stage.model):
+        # offload_layers moves the weights, a graph reads them at fixed addresses. Not measured over stages.
+        session["why"] = "offload_layers under PP"
+        if session["auto"]["phase"] == "on":
+            _auto_ddp_veto(session["auto"], session["why"])
     if not session["done"]:
         auto = session["auto"]
         session["switching"] = False
