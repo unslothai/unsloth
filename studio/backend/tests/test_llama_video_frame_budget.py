@@ -125,6 +125,53 @@ def test_the_flag_helper_reads_the_environment_it_is_given():
     assert _video_fps_flags({}, env = {}) == []
 
 
+def test_the_studio_video_fps_override_raises_the_default_rate():
+    caps = {"supports_video_fps": True}
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}) == [
+        "--video-fps",
+        "4",
+    ]
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "2.5"}) == [
+        "--video-fps",
+        "2.5",
+    ]
+
+
+def test_the_studio_video_fps_override_clamps_and_falls_back_safely():
+    caps = {"supports_video_fps": True}
+    for raw in ("", "abc", "0", "-2", "inf", "nan"):
+        assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": raw}) == [
+            "--video-fps",
+            "1",
+        ], raw
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "120"}) == [
+        "--video-fps",
+        "60",
+    ]
+
+
+def test_an_inherited_frame_rate_still_beats_the_studio_override():
+    caps = {"supports_video_fps": True}
+    env = {"LLAMA_ARG_VIDEO_FPS": "2", "UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}
+    assert _video_fps_flags(caps, env = env) == []
+
+
+def test_the_timestamp_interval_follows_the_studio_override_rate():
+    caps = {"supports_video_fps": True, "supports_video_timestamp_interval": True}
+    flags = _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"})
+    assert flags == ["--video-fps", "4", "--video-timestamp-interval", "500"]
+
+
+def test_a_hand_typed_frame_rate_still_beats_the_studio_override():
+    # The helper only returns flags Studio adds: a hand-typed rate rides in the
+    # extras themselves, so Studio must add nothing on top of it.
+    caps = {"supports_video_fps": True}
+    flags = _video_fps_flags(
+        caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}, extra_args = ["--video-fps", "2"]
+    )
+    assert flags == []
+
+
 def test_the_probe_reads_the_flag_from_help(monkeypatch, tmp_path):
     with_flag = _probe_with_help(
         monkeypatch,
@@ -687,6 +734,41 @@ def test_the_requested_rate_is_read_from_the_extras_and_the_environment():
     assert requested_video_fps(["--video-fps", "abc"], env = {}) is None
     assert requested_video_fps(["--video-fps", "0"], env = {}) is None
     assert requested_video_fps(["--video-fps"], env = {}) is None
+
+
+def test_preprocessing_sees_the_studio_default_rate():
+    from core.inference.llama_cpp import requested_video_fps
+
+    # Nothing set anywhere: preprocessing encodes for the rate the server samples.
+    assert requested_video_fps(None, env = {}, include_default = True) == 1
+    # The env override reaches preprocessing, not just the launch flags (#22621 review).
+    assert (
+        requested_video_fps(None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}, include_default = True)
+        == 8
+    )
+    # An inherited llama.cpp rate still beats the Studio override.
+    env = {"LLAMA_ARG_VIDEO_FPS": "2", "UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}
+    assert requested_video_fps(None, env = env, include_default = True) == 2
+    # A hand-typed rate still beats both.
+    assert requested_video_fps(["--video-fps", "12"], env = env, include_default = True) == 12
+    # An explicit-but-invalid user rate is not silently replaced by the default.
+    assert requested_video_fps(["--video-fps", "abc"], env = {}, include_default = True) is None
+    assert requested_video_fps(["--video-fps", "0"], env = {}, include_default = True) is None
+    # An unusable override falls back to the safe default, clamped like the flags.
+    assert (
+        requested_video_fps(
+            None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "abc"}, include_default = True
+        )
+        == 1
+    )
+    assert (
+        requested_video_fps(
+            None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "120"}, include_default = True
+        )
+        == 60
+    )
+    # Without include_default the old behavior is unchanged.
+    assert requested_video_fps(None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}) is None
 
 
 def test_a_higher_requested_rate_raises_the_encode_ceiling():

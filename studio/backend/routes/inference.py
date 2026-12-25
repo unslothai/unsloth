@@ -33006,7 +33006,9 @@ async def _shrink_clip_for_llama(video_b64: str, llama_backend) -> str:
             shrink_video_for_llama,
             video_b64,
             _LLAMA_VIDEO_FORWARD_BYTES,
-            sampled_fps = requested_video_fps(getattr(llama_backend, "extra_args", None)),
+            sampled_fps = requested_video_fps(
+                getattr(llama_backend, "extra_args", None), include_default = True
+            ),
             ffmpeg_dir = getattr(llama_backend, "_video_ffmpeg_dir", None),
             env = child_env,
         )
