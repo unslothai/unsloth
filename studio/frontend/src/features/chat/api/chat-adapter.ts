@@ -127,6 +127,7 @@ import {
   isSandboxToolResult,
   type SandboxFile,
   sandboxSessionIdFor,
+  withRowAfterMove,
 } from "@/components/assistant-ui/sandbox-files";
 import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
@@ -324,6 +325,7 @@ import {
   syncInferenceStatusToStore,
   syncModelCapabilities,
 } from "../hooks/use-chat-model-runtime";
+import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
   reasoningIsOn,
@@ -9028,13 +9030,18 @@ export function createOpenAIStreamAdapter(
                       SANDBOX_RUN_TOOLS.has(toolCallParts[idx].toolName ?? "")
                     ) {
                       // Structured even without files or images: the session is the only record of WHERE it ran.
-                      parsedResult = {
-                        text: rawResult,
-                        images: [],
-                        sessionId: sandboxSessionId || "_default",
-                        files: createdFiles,
-                        ...ran,
-                      };
+                      parsedResult = withRowAfterMove(
+                        toolCallParts[idx].toolName,
+                        {
+                          text: rawResult,
+                          images: [],
+                          sessionId: sandboxSessionId || "_default",
+                          files: createdFiles,
+                          ...ran,
+                        },
+                        [...rawMessages, { content: toolCallParts }],
+                        unmarkedFolder,
+                      );
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
                     } else {

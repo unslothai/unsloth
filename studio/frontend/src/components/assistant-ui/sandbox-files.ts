@@ -127,6 +127,36 @@ export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
   return Array.isArray(files) && files.length > 0;
 }
 
+/** A move adds a number to a name that is taken. */
+function namesOneFile(a: string, b: string): boolean {
+  const withoutNumber = (name: string) => name.replace(/ \(\d+\)(?=(?:\.[^./]*)?$)/, "");
+  return a === b || withoutNumber(a) === b || a === withoutNumber(b);
+}
+
+/** An edit needs a row of its own only when the last one for that file opens the folder the chat worked in before. */
+export function withRowAfterMove<T extends RanIn & { text: string; files: SandboxFile[] }>(
+  toolName: unknown,
+  result: T,
+  messages: readonly { content: readonly unknown[] }[],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
+): T {
+  const receipt = editedSandboxReceiptPath(toolName, result.text);
+  if (!receipt?.startsWith("./")) return result;
+  const name = receipt.slice(2);
+  const folderOf = ({ sessionId, folder = unmarkedFolder?.(sessionId) }: RanIn) => folderSession({ sessionId, folder });
+  const here = folderOf(result);
+  let last = here;
+  for (const part of messages.flatMap(({ content }) => content as { toolName?: unknown; result?: unknown }[])) {
+    if (!hasCreatedFiles(part.toolName, part.result)) continue;
+    const row = part.result as T;
+    const at = folderOf(row);
+    if (row.files.some((file) => (at === here ? file.name === name : namesOneFile(file.name, name)))) {
+      last = at;
+    }
+  }
+  return last === here ? result : { ...result, files: [{ name, size: null }] };
+}
+
 /** Ids a path segment can carry: ASGI decodes %2F before it matches a route. */
 const PATH_SAFE_SESSION = /^[A-Za-z0-9_-]{1,64}(?:@\d+)?$/;
 

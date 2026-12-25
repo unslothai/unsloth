@@ -267,6 +267,7 @@ import {
 } from "./utils/chat-attachment-events";
 import { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
 import { useBranchHeadRecorder } from "./hooks/use-branch-head-recorder";
+import { unmarkedFolder } from "./hooks/use-chat-projects";
 import { savedBranchHead } from "./utils/branch-head";
 import {
   createParentResolver,
@@ -1425,7 +1426,7 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
-    });
+    }, history, unmarkedFolder);
     // Settled before disarmAll so an arm cannot land after the run is over.
     let seededApprovals: Promise<void> | null = null;
     let { raw, reasoningOpen } = stored;

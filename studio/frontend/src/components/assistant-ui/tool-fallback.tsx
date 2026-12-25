@@ -35,6 +35,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
+  editedSandboxReceiptPath,
   type SandboxFile,
   folderSession,
   isSandboxToolResult,
@@ -722,6 +723,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
           className="ml-5"
           sessionId={folderSession(created)}
           files={created.files ?? []}
+          edited={editedSandboxReceiptPath(toolName, created.text) !== undefined}
         />
       )}
     </ToolFallbackRoot>

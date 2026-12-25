@@ -6,6 +6,7 @@ import {
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  withRowAfterMove,
 } from "@/components/assistant-ui/sandbox-files";
 import {
   SEARCH_IMAGE_TOOL,
@@ -65,6 +66,8 @@ function recoveredToolResult(
   event: Record<string, unknown>,
   toolName: unknown,
   sessionId: string,
+  messages: readonly { content: readonly unknown[] }[],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
 ): unknown {
   if (toolName === "image_generation" && typeof event.image_b64 === "string") {
     return {
@@ -118,7 +121,7 @@ function recoveredToolResult(
     editedSandboxReceiptPath(toolName, text) ||
     files.length > 0
   )) {
-    return { text, images: [], sessionId, files, ...ran };
+    return withRowAfterMove(toolName, { text, images: [], sessionId, files, ...ran }, messages, unmarkedFolder);
   }
   if (toolName === SEARCH_IMAGE_TOOL) {
     const search = extractSearchImages(text);
@@ -149,6 +152,8 @@ export function createGenerationToolRecovery(
   runId: string,
   snapshotSeq = 0,
   toolConfirmations?: RecoveredToolConfirmations,
+  history: readonly { content: readonly unknown[] }[] = [],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
 ) {
   const pending = new Map<string, CarriedPart>();
   /** The store is shared with other cards on screen, so only resolve the ones armed here. */
@@ -540,7 +545,13 @@ export function createGenerationToolRecovery(
         args,
         Object.keys(nextArgs ?? {}),
       ),
-      result: recoveredToolResult(event, part.toolName, sessionId),
+      result: recoveredToolResult(
+        event,
+        part.toolName,
+        sessionId,
+        [...history, { content: carried.map((card) => card.part) }],
+        unmarkedFolder,
+      ),
       ...(record(event.provenance)
         ? {
             provenance: {
