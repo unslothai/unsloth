@@ -98,7 +98,7 @@ def test_torchao_is_not_called(card, monkeypatch, rows, searched):
 )
 def test_tile(card, capability, rows, block, expected):
     card(capability)
-    assert F8._fp8_block_tile(CUDA, rows, 4096, block, block) == expected
+    assert F8._fp8_block_tile(CUDA, rows, 4096, 4096, block, block) == expected
 
 
 @pytest.mark.parametrize("sms, columns", [(36, 32), (170, 16)])
@@ -106,15 +106,28 @@ def test_short_prompts_give_every_part_of_the_card_work(card, monkeypatch, sms, 
     card((12, 0))
     monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
     for rows, tile_rows in ((1, 16), (17, 32), (64, 64)):
-        tile = F8._fp8_block_tile(CUDA, rows, 4096, 32, 32)
+        tile = F8._fp8_block_tile(CUDA, rows, 4096, 4096, 32, 32)
         assert tile[:2] == (tile_rows, columns)
+
+
+def test_short_rows_of_a_tall_weight_get_narrow_tiles(card, monkeypatch):
+    card((12, 0))
+    monkeypatch.setattr(F8, "_sm_count", lambda device: 36)
+    for rows in (1, 8, 64):
+        assert F8._fp8_block_tile(CUDA, rows, 32768, 1280, 32, 32)[1:] == (
+            16,
+            {"num_warps": 4, "num_stages": 3},
+        )
+        assert F8._fp8_block_tile(CUDA, rows, 32768, 4096, 32, 32)[1] == 128
+        assert F8._fp8_block_tile(CUDA, rows, 12288, 1280, 128, 128)[1] == 128
+    assert F8._fp8_block_tile(CUDA, 512, 32768, 1280, 32, 32)[:2] == (64, 128)
 
 
 def test_tile_never_splits_an_odd_block(card):
     card((12, 0))
-    assert F8._fp8_block_tile(CUDA, 2048, 4096, 48, 48)[1] == 48
-    assert F8._fp8_block_tile(CUDA, 2048, 4096, 96, 128)[1] == 96
-    assert F8._fp8_block_tile(CUDA, 2048, 4096, 256, 256)[1] == 64  # a part of one block
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 4096, 48, 48)[1] == 48
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 4096, 96, 128)[1] == 96
+    assert F8._fp8_block_tile(CUDA, 2048, 4096, 4096, 256, 256)[1] == 64  # a part of one block
 
 
 @pytest.mark.parametrize(

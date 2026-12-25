@@ -979,7 +979,7 @@ def _fp8_fixed_tile_ok(device):
     )
 
 
-def _fp8_block_tile(device, M, N, block_n, block_k):
+def _fp8_block_tile(device, M, N, K, block_n, block_k):
     """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
     along N or a part of one, never several along K."""
     tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
@@ -993,6 +993,10 @@ def _fp8_block_tile(device, M, N, block_n, block_k):
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
         return 64, tile_n, {"num_warps": 8, "num_stages": 3}
+    if block_k == 32 and K <= 2048:
+        # Few blocks per row leave a program little to do: many narrow tiles fetch the weight faster (DeepSeek-V4.1's
+        # 32768 x 1280 at 1 to 64 rows on an RTX 5060 Ti, where the rule below was up to 1.35x torchao's best tile).
+        return tile_m, 16, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
@@ -1035,7 +1039,9 @@ def w8a8_block_fp8_matmul_triton(
     C = A.new_empty(C_shape, dtype = output_dtype)
 
     BLOCK_SIZE_K = block_k
-    BLOCK_SIZE_M, BLOCK_SIZE_N, launch_options = _fp8_block_tile(A.device, M, N, block_n, block_k)
+    BLOCK_SIZE_M, BLOCK_SIZE_N, launch_options = _fp8_block_tile(
+        A.device, M, N, K, block_n, block_k
+    )
 
     def grid(META):
         return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
