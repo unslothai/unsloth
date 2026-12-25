@@ -390,9 +390,9 @@ class NemoChonkSparseAttention(nn.Module):
                 # Offset n takes the causal mask off: `visible` hides the later slots.
                 score = indexer_score(query, index_keys, weights, 1, n)
                 score = score.masked_fill(~cache.visible[:, start:end], float("-inf"))
-                # The lowest index among equal scores, as lowest_index_topk, which reads the ties on the host.
-                score, picked = score.sort(dim = -1, descending = True, stable = True)
-                picked, seen = picked[..., :count], score[..., :count] > float("-inf")
+                # One-token steps read nothing on the host here, so a CUDA graph can hold them.
+                picked = lowest_index_topk(score, count)
+                seen = score.gather(-1, picked) > float("-inf")
             rows = q[:, start:end].reshape(b * (end - start), 1, h, d)
             keys, values = (y[row, picked].flatten(0, 1).unsqueeze(1) for y in (k, v))
             part = self._attend(rows, keys, values, seen.flatten(0, 1)[:, None, None])

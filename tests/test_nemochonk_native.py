@@ -810,3 +810,55 @@ def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, pa
             stats = GG.stats(model)
     assert torch.equal(got, want)
     assert not stats["refusals"] and stats["captures"] == 1 and stats["replays"] == 28
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_a_decode_step_reads_no_value_on_the_host(checkpoint, monkeypatch, padded):
+    """The step's tensor operations are traced once and run again without Python, as a CUDA graph would: a length or a
+    branch read on the host would stay what it was in the traced step."""
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    from unsloth.models.deepseek_v41 import indexer_score as indexer
+    from unsloth.models.nemochonk import modeling
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, _ = checkpoint
+    config = modeling.NemoChonkConfig.from_pretrained(converted)
+    config.unsloth_experts_format = None  # packed stacks cannot be traced
+    torch.manual_seed(0)
+    model = modeling.NemoChonkForCausalLM(config).float().eval()
+
+    def experts(
+        self, x, top_k_index, weights
+    ):  # the CPU path splits rows by counts read on the host
+        up, down = self.gate_up_proj[top_k_index], self.down_proj[top_k_index]
+        hidden = modeling.clamped_relu2((up @ x[:, None, :, None]).squeeze(-1), self.clamp_scale)
+        return ((down @ hidden.unsqueeze(-1)).squeeze(-1) * weights.unsqueeze(-1)).sum(1)
+
+    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", experts)
+    monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
+    rows = torch.cat([ids[:, :20], ids[:, 5:25]])
+    mask = torch.ones_like(rows)
+    if padded:
+        rows[1, :7], mask[1, :7] = 0, 0
+    steps = ids[0, :TOKENS].repeat(2, 1)
+    with torch.no_grad():
+        plain = model(rows, attention_mask = mask, use_cache = True)
+        cache, old = _static(model, 64), plain.past_key_values
+        model(rows, attention_mask = mask, past_key_values = cache, use_cache = True)
+        mask = modeling.full_width(cache, mask)
+        token, full = steps[:, :1].clone(), torch.ones(2, 20, dtype = torch.long)
+        full = full if mask is None else mask[:, :20]
+
+        def step():
+            return model(token, attention_mask = mask, past_key_values = cache, use_cache = True).logits
+
+        traced = make_fx(step)()  # runs the first step too
+        for t in range(12):
+            token.copy_(steps[:, t : t + 1])
+            full = torch.cat([full, torch.ones(2, 1, dtype = torch.long)], 1)
+            want = model(token, attention_mask = full, past_key_values = old, use_cache = True)
+            if t:
+                assert (traced() - want.logits).abs().max() < 2e-5
