@@ -16,6 +16,7 @@ from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
+_STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
     "n/a na nan none null unknown tbd - -- – — ? #n/a #null! #num! #name? #ref! #div/0! #value!".split()
@@ -92,7 +93,7 @@ def _heading(
         if not fills:
             break
         names, end = merged, end + 1
-    width = int(median([len(row) for row in rows[end:]] or [len(names)]))
+    width = int(median([len(row) for row in rows[end:] if len(row) > 1] or [len(names)]))
     worded = not any(_is_number(cell) for row in rows[end:] for cell in row)
     # A text file that is all words may be a list without a heading.
     if delimiter and worded:
@@ -242,6 +243,9 @@ class _Sheet:
         most = max(table.width, len(table.names))
         above = len(self._row(i - 1)) if self.starts[i] > table.body else most
         # A line break in a cell leaves two short lines; " | " in one adds a column.
+        # A lone line above can also end a note, the last cell of the row before it.
+        if above == 1 and len(cells) == most and most - 1 not in table.numeric:
+            above = most
         part = above < table.width and above + len(cells) - 1 <= most
         return [] if part or len(cells) > most else cells
 
@@ -315,7 +319,9 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
             continue
         # A word below numbers belongs to another table, or a mark inside a cell moved it there.
         if any(
-            i in table.numeric and cell.lower() not in _MISSING and not re.search(r"\d", cell)
+            i in table.numeric
+            and cell.lower() not in _MISSING
+            and not _STARTS_WITH_NUMBER.match(cell)
             for i, (_, cell) in enumerate(named)
             if cell
         ):

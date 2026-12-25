@@ -267,6 +267,7 @@ def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
         "Blue Garage | Moved from\nthe old\nRed Garage, last month | 7 | 8",
         "Red Garage | North | East | 7 | 8 | 9",
         "Red Garage | North | East | 7 | 8",
+        "Red Garage | Zone 1 | Zone 2 | 7 | 8",
         "Blue\nRed Garage | fine | 7 | 8 | 9",
     ],
 )
@@ -368,6 +369,20 @@ def test_a_remark_that_other_rows_have_does_not_end_the_table(passage_with):
     text = "\n".join(["Sheet: Shops", "Shop | Town | Orders", *rows])
     passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
     assert "Shop: shop150; Town: Porto; Orders: 150" in passage
+
+
+def test_a_row_cut_in_its_middle_gets_no_names_beside_a_column_of_words(passage_with):
+    fill = "\n".join(f"shop{i} | fine | {i} | {i + 1} | open" for i in range(100))
+    row = "Blue Garage | Moved from\nthe old\nRed Garage, last month | 7 | 8 | open"
+    text = f"Sheet: S\nShop | Note | Mon | Tue | Status\n{fill}\n{row}\n{fill}"
+    assert row in passage_with("Red Garage", "Red Garage on Monday?", "s.xlsx", text)
+
+
+def test_a_note_of_several_lines_keeps_the_names(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i * 2} | first line\nsecond line" for i in range(150))
+    text = f"Sheet: Shops\nShop | Orders | Returns | Note\n{rows}"
+    passage = passage_with("shop140", "Orders of shop140?", "shops.xlsx", text)
+    assert "Shop: shop140; Orders: 140; Returns: 280; Note: first line\nsecond line" in passage
 
 
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
