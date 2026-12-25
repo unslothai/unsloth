@@ -38,7 +38,7 @@ dependencies = [
     "pyyaml ; sys_platform != 'win32'",
     # Windows: see the windows-limits extra.
     "pyyaml<=6.0.5 ; sys_platform == 'win32'",
-    "hf-xet<=1.8.2 ; sys_platform == 'win32'",
+    "hf-xet>=1.5.2,<=1.8.2 ; sys_platform == 'win32' and python_version >= '3.10' and (platform_machine == 'AMD64' or platform_machine == 'ARM64')",
     "json5>=0.9.25",
     "nest-asyncio",
     "huggingface-hub>=0.34.0",
