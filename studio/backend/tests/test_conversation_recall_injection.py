@@ -2306,6 +2306,61 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
     assert resent[3] is chat[3]
 
 
+def test_a_cursor_no_result_gave_and_a_question_not_said_word_for_word_still_find_the_turn(
+    archived,
+):
+    scope = {"thread_id": THREAD}
+    asked = {"query": "which limerick about pelicans was it", "role": "user", "turn": 1}
+    for cursor in ("turn:1", "None", "next_turn", ""):
+        found = tools_mod._search_conversation({**asked, "cursor": cursor}, scope)
+        assert "write me a limerick about pelicans" in found
+    # Literal search stays literal.
+    exact = tools_mod._search_conversation({**asked, "exact": True}, scope)
+    assert exact == conversation_archive.NO_TURNS_MATCHED
+    # Without words there is nothing else to look up.
+    tight = {**scope, "budget_tokens": 8}
+    no_words = tools_mod._search_conversation({"query": "", "role": "tool"}, tight)
+    assert no_words == conversation_archive.NO_TURNS_MATCHED
+    # A cursor of the right form is used as before.
+    past_the_end = {"query": "pelicans", "cursor": "9.1.0"}
+    assert (
+        tools_mod._search_conversation(past_the_end, scope) == conversation_archive.NO_TURNS_MATCHED
+    )
+
+
+@pytest.mark.parametrize("copied", ["{}", " {}", "cursor={}", "[{} assistant]"])
+def test_a_cursor_copied_with_its_label_goes_on_and_does_not_start_over(archived, copied):
+    scope, args = {"thread_id": THREAD}, {"query": "", "top_k": 1}
+    cursor = tools_mod._search_conversation(args, scope).split("cursor=")[1]
+    page = tools_mod._search_conversation({**args, "cursor": copied.format(cursor)}, scope)
+    assert page.startswith(f"[{cursor} assistant]") and "pelicans" not in page
+
+
+def test_a_search_that_falls_back_stays_in_its_own_chat(archived):
+    from storage import studio_db
+
+    other, text = "thread-other", "my walrus boat is called Zanzibar"
+    studio_db.upsert_chat_thread(
+        {"id": other, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    studio_db.upsert_chat_message(
+        {
+            "id": "other-0",
+            "threadId": other,
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "createdAt": 2,
+        }
+    )
+    conversation_archive.archive_turns(other, [{"role": "user", "content": text}])
+    asked = {"query": "what is my walrus boat called", "role": "user", "cursor": "None"}
+    search = tools_mod._search_conversation
+    assert "Zanzibar" in search(asked, {"thread_id": other})
+    for named in ({}, {"thread_id": other}):
+        assert "Zanzibar" not in search({**asked, **named}, {"thread_id": THREAD})
+    assert "nothing to search" in search(asked, {"thread_id": "temporary"})
+
+
 @pytest.mark.parametrize(
     "closing",
     [
