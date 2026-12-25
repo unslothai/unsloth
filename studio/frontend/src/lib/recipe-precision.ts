@@ -37,8 +37,9 @@ function residentRunsRecipe(
   const residentKind = norm(status.model_kind);
   if (kind && residentKind && kind !== residentKind) return false;
   const file = recipe.gguf_filename?.trim();
-  if (kind !== "gguf" || !file) return true;
+  if (!file) return true;
   if (status.gguf_filename?.trim()) return basename(status.gguf_filename) === basename(file);
+  if (kind !== "gguf") return true;
   if (status.gguf_variant?.trim() && variantOf) return norm(variantOf(basename(file))) === norm(status.gguf_variant);
   return true;
 }
