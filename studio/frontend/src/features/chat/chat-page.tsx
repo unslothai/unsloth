@@ -37,12 +37,22 @@ import {
   Thread,
 } from "@/components/assistant-ui/thread";
 import {
+  endVoiceOnSignOut,
+  getVoiceMode,
+  loadVoiceMode,
+  requestVoiceThreadReset,
+} from "@/features/chat/voice/voice-loop-bridge";
+import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
+import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
 } from "@/components/assistant-ui/composer-model-picker/context";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
 import { LibraryAttachmentTargetContext } from "@/features/library";
+import { voiceRef } from "@/features/chat/voice/voice-models";
+import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
+import { unloadVadModel } from "@/features/chat/voice/vad-client";
 import { usePlatformStore } from "@/config/env";
 import { CopyableErrorChip } from "@/components/ui/copyable-error-chip";
 import {
@@ -96,6 +106,7 @@ import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
+import { releaseVoiceDecision } from "./voice/voice-decide-model";
 import {
   type NativeIntent,
   NativeAttachmentTargetContext,
@@ -438,6 +449,11 @@ const FullViewChatBar = lazyWithoutSuspense(() =>
 );
 const FullViewChatButton = lazyWithoutSuspense(() =>
   import("@/features/browser/full-view-chat").then((module) => module.FullViewChatButton),
+);
+const VoicePanel = lazy(() =>
+  loadVoiceMode().then((module) => ({
+    default: module.VoicePanel,
+  })),
 );
 
 // Sandboxed page frames stay outside the trap: same-origin access would weaken their isolation.
@@ -942,6 +958,28 @@ const SingleContent = memo(function SingleContent({
     closeResearchPanel();
     useChatRuntimeStore.getState().setSettingsPanelOpen(false);
   }, [researchMatchesThread, openResearchRunId, isMobile, browserOverlaid, chatActive, closeResearchPanel]);
+
+  // Lives here, not in VoiceEngine: SingleContent survives the first-send remount that VoiceEngine does not.
+  const prevVoiceThreadIdRef = useRef(activeThreadId);
+  useEffect(() => {
+    const current = activeThreadId;
+    const prev = prevVoiceThreadIdRef.current;
+    if (prev === current) {
+      prevVoiceThreadIdRef.current = current;
+      return;
+    }
+    // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
+    // Birth follows a send that consumed any held fragment, so one still held belongs to a draft left for a saved chat.
+    if (prev === null && current !== null) {
+      if (getVoiceMode() !== "off") clearHeldTurn();
+      prevVoiceThreadIdRef.current = current;
+      return;
+    }
+    if (getVoiceMode() !== "off") {
+      requestVoiceThreadReset(prev);
+    }
+    prevVoiceThreadIdRef.current = current;
+  }, [activeThreadId]);
 
   // Leaving Chat closes this chat's browser. Compare keeps this view mounted but hidden, and by
   // then the panel on screen is the compare chat's: that one stays as it is.
@@ -3097,6 +3135,13 @@ const ContextPanel = lazy(() =>
   })),
 );
 
+// Neither the speech detector nor the decision model has an idle unload tied to voice mode.
+function releaseVoiceModels(): void {
+  void unloadVadModel();
+  useChatRuntimeStore.getState().setVadSlotLoaded(false);
+  void releaseVoiceDecision();
+}
+
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search,
@@ -3418,6 +3463,82 @@ export function ChatPage({
     loadProgress,
     loadToastDismissed,
   } = useChatModelRuntime();
+  const voiceMode = useChatRuntimeStore((s) => s.voiceMode);
+  const selectedVoiceModelId = useChatRuntimeStore(
+    (s) => s.selectedVoiceModelId,
+  );
+  const setSelectedVoiceModelId = useChatRuntimeStore(
+    (s) => s.setSelectedVoiceModelId,
+  );
+  const voiceSlotLoading = useChatRuntimeStore((s) => s.voiceSlotLoading);
+  const voiceSlotLoaded = useChatRuntimeStore((s) => s.voiceSlotLoaded);
+  const selectedSttModelId = useChatRuntimeStore((s) => s.selectedSttModelId);
+  const selectedSttVariant = useChatRuntimeStore((s) => s.selectedSttVariant);
+  const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
+  const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
+  const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
+  const setSelectedSttModelId = useChatRuntimeStore(
+    (s) => s.setSelectedSttModelId,
+  );
+  const selectedVoiceVariant = useChatRuntimeStore((s) => s.selectedVoiceVariant);
+  const pickedVoice = voiceRef(selectedVoiceModelId, selectedVoiceVariant);
+  const [voiceSlot] = useState(() =>
+    createVoiceSlotOwner({
+      api: loadVoiceMode,
+      pickedVoice: () => {
+        const s = useChatRuntimeStore.getState();
+        return voiceRef(s.selectedVoiceModelId, s.selectedVoiceVariant);
+      },
+      pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
+      hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
+      voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
+      setLoaded: (loaded) =>
+        useChatRuntimeStore.getState().setVoiceSlotLoaded(loaded),
+      setLoading: (loading) =>
+        useChatRuntimeStore.getState().setVoiceSlotLoading(loading),
+      onError: (error) =>
+        toast.error("Voice model failed to load", {
+          description: error instanceof Error ? error.message : undefined,
+        }),
+    }),
+  );
+
+  useEffect(() => {
+    const register = useChatRuntimeStore.getState().setEnsureVoiceSlotLoaded;
+    register(voiceSlot.ensure);
+    return () => register(null);
+  }, [voiceSlot]);
+
+  const hasChatCheckpoint = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
+  useEffect(() => {
+    if (voiceMode !== "active" || !hasChatCheckpoint) return;
+    if (voiceSlot.loadedId !== pickedVoice) {
+      useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
+    }
+    void voiceSlot.ensureAfterPending();
+  }, [voiceMode, pickedVoice, hasChatCheckpoint, voiceSlot]);
+
+  const prevVoiceModeRef = useRef(voiceMode);
+  useEffect(() => {
+    const was = prevVoiceModeRef.current;
+    prevVoiceModeRef.current = voiceMode;
+    if (voiceMode !== "off") return;
+    voiceSlot.unloadOwn();
+    if (was !== "off") releaseVoiceModels();
+  }, [voiceMode, voiceSlot]);
+
+  useEffect(() => {
+    voiceSlot.open();
+    return () => {
+      voiceSlot.close();
+      if (prevVoiceModeRef.current !== "off") {
+        releaseVoiceModels();
+        endVoiceOnSignOut();
+        useChatRuntimeStore.getState().setVoiceMode("off");
+      }
+    };
+  }, [voiceSlot]);
+
   const prevConnectionsEnabledRef = useRef(connectionsEnabled);
   useEffect(() => {
     const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
@@ -5862,6 +5983,24 @@ export function ChatPage({
                 onAutoSwitch={handleAutoSwitchToChatModel}
               />
             )}
+            <Suspense fallback={null}>
+              {view.mode !== "compare" && voiceMode !== "off" && (
+                <VoicePanel
+                  vadModelId={selectedVadModelId}
+                  onVadModelChange={setSelectedVadModelId}
+                  vadLoaded={vadSlotLoaded}
+                  sttModelId={selectedSttModelId}
+                  sttVariant={selectedSttVariant}
+                  onSttModelChange={setSelectedSttModelId}
+                  ttsModelId={selectedVoiceModelId}
+                  ttsVariant={selectedVoiceVariant}
+                  onTtsModelChange={setSelectedVoiceModelId}
+                  ttsLoading={voiceSlotLoading}
+                  ttsLoaded={voiceSlotLoaded}
+                  disabled={!hasActiveModel}
+                />
+              )}
+            </Suspense>
             {view.mode !== "compare" && currentProjectId && (
               <nav
                 aria-label={t("chatPage.projectLocation")}

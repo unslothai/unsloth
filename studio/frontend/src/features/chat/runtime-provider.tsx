@@ -3323,7 +3323,10 @@ function useStudioRuntimeAdapters(
   );
 
   // Always registered: the engine is resolved at listen() time.
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ voiceLoop: !detached }),
+    [detached],
+  );
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()

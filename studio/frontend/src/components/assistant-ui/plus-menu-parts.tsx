@@ -230,6 +230,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   characters: "One persona or a whole group",
   assistants: "Chat with a task helper",
   permissions: "Sandbox and approval mode",
+  voice: "Talk with the model hands-free",
 } as const;
 
 export function plusOffText(label: string): string {
@@ -242,6 +243,7 @@ const SEARCH_LABELS: Record<string, string> = {
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
+  voice: "Voice",
   addConnectors: "Connect apps",
   addSkill: "Add skill",
 };
@@ -268,6 +270,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   characters: "persona roleplay character",
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
+  voice: "speak talk listen microphone conversation hands-free",
   addConnectors: "mcp plugins integrations apps",
   addSkill: "new create skill",
 };

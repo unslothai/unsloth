@@ -21,6 +21,12 @@ import {
 import { syncSttDevicePreference } from "../api/stt-device";
 import { speechModelKey } from "../api/openai-model-catalog";
 
+import {
+  DEFAULT_VOICE_ORB_OVERLAY_PREFS,
+  readVoiceOrbOverlayPrefs,
+  type VoiceOrbOverlayPrefs,
+} from "./voice-orb-overlay-prefs";
+
 export * from "./stt-model-catalog";
 export * from "./stt-context";
 export * from "./stt-vocabulary";
@@ -103,7 +109,10 @@ export function isCuratedSttModel(model: SttModel): boolean {
   return (STT_MODELS as readonly string[]).includes(model.trim());
 }
 
-export interface VoiceSettingsState {
+export interface VoiceSettingsState extends VoiceOrbOverlayPrefs {
+  setShowVoiceArcs: (value: boolean) => void;
+  setShowVoiceCaption: (value: boolean) => void;
+
   /** input device; "default" selects the system microphone. */
   micDeviceId: string;
   setMicDeviceId: (value: string) => void;
@@ -196,6 +205,13 @@ export interface VoiceSettingsState {
   setTtsPitch: (value: number) => void;
   ttsVolume: number;
   setTtsVolume: (value: number) => void;
+
+  voiceLogEnabled: boolean;
+  setVoiceLogEnabled: (value: boolean) => void;
+  voiceLogOptOutThreadIds: string[];
+  setVoiceLogOptOut: (threadId: string, optOut: boolean) => void;
+  voiceLogExportedAt: number | null;
+  setVoiceLogExportedAt: (value: number | null) => void;
 }
 
 /** On quota errors drop the oldest dictations instead of losing the whole save. */
@@ -412,6 +428,21 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       setTtsPitch: (ttsPitch) => set({ ttsPitch }),
       ttsVolume: 1,
       setTtsVolume: (ttsVolume) => set({ ttsVolume }),
+
+      ...DEFAULT_VOICE_ORB_OVERLAY_PREFS,
+      setShowVoiceArcs: (showVoiceArcs) => set({ showVoiceArcs }),
+      setShowVoiceCaption: (showVoiceCaption) => set({ showVoiceCaption }),
+
+      voiceLogEnabled: false,
+      setVoiceLogEnabled: (voiceLogEnabled) => set({ voiceLogEnabled }),
+      voiceLogOptOutThreadIds: [],
+      setVoiceLogOptOut: (threadId, optOut) =>
+        set((state) => {
+          const rest = state.voiceLogOptOutThreadIds.filter((id) => id !== threadId);
+          return { voiceLogOptOutThreadIds: optOut ? [...rest, threadId] : rest };
+        }),
+      voiceLogExportedAt: null,
+      setVoiceLogExportedAt: (voiceLogExportedAt) => set({ voiceLogExportedAt }),
     }),
     {
       name: "unsloth_voice_settings",
@@ -480,6 +511,13 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           ttsRate: clampNumber(saved?.ttsRate, 0.5, 2, 1),
           ttsPitch: clampNumber(saved?.ttsPitch, 0, 2, 1),
           ttsVolume: clampNumber(saved?.ttsVolume, 0, 1, 1),
+          ...readVoiceOrbOverlayPrefs(saved),
+          voiceLogEnabled: saved?.voiceLogEnabled === true,
+          voiceLogOptOutThreadIds: Array.isArray(saved?.voiceLogOptOutThreadIds)
+            ? saved.voiceLogOptOutThreadIds.filter((v): v is string => typeof v === "string" && !!v)
+            : [],
+          voiceLogExportedAt:
+            typeof saved?.voiceLogExportedAt === "number" ? saved.voiceLogExportedAt : null,
         };
       },
     },
