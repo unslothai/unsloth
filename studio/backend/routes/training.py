@@ -138,6 +138,7 @@ from models import (
 )
 from models.training import (
     ParallelPlanRequest,
+    _normalized_reward_name,
     DiffusionCaptionUpdateRequest,
     DiffusionDatasetExample,
     DiffusionDatasetExamplesResponse,
@@ -248,6 +249,48 @@ class _ModelPreflightResult:
     # The base an admitted adapter named at preflight; the worker refuses a different one.
     adapter_base_pin: Optional[str] = None
     gguf_file: Optional[str] = None
+
+
+def _refuse_preference_objective_on_vision_model(
+    objective: str, model_preflight: _ModelPreflightResult, hf_token: Optional[str]
+) -> None:
+    """DPO/ORPO on a vision-language model fails only once the weights load; refuse it before."""
+    if objective not in ("dpo", "orpo"):
+        return
+    from utils.models.model_config import is_vision_model_checked
+
+    # A probe that cannot answer falls through to the trainer's own check after the load.
+    vision, _ = is_vision_model_checked(
+        model_preflight.model_local_path or model_preflight.model_name,
+        hf_token or None,
+        local_files_only = bool(model_preflight.model_local_path),
+    )
+    if vision:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"{objective.upper()} is not available for vision-language models yet; "
+            "use SFT or GRPO.",
+        )
+
+
+def _refuse_rl_on_text_diffusion_model(
+    objective: str, model_preflight: _ModelPreflightResult, hf_token: Optional[str]
+) -> None:
+    """Text-diffusion LMs train only with their own denoising objective; refuse RL before the load."""
+    if objective == "sft":
+        return
+    from utils.models.diffusion_lm import diffusion_lm_profile_for_model
+
+    # Never raises; an unreadable config falls through to the trainer's check after the load.
+    if diffusion_lm_profile_for_model(
+        model_preflight.model_local_path or model_preflight.model_name,
+        hf_token = hf_token or None,
+        local_files_only = bool(model_preflight.model_local_path),
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = f"{objective.upper()} is not available for text-diffusion models; use SFT.",
+        )
 
 
 # ~30 min of 1s polls. Applied only once stepping: model load + tokenization can take far longer.
@@ -1617,8 +1660,8 @@ def _validate_regularizers(request: TrainingStartRequest) -> None:
         where = "embedding model training"
     elif request.is_decision:
         where = "decision model training"
-    elif request.rl_method is not None:
-        where = f"{str(request.rl_method).upper()} training"
+    elif request.rl_method is not None or request.objective != "sft":
+        where = f"{str(request.rl_method or request.objective).upper()} training"
     else:
         return
     raise HTTPException(
@@ -1642,6 +1685,13 @@ def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwa
                 "cannot train on a 4-bit (QLoRA) load. Set load_in_4bit to false (LoRA 16-bit), or "
                 "choose another LoRA variant.",
             )
+    if request.objective == "dpo" and (request.use_pissa or request.use_loftq):
+        raise HTTPException(
+            status_code = 400,
+            detail = "DPO scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
+            "weights into a residual, so that reference would not be the original model. Choose LoRA, "
+            "rsLoRA or DoRA.",
+        )
     if request.loraplus_lr_ratio is not None and (request.is_embedding or request.is_decision):
         raise HTTPException(
             status_code = 400,
@@ -1824,6 +1874,35 @@ _RESUME_CACHE_FIELDS = (
     "dataset_local_path",
     "dataset_snapshot_path",
 )
+
+
+def _rl_system_prompt(text: Optional[str]) -> Optional[str]:
+    # Kept verbatim like the notebooks' system prompts; only a blank one means none.
+    return text if text and text.strip() else None
+
+
+def _stored_reward_specs(stored: dict) -> dict[str, dict]:
+    """name -> reward spec stored with a run. A resume scores with these, not the library's
+    current rules, which may have been edited or deleted since."""
+    specs = stored.get("reward_specs")
+    if not isinstance(specs, list):
+        return {}
+    return {
+        spec["name"]: spec
+        for spec in specs
+        if isinstance(spec, dict) and isinstance(spec.get("name"), str) and spec.get("rule")
+    }
+
+
+def _resume_reward_mismatch(stored_specs: dict[str, dict], selections) -> bool:
+    """A resumed GRPO run must keep the source run's rewards and weights: the checkpoint's
+    optimizer state belongs to that summed reward."""
+    if not stored_specs:
+        return False
+    stored = {name: float(spec.get("weight", 1.0)) for name, spec in stored_specs.items()}
+    return stored != {_normalized_reward_name(s.name): float(s.weight) for s in selections}
+
+
 _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "load_in_4bit",
     "use_lora",
@@ -1906,6 +1985,13 @@ def _prepare_resume_resource_provenance(
                 detail = "The training type does not match the source run.",
             )
         request.training_type = stored_training_type
+    # The checkpoint's optimizer and trainer state belong to one loss.
+    stored_objective = stored.get("objective") or "sft"
+    if request.objective != stored_objective:
+        raise HTTPException(
+            status_code = 409,
+            detail = "The training objective does not match the source run.",
+        )
     for field in _RESUME_CHECKPOINT_STRUCTURE_FIELDS:
         if field not in stored:
             continue
@@ -2979,6 +3065,12 @@ async def _admit_training_request(
         resume_actual_model_repo_id,
         hf_token,
     )
+    await asyncio.to_thread(
+        _refuse_preference_objective_on_vision_model, request.objective, model_preflight, hf_token
+    )
+    await asyncio.to_thread(
+        _refuse_rl_on_text_diffusion_model, request.objective, model_preflight, hf_token
+    )
     cached_model_pin = model_preflight.cached_model_pin
     training_actual_model_repo_id = resume_actual_model_repo_id
     training_model_snapshot_path = request.model_snapshot_path
@@ -2998,6 +3090,38 @@ async def _admit_training_request(
         # not use. The local paths took their own authorization pass above.
         if not request.dataset_streaming and _hf_dataset_is_the_source(request):
             await asyncio.to_thread(_refuse_unauthorized_cached_dataset, request, hf_token)
+
+    reward_specs: list[dict] = []
+    if request.objective != "sft" and _hw.DEVICE == _hw.DeviceType.MLX:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"{request.objective.upper()} is not available on Apple Silicon (MLX) yet.",
+        )
+    if request.objective == "grpo":
+        from core.training.rewards import (
+            RewardError,
+            RewardNotFoundError,
+            get_reward,
+            normalize_reward_name,
+        )
+
+        stored_specs = _stored_reward_specs(training_run_config(resume_run)) if resume_run else {}
+        if resume_run and _resume_reward_mismatch(stored_specs, request.grpo_rewards):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The GRPO rewards do not match the source run.",
+            )
+        # Stored with the run, so later library edits never change what it says it trained with.
+        try:
+            for selection in request.grpo_rewards:
+                spec = stored_specs.get(normalize_reward_name(selection.name)) or get_reward(
+                    selection.name
+                )
+                reward_specs.append({**spec, "weight": selection.weight})
+        except RewardNotFoundError as exc:
+            raise HTTPException(status_code = 404, detail = str(exc)) from exc
+        except RewardError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
     device_backend = getattr(_hw.DEVICE, "value", "") or ""
     training_optimizer = normalize_training_optimizer_for_device(
@@ -3095,7 +3219,21 @@ async def _admit_training_request(
         "use_dora": request.use_dora,
         "use_pissa": request.use_pissa,
         "loraplus_lr_ratio": request.loraplus_lr_ratio,
-        "train_on_completions": request.train_on_completions,
+        "train_on_completions": request.train_on_completions and request.objective == "sft",
+        "objective": request.objective,
+        "rl_settings": {
+            "beta": request.rl_beta,
+            "max_prompt_length": request.rl_max_prompt_length,
+            "num_generations": request.grpo_num_generations,
+            "max_completion_length": request.grpo_max_completion_length,
+            "temperature": request.grpo_temperature,
+            "variant": request.grpo_variant,
+            "enable_thinking": request.grpo_enable_thinking,
+            "system_prompt": _rl_system_prompt(request.rl_system_prompt),
+            "mask_truncated_completions": request.grpo_mask_truncated_completions,
+            "epsilon_high": request.grpo_epsilon_high,
+        },
+        "reward_specs": reward_specs,
         "finetune_vision_layers": request.finetune_vision_layers,
         "finetune_language_layers": request.finetune_language_layers,
         "finetune_attention_modules": request.finetune_attention_modules,
@@ -4178,6 +4316,10 @@ async def stream_training_progress(
             eval_loss = eval_loss_override
             if eval_loss is None and progress:
                 eval_loss = getattr(progress, "eval_loss", None)
+            if rl_metrics_override is not None:
+                rl_metrics = rl_metrics_override or None
+            else:
+                rl_metrics = getattr(progress, "rl_metrics", None) if progress else None
 
             return TrainingProgress(
                 job_id = job_id,
@@ -4194,9 +4336,7 @@ async def stream_training_progress(
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
-                rl_metrics = rl_metrics_override
-                if rl_metrics_override is not None
-                else (getattr(progress, "rl_metrics", None) if progress else None),
+                rl_metrics = rl_metrics,
             )
 
         def format_sse(
@@ -4230,8 +4370,9 @@ async def stream_training_progress(
                 )
             }
             rl_by_step = {
-                record.get("step"): {k: v for k, v in record.items() if k != "step"}
-                for record in getattr(backend, "rl_metric_history", [])
+                entry["step"]: {k: v for k, v in entry.items() if k != "step"}
+                for entry in getattr(backend, "rl_metric_history", [])
+                if isinstance(entry, dict) and "step" in entry
             }
             for i, step_val in enumerate(backend.step_history):
                 if not is_current_job():
@@ -4254,7 +4395,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
-                        rl_metrics_override = rl_by_step.get(step_val),
+                        rl_metrics_override = rl_by_step.get(step_val, {}),
                     )
                     if not is_current_job():
                         return

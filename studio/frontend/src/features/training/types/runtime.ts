@@ -58,7 +58,8 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
-    rl?: RlMetricPoint[];
+    /** rl_method runs: RlMetricPoint rows; `objective` runs: rows keyed as TRL logs them. */
+    rl?: ({ step: number } & Record<string, unknown>)[];
   } | null;
 }
 
@@ -115,12 +116,21 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
+  /** rl_method runs: GRPO / DPO / ORPO / KTO numbers under Studio's names. */
   rl_metrics?: RlMetrics | null;
+  /** `objective` runs: the same wire field, keyed as TRL logs it (rewards/margins, completions/mean_length, ...). */
+  trl_metrics?: Record<string, number> | null;
 }
 
 export interface TrainingSeriesPoint {
   step: number;
   value: number;
+}
+
+/** One logged step of an `objective` run, keyed as TRL logs it. */
+export interface TrlMetricPoint {
+  step: number;
+  values: Record<string, number>;
 }
 
 export interface TrainingRuntimeState {
@@ -165,6 +175,7 @@ export interface TrainingRuntimeState {
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
   rlHistory: RlMetricPoint[];
+  trlMetricHistory: TrlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;

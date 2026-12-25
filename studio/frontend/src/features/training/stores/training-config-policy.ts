@@ -5,6 +5,7 @@ import {
   DEFAULT_GRPO_CONFIG,
   DEFAULT_HYPERPARAMS,
   DEFAULT_PREFERENCE_CONFIG,
+  DEFAULT_RL_SETTINGS,
 } from "@/config/training";
 import { getLocale, translate } from "@/i18n";
 import type { DatasetFormat } from "@/types/training";
@@ -122,6 +123,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   grpo: DEFAULT_GRPO_CONFIG,
   preference: DEFAULT_PREFERENCE_CONFIG,
   ...DEFAULT_HYPERPARAMS,
+  ...DEFAULT_RL_SETTINGS,
 };
 export function hasSeparateStreamingEvalSplit(
   state: Pick<

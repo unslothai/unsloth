@@ -449,6 +449,9 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
                 or values.get("format_type") in ("raw", "raw_text")
             ),
         ),
+        "objective": values.get("objective", "sft"),
+        "rl_settings": dict(values.get("rl_settings") or {}),
+        "reward_specs": list(values.get("reward_specs") or []),
         "finetune_vision_layers": values.get("finetune_vision_layers", True),
         "finetune_language_layers": values.get("finetune_language_layers", True),
         "finetune_attention_modules": values.get("finetune_attention_modules", True),
@@ -902,7 +905,8 @@ class TrainingProgress:
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
-    # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
+    # RL numbers from the last logged step. rl_method runs: reward, reward_std, kl, completion_length,
+    # rewards {name: mean}; `objective` runs: the values keyed as TRL logs them.
     rl_metrics: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
@@ -1418,7 +1422,7 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
-        # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
+        # RL runs: one {step, ...rl_metrics} record per logged step.
         self.rl_metric_history: list = []
         self.eval_enabled: bool = False
 

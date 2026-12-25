@@ -21,10 +21,26 @@ import {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
+import {
+  effectiveTrainingObjective,
+  isPreferenceObjective,
+} from "./rl-roles";
+
+function trainsRl(config: TrainingConfigState): boolean {
+  const objective = effectiveTrainingObjective(config);
+  return (
+    config.trainingMethod !== "cpt" &&
+    (objective === "grpo" || isPreferenceObjective(objective))
+  );
+}
 
 export type StartValidationResult =
   | { ok: true; errorKey: null }
   | { ok: false; errorKey: TranslationKey };
+
+export const RL_SYSTEM_PROMPT_MAX_CHARS = 8000;
+/** The backend's `grpo_rewards` max_length. */
+export const MAX_GRPO_REWARDS = 16;
 
 function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
@@ -161,6 +177,9 @@ function validateDatasetSelection(
       };
     }
   } else if (config.datasetSource === "s3") {
+    if (trainsRl(config)) {
+      return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
+    }
     return validateS3Source(config);
   } else {
     return {
@@ -286,6 +305,28 @@ export function validateTrainingConfig(
     );
     if (preferenceError) {
       return { ok: false, errorKey: preferenceError };
+    }
+  }
+  if (deviceType === "mac" && trainsRl(config)) {
+    return { ok: false, errorKey: "rl.objective.macLocked" };
+  }
+  if (
+    effectiveTrainingObjective(config) === "grpo" &&
+    config.trainingMethod !== "cpt"
+  ) {
+    // The backend refuses both: GRPO needs a reward with a learning signal.
+    if (config.grpoRewards.length === 0) {
+      return { ok: false, errorKey: "rl.rewards.empty" };
+    }
+    if (config.grpoRewards.every((r) => !r.weight)) {
+      return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    }
+    // An imported YAML can list more than the picker allows.
+    if (config.grpoRewards.length > MAX_GRPO_REWARDS) {
+      return { ok: false, errorKey: "rl.rewards.tooMany" };
+    }
+    if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
+      return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
     }
   }
   if (

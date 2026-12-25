@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  parseRlHistory,
+  parseTrlHistory,
+} from "../lib/training-sse-stream.ts";
 import { create } from "zustand";
 // Clears with the session. Relative and extensioned because the test runs under
 // `node --experimental-strip-types`, which cannot resolve `@/`.
@@ -10,6 +14,7 @@ import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
 import type { RunParallelInfo } from "../types/parallel";
 import type {
   RlMetricPoint,
+  TrlMetricPoint,
   TrainingMetricsResponse,
   TrainingPhase,
   TrainingProgressPayload,
@@ -105,6 +110,7 @@ const initialState: TrainingRuntimeState = {
   gradNormHistory: [],
   evalLossHistory: [],
   rlHistory: [],
+  trlMetricHistory: [],
   resetGeneration: 0,
   stopRequested: false,
   configureRequest: 0,
@@ -273,6 +279,39 @@ function mergeSeries(
   );
 }
 
+/** Status polls can trail SSE: add the steps a poll has, keep the ones already shown. */
+function mergeTrlHistory(
+  current: TrlMetricPoint[],
+  incoming: TrlMetricPoint[],
+): TrlMetricPoint[] {
+  if (incoming.length === 0) return current;
+  const byStep = new Map(current.map((p) => [p.step, p]));
+  let added = false;
+  for (const point of incoming) {
+    if (!byStep.has(point.step)) {
+      byStep.set(point.step, point);
+      added = true;
+    }
+  }
+  return added ? [...byStep.values()].sort((a, b) => a.step - b.step) : current;
+}
+
+function upsertTrlPoint(
+  history: TrlMetricPoint[],
+  step: number,
+  values: Record<string, number>,
+): TrlMetricPoint[] {
+  const last = history[history.length - 1];
+  if (last && last.step === step) {
+    return [
+      ...history.slice(0, -1),
+      { step, values: { ...last.values, ...values } },
+    ];
+  }
+  if (last && last.step > step) return history;
+  return [...history, { step, values }];
+}
+
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
   lossHistory: TrainingSeriesPoint[] | null;
   lrHistory: TrainingSeriesPoint[] | null;
@@ -363,6 +402,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         gradNormHistory: [],
         evalLossHistory: [],
         rlHistory: [],
+        trlMetricHistory: [],
         resetGeneration: state.resetGeneration + 1,
       })),
 
@@ -408,6 +448,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           gradNormHistory: [],
           evalLossHistory: [],
           rlHistory: [],
+          trlMetricHistory: [],
           resetGeneration: state.resetGeneration + 1,
         };
       }),
@@ -490,6 +531,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               gradNormHistory: [],
               evalLossHistory: [],
               rlHistory: [],
+              trlMetricHistory: [],
               resetGeneration: state.resetGeneration + 1,
               stopRequested: false,
             }
@@ -568,7 +610,11 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             : runtimeState.evalLossHistory,
           rlHistory: mergeRlHistory(
             runtimeState.rlHistory,
-            payload.metric_history?.rl,
+            parseRlHistory(payload.metric_history?.rl),
+          ),
+          trlMetricHistory: mergeTrlHistory(
+            runtimeState.trlMetricHistory,
+            parseTrlHistory(payload.metric_history?.rl),
           ),
         };
       }),
@@ -669,7 +715,8 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               : state.currentEpoch,
           elapsedSeconds: payload.elapsed_seconds,
           etaSeconds: payload.eta_seconds,
-          sessionStartStep: payload.session_start_step ?? state.sessionStartStep,
+          sessionStartStep:
+            payload.session_start_step ?? state.sessionStartStep,
           currentGradNorm,
           currentNumTokens: payload.num_tokens,
           firstStepReceived: state.firstStepReceived || step > 0,
@@ -700,6 +747,14 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             step > 0 && payload.rl_metrics
               ? upsertRlPoint(state.rlHistory, { step, ...payload.rl_metrics })
               : state.rlHistory,
+          trlMetricHistory:
+            step > 0 && payload.trl_metrics
+              ? upsertTrlPoint(
+                  state.trlMetricHistory,
+                  step,
+                  payload.trl_metrics,
+                )
+              : state.trlMetricHistory,
         };
       }),
   }),

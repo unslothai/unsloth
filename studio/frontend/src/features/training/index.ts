@@ -3,6 +3,8 @@
 
 export {
   hasSeparateStreamingEvalSplit,
+  loadYamlTrainingConfig,
+  sftLearningRate,
   useTrainingConfigStore,
 } from "./stores/training-config-store";
 export {
@@ -30,7 +32,7 @@ export {
 } from "./lib/training-methods";
 export { readsOwnColumns } from "./lib/fresh-dataset-check";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
-export { parseRlHistory } from "./lib/training-sse-stream";
+export { parseRlHistory, parseTrlHistory } from "./lib/training-sse-stream";
 export {
   preferenceLossTypes,
   preferenceRequestFrom,
@@ -81,10 +83,51 @@ export type {
 export type {
   RlMetricPoint,
   RlMetrics,
+  TrlMetricPoint,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,
 } from "./types/runtime";
+export {
+  deleteReward,
+  exportReward,
+  importReward,
+  listRewards,
+  previewRewards,
+} from "./api/rewards-api";
+export type { RewardRecord } from "./api/rewards-api";
+export { effectiveSystemPrompt } from "./lib/rl-system-prompt";
+export { previewCell, useRlWorkspaceStore } from "./stores/rl-workspace-store";
+export { rlChartKeys } from "./lib/rl-chart-keys";
+export {
+  RL_IGNORE,
+  RL_REQUIRED_ROLES,
+  RL_ROLES,
+  RL_ROLE_ALIASES,
+  effectiveTrainingObjective,
+  isRlRole,
+  isRlTrainingMethod,
+  joinedPromptColumns,
+  missingRlRoles,
+  rlObjectiveSupported,
+  rlStartMissing,
+  rowWithReference,
+  tryItReferenceColumn,
+  withAddedRewards,
+  withoutDeletedReward,
+  streamingBlockersClearChoice,
+  resolveRlMapping,
+  syncRlMapping,
+} from "./lib/rl-roles";
+export type { RlObjective, RlRole } from "./lib/rl-roles";
+export {
+  formatScore,
+  parseRewardWeight,
+  readRewardHead,
+  ruleTags,
+  summarizeRule,
+} from "./lib/reward-summary";
+export type { RewardSummary, RuleType } from "./lib/reward-summary";
 export type {
   TrainingRunSummary,
   TrainingRunListResponse,
@@ -109,6 +152,7 @@ export {
 } from "./events";
 // lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
+  MAX_GRPO_REWARDS,
   type StartValidationResult,
   validateTrainingConfig,
 } from "./lib/validation";

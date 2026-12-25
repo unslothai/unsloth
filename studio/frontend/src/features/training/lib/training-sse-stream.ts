@@ -6,6 +6,7 @@ import type {
   RlMetricPoint,
   RlMetrics,
   TrainingProgressPayload,
+  TrlMetricPoint,
 } from "../types/runtime";
 
 export type TrainingProgressEventName =
@@ -57,6 +58,29 @@ function normalizeNullableFiniteNumber(value: unknown): number | null {
   return isFiniteNumber(value) ? value : null;
 }
 
+/** `objective` runs log TRL's own keys, which always include a "group/name" one; rl_method runs never do. */
+function isTrlKeyed(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).some((key) => key.includes("/"))
+  );
+}
+
+function parseTrlMetrics(value: unknown): Record<string, number> | null {
+  if (!isTrlKeyed(value)) {
+    return null;
+  }
+  const out: Record<string, number> = {};
+  for (const [key, metric] of Object.entries(value)) {
+    if (key !== "step" && isFiniteNumber(metric)) {
+      out[key] = metric;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseTrainingProgressPayload(
   value: unknown,
 ): TrainingProgressPayload | null {
@@ -99,7 +123,10 @@ function parseTrainingProgressPayload(
     grad_norm: normalizeNullableFiniteNumber(payload.grad_norm),
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
-    rl_metrics: parseRlMetrics(payload.rl_metrics),
+    rl_metrics: isTrlKeyed(payload.rl_metrics)
+      ? null
+      : parseRlMetrics(payload.rl_metrics),
+    trl_metrics: parseTrlMetrics(payload.rl_metrics),
   };
 }
 
@@ -166,9 +193,27 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
         ? (item as { step?: unknown }).step
         : undefined;
     const metrics =
-      isFiniteNumber(step) && step > 0 ? parseRlMetrics(item) : null;
+      isFiniteNumber(step) && step > 0 && !isTrlKeyed(item)
+        ? parseRlMetrics(item)
+        : null;
     if (metrics && isFiniteNumber(step)) {
       byStep.set(step, { step, ...metrics });
+    }
+  }
+  return [...byStep.values()].sort((a, b) => a.step - b.step);
+}
+
+/** The `objective` run points of the same history, by step. */
+export function parseTrlHistory(value: unknown): TrlMetricPoint[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const byStep = new Map<number, TrlMetricPoint>();
+  for (const item of value) {
+    const values = parseTrlMetrics(item);
+    const step = values ? (item as { step?: unknown }).step : undefined;
+    if (values && isFiniteNumber(step) && step > 0) {
+      byStep.set(step, { step, values });
     }
   }
   return [...byStep.values()].sort((a, b) => a.step - b.step);
