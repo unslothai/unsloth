@@ -1624,11 +1624,10 @@ def _trainable_bytes(model, device):
 
 
 def settle_tight_gguf_int8(model, can_retry):
-    """First training step: int8 with less room, for a trainer that can run a failed step again (_retry_step_on_oom)."""
     if model is None:
         return 0
     roots = _gguf_int8_roots(model)
-    # Swapped layers: the micro-batches of an accumulated step can run interleaved, which has no second try.
+    # Swapped layers: an accumulated step's micro-batches can interleave, so there is no second try.
     can_retry = can_retry and getattr(model, "_unsloth_block_swap", None) is None
     if not can_retry and any([r.__dict__.pop(_GGUF_INT8_TIGHT_OK, False) for r in roots]):
         bases = automatic_gguf_int8_bases(model)
@@ -1757,8 +1756,7 @@ def prepare_gguf_int8(model):
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         needed = nbytes + peak[device] + margin
-        # The packed blocks leave for host RAM once every layer has its codes. A second set of trainable gradients,
-        # filled while a step accumulates (_set_grads_aside), must fit too.
+        # Blocks leaving for host RAM are not counted; a second set of trainable grads (_set_grads_aside) must fit.
         tight = max(
             nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
             nbytes - leaving.get(device, 0) + margin + _trainable_bytes(model, device),

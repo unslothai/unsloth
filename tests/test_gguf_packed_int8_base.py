@@ -1930,7 +1930,6 @@ def test_one_byte_less_keeps_the_packed_blocks(monkeypatch, fake):
 
 @pytest.mark.parametrize("short, prepared", [(0, 1), (1, 0)])
 def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepared):
-    # Accumulation sets the earlier gradients aside, so the LoRA's gradients can be on the card twice.
     size = 1 << 14
     model, base = _tight(monkeypatch, short = short - 4 * size)
     monkeypatch.setattr(
@@ -1946,7 +1945,6 @@ def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepar
 
 @pytest.mark.parametrize("trainer", ["SFTTrainer", "GRPOTrainer"])
 def test_memory_freed_before_training_keeps_every_layer_on_int8(monkeypatch, fake, trainer, capsys):
-    """Tight when the LoRA was added, then generate() and room to spare: the first step must not prepare again."""
     model, first = _tight(monkeypatch)
     bases = [first, _packed_linear(prepared = False), _packed_linear(prepared = False)]
     model.extend([_Lora(b) for b in bases[1:]])
@@ -1958,7 +1956,6 @@ def test_memory_freed_before_training_keeps_every_layer_on_int8(monkeypatch, fak
     _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
     assert gp.prepare_gguf_int8(model) == 3
     held = [b.__dict__["_unsloth_gguf_int8_codes"] for b in bases]
-    # What prepare_gguf_int8 sees on a card once the blocks are in host RAM.
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: "weight not on a CUDA device")
     capsys.readouterr()
     _first_step(_trainer(model, trainer))
@@ -2012,7 +2009,6 @@ def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, cap
     run = _utils._retry_step_on_oom(step)
     trainer = _trainer(model, mode if mode == "GRPOTrainer" else "SFTTrainer")
     if mode != "auto":
-        # int8 was asked for, or the step generates and cannot run twice: the error reaches the user.
         with pytest.raises(torch.cuda.OutOfMemoryError):
             run(trainer, model, {})
         assert seen == [True] and "_unsloth_gguf_int8_codes" in base.__dict__

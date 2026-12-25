@@ -15704,7 +15704,6 @@ def _gguf_int8_can_leave(trainer):
 
 
 def _set_grads_aside(trainer, marks):
-    """Earlier gradients are set aside, so an OOM in a micro-batch that adds to them drops only its partial sum."""
     if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
         return None
     held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
