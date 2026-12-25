@@ -7126,7 +7126,8 @@ def list_changed_chat_messages_for_threads(
     *,
     include_metadata: bool = True,
 ) -> tuple[dict[str, str], list[str], list[dict]]:
-    """Revisions, changed ids and their messages in one read transaction: no write splits them."""
+    """(revision of each thread that exists, ids not at their known revision, those ids' messages),
+    from one read transaction, so no write can land between a revision and its messages."""
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     revisions: dict[str, str] = {}
     conn = get_connection()

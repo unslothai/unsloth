@@ -148,7 +148,8 @@ interface ItemText {
   userSearchText: string;
 }
 
-// Chars, not bytes: V8 needs 1 byte per char, 2 with any non-Latin one.
+// Kept behind a closed dialog for RECENT_ITEM_TEXTS_MS: half of it makes a long history's next open
+// about twice as slow. In chars: V8 needs 1 byte per char, 2 with any non-Latin one.
 const MAX_RECENT_ITEM_TEXT_CHARS = 16_000_000;
 const RECENT_ITEM_TEXTS_MS = 10 * 60_000;
 

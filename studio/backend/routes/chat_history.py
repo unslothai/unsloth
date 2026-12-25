@@ -2537,7 +2537,10 @@ def _search_view_message(message: dict) -> dict:
 def batch_thread_messages(
     payload: ChatMessagesBatchRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """With knownRevisions, unchanged threads get no list at all, not even an empty one."""
+    """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists.
+
+    With knownRevisions the answer also has "revisions" (of the threads that exist), and threads still
+    at their known revision have no list."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
     revisions = None
