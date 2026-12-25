@@ -79,7 +79,9 @@ def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
         ("gfx1151", True),
         ("gfx1100", False),
         ("gfx942", False),
-        ("gfx1201", False),
+        ("gfx1200", True),
+        ("gfx1201", True),
+        ("gfx1030", False),
     ):
         runtime.setattr(
             torch.cuda,
