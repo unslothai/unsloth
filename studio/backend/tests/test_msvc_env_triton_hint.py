@@ -194,12 +194,13 @@ def _fast_path_needs_pass(
     *,
     arm64 = False,
     offline = False,
+    helper = "found",
 ):
     """Run setup.ps1's Test-TritonWindowsPairingNeedsPass in pwsh against a stubbed metadata probe."""
     triton = triton_versions[0] if len(triton_versions) == 1 else ""
     stubs = (
         "function Invoke-BoundedPythonProbe { param([string]$PythonExe, [string]$Code)\n"
-        f'  [pscustomobject]@{{ Ok = $true; Output = "TORCH={torch_version}`nTRITONWIN={triton}`n" }} }}\n'
+        f'  [pscustomobject]@{{ Ok = $true; Output = "TORCH={torch_version}`nTRITONWIN={triton}`nTRITONHELPER={helper}`n" }} }}\n'
         f"function Test-WinArm64Venv {{ return ${str(arm64).lower()} }}\n"
         f"function Test-UvOfflineRequested {{ return ${str(offline).lower()} }}\n"
         'function substep { param($m, $c) Write-Host "SUBSTEP: $m" }\n'
@@ -276,6 +277,14 @@ def test_fast_path_pairing_uses_the_windows_on_arm_floor_and_bound():
 @_SKIP_NO_PWSH
 def test_fast_path_pairing_waits_when_offline():
     assert _fast_path_needs_pass("2.15.0+cu130", ["3.6.0.post25"], offline = True) is False
+
+
+@_SKIP_NO_PWSH
+def test_fast_path_forces_a_pass_for_a_missing_signed_helper():
+    current = ("2.14.0+cu130", ["3.8.0.post29"])
+    assert _fast_path_needs_pass(*current, helper = "missing") is True
+    assert _fast_path_needs_pass(*current, helper = "missing", offline = True) is False
+    assert _fast_path_needs_pass("2.14.0+cu130", [], helper = "missing") is False
 
 
 def test_fast_path_runs_the_pairing_escape_after_its_definitions():

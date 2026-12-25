@@ -7921,7 +7921,8 @@ function Get-TritonWindowsPairing {
     # that branch); zero or several triton-windows records are unknown, else a wheel-less install forces every run.
     $code = "import importlib.metadata as m; print('TORCH=' + m.version('torch')); " +
         "vs = [d.version for d in m.distributions(name='triton-windows') if d.version]; " +
-        "print('TRITONWIN=' + (vs[0] if len(vs) == 1 else ''))"
+        "print('TRITONWIN=' + (vs[0] if len(vs) == 1 else '')); " +
+        "print('TRITONHELPER=' + ('found' if any(m.distributions(name='unsloth-triton-helper')) else 'missing'))"
     $probe = Invoke-BoundedPythonProbe -PythonExe "python" -Code $code
     $torch = if ($probe.Ok -and $probe.Output -match '(?m)^TORCH=(\S+)\s*$') { $Matches[1] } else { "" }
     $triton = if ($probe.Ok -and $probe.Output -match '(?m)^TRITONWIN=(\S+)\s*$') { $Matches[1] } else { "" }
@@ -7931,12 +7932,18 @@ function Get-TritonWindowsPairing {
         $spec = Get-TritonWindowsSpec -TorchVersion $torch -WinArm64 ([bool](Test-WinArm64Venv))
         $inSpec = Test-TritonWindowsVersionInSpec -Version $triton -Spec $spec
     }
-    return @{ Torch = $torch; Triton = $triton; Spec = $spec; Stale = [bool]($null -ne $inSpec -and -not $inSpec) }
+    $noHelper = [bool]($triton -and $probe.Output -match '(?m)^TRITONHELPER=missing\s*$')
+    return @{ Torch = $torch; Triton = $triton; Spec = $spec; Stale = [bool]($null -ne $inSpec -and -not $inSpec); NoHelper = $noHelper }
 }
 
 function Test-TritonWindowsPairingNeedsPass {
     $pair = Get-TritonWindowsPairing
-    if (-not $pair.Stale) { return $false }
+    if (-not $pair.Stale) {
+        # Without the signed helper Triton builds its own file, which Smart App Control can refuse.
+        if (-not $pair.NoHelper -or $script:OfflineFastPath -or (Test-UvOfflineRequested)) { return $false }
+        substep "the signed Triton helper is not installed -- forcing dependency pass to add it..." "Cyan"
+        return $true
+    }
     if ($script:OfflineFastPath -or (Test-UvOfflineRequested)) {
         substep "triton-windows $($pair.Triton) does not pair with torch $($pair.Torch) but UV_OFFLINE is set -- left for the next online update" "Yellow"
         return $false
