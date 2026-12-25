@@ -1507,8 +1507,13 @@ def _dense_state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
-def _dense_state_dict(model, state_dict):
-    """A copy of `state_dict` whose packed on-the-fly entries are replaced by the dense tensors they decode to."""
+def _dense_state_dict(
+    model,
+    state_dict,
+    dtype = None,
+):
+    """A copy of `state_dict` whose packed on-the-fly entries are replaced by the dense tensors they decode to,
+    in `dtype` (default: the model's own)."""
     out = dict(state_dict)
     for name, module in model.named_modules():
         prefix = name + "." if name else ""
@@ -1517,7 +1522,8 @@ def _dense_state_dict(model, state_dict):
                 continue
             # Decode the caller's tensors, not the live module's: the dict may be a snapshot or a gathered copy.
             given = types.SimpleNamespace(
-                _unsloth_nvfp4_dtype = getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
+                _unsloth_nvfp4_dtype = dtype
+                or getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
             )
             for key in _PACKED_KEYS:
                 value = out.pop(prefix + key, None)
@@ -1529,7 +1535,9 @@ def _dense_state_dict(model, state_dict):
                 value = out.get(prefix + stack)
                 if _is_packed_stack(value):
                     with torch.no_grad():
-                        out[prefix + stack] = value.dequantize().to("cpu")
+                        # An already decoded stack is a plain tensor, whose dequantize() takes no dtype.
+                        dense = value.dequantize(dtype = dtype) if dtype else value.dequantize()
+                        out[prefix + stack] = dense.to("cpu")
     return out
 
 
