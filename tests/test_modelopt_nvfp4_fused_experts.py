@@ -136,6 +136,22 @@ def test_every_weight_is_the_checkpoints(checkpoint, monkeypatch, packed):
     assert torch.allclose(got, right, atol = 2e-2)
 
 
+def test_a_saved_copy_holds_the_same_weights_in_16_bit(checkpoint, tmp_path):
+    path, want = checkpoint
+    model, _ = _load(path)
+    saved = str(tmp_path / "saved")
+    model.save_pretrained(saved)
+    again, info = transformers.MuseSparkForConditionalGeneration.from_pretrained(
+        saved, dtype = torch.bfloat16, output_loading_info = True
+    )
+    assert not any(info[k] for k in ("missing_keys", "unexpected_keys", "mismatched_keys")), info
+    assert getattr(again.config, "quantization_config", None) is None
+    got = again.state_dict()
+    for name, value in want.items():
+        off = (got[name].float() - value.float()).abs()
+        assert (off <= value.float().abs() * 2**-7).all(), name
+
+
 def test_scales_of_another_shape_are_not_guessed(checkpoint):
     path, _ = checkpoint
     file = os.path.join(path, "model.safetensors")
