@@ -3851,7 +3851,6 @@ def _cached_caption(spec, pcache, cap):
 
 
 def _cached_captions(spec, pcache, captions):
-    """Every caption's entry, or None on the first miss: nothing read so far may stay in RAM beside the encoder load."""
     entries = []
     for cap in captions:
         entry = _cached_caption(spec, pcache, cap)
@@ -3915,8 +3914,6 @@ def _load_conditioning(
     pcache,
     reopen = None,
 ):
-    """(pipe, vae, None), or (None, vae, embeddings) when every text is cached. ``reopen``: the cache is re-keyed after
-    the load, so the texts must still be cached."""
     load_vae = getattr(spec, "load_vae", None)
     if load_vae is not None and pcache is not None:
         embeds = _cached_captions(spec, pcache, texts)
