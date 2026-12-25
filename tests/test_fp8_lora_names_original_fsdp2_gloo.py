@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""An FSDP2 save of a LoRA trained with `load_in_fp8` names the original model too (two gloo ranks on the CPU). FSDP2,
-tensor, expert and pipeline parallel saves all write the adapter through PeftModel.save_pretrained."""
 
 import json
 import os

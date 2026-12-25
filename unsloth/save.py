@@ -6435,7 +6435,6 @@ def _move_aside_lora_adapter(save_directory):
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
-    # Sidecars a reload of the adapter reads: the GGUF or FP8 base record and a trained MTP head.
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,

@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""`load_in_fp8` trains a LoRA on a temporary FP8 copy of the model. The saved adapter must name the original model, or
-it loads on no other machine and not after the temp folder is emptied; unsloth_base_precision.json beside it says how the base was
-converted. Adapters saved before that load through the copy's record, or stop with the fix. The copies here are plain
-tiny checkpoints: no FP8 hardware, no download."""
 
 from __future__ import annotations
 
@@ -78,7 +74,6 @@ def test_a_saved_adapter_names_the_original(tmp_path, revision):
     model.save_pretrained(tmp_path / "lora")
     _check(tmp_path / "lora", copy, revision)
     assert "base_model: org/tiny" in (tmp_path / "lora" / "README.md").read_text()
-    # save_pretrained_merged finds the 16-bit weights and their revision through the copy.
     assert model.config._name_or_path == copy
 
 
@@ -138,7 +133,6 @@ def _train(
         use_cpu = True,
     )
     trainer = Trainer(model = model, args = args, train_dataset = rows)
-    # Trainer's own loop: Unsloth replaces it on the class for GPU models.
     trainer.train(resume_from_checkpoint = resume)
     return trainer
 
@@ -156,8 +150,7 @@ def test_checkpoints_name_the_original_and_resume(tmp_path):
 
 @pytest.fixture
 def no_hub(monkeypatch):
-    """A push that is not faked completely would create a repository as the user who runs the tests: no login, offline, an
-    address nobody answers, and every connection is refused and counted."""
+    """Stops a push from creating a repo as the test user: no token, offline, and every connect refused and counted."""
     import socket
 
     import huggingface_hub
@@ -207,7 +200,6 @@ def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatc
 
 
 def test_the_hub_accepts_the_saved_model_card(tmp_path):
-    """It refuses a card whose base_model is no repo id, and with it the upload of the folder."""
     from huggingface_hub import ModelCard
     from huggingface_hub.utils import validate_repo_id
 
@@ -278,7 +270,7 @@ def test_a_plain_adapter_is_untouched_and_replaces_an_old_note(tmp_path):
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab",
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-rev-v1_0-0123456789ab-text-only",
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-text-only-own-names",
-        "/tmp/tiny-fp8-row",  # before the per-user folder
+        "/tmp/tiny-fp8-row",
         "C:\\Users\\me\\AppData\\Local\\unsloth\\fp8-cache\\tiny-fp8-row-0123456789ab",
     ],
 )
@@ -380,7 +372,7 @@ def test_a_reload_in_another_precision_says_how_to_get_fp8(monkeypatch, tmp_path
     _tiny(base)
     adapter = _saved(tmp_path, base, {"load_in_fp8": True, "model_name": base, "revision": None})
 
-    def stop(name, *_a, **_k):  # right after the base is chosen
+    def stop(name, *_a, **_k):
         if name == base:
             raise _Reached()
         return False

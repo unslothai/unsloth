@@ -3514,14 +3514,11 @@ def _adapter_fp8_source(
     cache_dir = None,
     local_files_only = False,
 ):
-    """{"load_in_fp8", "model_name", "revision"} when the adapter was trained on a base `load_in_fp8` converted, else
-    None. An adapter that still names the temporary copy is pointed at the original."""
     named = peft_config.base_model_name_or_path
     source = resolve_adapter_fp8_base(adapter_name, named)
     if source is not None:
         peft_config.base_model_name_or_path = source["model_name"]
         return source
-    # A Hub adapter only costs the extra request when FP8 is asked for.
     if load_in_fp8 == False and not os.path.isdir(adapter_name):
         return None
     from .._gguf_load import _adapter_config

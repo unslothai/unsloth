@@ -349,8 +349,6 @@ def _adapter_base_in_fp8(
     token = None,
     trust_remote_code = False,
 ):
-    """`load_in_fp8` for the base of an adapter, as for a model loaded by name: (FP8 copy, mode), or (mapped, None)
-    when nothing is converted."""
     revision = (source or {}).get("revision")
     if load_in_fp8 == False:
         if source is not None and _first_fp8_notice_of_this_load(base):

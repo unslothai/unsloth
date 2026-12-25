@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The base a `load_in_fp8` LoRA names. Unsloth converts a 16-bit model into a temporary FP8 copy and trains on that
-copy, so without this a saved adapter named the copy's folder and only loaded on the same machine, until the folder was
-emptied. Saved adapters name the original model, and ADAPTER_BASE_RECORD beside them says how it was converted."""
 
 import functools
 import hashlib
@@ -20,17 +17,14 @@ __all__ = [
     "resolve_adapter_fp8_base",
 ]
 
-# Inside the FP8 copy: {"model_name", "revision"} of the 16-bit model.
 FP8_SOURCE_FILE = "unsloth_fp8_source.json"
-# Beside a saved adapter: {"load_in_fp8": true (per row) | "block", "model_name", "revision"}, the values to pass to
-# from_pretrained. Unsloth Studio also writes {"load_in_4bit": "nvfp4" | "mxfp4", ...}, which nothing here reads.
-# A separate file, because PEFT warns about unknown keys inside adapter_config.json.
+# Beside a saved adapter: {"load_in_fp8": true (per row) | "block", "model_name", "revision"}, for from_pretrained.
+# Own file: PEFT warns on unknown keys in adapter_config.json. Unsloth Studio's load_in_4bit records here are not read.
 ADAPTER_BASE_RECORD = "unsloth_base_precision.json"
 
 _MODEL_ATTR = "_unsloth_fp8_source"
 _MARK = "_unsloth_adapter_fp8_record"
-# <name>-fp8-<mode>[-<hash>][-rev-<revision>][-text-only[-<kind>]], as _offline_quantize_to_fp8 names its copies (the hash came
-# with the per-user folder; older copies sit in the temp folder itself).
+# Names from _offline_quantize_to_fp8; the hash is missing from copies older than the per-user folder.
 _COPY_NAME = re.compile(
     r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-text-only[a-z-]*)?$"
 )
@@ -70,7 +64,6 @@ def fp8_copy_source(path):
     }
 
 
-# Publishers to try besides the models in the Hub cache; the hash in the copy's name decides.
 _PUBLISHERS = (
     "unsloth Qwen google meta-llama mistralai microsoft openai deepseek-ai zai-org ibm-granite HuggingFaceTB nvidia "
     "allenai LiquidAI tiiuae moonshotai"
@@ -78,7 +71,6 @@ _PUBLISHERS = (
 
 
 def _converted_model(copy):
-    """The Hub model a copy that is gone was made from: its name holds a hash of the model's full name."""
     name = copy["name"]
     found = [name] + [f"{publisher}/{name}" for publisher in _PUBLISHERS]
     try:
@@ -96,8 +88,6 @@ def _converted_model(copy):
 
 
 def resolve_adapter_fp8_base(adapter_name, base):
-    """fp8_copy_source of the base an adapter names, when that base is a temporary FP8 copy (adapters saved before the
-    original was named), else None. Raises when the copy is gone: nothing else says which model it was."""
     source = fp8_copy_source(base)
     if source is not None or not isinstance(base, str) or os.path.exists(base):
         return source
@@ -121,7 +111,6 @@ def resolve_adapter_fp8_base(adapter_name, base):
 
 
 def record_fp8_source(model, loaded_from):
-    """After a load from an FP8 copy: remember the original on the model, so every adapter saved from it names it."""
     source = fp8_copy_source(loaded_from)
     if source is None:
         return
@@ -130,7 +119,6 @@ def record_fp8_source(model, loaded_from):
 
 
 def point_adapters_at_original(model, source):
-    """Name the original model in each adapter config of `model` that names its FP8 copy, or no base yet."""
     if not source:
         return
     _install()
@@ -144,7 +132,6 @@ def point_adapters_at_original(model, source):
 
 
 def original_model_name(model, name):
-    """`name`, or the model it was converted from when `name` is the FP8 copy `model` was loaded from."""
     source = getattr(model, _MODEL_ATTR, None)
     return source["model_name"] if source and name == source["copy"] else name
 
@@ -162,8 +149,7 @@ def _name_original_in_card(folder, source):
 
 
 def _install():
-    """Idempotent. On the class: push_to_hub, save_lora, checkpoints, GGUF LoRA exports and the sharded saves all
-    write their adapter through PeftModel.save_pretrained."""
+    """Idempotent. On the class: push, checkpoints, GGUF and sharded saves all go through PeftModel.save_pretrained."""
     from peft import PeftModel
 
     save = PeftModel.save_pretrained
