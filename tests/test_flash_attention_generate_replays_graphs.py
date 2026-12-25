@@ -4,6 +4,7 @@
 """generate() of a model that loaded on flash attention runs its text decoder on SDPA where CUDA graphs then replay the
 decode steps, and leaves the model as it found it. No flash attention or GPU needed: the attention is only a name here."""
 
+import threading
 import types
 
 import pytest
@@ -131,6 +132,52 @@ def test_a_vision_tower_keeps_its_attention(graphs):
     assert {c._attn_implementation for c in vision._iter_attention_configs(config)} == {
         "flash_attention_2"
     }
+
+
+@pytest.mark.parametrize("first", [32, 8], ids = ["on sdpa", "on flash attention"])
+def test_a_second_thread_waits_for_its_turn(monkeypatch, first):
+    monkeypatch.delenv("UNSLOTH_FLASH_ATTENTION_GENERATE", raising = False)
+    monkeypatch.setattr(G, "ENABLED", True)
+    monkeypatch.setattr(GG, "would_replay", lambda m, a, kwargs, i: kwargs["max_new_tokens"] == 32)
+    seen, model = {}, _granite()
+    _name(model.config, "flash_attention_2")
+    _ready(model, [])
+    running, go = threading.Event(), threading.Event()
+
+    def generate(self, *args, **kwargs):
+        n = kwargs["max_new_tokens"]
+        before = self.config._attn_implementation
+        if n == first:
+            # A nested call of the same thread does not wait.
+            self.generate(input_ids = IDS, max_new_tokens = 4)
+            running.set()
+            assert go.wait(30)
+        seen[n] = (before, self.config._attn_implementation)
+        if n == first:
+            raise ValueError("stop")
+
+    model._old_generate = types.MethodType(generate, model)
+
+    def call(n):
+        try:
+            model.generate(input_ids = IDS, max_new_tokens = n)
+        except ValueError:
+            pass
+
+    second = 40 - first
+    threads = [threading.Thread(target = call, args = (n,), daemon = True) for n in (first, second)]
+    threads[0].start()
+    assert running.wait(30)
+    threads[1].start()
+    threads[1].join(0.3)
+    waited = threads[1].is_alive() and second not in seen
+    go.set()
+    for thread in threads:
+        thread.join(30)
+    assert waited and not any(thread.is_alive() for thread in threads)
+    assert seen[32] == ("sdpa",) * 2 and seen[8] == ("flash_attention_2",) * 2
+    assert model.config._attn_implementation == "flash_attention_2"
+    assert not vision._FLASH_GENERATE_TURNS
 
 
 def test_would_replay_reads_the_call(monkeypatch):

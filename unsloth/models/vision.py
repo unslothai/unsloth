@@ -2306,7 +2306,57 @@ class _NonFlexGenerate:
 # Flash attention builds no mask for a static cache's empty slots, so its models decode on a growing cache, without
 # CUDA graphs. "1" keeps them there.
 _FLASH_GENERATE_ENV_VAR = "UNSLOTH_FLASH_ATTENTION_GENERATE"
-_FLASH_GENERATE_LOCKS = _ModelMap()
+_FLASH_GENERATE_TURNS = {}
+
+
+class _FlashGenerateTurn:
+    """One thread at a time generates on a config _SdpaGenerate may switch: a switch under another thread's call would
+    put flash attention on its static cache, or SDPA on its unmasked steps."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def __enter__(self):
+        with _FLEX_GENERATE_LOCK:
+            self.turn = _FLASH_GENERATE_TURNS.setdefault(
+                id(self.config), types.SimpleNamespace(lock = threading.Lock(), calls = 0, owner = None)
+            )
+            self.turn.calls += 1
+        try:
+            self.turn.lock.acquire()
+        except BaseException:
+            self._leave()
+            raise
+        self.turn.owner = threading.get_ident()
+        return self
+
+    def _leave(self):
+        with _FLEX_GENERATE_LOCK:
+            self.turn.calls -= 1
+            if self.turn.calls == 0:
+                _FLASH_GENERATE_TURNS.pop(id(self.config), None)
+
+    def __exit__(self, *exc):
+        self.turn.owner = None
+        self.turn.lock.release()
+        self._leave()
+        return False
+
+
+def _flash_generate_turn(model):
+    """The turn this generate call has to take first, or None."""
+    config = getattr(model, "config", None)
+    with _FLEX_GENERATE_LOCK:
+        # Under the lock: a config is only switched while its turn is listed, so an unlisted one reads true.
+        turn = _FLASH_GENERATE_TURNS.get(id(config))
+        if turn is not None:
+            return None if turn.owner == threading.get_ident() else _FlashGenerateTurn(config)
+        if config is None or not _uses_flash_attention_for_generation(config):
+            return None
+    if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
+        return None
+    with _decode_graphs.generate_scope():
+        return _FlashGenerateTurn(config) if _decode_graphs.enabled() else None
 
 
 class _SdpaGenerate:
@@ -2316,14 +2366,6 @@ class _SdpaGenerate:
         self.model, self.configs, self.saved = model, configs, None
 
     def __enter__(self):
-        base = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
-        with _FLEX_GENERATE_LOCK:
-            self.lock = _FLASH_GENERATE_LOCKS.get(base)
-            if self.lock is None:
-                self.lock = threading.RLock()
-                _FLASH_GENERATE_LOCKS.set(base, self.lock)
-        self.lock.acquire()
-        # Parents first: the transformers setter also writes sub-configs.
         self.saved = [
             (c, field, _config_get(c, field, None))
             for c in _iter_attention_configs(self.model.config)
@@ -2331,20 +2373,21 @@ class _SdpaGenerate:
             if _config_get(c, field, None) is not None
         ]
         text = {id(c) for c in self.configs}
-        # A parent's setter writes its children, so the text configs come last.
-        for c, field, value in self.saved:
-            if id(c) not in text:
-                _config_set(c, field, value)
-        for c in self.configs:
-            _config_set(c, "_attn_implementation", "sdpa")
+        try:
+            # A parent's setter writes its children, so the text configs come last.
+            for c, field, value in self.saved:
+                if id(c) not in text:
+                    _config_set(c, field, value)
+            for c in self.configs:
+                _config_set(c, "_attn_implementation", "sdpa")
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *exc):
-        try:
-            for c, field, value in self.saved:
-                _config_set(c, field, value)
-        finally:
-            self.lock.release()
+        for c, field, value in self.saved:
+            _config_set(c, field, value)
         return False
 
 
@@ -2837,6 +2880,13 @@ def _clear_generation_caches(model):
 
 
 def unsloth_base_fast_generate(self, *args, **kwargs):
+    # Guarded: tests exec this function alone.
+    _turn = globals().get("_flash_generate_turn")
+    _turn = _turn and _turn(self)
+    if _turn:
+        with _turn:
+            return unsloth_base_fast_generate(self, *args, **kwargs)
+
     if len(args) != 0:
         input_ids = args[0]
     elif "input_ids" in kwargs:
@@ -2976,7 +3026,6 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
-        # Guarded: tests exec this function alone.
         _on_sdpa = globals().get("_sdpa_generate_for_graphs")
         _on_sdpa = _on_sdpa and _on_sdpa(self, args, kwargs, input_ids)
         if _on_sdpa:
