@@ -1929,7 +1929,7 @@ class ToolLoopController:
         if not (stale_search or failed or decision.waited):
             result_text = self._note_same_content(decision, result_text)
         elif not stale_search and outcome not in self._outcomes:
-            self._same_contents = self._same_content = 1
+            self._contents.clear()
         if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = self._nothing_new = 0
@@ -2034,7 +2034,7 @@ class ToolLoopController:
         output = hash(body) if decision.output is None else decision.output
         if len(body) < _CONTENT_CHARS:
             if (decision.key, output) not in self._outcomes:
-                self._same_contents = self._same_content = 1
+                self._contents.clear()
             return text
         before = next((key for key, seen in reversed(self._contents) if seen == output), None)
         in_a_row = bool(self._contents) and self._contents[-1][1] == output
