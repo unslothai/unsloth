@@ -351,7 +351,7 @@ def _adapter_base_in_fp8(
 ):
     revision = (source or {}).get("revision")
     if load_in_fp8 == False:
-        if source is not None and _first_fp8_notice_of_this_load(base):
+        if (source or {}).get("load_in_fp8") and _first_fp8_notice_of_this_load(base):
             pinned = f" at revision `{revision}`" if revision is not None else ""
             print(
                 f"Unsloth: this LoRA was trained on `{base}`{pinned} converted to FP8. To load it the same way, pass "

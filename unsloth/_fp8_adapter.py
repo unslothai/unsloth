@@ -125,6 +125,10 @@ def point_adapters_at_original(model, source):
     if not source:
         return
     _install()
+    if source["revision"] is not None and getattr(model, _MODEL_ATTR, None) is None:
+        # Loaded without FP8: the next save keeps the pin.
+        kept = {"model_name": source["model_name"], "revision": source["revision"]}
+        setattr(model, _MODEL_ATTR, {"load_in_fp8": False, **kept})
     if not source.get("copy"):
         return
     for config in (getattr(model, "peft_config", None) or {}).values():
@@ -136,7 +140,7 @@ def point_adapters_at_original(model, source):
 
 def original_model_name(model, name):
     source = getattr(model, _MODEL_ATTR, None)
-    return source["model_name"] if source and name == source["copy"] else name
+    return source["model_name"] if source and name == source.get("copy") else name
 
 
 def _name_original_in_card(folder, source):
@@ -180,7 +184,7 @@ def _install():
             elif os.path.isfile(os.path.join(folder, "adapter_config.json")):
                 with open(record, "w", encoding = "utf-8") as f:
                     json.dump({k: v for k, v in source.items() if k != "copy"}, f, indent = 1)
-        if source is not None:
+        if source is not None and source.get("copy"):
             _name_original_in_card(os.fspath(save_directory), source)
         return out
 

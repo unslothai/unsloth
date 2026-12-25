@@ -473,3 +473,29 @@ def test_the_pin_is_dropped_where_the_weights_do_not_have_it():
     assert pin("/tmp/copy", mode = "row") is None
     assert pin("org/tiny", vllm = True) is None
     assert loader._adapter_base_revision(None, None, "a", "a", False, False) is None
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_pinned_adapter_saved_after_a_4bit_load_keeps_the_pin(tmp_path, older):
+    from peft import LoraConfig, PeftConfig, get_peft_model
+    from transformers import LlamaForCausalLM
+
+    from unsloth.models.loader_utils import _adapter_fp8_source
+
+    note = {"load_in_fp8": True, "model_name": "org/tiny", "revision": "v1.0"}
+    copy = _copy(tmp_path, "v1.0")
+    folder = _saved(tmp_path, copy) if older else _saved(tmp_path, "org/tiny", note)
+    plain = tmp_path / "plain"
+    _tiny(plain)
+    config = LoraConfig(r = 2, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    for _ in range(2):
+        saved = PeftConfig.from_pretrained(folder)
+        source = _adapter_fp8_source(folder, saved, False)
+        assert source["revision"] == "v1.0"
+        model = get_peft_model(LlamaForCausalLM.from_pretrained(plain), config)
+        model.peft_config["default"].base_model_name_or_path = copy if older else "org/tiny"
+        fp8.point_adapters_at_original(model, source)
+        folder, older = str(tmp_path / "again"), False
+        model.save_pretrained(folder)
+        with open(os.path.join(folder, fp8.ADAPTER_BASE_RECORD), encoding = "utf-8") as f:
+            assert json.load(f) == {**note, "load_in_fp8": False}

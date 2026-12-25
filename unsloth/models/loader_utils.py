@@ -3534,10 +3534,10 @@ def _adapter_fp8_source(
     if (
         not record
         or record.get("model_name") != named
-        or record.get("load_in_fp8") not in (True, "block")
+        or record.get("load_in_fp8") not in (True, False, "block")
     ):
         return None
-    return record
+    return {"revision": None, **record}
 
 
 def _drop_fp8_dequantize_conversions(model):
