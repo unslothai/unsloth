@@ -87,7 +87,7 @@ def test_only_the_measured_launch_gets_more_context(tmp_path):
     longer = {
         "desktop": card(23851),
         "headless": card(24163),
-        # Without the compact indexer, this longer context once cost the 2048 micro-batch its reserve.
+        # Priced in the context walk, this one lost the 2048 micro-batch and its reserve.
         "free24228": card(24228),
         "one_slot": card(23576, n_parallel = 1),
     }
