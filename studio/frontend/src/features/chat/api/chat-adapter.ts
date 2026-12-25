@@ -43,6 +43,7 @@ import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
+import { type MessageWithFiles, addNamedLines } from "../named-lines";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
@@ -373,6 +374,7 @@ import {
   reconcilePersistedGpuIds,
   resolveSpeculativeSettingsForLoad,
   persistGpuMemoryModeOnLoad,
+  localPreserveThinkingField,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   saveSpeculativeType,
@@ -776,6 +778,7 @@ type OpenAIStreamAdapterOptions = {
   toolScope?: string;
   side?: {
     context: () => { role: "user" | "assistant"; content: string }[];
+    messages: () => readonly MessageWithFiles[];
     chat: () => string;
   };
 };
@@ -2554,6 +2557,7 @@ export async function buildLocalTokenCountHistory(
     uncapped: compactingLlamaCppChat(runtimeState),
   });
   const survivingMessages = pruneOutboundHistory(messages, true);
+  addNamedLines(survivingMessages);
   if (!localTargetReadsImages(runtimeState)) omitEarlierImages(survivingMessages);
   // Counted as it would be sent, so a character chat's meter includes the cards.
   const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
@@ -2608,8 +2612,6 @@ export function buildLocalTokenCountReasoning(
     reasoningEffort,
     reasoningEffortLevels,
     reasoningEffortDefault,
-    supportsPreserveThinking,
-    preserveThinking,
   } = state;
   // Same clamp the request build applies: a level the loaded template does not offer is dropped by the backend.
   const localReasoningEffort = clampReasoningEffortToLevels(
@@ -2629,9 +2631,7 @@ export function buildLocalTokenCountReasoning(
             : {}
           : { enable_thinking: reasoningEnabled }
       : {}),
-    ...(supportsPreserveThinking
-      ? { preserve_thinking: preserveThinking }
-      : {}),
+    ...localPreserveThinkingField(state),
   };
 }
 
@@ -5197,6 +5197,7 @@ export function createOpenAIStreamAdapter(
           ? useChatRuntimeStore.getState().activeProjectId
           : undefined;
       const sideContext = options.side?.context() ?? [];
+      const mainMessages = options.side?.messages() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6059,6 +6060,7 @@ export function createOpenAIStreamAdapter(
         externalProvider?.baseUrl,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      addNamedLines(survivingMessages, mainMessages);
       const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
       // A character chat sends its own prompt: the cast's cards, the persona and the scene.
       const characterRun = await prepareCharacterRun({
@@ -7300,9 +7302,7 @@ export function createOpenAIStreamAdapter(
         ? undefined
         : contextUsageReasoningKey({
             ...localReasoningFields,
-            ...(runtime.supportsPreserveThinking
-              ? { preserve_thinking: runtime.preserveThinking }
-              : {}),
+            ...localPreserveThinkingField(runtime),
           });
       // Decided before the continuation yield below, which an abort during load saves as is.
       // A carried thought is reasoning whatever this request's thinking setting says.
@@ -7499,7 +7499,6 @@ export function createOpenAIStreamAdapter(
           runSignal.addEventListener("abort", onAbortCancel, { once: true });
         }
 
-        const { supportsPreserveThinking, preserveThinking } = runtime;
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
@@ -7970,9 +7969,7 @@ export function createOpenAIStreamAdapter(
             ...userMessageIdField,
             ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
             ...localReasoningFields,
-            ...(supportsPreserveThinking
-              ? { preserve_thinking: preserveThinking }
-              : {}),
+            ...localPreserveThinkingField(runtime),
             // Sent for every local chat, since `unsloth run --enable-tools` can open the tool loop with
             // no pill lit. "auto" OMITS confirm_tool_calls (an explicit true would force a stream and
             // defeat the safe-only exception); "off" omits it too, since an explicit false opts out of

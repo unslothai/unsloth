@@ -336,24 +336,27 @@ def _torch_is_rocm_build() -> bool:
 
 
 def _leave_refused_triton_out(log: logging.Logger) -> None:
+    from ._triton_guard import refusal_fix  # noqa: PLC0415
     sys.modules["triton"] = None  # type: ignore[assignment] # `import unsloth` does not ask again
     log.warning(
-        "Windows Smart App Control blocked Triton — torch.compile disabled. Nothing to install: "
-        "Windows may allow the file later, restart Studio to try again."
+        "Windows Smart App Control blocked Triton — torch.compile disabled. %s, then restart Studio.",
+        refusal_fix(),
     )
 
 
 def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if sys.platform != "win32":
         return
-    from ._triton_guard import note_refusal, refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
+    from ._triton_guard import (  # noqa: PLC0415
+        _too_old_for_smart_app_control,
+        note_refusal,
+        refusal_fix,
+        refused_before,
+    )
 
     off = _too_old_for_smart_app_control()
     if off is None and refused_before():
-        off = (
-            "Windows Smart App Control refused Triton earlier in this session. Windows may allow it later: "
-            "restart Studio to try again"
-        )
+        off = f"Windows Smart App Control refused Triton earlier in this session. {refusal_fix()}, then restart Studio"
     if off is not None:
         os.environ["TORCHDYNAMO_DISABLE"] = "1"
         sys.modules["triton"] = None  # type: ignore[assignment]

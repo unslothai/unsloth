@@ -21,6 +21,7 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
+from utils import gpu_stop
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -614,6 +615,7 @@ class MtmdSttSidecar:
         try:
             # Reap before clearing so lock-free readers see the model until its VRAM is freed.
             _reap(process)
+            gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
             self._process = None
             self._port = None
@@ -1374,6 +1376,7 @@ class MtmdSttSidecar:
         connection = http.client.HTTPConnection(
             "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
         )
+        gpu_stop.begin_work(f"port {port}")
         cancel_done = threading.Event()
         if cancel_event is not None:
             threading.Thread(
@@ -1425,8 +1428,10 @@ class MtmdSttSidecar:
                         raise RuntimeError(
                             "The transcription server disconnected before finishing."
                         )
+                    gpu_stop.end_work(f"port {port}")
                     return _clean_transcript(text, spec.transcript_marker)
                 response_body = response.read()
+                gpu_stop.end_work(f"port {port}")
                 if not 200 <= response.status < 300:
                     try:
                         error = json.loads(response_body).get("error", {})

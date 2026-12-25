@@ -408,6 +408,9 @@ def test_race_times_runs_not_single_calls():
 
 
 def test_graph_arms_off_cpu_and_by_switch(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "linux")  # Windows ROCm: the next test
     vae = _tiny_image_vae()
     vae._unsloth_canvas_graphs = True
     assert C._graph_arms(vae, torch.device("cpu")) == ()
