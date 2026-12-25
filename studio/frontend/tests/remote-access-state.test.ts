@@ -13,6 +13,7 @@ import {
   namedTunnelErrorMessage,
   normalizeRemoteAccessStatus,
   remoteAccessAction,
+  remoteAccessAutoStartDescription,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -43,7 +44,10 @@ test("named tunnel failures offer localized recovery without exposing raw errors
     "settings.namedTunnel.prepareHint",
   );
   assert.equal(
-    namedTunnelErrorMessage("unexpected response containing private credentials", t),
+    namedTunnelErrorMessage(
+      "unexpected response containing private credentials",
+      t,
+    ),
     "settings.namedTunnel.errors.generic",
   );
 });
@@ -311,6 +315,28 @@ test("auto-start is read-only with no status, or under Colab ownership", () => {
   );
 });
 
+test("the auto-start hint only describes the mode saved in Settings", () => {
+  const t = (key: string) => key;
+  const status = normalizeRemoteAccessStatus(apiStatus());
+  assert.equal(remoteAccessAutoStartDescription(null, t), null);
+  for (const managedBy of ["launch", "colab"] as const) {
+    assert.equal(
+      remoteAccessAutoStartDescription({ ...status, managedBy }, t),
+      null,
+    );
+  }
+  const pending = { ...status, blockReason: "launch_managed" };
+  assert.equal(remoteAccessAutoStartDescription(pending, t), null);
+  assert.equal(
+    remoteAccessAutoStartDescription(status, t),
+    "settings.namedTunnel.quickAutoStart",
+  );
+  assert.equal(
+    remoteAccessAutoStartDescription({ ...status, mode: "named" }, t),
+    "settings.namedTunnel.namedAutoStart",
+  );
+});
+
 // A false negative here silently drops the Stop-disconnects warning.
 
 test("stop-disconnects detects the browser sitting on the tunnel origin", () => {
@@ -481,16 +507,33 @@ test("every connector error the backend reports gets a next step", () => {
   );
 });
 
-test("the Remote section offers Restart and labels the URL it returns", () => {
+test("the Remote section offers Restart only for Quick Tunnels and labels the new URL", () => {
   const section = readSrc(
     "features/settings/components/remote-access-section.tsx",
   );
   assert.match(section, /restartRemoteAccess/);
+  assert.ok(
+    section.includes('status?.state === "online" && status.mode === "quick"'),
+  );
   assert.match(section, /New remote URL/);
   assert.match(
     readSrc("features/settings/api/remote-access.ts"),
     /requestRemoteAccess\("\/restart"/,
   );
+});
+
+test("Global HTTPS directs unfinished domain setup to Remote & LAN", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  const inline = section.split("if (inline) {")[1];
+  assert.ok(inline.includes("!stopAction"));
+  assert.ok(
+    inline.includes('status?.configurationError === "named_setup_required"'),
+  );
+  assert.ok(inline.includes("!status.blockReason"));
+  assert.ok(inline.includes('openDialog("remote-lan")'));
+  assert.ok(inline.includes('t("settings.namedTunnel.setup")'));
 });
 
 test("a failed launch tunnel offers Retry; a running one keeps a Stop only its owner can use", () => {

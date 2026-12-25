@@ -257,6 +257,25 @@ export function remoteAccessAutoStartReadOnly(
   );
 }
 
+export function remoteAccessAutoStartDescription(
+  status: RemoteAccessStatus | null,
+  t: ReturnType<typeof useT>,
+): string | null {
+  // A launch-managed Quick Tunnel tells us nothing about the mode saved for the next start.
+  if (
+    remoteAccessAutoStartReadOnly(status) ||
+    status?.managedBy === "launch" ||
+    status?.blockReason === "launch_managed"
+  ) {
+    return null;
+  }
+  return t(
+    status?.mode === "named"
+      ? "settings.namedTunnel.namedAutoStart"
+      : "settings.namedTunnel.quickAutoStart",
+  );
+}
+
 export function remoteAccessStopDisconnectsOrigin(
   remoteUrl: string | null,
   browserOrigin: string,

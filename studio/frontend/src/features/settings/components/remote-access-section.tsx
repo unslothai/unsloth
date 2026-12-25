@@ -35,6 +35,7 @@ import {
   type TunnelMode,
   namedTunnelErrorMessage,
   remoteAccessAction,
+  remoteAccessAutoStartDescription,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -50,6 +51,7 @@ import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { NamedTunnelSettings } from "./named-tunnel-settings";
 import { CompactRowsContext, SettingsRow } from "./settings-row";
@@ -373,9 +375,19 @@ export function RemoteAccessSection({
       }
       return true;
     } catch (error) {
-      setRequestError(
-        namedTunnelErrorMessage(error instanceof Error ? error.message : "", t),
-      );
+      // Other actions reconcile their errors through the next status poll.
+      if (
+        operation === "config" ||
+        operation === "named" ||
+        (operation === "start" && status?.mode === "named")
+      ) {
+        setRequestError(
+          namedTunnelErrorMessage(
+            error instanceof Error ? error.message : "",
+            t,
+          ),
+        );
+      }
       return false;
     } finally {
       setBusy(null);
@@ -449,7 +461,7 @@ export function RemoteAccessSection({
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
-      {status?.state === "online" ? (
+      {status?.state === "online" && status.mode === "quick" ? (
         <Button
           type="button"
           size="sm"
@@ -471,11 +483,11 @@ export function RemoteAccessSection({
           (status?.error && NAMED_START_ERRORS.has(status.error)
             ? namedTunnelErrorMessage(status.error, t)
             : remoteAccessErrorMessage(status?.error)) ??
-          // Unconfigured: the named tunnel panel already explains setup.
+          // The setup hint belongs with the domain controls on Remote & LAN.
           (status?.configurationError &&
           !(
             status.configurationError === "named_setup_required" &&
-            !status.named.configuration
+            (inline || !status.named.configuration)
           )
             ? namedTunnelErrorMessage(status.configurationError, t)
             : null)
@@ -496,6 +508,10 @@ export function RemoteAccessSection({
   // The API screens: title, state and the one button on a single line. The password and
   // Start automatically stay on Remote & LAN.
   if (inline) {
+    const needsSetup =
+      !stopAction &&
+      status?.configurationError === "named_setup_required" &&
+      !status.blockReason;
     return (
       <section data-settings-label={title} className="flex flex-col">
         <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
@@ -503,7 +519,21 @@ export function RemoteAccessSection({
             {title}
             <AccessStatus status={status} inline={true} />
           </h2>
-          {actions}
+          {needsSetup ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="dark"
+              disabled={busy !== null}
+              onClick={() =>
+                useSettingsDialogStore.getState().openDialog("remote-lan")
+              }
+            >
+              {t("settings.namedTunnel.setup")}
+            </Button>
+          ) : (
+            actions
+          )}
         </div>
         {messages}
       </section>
@@ -555,11 +585,7 @@ export function RemoteAccessSection({
 
       <SettingsRow
         label="Start automatically"
-        description={t(
-          status?.mode === "named"
-            ? "settings.namedTunnel.namedAutoStart"
-            : "settings.namedTunnel.quickAutoStart",
-        )}
+        description={remoteAccessAutoStartDescription(status, t)}
       >
         <Switch
           checked={status?.autoStart ?? false}

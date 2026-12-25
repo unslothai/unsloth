@@ -418,12 +418,16 @@ def test_verify_public_url_named_requires_same_installation(monkeypatch, served_
 
     edges = []
     monkeypatch.setattr(ct, "_verify_through_edge", lambda *args: (edges.append(True), True)[1])
-    _patch_urlopen(
-        monkeypatch,
-        lambda req: _FakeResponse(
-            json.dumps({"service": ct._PUBLIC_PROBE_MARKER, "studio_root_id": served_id}).encode()
-        ),
-    )
+
+    def reply(req):
+        body = {"service": ct._PUBLIC_PROBE_MARKER, "studio_root_id": served_id}
+        if req.full_url.endswith("/api/health"):
+            body["modelscope_pages"] = {"aliases": "x" * 20000}
+        else:
+            assert req.full_url == "https://studio.example.com/api/liveness"
+        return _FakeResponse(json.dumps(body).encode()[: ct._PUBLIC_PROBE_READ_LIMIT])
+
+    _patch_urlopen(monkeypatch, reply)
     assert (
         ct.verify_public_url(
             "https://studio.example.com",
@@ -434,6 +438,11 @@ def test_verify_public_url_named_requires_same_installation(monkeypatch, served_
         is expected
     )
     assert edges == []
+
+
+def test_verify_public_url_named_requires_valid_json_without_an_install_id(monkeypatch):
+    _patch_urlopen(monkeypatch, lambda req: _FakeResponse(b'{"service":"Unsloth UI Backend",'))
+    assert not ct.verify_public_url("https://studio.example.com", timeout = 0, named = True)
 
 
 def test_runtime_callback_covers_process_start_through_stop(monkeypatch):

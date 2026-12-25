@@ -268,17 +268,20 @@ def remote_access_status(app_state) -> dict:
     controllable = block_reason is None
     can_start = controllable and not stopping and not stop_pending and state in {"off", "error"}
     can_stop = owner == "settings" and (stop_pending or state in {"starting", "online"})
+    # Launch and Colab own Quick Tunnels. A manual launch retry must ignore saved Settings credentials.
+    mode = "quick"
     configuration_error = None
-    try:
-        mode = named.get_mode()
-    except named.NamedTunnelError as exc:
-        mode, configuration_error = "named", str(exc)
-    try:
-        named_state = named.named_status()
-    except named.NamedTunnelError as exc:
-        named_state = {"configuration": None, "setup": None}
-        if mode == "named":
-            configuration_error = str(exc)
+    named_state = {"configuration": None, "setup": None}
+    if not launch_managed and not is_colab:
+        try:
+            mode = named.get_mode()
+        except named.NamedTunnelError as exc:
+            mode, configuration_error = "named", str(exc)
+        try:
+            named_state = named.named_status()
+        except named.NamedTunnelError as exc:
+            if mode == "named":
+                configuration_error = str(exc)
     setup_active = bool(named_state["setup"] and named_state["setup"]["active"])
     if mode == "named" and not configuration_error:
         configuration = named_state["configuration"]
@@ -287,6 +290,7 @@ def remote_access_status(app_state) -> dict:
     can_start = can_start and not setup_active and configuration_error is None
     can_configure = (
         ready
+        and not launch_managed
         and block_reason in {None, "admin_password_change_required"}
         and state in {"off", "error"}
         and not stop_pending
@@ -384,7 +388,7 @@ def _start_remote_access(app_state) -> dict:
     # Under a launch policy, can_start only means retrying its own failed tunnel.
     owner = "launch" if getattr(app_state, "remote_access_launch_managed", False) else "settings"
     named_kwargs = {}
-    if owner == "settings" and status.get("mode") == "named":
+    if status.get("mode") == "named":
         from utils.cloudflare_named_tunnel import load_bundle
 
         bundle = load_bundle()
@@ -415,17 +419,12 @@ def _start_remote_access(app_state) -> dict:
 
 def _local_origin(app_state) -> str | None:
     from cloudflare_tunnel import _origin_url
-    from utils.studio_tls import loopback_http_port
 
-    port = getattr(app_state, "remote_access_port", None)
-    host = getattr(app_state, "server_request_host", None)
-    if loopback_http_port(app_state) is not None:
-        port, host = loopback_http_port(app_state), "127.0.0.1"
-    return (
-        _origin_url(host, port)
-        if isinstance(port, int) and port > 0 and isinstance(host, str) and host
-        else None
-    )
+    try:
+        port, host = _settings_tunnel_origin(app_state)
+    except RuntimeError:
+        return None
+    return _origin_url(host, port)
 
 
 def _require_configuration_edit(app_state, *, allow_setup: bool = False) -> None:
@@ -562,7 +561,7 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 
 def restart_remote_access(app_state) -> dict:
-    """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
+    """Swap a settings-owned Quick Tunnel for a new URL without dropping the one carrying this request."""
     from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)

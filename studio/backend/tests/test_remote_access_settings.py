@@ -49,6 +49,7 @@ def test_named_configuration_and_start_use_existing_worker(monkeypatch):
     )
     status = remote_access.remote_access_status(state)
     assert status["mode"] == "named" and status["can_start"]
+    assert status["local_origin"] == "http://[::1]:8888"
     assert status["named"]["configuration"]["hostname"] == "studio.example.com"
     assert "secret-token" not in str(status)
     started = []
@@ -63,6 +64,15 @@ def test_named_configuration_and_start_use_existing_worker(monkeypatch):
     assert started[0][1]["origin_host"] == "::1"
     assert started[0][0] == (8888,)
     assert remote_access.get_remote_access_auto_start() is False
+
+
+def test_token_setup_shows_the_tls_loopback_origin_only_once_the_server_address_is_known(monkeypatch):
+    _shared_setup_1(monkeypatch)
+    state = _state(request_host = None)
+    state.loopback_http_port = 41234
+    assert remote_access.remote_access_status(state)["local_origin"] is None
+    state.server_request_host = "::1"
+    assert remote_access.remote_access_status(state)["local_origin"] == "http://127.0.0.1:41234"
 
 
 def test_bad_named_configuration_blocks_start_without_quick_fallback(monkeypatch):
@@ -732,10 +742,13 @@ def _admission():
     return (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation)
 
 
+@pytest.mark.parametrize("saved_mode", ["quick", "named"])
 def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_managed(
-    tunnel_globals, monkeypatch
+    tunnel_globals, monkeypatch, saved_mode
 ):
     _shared_setup_1(monkeypatch)
+    # Even an unfinished custom domain setup belongs to Settings, not the launch command.
+    named.set_mode(saved_mode)
     monkeypatch.setattr(remote_access, "_start_worker_admission", None)
     attempts = []
 
@@ -781,6 +794,9 @@ def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_manage
         assert (failed["state"], failed["managed_by"]) == ("error", "launch")
         assert failed["error"] == cloudflare_tunnel.RATE_LIMITED_ERROR
         assert failed["can_start"] is True
+        assert failed["mode"] == "quick" and not failed["can_configure"]
+        with pytest.raises(RuntimeError):
+            remote_access.configure_remote_access_tunnel(state, mode = "quick")
 
         remote_access.start_remote_access(state)
         remote_access._start_worker.join(5)
@@ -788,6 +804,7 @@ def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_manage
         status = remote_access.remote_access_status(state)
         assert (status["state"], status["managed_by"]) == ("online", "launch")
         assert status["url"] == "https://retried.trycloudflare.com"
+        assert named.get_mode() == saved_mode
         assert status["block_reason"] == "launch_managed"
         assert status["can_start"] is False and status["can_stop"] is False
         with pytest.raises(RuntimeError, match = "launch_managed"):
@@ -796,6 +813,26 @@ def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_manage
             remote_access.restart_remote_access(state)
     finally:
         cloudflare_tunnel.stop_studio_tunnel()
+
+
+def test_restart_cannot_swap_a_custom_domain_for_a_quick_tunnel(tunnel_globals, monkeypatch):
+    _shared_setup_1(monkeypatch)
+    named.set_mode("named")
+    named.save_token("studio.example.com", "secret-token")
+    connector = _Connector("https://studio.example.com")
+    connector.named_tunnel = named.load_bundle()
+    _online(connector)
+    monkeypatch.setattr(
+        cloudflare_tunnel,
+        "start_studio_tunnel",
+        lambda *_a, **_kw: pytest.fail("Restart opened a Quick Tunnel"),
+    )
+    request = SimpleNamespace(app = SimpleNamespace(state = _state()))
+    with pytest.raises(HTTPException) as exc:
+        routes.restart_remote_access_route(request, "admin", None)
+    assert exc.value.status_code == 409
+    assert cloudflare_tunnel._active_tunnel is connector and not connector.stopped.is_set()
+    assert remote_access.remote_access_status(request.app.state)["can_stop"]
 
 
 def test_handoff_publishes_the_new_url_and_closes_the_old_connector_after_the_grace(

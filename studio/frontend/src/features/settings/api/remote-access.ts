@@ -73,10 +73,11 @@ export const confirmNamedTunnelDns = (
   requestRemoteAccess("/named/setup/confirm-dns", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
     body: JSON.stringify({
+      // biome-ignore lint/style/useNamingConvention: API schema
       operation_id: operationId,
       hostname,
+      // biome-ignore lint/style/useNamingConvention: API schema
       tunnel_id: tunnelId,
     }),
   });

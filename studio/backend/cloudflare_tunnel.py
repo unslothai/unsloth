@@ -387,15 +387,20 @@ def _edge_addresses() -> list:
     return addresses
 
 
-def _is_studio_health(body: bytes) -> bool:
-    """Whether ``body`` is Studio's /api/health. The probes read only the start of it: with the ModelScope
+def _is_studio_health(
+    body: bytes, *, named: bool = False, expected_root_id: Optional[str] = None
+) -> bool:
+    """Whether ``body`` identifies Studio. The probes read only the start of /api/health: with the ModelScope
     hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but
-    "service" leads it. A complete body is still judged by its parsed value."""
+    "service" leads it. Named tunnels use the compact /api/liveness reply and require valid JSON."""
     import json
     try:
-        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
+        health = json.loads(body)
+        return health.get("service") == _PUBLIC_PROBE_MARKER and (
+            expected_root_id is None or health.get("studio_root_id") == expected_root_id
+        )
     except Exception:
-        return _PUBLIC_PROBE_MARKER_RE.search(body) is not None
+        return not named and _PUBLIC_PROBE_MARKER_RE.search(body) is not None
 
 
 def _probe_edge(
@@ -461,7 +466,6 @@ def verify_public_url(
     named: bool = False,
     expected_root_id: Optional[str] = None,
 ) -> bool:
-    import json
     import urllib.request
     from urllib.parse import urlsplit
 
@@ -469,23 +473,23 @@ def verify_public_url(
     host = urlsplit(url).hostname
     edge_detail = "skipped, the URL has no hostname"
     if host:
-        _note_probe("")
+        _note_probe("skipped for a custom domain" if named else "")
         if not named and _verify_through_edge(host, deadline):
             return True
         edge_detail = _last_probe()
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
-    probe_url = f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}"
+    # A custom domain must reach this installation. /api/liveness includes its ID without the large hub map.
+    path = "/api/liveness" if named else _PUBLIC_PROBE_PATH
+    probe_url = f"{url.rstrip('/')}{path}"
     while True:
         # Drain cloudflared output past the first URL and edge registration; a full pipe would block it
         try:
             req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
             with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-            if _is_studio_health(body) and (
-                expected_root_id is None or json.loads(body).get("studio_root_id") == expected_root_id
-            ):
+            if _is_studio_health(body, named = named, expected_root_id = expected_root_id):
                 return True
             hostname_detail = f"HTTP {response.status} without Studio's health reply"
         except Exception as exc:
@@ -907,7 +911,7 @@ def start_studio_tunnel(
     origin_host: str = "localhost",
     named_tunnel: Optional[dict] = None,
 ) -> Optional[str]:
-    """Returns the URL only after /api/health answers over it, so no dead link (1033) is advertised."""
+    """Returns the URL only after Studio answers over it, so no dead link (1033) is advertised."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
     global _tunnel_state, _tunnel_owner, _tunnel_url, _tunnel_error, _tunnel_port
     if managed_by not in _TUNNEL_OWNERS:
@@ -1114,7 +1118,7 @@ def _take_detached_locked() -> tuple:
 def handoff_studio_tunnel(
     port: int, *, admission: Tuple[int, int], origin_host: str
 ) -> Optional[str]:
-    """Replace the online tunnel; the old one serves for a grace, or comes back if the new one fails."""
+    """Replace an online Quick Tunnel; the old one serves for a grace, or comes back if the new one fails."""
     global _active_tunnel
 
     with _active_lock:
@@ -1122,6 +1126,8 @@ def handoff_studio_tunnel(
             not _accepting_starts
             or _tunnel_state != "online"
             or _active_tunnel is None
+            # Handoff issues a new temporary URL. A named connector holds its lease until Stop.
+            or getattr(_active_tunnel, "named_tunnel", None) is not None
             or _tunnels_pending_stop_snapshot()
             # the previous old connector may still carry the tab issuing this Restart
             or _detached_tunnels
