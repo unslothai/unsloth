@@ -10,8 +10,8 @@ or unpickling a config builds that trainer first and hands out the same class as
 module globals directly, so it never triggers a build.
 
 Built at import as before: SFT (unsloth.trainer subclasses it), every trainer in a multi-process launch (the ranks
-agree on the generated files, so all of them must build the same one at the same time), a trainer whose class was
-taken from TRL before Unsloth was imported, and all of them with UNSLOTH_LAZY_TRAINERS=0."""
+agree on the generated files, so all of them must build the same one at the same time), a trainer whose
+TRL module was loaded before Unsloth, and all of them with UNSLOTH_LAZY_TRAINERS=0."""
 
 import contextlib
 import importlib
@@ -98,6 +98,14 @@ def _watching_class(base):
                 pending.run()
         return base.__getattribute__(self, name)
 
+    def __setattr__(self, name, value):
+        # Built first: a later build would replace the class a script puts here.
+        pending = types.ModuleType.__getattribute__(self, "__dict__").get(_WATCHED)
+        pending = pending.get(name) if pending else None
+        if pending is not None:
+            pending.run()
+        base.__setattr__(self, name, value)
+
     def __reduce_ex__(self, protocol):
         if base is types.ModuleType:
             return importlib.import_module, (self.__name__,)
@@ -110,6 +118,7 @@ def _watching_class(base):
         (base,),
         {
             "__getattribute__": __getattribute__,
+            "__setattr__": __setattr__,
             "__reduce_ex__": __reduce_ex__,
             "__module__": base.__module__,
             "_unsloth_watches": base,

@@ -5925,17 +5925,14 @@ def _build_trl_trainer_when_asked(
     import trl.trainer
     from ._lazy_trainers import config_module_of, watch_trainer
 
+    # Loaded before Unsloth: the script may hold TRL's class itself and never ask again.
+    files = (trainer_file, trainer_file.replace("_trainer", "_config"))
+    loaded = getattr(sys.modules.get("unsloth"), "_trl_modules_loaded_before", ())
+    if any(x.rpartition(".")[2] in files for x in loaded):
+        return False
     if experimental_name is None:
         module = getattr(trl.trainer, trainer_file)
         owners = (trl, trl.trainer, config_module_of(module, trainer_file))
-        # Read from TRL before Unsloth was imported: the script holds the class itself and never asks again.
-        prefix = trainer_file.split("_")[0]
-        if any(
-            name.endswith(("Trainer", "Config")) and name.lower().startswith(prefix)
-            for owner in owners[:2]
-            for name in vars(owner)
-        ):
-            return False
 
         def build():
             _patch_trl_rl_trainers(trainer_file)
@@ -5946,7 +5943,12 @@ def _build_trl_trainer_when_asked(
         )
 
         def build():
-            _patch_trl_experimental_trainer(experimental_name, module)
+            try:
+                _patch_trl_experimental_trainer(experimental_name, module)
+            except Exception as e:
+                logger.warning_once(
+                    f"Unsloth: Could not patch trl.experimental.{experimental_name}: {e}"
+                )
 
     return watch_trainer(trainer_file, module, _compile_versions_scope(build), owners)
 

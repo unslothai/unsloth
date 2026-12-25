@@ -227,3 +227,36 @@ def test_a_subclass_and_its_config_are_as_before(tmp_path, which, trl_first):
     assert _run(script, tmp_path / "l", which) == eager
     if not trl_first:
         assert any("Unsloth" in name for name in eager["trainer"][1:3])
+
+
+@pytest.mark.parametrize(
+    "where", ["trl.trainer.dpo_config DPOConfig", "trl.experimental.orpo ORPOConfig"]
+)
+def test_a_config_taken_from_its_own_module_before_unsloth_still_pickles(tmp_path, where):
+    module, name = where.split()
+    if module.startswith("trl.experimental"):
+        pytest.importorskip(module)
+    script = f"from {module} import {name} as Config\n" + _HEAD
+    script += """
+config = pickle.loads(pickle.dumps(Config(output_dir = "out", learning_rate = 1e-3)))
+print("RESULT " + json.dumps([config.learning_rate, list(lazy._PENDING)]))
+"""
+    rate, pending = _run(script, tmp_path / "t")
+    assert rate == 1e-3 and "grpo_trainer" in pending
+    assert name[: -len("Config")].lower() + "_trainer" not in pending
+
+
+def test_a_class_the_script_puts_in_place_of_a_trainer_stays(tmp_path):
+    script = (
+        _HEAD
+        + """
+class Mine:
+    pass
+
+trl.DPOTrainer = Mine
+trl.trainer.grpo_trainer.GRPOTrainer = Mine
+trl.DPOConfig, trl.GRPOConfig
+print("RESULT " + json.dumps([trl.DPOTrainer is Mine, trl.trainer.grpo_trainer.GRPOTrainer is Mine]))
+"""
+    )
+    assert _run(script, tmp_path / "s") == [True, True]

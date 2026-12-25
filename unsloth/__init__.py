@@ -29,6 +29,9 @@ from ._import_transformers_index import install as _install_transformers_index
 _install_transformers_index()
 del _install_transformers_index
 
+# The script may already hold classes of these: models/rl.py builds their trainers at import.
+_trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()
