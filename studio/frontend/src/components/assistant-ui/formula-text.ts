@@ -11,7 +11,7 @@ export function formulaText(formula: Element, mark = ""): string {
   if (!math) return "";
   for (const power of math.querySelectorAll("msup")) {
     const [base, raised] = power.children;
-    if (raised?.textContent === "∘" && !base.matches(SHAPED) && !base.querySelector(SHAPED)) {
+    if (raised?.textContent === "∘" && !power.querySelector(SHAPED)) {
       power.replaceWith(base.textContent ?? "", "°");
     }
   }
@@ -22,9 +22,13 @@ export function formulaText(formula: Element, mark = ""): string {
   for (const gap of math.querySelectorAll("mspace")) {
     if (!/^(?:-|0+(?:\.0+)?[a-z])/.test(gap.getAttribute("width") ?? "")) gap.append(" ");
   }
+  // KaTeX puts U+2061 between "log" and "n", but nothing before "log" in "n log n".
+  for (const applied of math.querySelectorAll("mo")) {
+    const name = applied.textContent === "\u2061" ? applied.previousElementSibling : null;
+    if (/[\p{L}\p{N})]$/u.test(name?.previousElementSibling?.textContent ?? "")) name?.prepend(" ");
+  }
   const shown = math.querySelector("semantics")?.firstElementChild;
-  // KaTeX draws a minus sign a calculator can't read, puts U+2061 between "log" and "n", and ends a
-  // negative space with U+2063.
+  // KaTeX draws a minus sign a calculator can't read, and ends a negative space with U+2063.
   return (shown?.textContent ?? "")
     .replaceAll("\u2212", "-")
     .replace(/\s{1,2}\u2063|\u2061(?=\()/g, "")

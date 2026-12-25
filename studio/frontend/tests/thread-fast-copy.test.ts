@@ -454,12 +454,14 @@ type FakeElement = {
   matches(selectors: string): boolean;
   contains(other: FakeNode | null): boolean;
   readonly previousSibling: FakeNode | null;
+  readonly previousElementSibling: FakeElement | null;
   readonly children: FakeElement[];
   readonly firstElementChild: FakeElement | null;
   readonly lastElementChild: FakeElement | null;
   insertBefore(node: FakeNode, ref: FakeNode | null): FakeNode;
   before(node: FakeNode): void;
   append(data: string): void;
+  prepend(data: string): void;
   replaceWith(...data: string[]): void;
   cloneNode(): FakeElement;
   remove(): void;
@@ -662,6 +664,10 @@ function el(
       const siblings = node.parentNode?.childNodes ?? [];
       return siblings[siblings.indexOf(node) - 1] ?? null;
     },
+    get previousElementSibling() {
+      const siblings = node.parentNode?.children ?? [];
+      return siblings[siblings.indexOf(node) - 1] ?? null;
+    },
     get children() {
       return childNodes.filter((child) => child.nodeType === 1);
     },
@@ -673,6 +679,7 @@ function el(
     },
     before: (child) => void node.parentNode?.insertBefore(child, node),
     append: (data) => void node.insertBefore(text(data), null),
+    prepend: (data) => void node.insertBefore(text(data), childNodes[0] ?? null),
     replaceWith(...data) {
       for (const one of data) node.before(text(one));
       node.remove();
@@ -1546,6 +1553,7 @@ test("a simple formula is copied as shown, any other as its source", () => {
     ["5\\,\\text{kg}", "5 kg"],
     ["5\\!\\times\\!3", "5×3"],
     ["\\max(1, 2) + \\log n", "max(1,2)+log n"],
+    ["n \\log n", "n log n"],
     ["x^2", "$x^2$"],
     ["\\sqrt{64}", "$\\sqrt{64}$"],
     ["\\phantom{0}5", "$\\phantom{0}5$"],
