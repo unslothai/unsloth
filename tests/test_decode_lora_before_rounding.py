@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""One decode step of a 16-bit layer adds the LoRA before the bf16 rounding (kernels/utils.py fast_linear_forward), so
+generation sees a small adapter as the training forward does."""
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401
+from unsloth.kernels import utils as U
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+if DEVICE == "cuda" and not torch.cuda.is_bf16_supported(including_emulation = False):
+    DEVICE = "cpu"
+
+
+@pytest.fixture
+def layer(monkeypatch):
+    """call(X, lora=True, **kw) -> the layer's output; a LoRA of 0.02% of the weight, half a rounding step or less."""
+    g = torch.Generator().manual_seed(0)
+    make = lambda *shape: torch.randn(*shape, generator = g)
+    W, A = (make(256, 512) * 0.02).to(DEVICE, torch.bfloat16), make(16, 512).to(DEVICE)
+    B = (make(256, 16) * 2e-4 * 0.02 / 4).to(DEVICE)
+    now = {}
+    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: now["p"])
+    monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
+    # The one launch kernels of some cards round once by themselves.
+    monkeypatch.setattr(U, "_ROCM_SKINNY_LINEAR", False)
+
+    def call(
+        X,
+        lora = True,
+        bias = None,
+        **kw,
+    ):
+        now["p"] = (W, None, A, B if lora else B * 0, 2.0, bias)
+        with torch.no_grad():
+            return U.fast_linear_forward(torch.nn.Linear(1, 1), X, **kw)
+
+    exact = lambda X: 2.0 * (X.double() @ A.bfloat16().double().t()) @ B.bfloat16().double().t()
+    return call, exact
+
+
+def _inputs(rows, n = 24):
+    g = torch.Generator().manual_seed(rows)
+    return [torch.randn(rows, 1, 512, generator = g).to(DEVICE, torch.bfloat16) for _ in range(n)]
+
+
+def _share(call, exact, rows, **kw):
+    got = want = 0.0
+    for X in _inputs(rows):
+        e = exact(X)
+        got += ((call(X, **kw).double() - call(X, lora = False, **kw).double()) * e).sum().item()
+        want += e.square().sum().item()
+    return got / want
+
+
+@pytest.mark.parametrize("rows", [1, 2, 4, 8])
+def test_a_small_lora_keeps_its_effect(layer, rows):
+    assert _share(*layer, rows) == pytest.approx(1, abs = 0.05)
+
+
+@pytest.mark.parametrize("rows", [2, 4])
+def test_rows_that_lie_apart(layer, rows):
+    """From two rows on, q, k and v read the MLP's result out of a wider buffer."""
+    call, exact = layer
+
+    def apart(X, **kw):
+        wide = torch.zeros((*X.shape[:2], 1024), device = X.device, dtype = X.dtype)
+        wide[:, :, :512] = X
+        return call(wide[:, :, :512], **kw)
+
+    assert _share(apart, exact, rows) == pytest.approx(1, abs = 0.05)
+    X = _inputs(rows, 1)[0]
+    torch.testing.assert_close(apart(X), call(X), rtol = 1e-2, atol = 1e-2)
+
+
+def test_the_old_order_drops_most_of_it(layer, monkeypatch):
+    monkeypatch.setattr(U, "_DECODE_LORA_FIRST", False)
+    assert _share(*layer, 4) < 0.3
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_the_callers_buffers_are_filled(layer, rows):
+    call, exact = layer
+    X = _inputs(rows, 1)[0]
+    bias = torch.randn(256, device = DEVICE, dtype = torch.bfloat16)
+    out = torch.full((rows, 1, 256), float("nan"), device = DEVICE, dtype = torch.bfloat16)
+    temp = torch.empty((16,) if rows == 1 else (rows, 16), device = DEVICE, dtype = torch.bfloat16)
+    got = call(X, out = out, temp_lora = temp, bias = bias)
+    assert got.data_ptr() == out.data_ptr() and torch.equal(got, call(X, bias = bias))
+
+
+def test_only_memory_that_overlaps_keeps_the_old_order(layer):
+    call, _ = layer
+    call(_inputs(4, 1)[0])
+    W, _, A, B = U.get_lora_parameters_bias(None)[:4]
+    block = torch.empty((2, 4, 1, 512), device = DEVICE, dtype = torch.bfloat16)
+    X = block[0]
+    assert U._decode_lora_first_ok(X, W, A, B, None)
+    # The MLP: input and output are two halves of one block.
+    assert U._decode_lora_first_ok(X, W, A, B, block[1][:, :, :256])
+    assert not U._decode_lora_first_ok(X, W, A, B, X[:, :, 256:])
+
+
+def test_a_gradient_keeps_the_old_order(layer):
+    call, _ = layer
+    X = _inputs(4, 1)[0]
+    call(X)
+    W, _, A, B = U.get_lora_parameters_bias(None)[:4]
+    with torch.enable_grad():
+        assert not U._decode_lora_first_ok(X, W, A.clone().requires_grad_(), B, None)
+        assert U._decode_lora_first_ok(X, W, A, B, None)
+
+
+def test_fp16_keeps_the_old_order(layer):
+    call, _ = layer
+    call(_inputs(1, 1)[0])
+    W, _, A, B = U.get_lora_parameters_bias(None)[:4]
+    assert not U._decode_lora_first_ok(_inputs(1, 1)[0].half(), W.half(), A, B, None)
+
+
+def test_partial_sums_in_bf16_are_off_for_the_product_only(monkeypatch):
+    flags = torch.backends.cuda.matmul
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    before = flags.allow_bf16_reduced_precision_reduction
+    seen = []
+
+    class Out:
+        def addmm_(self, X, Wt):
+            seen.append(flags.allow_bf16_reduced_precision_reduction)
+            if X == "breaks":
+                raise ZeroDivisionError
+
+    try:
+        for setting in (True, False):
+            flags.allow_bf16_reduced_precision_reduction = setting
+            U._add_product(Out(), "X", torch.ones(1, 1))
+            with pytest.raises(ZeroDivisionError):
+                U._add_product(Out(), "breaks", torch.ones(1, 1))
+            assert flags.allow_bf16_reduced_precision_reduction is setting
+        assert seen == [False] * 4
+    finally:
+        flags.allow_bf16_reduced_precision_reduction = before
