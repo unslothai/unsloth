@@ -15769,7 +15769,9 @@ def _give_back_after_oom(trainer, planner, marks):
 def _gguf_int8_can_leave(trainer):
     import sys
     packed = sys.modules.get("unsloth.models.gguf_packed")
-    return packed is not None and bool(packed.automatic_gguf_int8_bases(trainer.model))
+    return packed is not None and bool(
+        packed.automatic_gguf_int8_bases(getattr(trainer, "model", None))
+    )
 
 
 def _set_grads_aside(trainer, marks):

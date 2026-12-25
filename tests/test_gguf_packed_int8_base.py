@@ -2097,3 +2097,9 @@ def test_the_trainer_decides_at_its_first_step(monkeypatch, fake, name, prepared
     for _ in range(2):
         assert trainer.training_step(model, {"input_ids": torch.ones(1, 4)}) == "loss"
     assert trainer.int8 == [prepared, prepared]
+
+
+def test_a_trainer_without_a_model_still_steps():
+    from unsloth.models import _utils
+    run = _utils._retry_step_on_oom(lambda self, model, inputs: "loss")
+    assert run(types.SimpleNamespace(), None, {}) == "loss"
