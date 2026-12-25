@@ -326,6 +326,8 @@ test("words around several pastes are rewritten with the pastes held out, whatev
     "Which is longer?",
     "Compare [pasted text 1] to [pasted text 2]. [pasted text 1] first.",
     "1. Read [pasted text 1].\n2. Compare it to [pasted text 2].",
+    "My recipe:\n[pasted text 2]\nThe letter:\n[pasted text 1]\nWhich is longer?",
+    "My recipe:\n    [pasted text 1]\nThe letter:\n[pasted text 2]\nWhich is longer?",
   ]) {
     const { text } = await enhance(draft, [reply]);
     assert.equal(text, `${reply}\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`);

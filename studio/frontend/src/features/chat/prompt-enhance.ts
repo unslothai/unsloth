@@ -271,11 +271,14 @@ export async function enhanceTyped(
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,
   });
+  const startsLine = (text: string, placeholder: string) => `\n${text}`.includes(`\n${placeholder}`);
   const endsLine = (text: string, placeholder: string) => `${text}\n`.includes(`${placeholder}\n`);
-  // Dropped, repeated or moved into a sentence: the pastes follow under their names instead.
+  // Dropped, repeated, swapped, indented or moved into a sentence: the pastes follow under their names instead.
   return placeholders.every(
-    (placeholder) =>
+    (placeholder, index) =>
       rewrite.split(placeholder).length === 2 &&
+      (index === 0 || rewrite.indexOf(placeholders[index - 1]) < rewrite.indexOf(placeholder)) &&
+      (startsLine(rewrite, placeholder) || !startsLine(draft, placeholder)) &&
       (endsLine(rewrite, placeholder) || !endsLine(draft, placeholder)),
   )
     ? fill(rewrite)
