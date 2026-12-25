@@ -124,7 +124,10 @@ def test_a_quantized_repo_stops(tmp_path, capsys, drop):
     assert drop in str(error.value)
 
 
-@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+@pytest.mark.skipif(
+    tuple(int(n) for n in transformers.__version__.split(".")[:2]) < (5, 5),
+    reason = "transformers 5.2 leaves these biases uninitialised, so there the load stops",
+)
 def test_biases_the_checkpoint_was_made_without_only_warn(tmp_path, capsys):
     config = transformers.LlamaConfig(
         vocab_size = 64,
