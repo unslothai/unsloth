@@ -5,6 +5,7 @@
 
 Both run in a child: whether Core was imported is a fact of the whole process."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -232,7 +233,8 @@ def test_expert_parallel_plans_and_sizes_stay_those_of_core():
 
 
 def test_the_gguf_reserve_leaves_the_zoo_out_of_the_server():
-    pytest.importorskip("unsloth_zoo", exc_type = ImportError)
+    if importlib.util.find_spec("unsloth_zoo") is None:  # importing it needs Unsloth
+        pytest.skip(reason = "unsloth_zoo is not installed")
     found, imported = _run(
         _SETUP
         + """
@@ -241,6 +243,6 @@ reserve = parallel_plan._zoo_training_reserve()
 print("RESULT" + json.dumps([reserve is not None, "unsloth_zoo" in sys.modules]))
 """
     )
-    if not found:
+    if not found and os.environ.get("UNSLOTH_REQUIRE_CORE") != "1":
         pytest.skip(reason = "this unsloth_zoo has no estimate_training_reserve_bytes")
-    assert not imported
+    assert found and not imported
