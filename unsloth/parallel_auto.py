@@ -61,6 +61,9 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
 _ACTIVATION_SHARE = 0.2
+# Expert parallel needs more: with Qwen4-35B in 4-bit on a 24 GB card weights + state + _ACTIVATION_SHARE is 20.7 GiB,
+# and 48 steps peaked at 20.9 GiB and reserved 22.2 GiB (every layer receives another number of tokens each step).
+_EP_ACTIVATION_SHARE = 0.27
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3
 _TRUTHY = ("1", "true", "yes", "on")
@@ -867,7 +870,9 @@ def _resolve(
             entry["credit"] = offload["credit"]
         ep = (offload or {}).get("ep")
         if ep is not None:
-            ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
+            ep_fits, ep_need = decide(
+                ep["weights"], ep["state"], capacity, total, share = _EP_ACTIVATION_SHARE
+            )
             entry.update(
                 ep_size = ep["size"] if ep_fits else None,
                 ep_experts = ep["experts"],

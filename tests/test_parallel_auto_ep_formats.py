@@ -285,3 +285,22 @@ def test_a_bitsandbytes_repo_may_keep_another_table_in_fp8():
     assert refuse(None, "x", {}, None, [*routed, table], routed, {})[0]
     fp8 = [("model.layers.0.mlp.experts.gate_up_proj", "F8_E4M3", (8, 64))]
     assert refuse("bitsandbytes", "x", {}, None, fp8, fp8, {})[0]
+
+
+@pytest.mark.parametrize("free, room", [(23.28, True), (22.0, False), (21.0, False)])
+def test_expert_parallel_leaves_room_for_what_it_reserves(clean, free, room):
+    """Qwen4-35B in 4-bit on two 24 GB cards: weights 14.95 + state 1.03 GiB a rank reserved 22.2 GiB over 48 steps.
+    With a desktop on the card auto takes another layout instead of running out of memory later."""
+    monkeypatch, _, auto = clean
+    monkeypatch.setenv("UNSLOTH_PARALLEL", "auto")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setattr(auto, "_gather", lambda entry: [entry, dict(entry)])
+    monkeypatch.setattr(auto, "_budget", lambda *a: (int(free * _GiB), int(23.55 * _GiB)))
+    ep = dict(size = 2, experts = 256, weights = int(14.95 * _GiB), state = int(1.03 * _GiB))
+    choice = auto._resolve(
+        lambda: (int(23.48 * _GiB), int(1.24 * _GiB), 0), False, dict(ep = ep, refusal = "a test")
+    )
+    assert (choice == "ep") is room, auto._STATE["reason"]
+    if not room:
+        assert "expert parallel ep=2 would still need 22.3" in auto._STATE["reason"]
+        assert os.environ["UNSLOTH_FSDP2"] == "1" and "UNSLOTH_EP_SIZE" not in os.environ
