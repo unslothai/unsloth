@@ -3175,6 +3175,7 @@ def gguf_packed_retry_kwargs(
     return {**kwargs, GGUF_PACKED_KWARG: True}
 
 
+# transformers unpacks these wrongly: gemma4 loses its shared KV layers, score cap and layer scales, gpt-oss its RoPE.
 _MISREAD_UNPACKED_ARCHS = frozenset(("gemma4", "gpt-oss"))
 
 
