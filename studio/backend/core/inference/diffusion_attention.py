@@ -3163,10 +3163,9 @@ def _rocm_flash_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any)
     return _rocm_flash_length_reason(query, key)
 
 
-# flash_attn's Triton AMD kernel numbers its work groups (batch, head, query block) with the batch first, so in a batch
-# every group beside another reads the keys / values of another image and they push each other out of the cache. Per
-# image on gfx1151, 30 heads: 4160 tokens 10.1 ms alone, 18.9 in a batch of 2, 22.7 of 4 (torch SDPA 17.4); one launch
-# per row 10.9, bit-identical. 0 keeps the package's own launch.
+# flash_attn's Triton AMD kernel numbers its work groups batch first, so in a batch neighbouring groups read other
+# images' keys / values and evict each other's cache (gfx1151, per image: 10.1 ms alone, 22.7 in a batch of 4, one launch
+# per row 10.9, bit-identical). 0 keeps the package's own launch.
 ROCM_FLASH_ROWS_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH_ROWS"
 _ROCM_FLASH_ROWS_ATTR = "_unsloth_rocm_flash_rows"
 _ROCM_FLASH_ROWS_LOGGED = [False]
@@ -3183,14 +3182,16 @@ def _rocm_flash_rows_on() -> bool:
 
 def _rocm_flash_rows_fwd(stock: Any) -> Any:
     """flash_attn's ``fwd`` with one kernel launch per batch row, each written into its slice of the output. It runs
-    inside flash_attn's custom op, so compiled graphs do not change. Dropout, attention scores and ALiBi keep ``stock``."""
+    inside flash_attn's custom op, so compiled graphs do not change. Dropout, attention scores, ALiBi and calls that need
+    a gradient keep ``stock``."""
 
     def fwd(
         q: Any, k: Any, v: Any, out: Any, alibi_slopes: Any, dropout_p: Any, *args: Any, **kw: Any
     ) -> Any:
         scores = kw.get("return_softmax", args[5] if len(args) > 5 else False)
         batch = q.shape[0]
-        if batch < 2 or scores or dropout_p or alibi_slopes is not None:
+        plain = not (scores or dropout_p or alibi_slopes is not None)
+        if batch < 2 or not plain or any(t.requires_grad for t in (q, k, v)):
             return stock(q, k, v, out, alibi_slopes, dropout_p, *args, **kw)
         import torch
 

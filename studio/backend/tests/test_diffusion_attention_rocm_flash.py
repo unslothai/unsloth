@@ -2895,13 +2895,20 @@ def test_flash_batch_runs_one_row_per_launch_with_the_same_result(monkeypatch, b
     assert gpu.fwd(*args[:3], out, *args[4:])[0] is out and torch.equal(out, want[0])
 
 
-def test_flash_rows_leave_dropout_scores_and_alibi_to_the_package(monkeypatch):
+def test_flash_rows_leave_dropout_scores_alibi_and_gradients_to_the_package(monkeypatch):
     torch, gpu, launches = _triton_flash(monkeypatch)
     att._install_rocm_flash_rows()
     for extra in ({"dropout": 0.1}, {"scores": True}, {"alibi": torch.ones(3, 2)}):
         launches.clear()
         gpu.fwd(*_fwd_args(torch, 3, **extra))
         assert launches == [3], extra
+    for needs_grad in range(3):  # training: the backward pass gets the state of one launch
+        launches.clear()
+        args = _fwd_args(torch, 3)
+        args[needs_grad].requires_grad_()
+        with torch.no_grad():
+            gpu.fwd(*args)
+        assert launches == [3], needs_grad
 
 
 def test_flash_rows_install_once_only_on_the_triton_build_and_can_be_turned_off(monkeypatch):
