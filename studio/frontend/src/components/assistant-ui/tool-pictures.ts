@@ -5,7 +5,6 @@ import { findCodeBlockRegions, isInRegion } from "../../lib/latex.ts";
 import { SANDBOX_RUN_TOOLS, isSandboxToolResult, sandboxFileForSrc } from "./sandbox-files.ts";
 import { carriesImages } from "./tool-fold-exemptions.ts";
 
-/** More than this is a run of frames or a build's assets, which stays in the card. */
 export const MAX_PICTURES_BELOW_CARD = 4;
 
 type Part = {
@@ -41,7 +40,6 @@ function isViewOf(part: Part, name: string): boolean {
   return file === null ? path.replaceAll("\\", "/").endsWith(`/${name}`) : file === name;
 }
 
-/** The pictures of one run that nothing after it in the reply shows. */
 export function picturesBelowCard(
   parts: readonly Part[],
   toolCallId: string,
@@ -60,14 +58,12 @@ export function picturesBelowCard(
   return images.filter((name) => !shown.has(name));
 }
 
-/** The copy a later view_image call took of the picture, which stays right once the file changes. */
 export function viewedCopy(parts: readonly Part[], toolCallId: string, name: string) {
   const index = parts.findIndex((part) => part.toolCallId === toolCallId);
   const view = parts.slice(index + 1).find((part) => isViewOf(part, name));
   return view && (view.result as { images: PictureCopy[] }).images[0];
 }
 
-/** Whether a view_image call opened a picture that an earlier run already shows below its card. */
 export function viewsPictureBelowCard(parts: readonly Part[], toolCallId: string): boolean {
   const index = parts.findIndex((part) => part.toolCallId === toolCallId);
   const view = parts[index];

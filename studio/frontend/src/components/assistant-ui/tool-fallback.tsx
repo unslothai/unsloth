@@ -644,7 +644,6 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
             : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
-  // view_image returns a smaller copy, which stays in the card while the original shows.
   const originalShown = useMessageMemo(
     (message) => toolName === "view_image" && viewsPictureBelowCard(message.parts, toolCallId),
     [toolName, toolCallId],
