@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -128,7 +129,7 @@ def test_dx_of_a_training_step_decodes_with_the_kernels(monkeypatch):
     assert used == ["graph"] * 2
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @pytest.mark.parametrize("name", ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q4_0", "Q3_K", "Q2_K", "IQ4_XS"])
 def test_the_kernels_decode_the_same_bits(name, dtype):
