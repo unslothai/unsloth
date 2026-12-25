@@ -604,6 +604,63 @@ test("queued files use resolved model capabilities before append", () => {
   );
 });
 
+for (const researched of [true, false]) {
+  test(`a file queued during Deep research ${researched ? "is" : "is not"} kept for Python ${researched ? "after the run" : "while it is still to run"}`, async () => {
+    const settings: Record<string, unknown> = {
+      params: { checkpoint: "local" }, supportsTools: true, deepResearchEnabled: true,
+      codeToolsEnabled: false, pillsUnderResearch: { codeToolsEnabled: true },
+    };
+    const item = { id: "chat", remoteId: "chat" };
+    const kept: boolean[] = [];
+    let registered: Record<string, unknown> = {};
+    const thread = { getState: () => ({ messages: [] }), append: () => undefined };
+    const threads = {
+      getItemById: () => ({ getState: () => item, initialize: async () => item }),
+      getById: () => thread,
+    };
+    const deps = {
+      aui: {
+        threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
+        threadListItem: () => ({ getState: () => item }),
+      },
+      referenceThreadId: "chat",
+      chatHistoryClearBoundary: { capture: () => 0 },
+      promptQueueTargetMountedRef: { current: true },
+      useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
+      useResearchRunStore: { getState: () => ({ claimedThreadIds: { chat: researched } }) },
+      compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+      snapshotQueuedChatRunSettings: () => settings,
+      chatOwnedSamplingKeys: () => [],
+      persistChatModelSelection: { intent: () => 1 },
+      parseExternalModelId,
+      registerQueuedChatRunSettings: (_ids: unknown, run: Record<string, unknown>) => {
+        registered = run;
+        return 1;
+      },
+      addQueuedChatRunSettingsThreadIds: () => undefined,
+      discardQueuedChatRunSettings: () => undefined,
+      syncPromptQueueUI: () => undefined,
+      isPromptQueueTakenOver: () => false,
+      getAuthSessionEpoch: () => 0,
+      withDeepResearchSpent: (run: typeof settings) =>
+        ({ ...run, ...(run.pillsUnderResearch as object), deepResearchEnabled: false, pillsUnderResearch: null }),
+      pythonToolRunsInStudio: (run: typeof settings) => run.codeToolsEnabled === true,
+      prepareQueuedPromptFiles: async (prompt: object, prepare: (file: unknown, attachment: unknown) => unknown) => {
+        prepare({}, {});
+        return prompt;
+      },
+      withAttachmentOriginal: (...args: unknown[]) => void kept.push(args[4] as boolean),
+      queuedPromptMessage: (prompt: unknown) => prompt,
+    };
+    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
+      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
+    }>;
+    await (await create()).append({ prompt: "read it" }, false, () => undefined);
+    assert.deepEqual(kept, [researched]);
+    assert.deepEqual([registered.codeToolsEnabled, registered.deepResearchEnabled], [researched, !researched]);
+  });
+}
+
 async function targetForSelection(
   checkpoint: string,
   modelLoading: boolean,
