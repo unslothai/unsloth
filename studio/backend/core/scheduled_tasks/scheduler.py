@@ -278,6 +278,31 @@ def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
     return min(requested, window) if window and requested else requested
 
 
+# Each serves whatever its owner put on it, so nothing here says which of its models read pictures.
+_SELF_HOSTED_PROVIDERS = frozenset(
+    {"custom", "lemonade", "llama_cpp", "ollama", "unsloth_studio", "vllm"}
+)
+
+
+def _connection_reads_pictures(config: dict, model: str) -> bool:
+    from core.inference.providers import get_provider_info
+    from routes.inference import _external_takes_mcp_images
+    from routes.providers import cached_catalog_model_inputs
+
+    provider_type = config["provider_type"]
+    if provider_type == "openai_codex":
+        return "image" in (cached_catalog_model_inputs("openai", model) or ())
+    info = get_provider_info(provider_type) or {}
+    if provider_type in _SELF_HOSTED_PROVIDERS or not _external_takes_mcp_images(
+        provider_type, bool(info.get("supports_vision")), model, info
+    ):
+        return False
+    if model in (info.get("model_capabilities") or {}):
+        return True
+    inputs = cached_catalog_model_inputs(provider_type, model)
+    return inputs is None or "image" in inputs
+
+
 _CHAT_SAMPLING_FIELDS = {
     "temperature": "temperature",
     "topP": "top_p",
@@ -350,6 +375,8 @@ def _chat_sampling(settings: dict) -> dict:
 
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_HISTORY_PICTURES = 8
+_PICTURE_OMITTED = "[image omitted]"
 _ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
@@ -361,6 +388,47 @@ def _target_chat(task: dict) -> Optional[dict]:
         return None
     thread = studio_db.get_chat_thread(thread_id)
     return thread if thread is not None and not thread.get("pairId") else None
+
+
+def _message_pictures(message: dict) -> list[str]:
+    parts = with_attachments(message) if message.get("role") == "user" else None
+    return [
+        part["image"]
+        for part in (parts if isinstance(parts, list) else [])
+        if isinstance(part, dict)
+        and part.get("type") == "image"
+        and part.get("mcpToolOnly") is not True
+        and str(part.get("image")).startswith("data:")
+    ]
+
+
+def show_pictures(payload: Any) -> None:
+    from models.inference import ImageContentPart, ImageUrl, TextContentPart
+    for index, (message, pictures) in enumerate(payload._scheduled_pictures):
+        text = message.content.replace(_PICTURE_OMITTED, "").strip()
+        words = [TextContentPart(type = "text", text = text)] if text else []
+        shown = [
+            ImageContentPart(type = "image_url", image_url = ImageUrl(url = url)) for url in pictures
+        ]
+        # Gemma 4 can miss a chat's first picture when its question comes before it.
+        message.content = [*shown, *words] if index == 0 else [*words, *shown]
+
+
+def serving_model_reads_pictures() -> bool:
+    from routes.inference import (
+        _peek_inference_backend,
+        _resident_npu_model,
+        get_llama_cpp_backend,
+    )
+
+    npu_model, llama = _resident_npu_model(), get_llama_cpp_backend()
+    if npu_model is not None:
+        return bool(npu_model.vision)
+    if getattr(llama, "is_loaded", False):
+        return bool(getattr(llama, "is_vision", False))
+    backend = _peek_inference_backend()
+    models = getattr(backend, "models", None) or {}
+    return bool((models.get(getattr(backend, "active_model_name", None)) or {}).get("is_vision"))
 
 
 _ROLE_ORDER = {"system": 0, "user": 1, "assistant": 2}
@@ -434,18 +502,21 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     for message in branch:
         typed = _message_text(message.get("content"))
         attached = _message_text(with_attachments({**message, "content": None}))
+        pictures = _message_pictures(message)
+        attached = attached or (_PICTURE_OMITTED if pictures and not typed else "")
         text = "\n".join(part for part in (typed, attached) if part)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            turns[-1]["pictures"] += pictures
             was_typed, was_attached = pieces[-1]
             pieces[-1] = (
                 f"{was_typed}\n\n{typed}".strip(),
                 f"{was_attached}\n\n{attached}".strip(),
             )
         else:
-            turns.append({"role": message["role"], "content": text})
+            turns.append({"role": message["role"], "content": text, "pictures": pictures})
             pieces.append((typed, attached))
     kept: list[dict] = []
     total = 0
@@ -461,6 +532,10 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         if total > _HISTORY_CHARS and kept:
             break
         kept.append(turn)
+    room = _HISTORY_PICTURES
+    for turn in kept:
+        turn["pictures"] = turn["pictures"][max(0, len(turn["pictures"]) - room) :]
+        room -= len(turn["pictures"])
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
@@ -1433,6 +1508,15 @@ async def generate_answer(
                     ),
                 }
             )
+            payload._scheduled_pictures = [
+                (message, turn["pictures"])
+                for message, turn in zip(payload.messages[1:], history)
+                if turn.get("pictures")
+            ]
+            if provider is not None and _connection_reads_pictures(
+                provider, model_fields["external_model"]
+            ):
+                show_pictures(payload)
             payload._scheduled_memory = memory
             payload._scheduled_memory_limit = memory_limit
             if provider is None:

@@ -7395,7 +7395,6 @@ WINDOWS_ARM64_BLOCKER_FLOORS: "dict[str, tuple[str, str, str]]" = {
 
 # Excluded on win_arm64 by marker; floors given because --no-deps takes whatever is hosted.
 WINDOWS_ARM64_WHEELHOUSE_OPTIONALS = {
-    "hf-transfer": "",
     "xformers": ">=0.0.22.post7",
     "sqlite-vec": "",
 }
@@ -8011,7 +8010,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
 
 # Skipped without torch (Intel Mac GGUF-only), plus librosa, whose numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
-    "torch-stoi",
+    "torchaudio",
     "timm",
     "torchcodec",
     "openai-whisper",

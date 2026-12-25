@@ -25,6 +25,7 @@ from utils.paths.storage_roots import account_path
 from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
+from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
 from utils.paths.path_utils import is_appledouble_metadata
 
 _ALL_EXTS = (".safetensors", ".gguf")
@@ -1210,10 +1211,13 @@ def write_native_lora_copy(
     dst: Path,
     family: Optional[str],
     name: str = "",
+    kept: Optional[KeptLoraCopies] = None,
 ) -> bool:
     """Write ``src`` to ``dst`` as sd.cpp needs it. False, nothing written, if it works as is.
-    A needed copy that cannot be written raises."""
+    A needed copy that cannot be written raises. ``kept`` spares the writing when it holds this very copy."""
     name = name or Path(src).name
+    source = _kept_source(src, family)
+    before = file_identity(src)
     strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
     try:
         header_len, original = _read_safetensors_header(src)
@@ -1266,6 +1270,9 @@ def write_native_lora_copy(
         cursor += 4
     blob = json.dumps(new_header, separators = (",", ":")).encode("utf-8")
     blob += b" " * (-len(blob) % 8)
+    made_for = (before, blob, scale_bytes)
+    if kept is not None and before is not None and kept.link(source, made_for, dst):
+        return True
     tmp = dst.with_name(dst.name + ".partial")
     try:
         with open(src, "rb") as fin, open(tmp, "wb") as fout:
@@ -1300,7 +1307,14 @@ def write_native_lora_copy(
     except BaseException:
         _unlink_quietly(tmp)
         raise
+    # A source that changed during the copy may have given a mix of both files.
+    if kept is not None and before is not None and file_identity(src) == before:
+        kept.keep(source, made_for, dst)
     return True
+
+
+def _kept_source(path: str, family: Optional[str]) -> tuple[Optional[str], str]:
+    return family, os.path.realpath(path)
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -1316,6 +1330,7 @@ def materialize_native_dir(
     *,
     real_files: bool = False,
     family: Optional[str] = None,
+    kept: Optional[KeptLoraCopies] = None,
 ) -> list[ResolvedLora]:
     """Populate ``dest`` with symlinks (copy fallback) to the resolved LoRA files.
 
@@ -1325,8 +1340,11 @@ def materialize_native_dir(
     ``real_files``: hard links (copy fallback) instead of symlinks. sd-server (master-982+) canonicalizes
     each file under ``--lora-model-dir`` and skips one that resolves outside it, so a symlink into the
     LoRA cache is never listed and a request naming it is rejected.
+    ``kept`` holds the converted files of the previous request; afterwards those of this one.
     """
     dest.mkdir(parents = True, exist_ok = True)
+    if kept is not None:
+        kept.begin(_kept_source(r.path, family) for r in resolved)
     used: set[str] = set()
     out: list[ResolvedLora] = []
     for r in resolved:
@@ -1343,7 +1361,7 @@ def materialize_native_dir(
         link = dest / f"{alias}{ext}"
         if link.exists() or link.is_symlink():
             link.unlink()
-        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id):
+        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id, kept):
             out.append(ResolvedLora(r.id, alias, str(link), r.fmt, r.weight))
             continue
         try:

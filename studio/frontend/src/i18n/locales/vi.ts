@@ -6403,6 +6403,7 @@ export const vi = {
     dropFile: "Thả tệp để dịch văn bản trong đó",
     fileNotText: "Tệp này không có văn bản để dịch.",
     truncated: "Chỉ giữ lại {max} ký tự đầu tiên.",
+    textReplaced: "Văn bản của bạn đã được thay thế.",
     copy: "Sao chép bản dịch",
     copied: "Đã sao chép",
     useAsSource: "Dịch văn bản này",
@@ -8615,6 +8616,7 @@ export const vi = {
       changed:
         "Cuộc trò chuyện hoặc lời nhắc đã thay đổi. Hãy mở lại trình chỉnh sửa trước khi lưu.",
       characterChat: "Câu trả lời của nhân vật không dùng lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng. Nghiên cứu chuyên sâu vẫn đọc nó.",
+      assistantChat: "Ở đây câu trả lời và nghiên cứu chuyên sâu theo trợ lý, không theo lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng.",
     },
     sampling: {
       temperature: "Nhiệt độ",
@@ -9935,6 +9937,7 @@ export const vi = {
         group: "Đã kiểm tra tác vụ nền {count} lần",
       },
       tool: { done: "Đã dùng {subject}", running: "Đang dùng {subject}…", group: "Đã dùng {subject} {count} lần" },
+      denied: "Không được phép: {subject}",
       stopped: "đã dừng",
       side: "Đang trả lời trong cuộc trò chuyện bên…",
       failed: {

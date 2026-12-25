@@ -6103,6 +6103,7 @@ export const ptBR = {
     dropFile: "Solte um arquivo para traduzir o texto dele",
     fileNotText: "Este arquivo não tem texto para traduzir.",
     truncated: "Apenas os primeiros {max} caracteres foram mantidos.",
+    textReplaced: "Seu texto foi substituído.",
     copy: "Copiar tradução",
     copied: "Copiado",
     useAsSource: "Traduzir este texto",
@@ -8255,6 +8256,7 @@ export const ptBR = {
       clear: "Limpar",
       changed: "O chat ou o prompt mudou. Reabra o editor antes de salvar.",
       characterChat: "As respostas dos personagens não usam este prompt; “Ver prompt” mostra o que elas usam. A pesquisa aprofundada ainda o lê.",
+      assistantChat: "Aqui, as respostas e a pesquisa aprofundada seguem o assistente, não este prompt; “Ver prompt” mostra o que elas usam.",
     },
     sampling: {
       temperature: "Temperatura",
@@ -9574,6 +9576,7 @@ export const ptBR = {
         group: "Verificou tarefas em segundo plano {count} vezes",
       },
       tool: { done: "Usou {subject}", running: "Usando {subject}…", group: "Usou {subject} {count} vezes" },
+      denied: "Não permitido: {subject}",
       stopped: "interrompido",
       side: "Respondendo no chat lateral…",
       failed: {

@@ -6459,6 +6459,7 @@ export const pl = {
     dropFile: "Upuść plik, aby przetłumaczyć jego tekst",
     fileNotText: "Ten plik nie zawiera tekstu do przetłumaczenia.",
     truncated: "Zachowano tylko pierwsze {max} znaków.",
+    textReplaced: "Twój tekst został zastąpiony.",
     copy: "Kopiuj tłumaczenie",
     copied: "Skopiowano",
     useAsSource: "Przetłumacz ten tekst",
@@ -8673,6 +8674,7 @@ export const pl = {
       clear: "Wyczyść",
       changed: "Czat lub prompt się zmienił. Otwórz edytor ponownie przed zapisaniem.",
       characterChat: "Odpowiedzi postaci nie używają tego promptu; „Pokaż prompt” pokazuje, czego używają. Dogłębne badanie nadal go czyta.",
+      assistantChat: "Odpowiedzi i dogłębne badanie kierują się tu asystentem, a nie tym promptem; „Pokaż prompt” pokazuje, czego używają.",
     },
     sampling: {
       temperature: "Temperatura",
@@ -9994,6 +9996,7 @@ export const pl = {
         group: "Sprawdzono zadania w tle {count} razy",
       },
       tool: { done: "Użyto {subject}", running: "Używanie {subject}…", group: "Użyto {subject} {count} razy" },
+      denied: "Nie zezwolono: {subject}",
       stopped: "zatrzymano",
       side: "Odpowiadanie w czacie bocznym…",
       failed: {
