@@ -102,6 +102,23 @@ def test_a_new_install_is_found(tmp_path, file, code):
     assert "fake-package==1.2" in _specs(_copy_with(tmp_path, file, code), file)
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        'run([*pip, "--no-deps", "small==2"])',
+        'def j(cmd):\n        run([*cmd, "--no-deps", "small==2"])\n    j(pip)',
+    ],
+)
+def test_no_deps_of_one_use_does_not_hide_the_dependencies_of_another(tmp_path, second):
+    code = f'def f():\n    pip = ["pip", "install"]\n    run(pip + ["big==1"])\n    {second}\n'
+    (tmp_path / "a.py").write_text(code, encoding = "utf-8")
+    (site,) = ds.find_installs(tmp_path)
+    assert set(site.specs) == {"big==1", "small==2"} and not site.no_deps
+    (tmp_path / "a.py").write_text(code.replace('pip + ["big==1"]', "[]"), encoding = "utf-8")
+    (site,) = ds.find_installs(tmp_path)
+    assert site.specs == ["small==2"] and site.no_deps
+
+
 UNREADABLE = [
     (PYTHON_FILE, 'subprocess.run([sys.executable, "-m", "pip", "install", pick_a_package()])'),
     (PYTHON_FILE, 'def h(names):\n    subprocess.run(["pip", "install", *names])'),

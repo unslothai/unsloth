@@ -652,13 +652,22 @@ def python_sites(tree: Tree) -> list:
         owner = module.owner[node]
         scope = Scope(module, owner)
         tokens = [t for e in first for t in reader.read(e, scope)]
-        extra, returned = _follow(reader, module, node, scope) if is_command else ([], False)
-        if not returned and all(isinstance(t, str) and t.startswith("-") for t in tokens + extra):
+        extra, uses, returned = (
+            _follow(reader, module, node, scope) if is_command else ([], [], False)
+        )
+        tokens += extra
+        read = [*tokens, *itertools.chain(*uses)]
+        if not returned and all(isinstance(t, str) and t.startswith("-") for t in read):
             words = [e for e in first if not isinstance(e, ast.Constant)]
             tokens += [Unread(t) for t in map(reader._text, words) if not NO_WORD.search(t)]
-        site, params = _site(module, node, tokens + extra)
-        if site.specs or site.unread:
-            sites.append(site)
+        # One site per use: the `--no-deps` of one must not hide the dependencies of another.
+        params = []
+        for words in uses or [[]]:
+            site, wanted = _site(module, node, tokens + words)
+            params += wanted
+            if site.specs or site.unread:
+                sites.append(site)
+        params = list(dict.fromkeys(params))
         if owner is None or not (params or returned):
             continue
         wrapped = wrappers.setdefault((module.rel, owner.name), set())
@@ -695,18 +704,17 @@ def _calls(tree: Tree, home: Module, name: str):
                 yield module, node
 
 
-def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, bool]:
+def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, list, bool]:
+    """(words every use of a command has, words of each single use, whether it is returned)."""
     top = node
-    returned = False
     while isinstance(
         module.parent.get(top), (ast.BinOp, ast.List, ast.Starred, ast.IfExp, ast.Tuple, ast.BoolOp)
     ):
         top = module.parent[top]
     tokens = _without(reader, top, node, scope) if top is not node else []
-    tokens += _passed_on(reader, top, scope)
+    uses = _passed_on(reader, top, scope)
     holder = module.parent.get(top)
-    if isinstance(holder, ast.Return):
-        returned = True
+    returned = isinstance(holder, ast.Return)
     names = []
     if isinstance(holder, ast.Assign):
         names = [t.id for t in holder.targets if isinstance(t, ast.Name)]
@@ -720,10 +728,10 @@ def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, b
                     for n in ast.walk(value)
                 ):
                     tokens += reader.read(value, scope)
-        added, handed_back = _uses(reader, name, scope)
-        tokens += added
+        found, handed_back = _uses(reader, name, scope)
+        uses += found
         returned = returned or handed_back
-    return tokens, returned
+    return tokens, uses, returned
 
 
 def _uses(
@@ -732,9 +740,9 @@ def _uses(
     scope: Scope,
     seen: tuple = (),
 ) -> tuple[list, bool]:
-    """Words added where the command in `name` is used, also in a function it is passed to."""
+    """The words each use of the command in `name` adds, also in a function it is passed to."""
     module = scope.module
-    tokens, returned = [], False
+    uses, returned = [], False
     for use in module.by_owner.get(scope.node, []):
         if not isinstance(use, ast.Name) or use.id != name:
             continue
@@ -743,12 +751,10 @@ def _uses(
         outer = use
         while isinstance(module.parent.get(outer), (ast.BinOp, ast.List, ast.Starred, ast.IfExp)):
             outer = module.parent[outer]
-        holder = module.parent.get(outer)
-        returned = returned or isinstance(holder, ast.Return)
-        if outer is not use:
-            tokens += _without(reader, outer, use, scope)
-        tokens += _passed_on(reader, outer, scope, seen)
-    return tokens, returned
+        returned = returned or isinstance(module.parent.get(outer), ast.Return)
+        added = _without(reader, outer, use, scope) if outer is not use else []
+        uses += [added + more for more in _passed_on(reader, outer, scope, seen) or [[]]]
+    return uses, returned
 
 
 def _passed_on(
@@ -757,7 +763,7 @@ def _passed_on(
     scope: Scope,
     seen: tuple = (),
 ) -> list:
-    """Words a function adds to the command it is given as an argument."""
+    """The words each use adds in the function that is given the command as an argument."""
     call = scope.module.parent.get(command)
     if isinstance(call, ast.keyword):
         call = scope.module.parent[call]
@@ -765,17 +771,19 @@ def _passed_on(
     if target is None:
         return []
     fn, inside = target
-    tokens = []
+    uses = []
     for param, (values, _) in inside.bindings.items():
         if command not in values or (fn, param) in seen:
             continue
+        added = []
         for value in inside.assigned(param):
             if isinstance(value, ast.AST) and param not in {
                 n.id for n in ast.walk(value) if isinstance(n, ast.Name)
             }:
-                tokens += reader.read(value, inside)
-        tokens += _uses(reader, param, inside, (*seen, (fn, param)))[0]
-    return tokens
+                added += reader.read(value, inside)
+        found = _uses(reader, param, inside, (*seen, (fn, param)))[0]
+        uses += [added + more for more in found or [[]]]
+    return uses
 
 
 def _without(reader: Reader, top, node, scope: Scope) -> list:
