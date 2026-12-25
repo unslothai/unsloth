@@ -3692,7 +3692,7 @@ class ResearchSupervisor:
                 raise
             except Exception as exc:
                 timed_out = isinstance(exc, httpx.ReadTimeout)
-                if timed_out and not isinstance(exc, ModelFirstOutputTimeout):
+                if isinstance(exc, ModelOutputIdleTimeout):
                     raise
                 if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS and not timed_out:
                     # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
