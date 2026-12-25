@@ -1233,6 +1233,15 @@ def _rocm_sdpa_index_now(device_index) -> int:
 _rocm_sdpa_index = _constant_probe(_rocm_sdpa_index_now)
 
 
+def rocm_math_needs_chunks(device_index, n_scores) -> bool:
+    """Whether this device runs SDPA on math alone (refused kernels) and n_scores fp32 scores pass the budget."""
+    return (
+        _ROCM_SDPA_GUARD
+        and n_scores * 4 > _ROCM_MATH_SCORES_BUDGET
+        and _rocm_sdpa_index_now(device_index) == 4
+    )
+
+
 @functools.lru_cache(maxsize = 128)
 def _sdpa_gqa_choices(
     device,

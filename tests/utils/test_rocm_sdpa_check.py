@@ -769,3 +769,54 @@ def test_each_chunk_is_recomputed_once_per_backward(monkeypatch, outer):
     out.sum().backward()
     # The layer's recompute stops early, before the last chunk, under a non-reentrant checkpoint.
     assert len(calls) == {None: 8, False: 11, True: 12}[outer]
+
+
+def test_long_rows_leave_the_compiled_block_on_a_refused_card(rocm, monkeypatch):
+    # A compiled block would hold the whole score grid: only eager attention runs in chunks.
+    from unsloth.models import _block_compile as bc
+
+    verdict, _ = rocm
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 12 * 4)
+    config = types.SimpleNamespace(num_attention_heads = 4, _attn_implementation = "sdpa")
+    layer = types.SimpleNamespace(self_attn = types.SimpleNamespace(config = config))
+    short, long = (torch.zeros(1, n, 32).as_subclass(_CudaLooking) for n in (12, 13))
+    assert not bc._rocm_math_stays_eager(layer, long)  # nothing refused
+    verdict.update(flash = False)
+    assert not bc._rocm_math_stays_eager(layer, long)  # efficient attention still runs
+    verdict.update(efficient = False)
+    assert bc._rocm_math_stays_eager(layer, long)
+    assert not bc._rocm_math_stays_eager(layer, short)
+    config._attn_implementation = "flex_attention"
+    assert not bc._rocm_math_stays_eager(layer, long)
+
+
+def test_block_forward_runs_stock_for_a_row_that_needs_chunks(monkeypatch):
+    from unsloth.models import _block_compile as bc
+
+    compiled, stock = [], []
+
+    def fake_compile(fn = None, **kwargs):
+        def run(*args, **kw):
+            compiled.append(1)
+            return fn(*args, **kw)
+
+        return run
+
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_rocm_math_stays_eager", lambda layer, x: x.shape[1] > 4)
+
+    class Layer(torch.nn.Module):
+        def forward(self, hidden_states, **kwargs):
+            stock.append(hidden_states.shape[1])
+            return (hidden_states * 2,)
+
+    bc._wrap(Layer, dict(bc._COMPILE_OPTIONS))
+    layer = Layer()
+    layer(torch.ones(1, 6, 8, requires_grad = True))
+    assert stock == [6] and not compiled
+    layer(torch.ones(1, 4, 8, requires_grad = True))
+    assert compiled
+    layer.eval()
+    layer(torch.ones(1, 6, 8))
+    assert stock[-1] == 6
