@@ -29,10 +29,9 @@ def test_settings_come_back_also_after_an_error():
     names = ("fx_graph_cache", "force_fuse_int_mm_with_mul")
     before = {name: getattr(inductor, name) for name in names}
     try:
-        # Values torchao overwrites with True.
         for name in names:
             setattr(inductor, name, False)
-        # Read back: TORCHINDUCTOR_FX_GRAPH_CACHE overrules writes, and pytest-xdist workers inherit it (Unsloth sets it).
+        # Read back: TORCHINDUCTOR_FX_GRAPH_CACHE overrules writes to fx_graph_cache.
         chosen = {name: getattr(inductor, name) for name in names}
         assert chosen["force_fuse_int_mm_with_mul"] is False
         with pytest.raises(RuntimeError), loader_utils.keep_compile_settings():
