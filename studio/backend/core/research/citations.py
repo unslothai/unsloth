@@ -15,7 +15,7 @@ from core.research.redaction import _escape_link_destination
 
 # unrolling avoids catastrophic backtracking on unclosed [Document: that would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
-# The end is optional so a run of "[" is read once, not from each of them again: only group 2 makes a link.
+# Optional tail so a run of "[" is scanned once; only matches with group 2 are links.
 _MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)(?:\]\((https?://))?", re.IGNORECASE)
 _SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
 _SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)

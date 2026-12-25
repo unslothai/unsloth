@@ -1904,8 +1904,7 @@ def _is_start_title(token: str) -> bool:
     )
 
 
-# A command position and the blanks before the word. Every newline starts one itself, so it looks no
-# further than its own line: `\n\s*` rereads a run of blank lines from each of them.
+# `\n[^\S\n]*`, not `\n\s*`: that would reread each blank-line run from every newline in it.
 _AT_CMD_START = r"(?:(?:^|[;&|(])\s*|\n[^\S\n]*)"
 
 
@@ -5871,7 +5870,7 @@ def _command_references_sensitive(command: str) -> bool:
     for c in (command, stripped, _decode_ansi_c(command)):
         c_param = _expand_param_defaults(c)
         candidates.update((c, c_param, _expand_braces(c_param), _expand_shell_assignments(c_param)))
-    # The path check first: it answers a long text at once, the glob check is quadratic in it.
+    # Path check first: the glob check is quadratic in the text.
     return any(_references_sensitive_path(c) or _glob_hits_sensitive(c) for c in candidates)
 
 
@@ -8314,17 +8313,14 @@ _WRAPPER_VALUE_FLAG_ALT = "|".join(
 
 
 def _command_prefix(flags: int) -> dict:
-    """The words that may stand in front of a command word: per state, each kind of word and the state after it."""
     assignment = r"[A-Za-z_]\w*=[^\s;&|()]*\s+"
     redirection = re.compile(r"\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+")
-    # Without the next word: `>` or `<` whose target is the rest of the operator.
     lone_operator = re.compile(r"\d*(?:>>|<<<?)\s+")
     wrapper = re.compile(
         r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
         r"|setpriv|sudo|doas|su|xargs)\s+",
         flags,
     )
-    # Swallowed, so `xargs -P $n` is not read as the command.
     flag_value = re.compile(r"(?:" + _WRAPPER_VALUE_FLAG_ALT + r")\s+[^\s;&|()]+\s+", flags)
     # timeout accepts strtod durations, so scientific forms are valid too.
     argument = re.compile(
@@ -8352,7 +8348,6 @@ _SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
 _SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
-# A case arm's `)` is a command position, only inside case ... esac and not closing a substitution.
 _CASE_ARM_RE = re.compile(r"\)\s*")
 # The words after -exec are the executed argv.
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
@@ -8425,8 +8420,7 @@ def _subst_is_word_fragment(command: str, opener: int) -> bool:
 
 
 def _words_run_as_command(command: str, starts, word: "re.Pattern", prefix: dict, state: str):
-    """Every match of ``word`` where a command word can stand after one of ``starts``. A place is read once per state,
-    so the time grows with the length of a repeated prefix and not with the ways to read it."""
+    """Yield matches of ``word`` at command positions, reading each (place, state) once so prefixes cannot blow up."""
     seen: "set[tuple[int, str]]" = set()
     found: "set[int]" = set()
     for start in starts:

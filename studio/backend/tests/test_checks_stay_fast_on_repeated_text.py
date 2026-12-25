@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text a model repeats must not keep the server busy: `re` holds the interpreter lock, so one slow pattern stops
-every other request. Limits are CPU seconds, far above what is needed and far below what the old patterns took."""
-
 import signal
 import time
 
@@ -19,7 +16,6 @@ LIMIT = 2.0
 
 @pytest.fixture(autouse = True)
 def _stop_a_pattern_that_never_ends():
-    """`re` looks for signals, so a pattern that would run for hours fails its test instead of holding the run."""
     if not hasattr(signal, "SIGALRM"):
         yield
         return
@@ -140,7 +136,6 @@ def test_a_blocked_command_is_still_found_behind_its_prefix(command):
 
 
 def test_every_word_that_can_be_the_command_is_read():
-    """The first one may only be the target of the operator."""
     assert "mkfs" in tools._scan_blocked_shell_words("<< `mkfs` `a` b", posix = True)
     assert "mkfs" in tools._scan_blocked_shell_words("<< `a` `mkfs` b", posix = True)
 
