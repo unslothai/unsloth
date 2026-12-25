@@ -60,6 +60,10 @@ class FakeElement {
   get lastElementChild(): FakeElement | null {
     return this.children.at(-1) ?? null;
   }
+  get previousElementSibling(): FakeElement | null {
+    const siblings = this.parent?.children ?? [];
+    return siblings[siblings.indexOf(this) - 1] ?? null;
+  }
   get textContent(): string {
     return this.nodes.map((node) => (typeof node === "string" ? node : node.textContent)).join("");
   }
@@ -91,9 +95,9 @@ class FakeElement {
   append(text: string) {
     this.nodes.push(text);
   }
-  prepend(element: FakeElement) {
-    this.nodes.unshift(element);
-    element.parent = this;
+  prepend(child: Child) {
+    this.nodes.unshift(child);
+    if (typeof child !== "string") child.parent = this;
   }
   replaceWith(...texts: string[]) {
     const siblings = this.parent!.nodes;
@@ -163,7 +167,8 @@ test("a formula is copied once, as the page shows it", () => {
     "$6.5 - 8.5$": "6.5-8.5",
     "$\\approx 0.5\\ \\text{mg/L}$": "≈0.5 mg/L",
     "TCP $\\rightarrow$ IP": "TCP → IP",
-    "$O(n \\log n)$ or $\\max(1)$": "O(nlog n) or max(1)",
+    "$O(n \\log n)$ or $\\max(1)$": "O(n log n) or max(1)",
+    "$2\\sin x + \\ln\\ln n$": "2 sin x+ln ln n",
     "$180^\\circ\\text{C}$": "180°C",
     "$5\\quad 6$": "5 6",
     "$1\\!0$": "10",
