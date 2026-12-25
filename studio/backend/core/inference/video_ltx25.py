@@ -1432,7 +1432,12 @@ def _lend_for_encode(pipe: Any, client: Any) -> Optional[Callable[..., None]]:
         from .diffusion_memory import release_resident_groups
         from .video_ltx25_te_worker import ENCODE_MARGIN_MIB
         from .video_stream_residency import resident_mib
+        from .host_pinning import rocm_is_integrated
 
+        if rocm_is_integrated(config["device"]):
+            # Nothing to lend, but the memory PyTorch kept from the last clip is not free for the worker.
+            torch.cuda.empty_cache()
+            return None
         held = resident_mib(getattr(pipe, "transformer", None))
         from .host_pinning import host_pinning_allowed
 
