@@ -615,6 +615,7 @@ def nf4_lora_linear(
     rank_tiles = 0 if A is None else -(A.shape[0] // -16)
     config, blocks = _layout(M, N, K, rank_tiles, C.arch(device.index), C.processors(device.index))
     if A is None:
+        scale = 0.0  # a layer without an active LoRA has none
         key = (X.dtype, W.data_ptr(), None, None, _address(bias), 0.0, 0)
     else:
         key = (X.dtype, W.data_ptr(), A.data_ptr(), B.data_ptr(), _address(bias), scale, A.shape[0])

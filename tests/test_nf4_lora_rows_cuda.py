@@ -152,6 +152,23 @@ def test_tiles_on_an_rtx_4060_ti():
         assert L._config(N, K, 89, 34) == tiles, (N, K)
 
 
+def test_the_base_alone_takes_no_scale(monkeypatch):
+    seen = []
+    monkeypatch.setattr(L, "most_rows", lambda index, lora: 0 if lora else 8)
+    monkeypatch.setattr(L.C, "arch", lambda index: 89)
+    monkeypatch.setattr(L.C, "processors", lambda index: 34)
+    monkeypatch.setattr(L, "_checked", lambda *args: seen.append(args[-2]))
+    state = SimpleNamespace(quant_type = "nf4", shape = (64, 128), nested = False, absmax = None, code = None)
+    x = SimpleNamespace(
+        device = SimpleNamespace(type = "cuda", index = 0),
+        dim = lambda: 3,
+        shape = (2, 1, 128),
+        dtype = torch.float16,
+    )
+    w = torch.zeros(4096, dtype = torch.uint8)
+    assert L.nf4_lora_linear(x, w, state, None, None, None) is None and seen == [0.0]
+
+
 def test_the_kept_launch_is_not_copied():
     kept = L._Kept({(1, True): L._Arguments.__new__(L._Arguments)})
     assert copy.deepcopy(kept) == {} == pickle.loads(pickle.dumps(kept))
@@ -168,7 +185,7 @@ def test_a_part_of_a_fused_weight_with_plain_scales(everywhere):
     X = torch.randn(12, 128, device = "cuda", dtype = dtype)
     part = fused[64 * 64 :].reshape(192, 64).t()
     got = L.nf4_lora_linear(X, part, state, None, None, 0.0)
-    assert torch.equal(got, L.nf4_lora_linear(X, b, b.quant_state, None, None, 0.0))
+    assert torch.equal(got, L.nf4_lora_linear(X, b, b.quant_state, None, None, None))
     state.absmax = state.absmax.half()  # not the scales the kernel reads
     assert L.nf4_lora_linear(X, part, state, None, None, 0.0) is None
     assert everywhere() == {"calls": 2, "refused": 1}
