@@ -5282,6 +5282,7 @@ export const id = {
       modelLabel: "Model",
       modelTooltip: "Model dasar yang ingin Anda fine-tune.",
       methodLabel: "Metode",
+      methodNeedsTextDataset: "Perlu dataset teks, tanpa gambar atau audio",
       methodTooltip:
         "Cara model dilatih. LoRA dan QLoRA memperbarui adapter kecil, bukan setiap bobot.",
       trainAsLabel: "Latih sebagai",
@@ -6020,8 +6021,8 @@ export const id = {
         grpoGroupSize: "Ukuran batch dikali akumulasi gradien harus kelipatan generasi GRPO per prompt.",
         grpoPatternRequired: "Setiap reward regex memerlukan pola yang valid.",
         grpoCompletionLength: "Panjang jawaban maks. GRPO harus lebih pendek dari panjang konteks.",
-        grpoTextOnly: "GRPO melatih model teks di GPU dengan dataset teks; pilih model teks (bukan di Mac).",
-        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks di GPU dari dataset teks; pilih model teks (tidak di Mac).",
+        grpoTextOnly: "GRPO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
+        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
         preferenceBeta: "Beta harus lebih dari 0 dan paling banyak 10.",
         preferenceKtoBatchSize: "KTO membutuhkan ukuran batch minimal 2.",
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
