@@ -235,7 +235,12 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
-from .rocm_card_room import give_up as give_up_card_room, lift_for_decode, render_room
+from .rocm_card_room import (
+    ask_again,
+    give_up as give_up_card_room,
+    lift_for_decode,
+    render_room,
+)
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -21016,21 +21021,24 @@ class VideoBackend:
                         )
                         return int(available // (1024 * 1024))
 
-                    shortfall = video_split_shortfall_message(
-                        state.vram_split_cards,
-                        family = fam.name,
-                        available_mib = _available_mib,
-                        width = width,
-                        height = height,
-                        frames = frames,
-                        planned_shape = (
-                            fam.resolution_presets[0][0],
-                            fam.resolution_presets[0][1],
-                            fam.default_num_frames,
+                    def _split_refusal() -> Optional[str]:
+                        return video_split_shortfall_message(
+                            state.vram_split_cards,
+                            family = fam.name,
+                            available_mib = _available_mib,
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            planned_shape = (
+                                fam.resolution_presets[0][0],
+                                fam.resolution_presets[0][1],
+                                fam.default_num_frames,
+                            )
+                            if getattr(fam, "resolution_presets", None)
+                            else None,
                         )
-                        if getattr(fam, "resolution_presets", None)
-                        else None,
-                    )
+
+                    shortfall = ask_again(state.device, _split_refusal(), _split_refusal, bool)
                     if shortfall is not None:
                         raise RuntimeError(shortfall)
                 elif (
@@ -21164,7 +21172,6 @@ class VideoBackend:
                             frames = denoise_frames,
                             device = device_obj,
                         )
-                    available_bytes = _request_available_bytes(device_obj, torch.cuda)
                     batch_denoise_mib = (
                         video_stream_residency.batch_denoise_mib(
                             single_calibration,
@@ -21195,14 +21202,39 @@ class VideoBackend:
                             fps = out_fps,
                         )
                     )
-                    request_decode_mib = _video_tiled_decode_mib(
-                        state,
-                        width = width,
-                        height = height,
-                        frames = frames,
-                        available_mib = int(available_bytes // (1024 * 1024)),
-                        device = device_obj,
-                        decode_floor_mib = request_decode_floor_mib,
+
+                    def _refusal(available_mib: int, decode_mib: Optional[int]) -> Optional[str]:
+                        return video_offload_shortfall_message(
+                            family = fam.name,
+                            floor_mib = request_floor_mib,
+                            available_mib = available_mib,
+                            placement = f"'{state.offload_policy}' offload",
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            decode_floor_mib = request_decode_floor_mib,
+                            measured_extra_mib = request_measured_mib,
+                            decode_mib = decode_mib,
+                            denoise_mib = request_denoise_mib,
+                        )
+
+                    def _reading() -> tuple:
+                        available = _request_available_bytes(device_obj, torch.cuda)
+                        available_mib = int(available // (1024 * 1024))
+                        decode_mib = _video_tiled_decode_mib(
+                            state,
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            available_mib = available_mib,
+                            device = device_obj,
+                            decode_floor_mib = request_decode_floor_mib,
+                        )
+                        return available, decode_mib, _refusal(available_mib, decode_mib)
+
+                    # The fit above may have emptied PyTorch's cache just now.
+                    available_bytes, request_decode_mib, _ = ask_again(
+                        device_obj, _reading(), _reading, lambda reading: reading[2] is not None
                     )
                     if ltx25_fused is not None and ltx25_fused.get("on"):
                         ltx25_fused_priced = True
@@ -21284,19 +21316,7 @@ class VideoBackend:
                         measured_extra_mib = request_measured_mib,
                         logger = logger,
                     )
-                    shortfall = video_offload_shortfall_message(
-                        family = fam.name,
-                        floor_mib = request_floor_mib,
-                        available_mib = int(available_bytes // (1024 * 1024)),
-                        placement = f"'{state.offload_policy}' offload",
-                        width = width,
-                        height = height,
-                        frames = frames,
-                        decode_floor_mib = request_decode_floor_mib,
-                        measured_extra_mib = request_measured_mib,
-                        decode_mib = request_decode_mib,
-                        denoise_mib = request_denoise_mib,
-                    )
+                    shortfall = _refusal(int(available_bytes // (1024 * 1024)), request_decode_mib)
                     if shortfall is not None:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit
