@@ -77,7 +77,7 @@ def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
     cells = len(rows[i])
     while i and len(rows[i - 1]) < 2:
         i -= 1
-    if not i or cells >= width or any(map(_is_number, rows[i - 1])):
+    if not i or cells >= width or any(map(_is_amount, rows[i - 1])):
         return False
     return cells + len(rows[i - 1]) - 1 <= width
 
@@ -97,8 +97,8 @@ def _heading(
     if any(_is_date(c) and _is_date(v) for row in rows[end:] for c, v in zip(names, row)):
         return None
     for row in rows[end:]:
-        if any(map(_is_number, row)) or not any(
-            cell and _is_number(value)
+        if any(map(_is_amount, row)) or not any(
+            cell and _is_amount(value)
             for later in rows[end + 1 :]
             for cell, value in zip(row, later)
         ):
@@ -115,7 +115,7 @@ def _heading(
             break
         names, end = merged, end + 1
     width = int(median([len(row) for row in rows[end:] if len(row) > 1] or [len(names)]))
-    worded = not any(_is_number(cell) for row in rows[end:] for cell in row)
+    worded = not any(_is_amount(cell) for row in rows[end:] for cell in row)
     # A text file that is all words may be a list without a heading.
     if delimiter and worded:
         return None
@@ -143,11 +143,14 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
 
 
 def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
-    # A date over a date is a row of the table; over a number it can be a column name.
+    # A date over a date, or a year over a year, is a row; over a number it can be a column name.
     named = [
         cell
         for cell, value in zip(row, below)
-        if cell and (_is_amount(value) or (_is_date(value) and not _is_date(cell)))
+        if cell
+        and _kind(value)
+        and (_kind(cell) != "number" or (_YEAR.fullmatch(cell) and not _YEAR.fullmatch(value)))
+        and not (_is_date(cell) and _is_date(value))
     ]
     lowered = {cell.lower() for cell in named}
     if len(lowered) < len(named) or lowered & _MISSING:
@@ -351,7 +354,7 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
             continue
         named = list(zip_longest(table.names, cells, fillvalue = ""))
         # Under a cover line or a merged heading some columns of numbers have no name.
-        if any(_is_number(cell) and not name for name, cell in named[1:]):
+        if any(_kind(cell) and not name for name, cell in named[1:]):
             continue
         # A word below numbers belongs to another table, or a mark inside a cell moved it there.
         if any(

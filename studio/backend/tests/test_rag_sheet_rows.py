@@ -475,6 +475,27 @@ def test_a_last_column_filled_now_and_then_is_named(passage_with):
     assert "Shop: shop150; Orders: 150; Returns: 300; Refunds: 7" in passage
 
 
+@pytest.mark.parametrize("cells", ["2000 | 2050", "~990 | ≤70"])
+def test_numbers_like_years_or_estimates_show_where_a_table_starts(passage_with, cells):
+    shops = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | {cells}" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{shops}\nEmployee | Salary | Bonus\n{staff}"
+    assert f"Ann90 | {cells}" in passage_with("Ann90", "Salary of Ann90?", "s.xlsx", text)
+
+
+def test_rows_of_years_or_estimates_do_not_end_their_own_table(passage_with):
+    rows = "\n".join(f"firm{i} | {1950 + i % 60} | {1951 + i % 60} | ~{i}" for i in range(200))
+    text = f"Sheet: S\nFirm | Founded | Sold | Staff\n{rows}"
+    passage = passage_with("firm150", "Staff of firm150?", "s.xlsx", text)
+    assert "Firm: firm150; Founded: 1980; Sold: 1981; Staff: ~150" in passage
+
+
+def test_a_csv_of_amounts_with_units_is_named(passage_with):
+    text = "\n".join(["Beam,Weight,Length", *(f"beam{i},{i + 1} kg,4 m" for i in range(200))])
+    passage = passage_with("beam150", "Weight of beam150?", "beams.csv", text)
+    assert "Beam: beam150; Weight: 151 kg; Length: 4 m" in passage
+
+
 def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
     rows = "\n".join(f"shop{i} | 2026-03-{i % 28 + 1:02} | {i} | {i * 2}" for i in range(200))
     text = f"Sheet: S\nShop | Opened | 2026-01-01 | 2026-02-01\n{rows}"
@@ -482,8 +503,9 @@ def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
     assert "Shop: shop150; Opened: 2026-03-11; 2026-01-01: 150; 2026-02-01: 300" in passage
 
 
-def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
-    row = "asset{i} | {i} | {i} | {i} | {i} | {i}"
+@pytest.mark.parametrize("cell", ["{i}", "{i} kg", "2026-01-01", "2020"])
+def test_numbers_under_a_cover_line_are_not_given_names(passage_with, cell):
+    row = "asset{i} | " + " | ".join([cell] * 5)
     rows = "\n".join(row.format(i = i) for i in range(200))
     text = f"Sheet: E3\nPREPARED BY: Ada |  |  |  |  | COMPANY 7\n{rows}"
     assert row.format(i = 150) in passage_with("asset150", "asset150", "e3.xls", text)
