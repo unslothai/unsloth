@@ -385,6 +385,39 @@ def test_a_note_of_several_lines_keeps_the_names(passage_with):
     assert "Shop: shop140; Orders: 140; Returns: 280; Note: first line\nsecond line" in passage
 
 
+def test_a_later_table_of_amounts_with_units_ends_the_first(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    beams = "\n".join(f"beam{i} | {i + 1} kg | 4 m" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{rows}\nProduct | Weight | Length\n{beams}"
+    row = "beam90 | 91 kg | 4 m"
+    assert row in passage_with("beam90", "Weight of beam90?", "s.xlsx", text)
+
+
+def test_amounts_and_addresses_do_not_end_their_own_table(passage_with):
+    streets = ["12 Main Street", "Oak Road"]
+    rows = "\n".join(f"shop{i} | {streets[i % 2]} | {i + 1} kg | {i} m" for i in range(200))
+    text = f"Sheet: S\nShop | Street | Weight | Length\n{rows}"
+    passage = passage_with("shop150", "Weight of shop150?", "s.xlsx", text)
+    assert "Shop: shop150; Street: 12 Main Street; Weight: 151 kg; Length: 150 m" in passage
+
+
+def test_a_first_row_with_missing_values_is_not_a_csv_heading(passage_with):
+    rows = [f"shop{i},{i},{i * 2}" for i in range(200)]
+    text = "\n".join(["Blue Garage,N/A,N/A", *rows])
+    assert passage_with("shop150", "Orders of shop150?", "shops.csv", text) in text
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ['Employee,Salary,"Bonus\nin euros"', 'Employee,Salary,Bonus\n"Ann\nLee",5,6'],
+)
+def test_a_line_break_does_not_hide_where_a_table_starts(passage_with, heading):
+    shops = "\n".join(f"shop{i},{i},{i * 2}" for i in range(150))
+    staff = "\n".join(f"Bob{i},{i + 900},{i}" for i in range(150))
+    text = f"Shop,Orders,Returns\n{shops}\n{heading}\n{staff}"
+    assert "\nBob90,990,90" in passage_with("Bob90", "Salary of Bob90?", "s.csv", text)
+
+
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
     row = "asset{i} | {i} | {i} | {i} | {i} | {i}"
     rows = "\n".join(row.format(i = i) for i in range(200))

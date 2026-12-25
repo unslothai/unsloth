@@ -16,6 +16,8 @@ from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
+_NUMBER_CELL = re.compile(r"(?:^|[,;\t|])\s*[^\w\s]{0,2}\s*\d")
+_UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
@@ -42,6 +44,10 @@ def _is_count(cell: str) -> bool:
 
 def _is_number(cell: str) -> bool:
     return _is_count(cell) and not _YEAR.fullmatch(cell)
+
+
+def _is_amount(cell: str) -> bool:
+    return _is_number(_UNIT.sub("", cell))
 
 
 class _Table(NamedTuple):
@@ -72,7 +78,7 @@ def _heading(
     end = next(
         (n for n, cols in enumerate(filled, 1) if len(cols) > 1 and cols[-1] * 2 > wide), None
     )
-    if end is None or any(map(_is_number, rows[end - 1])):
+    if end is None or any(_is_amount(cell) or cell.lower() in _MISSING for cell in rows[end - 1]):
         return None
     names, first = rows[end - 1], end - 1
     for row in rows[end:]:
@@ -119,7 +125,7 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
 
 
 def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
-    named = [cell for cell, value in zip(row, below) if cell and _is_number(value)]
+    named = [cell for cell, value in zip(row, below) if cell and _is_amount(value)]
     lowered = {cell.lower() for cell in named}
     if len(lowered) < len(named) or lowered & _MISSING:
         return []
@@ -169,11 +175,11 @@ class _Sheet:
         remarks: set[str] = set()
         for match in worded.finditer(text, self.tables[0].body):
             i = bisect_right(self.starts, match.start()) - 1
-            row = self._row(i) or []
+            row = self._row(i) or self.broken.get(i) or []
             if (
                 match.start() < self.tables[-1].body
                 or sum(map(bool, row)) < 2
-                or any(map(_is_number, row))
+                or any(map(_is_amount, row))
             ):
                 continue
             shared = _shares_name(row, names)
@@ -187,29 +193,38 @@ class _Sheet:
                 )
 
     def _ends_table(self, i: int, row: list[str], text: str, mark: str, remarks: set[str]) -> bool:
-        below = self._row(i + 1) if i + 1 < len(self.lines) else None
-        named = _names_over_numbers(row, below or [])
+        # The row below can be broken up by a line break in one of its cells.
+        ahead = [j for j in range(i + 1, min(i + 9, len(self.lines))) if j not in self.broken][:3]
+        found = (
+            _names_over_numbers(row, self._row(j))
+            for j in ahead
+            if _NUMBER_CELL.search(self.lines[j])
+        )
+        named = next(filter(None, found), [])
         if len(named) != 1:
             return bool(named)
         # One word over a number can be a remark such as "closed", which other rows have too.
+        if any(named[0] in table.names for table in self.tables):
+            return True
         if named[0] not in remarks:
             cell = rf"(?:^|{mark}) ?{re.escape(named[0])} ?(?:{mark}|$)"
             if len(re.findall(cell, text, re.MULTILINE)) > text.count(self.lines[i]):
                 remarks.add(named[0])
         return named[0] not in remarks
 
-    def _broken_lines(self) -> set[int]:
-        broken: set[int] = set()
+    def _broken_lines(self) -> dict[int, list[str]]:
+        broken: dict[int, list[str]] = {}
         if self.delimiter and any('"' in line for line in self.lines):
             reader, end = csv.reader(self.lines, delimiter = self.delimiter), 0
             try:
-                for _ in reader:
+                for row in reader:
                     if reader.line_num > end + 1:
-                        broken.update(range(end, reader.line_num))
+                        broken.update(dict.fromkeys(range(end, reader.line_num), []))
+                        broken[end] = [cell.strip() for cell in row]
                     end = reader.line_num
             except csv.Error:
                 # A quote that is never closed takes in more than a field may hold.
-                broken.update(range(end, len(self.lines)))
+                broken.update(dict.fromkeys(range(end, len(self.lines)), []))
         return broken
 
     def _row(self, i: int) -> list[str] | None:
