@@ -10691,19 +10691,17 @@ def effective_ctx_checkpoints_for_caps(
 
 
 def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) -> bool:
-    """Old binaries without --cache-ram never clear idle slots; an absent flag keeps the default-on clearing; --cache-ram 0 disables it; last-wins."""
-    enabled = bool(supports_cache_ram)
-    toggles = {"--cache-idle-slots", "--no-cache-idle-slots"}
-    for flag, value in iter_flag_values(cmd, _CACHE_RAM_FLAGS | toggles):
-        if flag in toggles:
-            enabled = flag == "--cache-idle-slots"
-            continue
-        # Missing or unreadable --cache-ram value reads as no clearing, not the default; the conservative answer.
-        try:
-            enabled = int(value) > 0
-        except ValueError:
-            enabled = False
-    return enabled
+    """As llama-server decides it (server-context.cpp): off with --no-cache-idle-slots, or with --cache-ram 0
+    wherever that stands; -1 is no limit. Old binaries without --cache-ram never clear."""
+    asked = last_toggle(cmd, ("--cache-idle-slots",), ("--no-cache-idle-slots",))
+    size = last_flag_text(cmd, _CACHE_RAM_FLAGS)
+    if asked is False or size is None:
+        return bool(supports_cache_ram) if asked is None else asked
+    # Unreadable, or "auto" (0 when RAM is short), reads as no clearing: the conservative answer.
+    try:
+        return int(size) != 0
+    except ValueError:
+        return False
 
 
 def _mmproj_env_is_audio_only(path: Optional[str]) -> bool:

@@ -40,11 +40,18 @@ class TestTheArgvIsWhatDecides:
             is False
         )
 
-    def test_it_can_be_turned_back_on_by_name(self):
-        assert (
-            active(BASE + ["--cache-ram", "0", "--cache-idle-slots"], supports_cache_ram = True)
-            is True
-        )
+    @pytest.mark.parametrize(
+        "extras, clears",
+        [
+            (["--cache-idle-slots"], True),
+            (["--no-cache-idle-slots", "--cache-idle-slots"], True),
+            (["--cache-ram", "0", "--cache-idle-slots"], False),
+            (["--no-cache-idle-slots", "--cache-ram", "4096"], False),
+        ],
+    )
+    def test_size_zero_and_the_switch_each_turn_it_off_in_any_order(self, extras, clears):
+        """llama-server: "--cache-idle-slots requires --cache-ram, disabling"."""
+        assert active(BASE + extras, supports_cache_ram = True) is clears
 
     def test_last_wins_like_llama_cpp(self):
         assert (
@@ -65,7 +72,12 @@ class TestTheArgvIsWhatDecides:
         assert active(BASE + ["--no_cache_idle_slots"], supports_cache_ram = True) is False
 
     @pytest.mark.parametrize("flag", ["--cache-ram", "-cram"])
-    @pytest.mark.parametrize("bad", ["", "abc", "-1", None])
+    def test_no_limit_still_clears(self, flag):
+        assert active(BASE + [flag, "-1"], supports_cache_ram = True) is True
+        assert active(BASE + [f"{flag}=-1"], supports_cache_ram = True) is True
+
+    @pytest.mark.parametrize("flag", ["--cache-ram", "-cram"])
+    @pytest.mark.parametrize("bad", ["", "abc", "auto", None])
     def test_an_unreadable_value_is_treated_as_no_clearing(self, bad, flag):
         cmd = BASE + [flag] + ([] if bad is None else [bad])
         assert active(cmd, supports_cache_ram = True) is False
