@@ -49,6 +49,13 @@ model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
 )
+from unsloth.models.ep_native import is_expert_parallel
+from unsloth.models.tp_native import is_tensor_parallel
+wrapped = [bool(is_tensor_parallel(model)), bool(is_expert_parallel(model))]  # a CPU load leaves both to the Trainer
+tokens = set()
+if "loaded" in mode:
+    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0.input_layernorm")]
+    layers[0].register_forward_pre_hook(lambda m, a: tokens.add(a[0].shape[1]))
 if "tower" in mode and resume == "-":  # as after a run on images; a resumed run may only read it from the checkpoint
     with torch.no_grad():
         for n, p in model.named_parameters():
@@ -74,7 +81,7 @@ trainer = trl.SFTTrainer(
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, seed = 425,
-        **(dict(router_aux_loss_coef = None if fixture == "gemma4" else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
+        **(dict(router_aux_loss_coef = None if fixture == "gemma4" or "noaux" in mode else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
 )
 if "noclip" in mode and hasattr(trainer, "_get_grad_norm"):
@@ -85,7 +92,8 @@ trainer.save_model(str(out / f"{name}_adapter"))
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
-    cut = cut,
+    cut = cut, wrapped = wrapped, tokens = sorted(tokens),
+    fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],
     kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
