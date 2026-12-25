@@ -28,6 +28,7 @@ def _shapes():
         "shuffled": rows.shuffle(seed = 1),
         "filtered": rows.filter(lambda row: len(row["input_ids"]) > 5),
         "selected": rows.select([5, 5, 2]),
+        "packed": rows.add_column("seq_lengths", [[len(ids)] for ids in rows["input_ids"]]),
         "torch": rows.with_format("torch"),
         "columns": rows.with_format("numpy", columns = ["input_ids"]),
     }
@@ -55,6 +56,46 @@ def test_the_order_is_the_same_and_no_row_is_read(name, request):
     assert order(LengthGroupedSampler(4, dataset = dataset, model_input_name = "input_ids")) == grouped
     assert order(LengthGroupedSampler(4, dataset)) == grouped
     assert list(DistributedLengthGroupedSampler(4, dataset = dataset, **shared)) == split
+
+
+def _result(sampler, init, dataset, kwargs):
+    made = sampler.__new__(sampler)
+    try:
+        init(made, 4, dataset = dataset, **kwargs)
+    except Exception as exc:
+        return type(exc), str(exc)
+    torch.manual_seed(3)
+    return made.lengths, list(made)
+
+
+def _unusual():
+    rows = _rows(120)
+    ids = rows["input_ids"][:]
+    return {
+        "packed": rows.add_column(
+            "seq_lengths", [[len(x) // 2, len(x) - len(x) // 2] for x in ids]
+        ),
+        "none_in_ids": Dataset.from_dict({"input_ids": ids[:50] + [None] + ids[50:]}),
+        "none_elsewhere": rows.add_column("other", [None if i % 3 else [i] for i in range(120)]),
+        "all_empty": Dataset.from_dict({"input_ids": [[], [], [], [], []]}),
+        "no_rows": rows.select([]),
+        "transform": rows.with_transform(
+            lambda batch: {"input_ids": [x + [1] * (len(x) % 3) for x in batch["input_ids"]]}
+        ),
+        "iterable": rows.to_iterable_dataset(),
+        "list": [{"input_ids": x} for x in ids],
+        "text": Dataset.from_dict({"input_ids": ["abc", "a", "ab"]}),
+        "nested": Dataset.from_dict({"input_ids": [[[1, 2, 3]], [[1], [2]]]}),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_unusual()))
+def test_lengths_order_and_errors_equal_those_of_transformers(name):
+    dataset = _unusual()[name]
+    shared = dict(num_replicas = 2, rank = 1, seed = 5)
+    for sampler, kwargs in ((LengthGroupedSampler, {}), (DistributedLengthGroupedSampler, shared)):
+        now, before = sampler.__init__, sampler.__init__.__wrapped__
+        assert _result(sampler, now, dataset, kwargs) == _result(sampler, before, dataset, kwargs)
 
 
 def test_other_datasets_are_read_as_before():
