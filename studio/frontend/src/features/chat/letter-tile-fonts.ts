@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-type TileFonts = Pick<FontFaceSet, "status" | "load">;
-export type TileText = { font: string; letter: string };
+type TileFonts = Pick<FontFaceSet, "status" | "load" | "ready">;
+export type TileText = { family: string; letter: string };
+
+async function settled(fonts: TileFonts, { family, letter }: TileText) {
+  try {
+    await fonts.load(`600 16px ${family}`, letter);
+  } catch {
+    // No `load` here, or one family of the list failed while its fallback still loads.
+    await fonts.ready;
+  }
+}
 
 /**
- * Repaints once the fonts of tiles drawn too early have loaded. Each font is waited for once and never
- * through `fonts.ready`: WebKitGTK leaves that resolved while a later font loads, so a repaint that
- * waited on it again ran forever and froze the page (#24580).
+ * Repaints once the fonts of tiles drawn too early have loaded. Each is waited for once, at any size:
+ * WebKitGTK can leave `fonts.ready` resolved while a font loads, so waiting on it at every repaint
+ * never ended and froze the page (#24580).
  */
 export function createFontRepaint(
   repaint: () => void,
@@ -17,17 +26,16 @@ export function createFontRepaint(
     if (!fonts || fonts.status === "loaded") {
       return;
     }
-    const loads: Promise<unknown>[] = [];
-    for (const { font, letter } of drawn) {
-      const key = `${letter}|${font}`;
-      if (waited.has(key)) {
-        continue;
+    const loads: Promise<void>[] = [];
+    for (const text of drawn) {
+      const key = `${text.letter}|${text.family}`;
+      if (!waited.has(key)) {
+        waited.add(key);
+        loads.push(settled(fonts, text));
       }
-      waited.add(key);
-      loads.push(fonts.load(font, letter));
     }
     if (loads.length > 0) {
-      void Promise.allSettled(loads).then(repaint);
+      void Promise.all(loads).then(repaint);
     }
   };
 }

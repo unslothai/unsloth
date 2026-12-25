@@ -97,8 +97,9 @@ function flushTiles() {
     // Layout size; a CSS scale on an ancestor only raises the backing resolution.
     const size = canvas.offsetWidth;
     const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
-    const font = `600 ${size * 0.54}px ${getComputedStyle(canvas).fontFamily}`;
-    return { canvas, job, size, dpr, font };
+    const family = getComputedStyle(canvas).fontFamily;
+    const font = `600 ${size * 0.54}px ${family}`;
+    return { canvas, job, size, dpr, family, font };
   });
   for (const plan of plans) {
     if (!plan) {
@@ -137,7 +138,7 @@ function flushTiles() {
   repaintAfterFonts(
     document.fonts,
     plans.flatMap((plan) =>
-      plan ? [{ font: plan.font, letter: plan.job.letter }] : [],
+      plan ? [{ family: plan.family, letter: plan.job.letter }] : [],
     ),
   );
 }

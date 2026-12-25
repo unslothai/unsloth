@@ -73,7 +73,7 @@ function webkitFonts(loadMs: number) {
   const asked: string[] = [];
   const fonts = {
     status: "loading" as FontFaceSetLoadStatus,
-    ready: Promise.resolve(),
+    ready: Promise.resolve() as unknown as FontFaceSet["ready"],
     load: (font: string, text?: string) => {
       asked.push(`${text}|${font}`);
       return new Promise<FontFace[]>((resolve) => {
@@ -90,8 +90,8 @@ function webkitFonts(loadMs: number) {
 test("a font that is still loading never keeps the page from its other work", async () => {
   const { fonts, asked } = webkitFonts(20);
   const drawn = [
-    { font: "600 9px Inter", letter: "M" },
-    { font: "600 9px Inter", letter: "M" },
+    { family: "Inter", letter: "M" },
+    { family: "Inter", letter: "M" },
   ];
   let paints = 0;
   const paint = () => {
@@ -105,7 +105,7 @@ test("a font that is still loading never keeps the page from its other work", as
   assert.equal(paints, 1, "no repaint before the font is there");
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(paints, 2, "one repaint once it is");
-  assert.deepEqual(asked, ["M|600 9px Inter"]);
+  assert.deepEqual(asked, ["M|600 16px Inter"]);
 });
 
 test("a font that fails to load, or never reads as loaded, is waited for once", async () => {
@@ -113,6 +113,7 @@ test("a font that fails to load, or never reads as loaded, is waited for once", 
   let paints = 0;
   const fonts = {
     status: "loading" as FontFaceSetLoadStatus,
+    ready: Promise.resolve() as unknown as FontFaceSet["ready"],
     load: () => {
       loads += 1;
       return Promise.reject(new Error("offline"));
@@ -121,7 +122,7 @@ test("a font that fails to load, or never reads as loaded, is waited for once", 
   const paint = () => {
     paints += 1;
     assert.ok(paints < 1000, "repainting without end");
-    wait(fonts, [{ font: "600 9px Inter", letter: "M" }]);
+    wait(fonts, [{ family: "Inter", letter: "M" }]);
   };
   const wait = createFontRepaint(paint);
   paint();
@@ -131,7 +132,39 @@ test("a font that fails to load, or never reads as loaded, is waited for once", 
 
 test("tiles drawn with their font already loaded are left alone", () => {
   const wait = createFontRepaint(() => assert.fail("repainted"));
-  const load = () => assert.fail("loaded");
-  wait({ status: "loaded", load }, [{ font: "600 9px Inter", letter: "M" }]);
-  wait(undefined, [{ font: "600 9px Inter", letter: "M" }]);
+  const fonts = webkitFonts(0).fonts;
+  fonts.status = "loaded";
+  fonts.load = () => assert.fail("loaded");
+  wait(fonts, [{ family: "Inter", letter: "M" }]);
+  wait(undefined, [{ family: "Inter", letter: "M" }]);
+});
+
+test("a web view without a working fonts.load repaints when the fonts are ready, once", async () => {
+  const noLoad = undefined as unknown as FontFaceSet["load"];
+  const throws: FontFaceSet["load"] = () => {
+    throw new Error("unsupported");
+  };
+  for (const load of [noLoad, throws]) {
+    let ready = () => {};
+    const fonts = {
+      status: "loading" as FontFaceSetLoadStatus,
+      ready: new Promise<void>((resolve) => {
+        ready = resolve;
+      }) as unknown as FontFaceSet["ready"],
+      load,
+    };
+    let paints = 0;
+    const paint = () => {
+      paints += 1;
+      assert.ok(paints < 1000, "repainting without end");
+      wait(fonts, [{ family: "Inter", letter: "M" }]);
+    };
+    const wait = createFontRepaint(paint);
+    paint();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(paints, 1);
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(paints, 2);
+  }
 });
