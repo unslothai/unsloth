@@ -1509,7 +1509,7 @@ def _branch_seed(
     def _key(message):
         """What a message matches ON. Role-blind let a rewound, unstored "Continue." match an
         ABANDONED assistant reply of the same text and adopt its boundary."""
-        text = _normalise_cased(_probe_text(message))
+        text = _seat_text(message)
         if not text:
             return None
         return (str(message.get("role") or ""), text) if require_unique else text

@@ -4026,6 +4026,32 @@ def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     assert text.index("port 8080") < text.index("port 9090")
 
 
+@pytest.mark.parametrize("require_unique", [False, True])
+def test_named_lines_do_not_send_an_older_branch_to_its_newer_sibling(require_unique):
+    def row(identifier, parent, role, text):
+        content = [{"type": "text", "text": text}]
+        return {"id": identifier, "parentId": parent, "role": role, "content": content}
+
+    stored = [
+        row("root", None, "user", "Here is a file."),
+        row("read", "root", "assistant", "Read it."),
+        row("old-q", "read", "user", "Explain line 1"),
+        row("old-a", "old-q", "assistant", "OK"),
+        row("new-q", "read", "user", "Explain line 2"),
+        row("new-a", "new-q", "assistant", "OK"),
+    ]
+    wire = [
+        {"role": "user", "content": "Here is a file."},
+        {"role": "assistant", "content": "Read it."},
+        {"role": "user", "content": f"Explain line 1\n{_REPORT_LINE}"},
+        {"role": "assistant", "content": "OK"},
+    ]
+
+    chain = conversation_archive._active_chain(stored, wire, require_unique = require_unique)
+
+    assert [message["id"] for message in chain] == ["root", "read", "old-q", "old-a"]
+
+
 def test_a_tool_only_attachment_keeps_its_place_with_the_python_tool_on(conn):
     """The other note form: a file the python tool alone can read is sent as its path note and placeholder."""
     _save_rows(

@@ -1424,6 +1424,23 @@ def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
     return content
 
 
+def _without_named_lines(content: Any) -> Any:
+    """The content minus the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with."""
+    if isinstance(content, list):
+        return [
+            {**part, "text": _without_named_lines(part["text"])}
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            else part
+            for part in content
+        ]
+    while isinstance(content, str) and content.endswith("\n</attachment_lines>"):
+        start = content.rfind("\n<attachment_lines name=")
+        if start < 0:
+            break
+        content = content[:start]
+    return content
+
+
 def _attachment_body_chars(message: dict) -> int:
     content = message.get("content")
     if isinstance(content, str):
@@ -1455,7 +1472,13 @@ def fit_oversized_attachments(
         for index, message in enumerate(messages)
         if message.get("role") == "user" and _attachment_body_chars(message)
     ]
-    if not attached:
+    named = [
+        (index, bare)
+        for index, message in enumerate(messages)
+        if message.get("role") == "user"
+        and (bare := _without_named_lines(message.get("content"))) != message.get("content")
+    ]
+    if not attached and not named:
         return messages
     budget = prompt_budget(context_length, max_tokens)
     # The margin sizes a cut; it never decides one, or a file that fits would lose its end.
@@ -1464,6 +1487,16 @@ def fit_oversized_attachments(
         return messages
     latest = max(index for index, message in enumerate(messages) if message.get("role") == "user")
     base = [message for message in messages if message.get("role") == "system"]
+    for index, bare in named:
+        message = messages[index]
+
+        def smallest(content: Any) -> int:
+            content = _cut_content(content, 0, excerpt = index == latest)
+            return count_tokens([*base, {**message, "content": content}])
+
+        # Named lines only repeat the file, so they never cost the turn its place.
+        if smallest(message["content"]) > budget >= smallest(bare):
+            message["content"] = bare
     for index in attached:
         message = messages[index]
         excerpt = index == latest

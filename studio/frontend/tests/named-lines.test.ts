@@ -157,6 +157,29 @@ test("with several files, the line comes from the file the question names, else 
     ...lines(row(3)),
     ["util.py", row(4, "util")],
   ]);
+  for (const question of [
+    "Compare line 3 of app.py with line 4 of util.py",
+    "line 3 in app.py, line 4 in util.py",
+    "In app.py line 3 and in util.py line 4",
+    "Vergleiche Zeile 3 von app.py mit Zeile 4 von util.py",
+    "app.pyの3行目とutil.pyの4行目を比べて",
+    "比较app.py的第3行和util.py的第4行",
+    "app.py의 3번째 줄과 util.py의 4번째 줄",
+  ]) {
+    assert.deepEqual(added(user(question, code, other)), [...lines(row(3)), ["util.py", row(4, "util")]], question);
+  }
+  assert.deepEqual(added(user("In app.py lines 3 and 5, in util.py line 4", code, other)), [
+    ...lines(row(3), row(5)),
+    ["util.py", row(4, "util")],
+  ]);
+  for (const question of ["Compare line 3 of app.py and util.py", "Do app.py and util.py differ at line 3?"]) {
+    assert.deepEqual(added(user(question, code, other)), [...lines(row(3)), ["util.py", row(3, "util")]], question);
+  }
+  const mine = file("my app.py", rows("mine", 50));
+  assert.deepEqual(added(user("line 3 of my app.py vs line 4 of util.py", code, other, mine)), [
+    ["my app.py", row(3, "mine")],
+    ["util.py", row(4, "util")],
+  ]);
   const pasted = file("Traceback.txt", rows("trace", 200), true);
   assert.deepEqual(added(user("What is line 90?", code, pasted)), lines(row(90)));
   assert.deepEqual(added(user("What is line 90?", pasted)), [["Traceback.txt", row(90, "trace")]]);

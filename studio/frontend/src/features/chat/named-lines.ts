@@ -15,6 +15,8 @@ const COMMA = "[&،、，]|,(?!\\d{3}(?!\\d))";
 const LEAD_IN =
   "from|between|von|od|с|з|(?:no|nr|n|č)\\.|no|nr|n?[°º]|#|№|numbers?|num[eé]ro|n[uú]mero|nummer|nomor|numer|numara(?:sı)?|číslo|номер|số|thứ|ke|رقم|شماره|מספר|ה|संख्या|नंबर|ที่|หมายเลข|번호";
 const LABEL = `${GAP}(?:(?:${LEAD_IN})-?)?${GAP}[:(]?${GAP}`;
+// Scripts written without spaces: "app.pyの3行目" still names app.py.
+const NAME_CHAR = "(?![\\p{sc=Han}\\p{sc=Hira}\\p{sc=Kana}\\p{sc=Hang}\\p{sc=Thai}])[\\p{L}\\p{N}_]";
 const WORD_START = "(?<![\\p{L}\\p{N}_./-])";
 
 type Language = {
@@ -205,7 +207,7 @@ function wrappedFile(text: string): TextFile | null {
     name,
     pasted: tag === "pasted_text",
     lines: lazy(() => body.replace(/\r?\n$/, "").split(/\r?\n/)),
-    mention: lazy(() => `(?<![\\p{L}\\p{N}_.-])${escapeRegExp(plainText(name))}(?![\\p{L}\\p{N}_])`),
+    mention: lazy(() => `(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR})`),
   };
 }
 
@@ -215,6 +217,28 @@ function namesAnotherFile(before: string, after: string): boolean {
   const preceding = /$(?<=([^\s"'`()<>]+)["'`)]*[,:]?(?: (?:on|at))? ?)/.exec(before)?.[1] ?? "";
   const following = /^["'`)\s:,]*(?:\p{L}+ )?["'`(]*([^\s"'`()<>,;:?!]+)/u.exec(after)?.[1] ?? "";
   return isTextAttachmentName(preceding.replace(/[,:]+$/, "")) || isTextAttachmentName(following.replace(/\.$/, ""));
+}
+
+type Placed = { start: number; end: number };
+
+// "line 3 of a.py with line 4 of b.py": files and mentions that take turns pair up in order, else each mention means every file.
+function filesOf(line: string, mentions: Mention[], files: TextFile[]): Map<Mention, TextFile[]> {
+  const named = files.flatMap((file) =>
+    [...line.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: text, index }) => ({ file, start: index, end: index + text.length })),
+  );
+  const items: (Placed & { file?: TextFile; mention?: Mention })[] = [
+    ...named.filter((a) => !named.some((b) => b !== a && b.start <= a.start && a.end <= b.end && b.end - b.start > a.end - a.start)),
+    ...mentions.map((mention) => ({ mention, start: mention.start, end: mention.end })),
+  ].sort((a, b) => a.start - b.start);
+  const fileRuns: TextFile[][] = [];
+  const mentionRuns: Mention[][] = [];
+  for (const [index, { file, mention }] of items.entries()) {
+    const starts = index === 0 || !items[index - 1].file !== !file;
+    if (file) starts ? fileRuns.push([file]) : fileRuns.at(-1)!.push(file);
+    if (mention) starts ? mentionRuns.push([mention]) : mentionRuns.at(-1)!.push(mention);
+  }
+  const paired = fileRuns.length === mentionRuns.length;
+  return new Map(mentionRuns.flatMap((run, index) => run.map((mention) => [mention, paired ? [...new Set(fileRuns[index])] : files] as const)));
 }
 
 function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<TextFile, Range[]> {
@@ -241,8 +265,10 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<
     const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
     if (mentions.length === 0) continue;
     const beside = named.filter((file) => new RegExp(file.mention(), "u").test(line));
-    for (const { start, end, ranges } of mentions) {
-      if (beside.length > 0) want(beside, ranges);
+    const owners = filesOf(line, mentions, beside);
+    for (const mention of mentions) {
+      const { start, end, ranges } = mention;
+      if (beside.length > 0) want(owners.get(mention)!, ranges);
       else if (!namesAnotherFile(line.slice(Math.max(0, start - 200), start), line.slice(end, end + 200))) {
         want(named.length > 0 ? named : current, ranges);
       }

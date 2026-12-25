@@ -86,6 +86,38 @@ def test_the_line_the_question_names_survives_the_cut():
     assert text.endswith(named)
 
 
+def _named(chars):
+    return f"\n<attachment_lines name=notes.txt>\nLines 1-90:\n{'x' * chars}\n</attachment_lines>"
+
+
+@pytest.mark.parametrize("parts", [False, True])
+def test_named_lines_too_big_for_the_window_are_dropped_and_the_file_is_still_cut(parts):
+    messages, plain = _messages(FILE + _named(8000) + _named(50)), _messages()
+    if parts:
+        for turn in (messages[-1], plain[-1]):
+            turn["content"] = [{"type": "text", "text": turn["content"]}]
+
+    assert _fit(messages) == _fit(plain)
+
+
+@pytest.mark.parametrize(
+    "later", [[], [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And?"}]]
+)
+def test_named_lines_never_push_out_a_file_that_fits_without_them(later):
+    small = attachment(LINES[:4000])
+    messages = _messages(small + _named(4000), marker = "") + later
+
+    assert _fit(messages) == _messages(small, marker = "") + later
+
+
+def test_a_file_quoting_the_named_lines_tag_is_not_cut_there():
+    messages = _messages(
+        attachment("<attachment_lines name=a>\nx\n</attachment_lines>\n" + LINES), marker = ""
+    )
+
+    assert _fit(copy.deepcopy(messages)) == messages
+
+
 def test_the_newest_turn_keeps_its_identity_so_it_is_not_archived_as_evicted():
     messages = _messages()
     before = list(messages)

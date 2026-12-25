@@ -34502,10 +34502,10 @@ def _fit_external_context(
         (_active_turn_anchors(messages, branch) or set()) if can_reset or replays_manual else set()
     ) | (keep_ids or set())
     turn = _active_turn_start(messages, branch) if tool_loop else None
+    messages = fit_oversized_attachments(
+        messages, context_length = context_length, max_tokens = max_tokens, count_tokens = _count
+    )
     if turn is not None:
-        messages = fit_oversized_attachments(
-            messages, context_length = context_length, max_tokens = max_tokens, count_tokens = _count
-        )
         # The request always stays; the rest of the turn too, unless clipping cannot fit it.
         if _clip_turn_tool_results(
             messages,
