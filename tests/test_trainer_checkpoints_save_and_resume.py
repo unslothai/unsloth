@@ -5,12 +5,13 @@
 another save, and a resume, for every trainer. Checkpoints pickle the config, which needs one class per name."""
 
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._rendezvous_port import free_port
 
 pytest.importorskip("trl")
 
@@ -193,9 +194,6 @@ def test_a_config_pickles_on_the_gpu_import_path(tmp_path, kind, way):
 
 @pytest.mark.parametrize("kind", ["dpo", "grpo"])
 def test_a_config_pickles_in_a_run_with_two_ranks(tmp_path, kind):
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = str(free.getsockname()[1])
     _run(
         _GPU_PATH,
         tmp_path,
@@ -203,5 +201,5 @@ def test_a_config_pickles_in_a_run_with_two_ranks(tmp_path, kind):
         "after",
         WORLD_SIZE = "2",
         MASTER_ADDR = "127.0.0.1",
-        MASTER_PORT = port,
+        MASTER_PORT = str(free_port()),
     )
