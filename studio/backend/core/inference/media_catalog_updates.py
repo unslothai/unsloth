@@ -470,6 +470,10 @@ def _refresh_in_background() -> None:
     threading.Thread(target = run, daemon = True, name = "media-catalog-refresh").start()
 
 
+def refreshing() -> bool:
+    return _refreshing
+
+
 def get_media_catalog() -> dict[str, Any]:
     global _current
     catalog = _current

@@ -6142,7 +6142,17 @@ export function ImagesPage({
   };
 
   // toQueue: the runs go to the server queue instead of running here.
+  const computerProblem = lost
+    ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
+    : null;
+  const runsHere = !external && !lost;
   const handleGenerate = useCallback(async (toQueue = false) => {
+    // Vary, Compare and Queue land here too: none may run here for a computer that went away.
+    if (computerProblem) {
+      varyOnce.current = null;
+      toast.error(computerProblem);
+      return;
+    }
     // A model switch in flight replaces the resident model; the backend refuses the run meanwhile (409).
     if (!external && quantRevert.current) {
       toast.info("Finish switching models first", { description: "Generate turns back on once the new model has loaded." });
@@ -6592,7 +6602,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -6671,8 +6681,8 @@ export function ImagesPage({
     },
     [busy, handleGenerate, imagePresets.hydrated],
   );
-  const compareAvailable = !external && Boolean(status?.loaded) && workflow === "create";
-  const canQueue = !external && Boolean(status?.loaded);
+  const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
+  const canQueue = runsHere && Boolean(status?.loaded);
   const generateButton = generateGate({
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -6683,9 +6693,7 @@ export function ImagesPage({
     loraReload,
     queueWaiting,
     canQueue,
-    computerProblem: lost
-      ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-      : null,
+    computerProblem,
   });
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
@@ -6837,7 +6845,7 @@ export function ImagesPage({
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
 
   const canVary =
-    !external && Boolean(status?.loaded && sdCaps?.variation_seed) && workflow === "create" && selected !== null &&
+    runsHere && Boolean(status?.loaded && sdCaps?.variation_seed) && workflow === "create" && selected !== null &&
     canVaryImage(selected, status?.display_repo_id ?? status?.repo_id ?? null);
   const varyBlocked = canVary && selected ? varyBlockedReason(selected, loraCapable, sdCaps, status ?? {}) : null;
   // Vary runs the SELECTED image's recipe, not the form: restore it, then generate once the form has rendered.

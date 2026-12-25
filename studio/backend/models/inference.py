@@ -32,7 +32,7 @@ from pydantic import (
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,

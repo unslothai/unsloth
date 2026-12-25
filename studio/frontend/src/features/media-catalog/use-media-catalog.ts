@@ -17,6 +17,10 @@ import {
 
 let merged: MergedMediaCatalog = mergeMediaCatalog(EMPTY_MEDIA_CATALOG);
 let request: Promise<void> | null = null;
+// The server answers with the list it has while it downloads a newer one.
+const REFETCH_MS = 5_000;
+const MAX_REFETCHES = 6;
+let refetches = 0;
 const listeners = new Set<() => void>();
 
 const subscribe = (listener: () => void) => {
@@ -33,10 +37,18 @@ export function loadMediaCatalog(): Promise<void> {
   request ??= (async () => {
     try {
       const response = await authFetch("/api/inference/media-catalog");
-      const remote = response.ok ? parseMediaCatalog(await response.json()) : null;
+      const body: unknown = response.ok ? await response.json() : null;
+      const remote = parseMediaCatalog(body);
       if (!remote) throw new Error("No model updates");
       merged = mergeMediaCatalog(remote);
       for (const listener of listeners) listener();
+      if ((body as { refreshing?: boolean }).refreshing && refetches < MAX_REFETCHES) {
+        refetches += 1;
+        setTimeout(() => {
+          request = null;
+          void loadMediaCatalog();
+        }, REFETCH_MS);
+      }
     } catch {
       request = null;
     }
