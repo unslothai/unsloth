@@ -565,7 +565,6 @@ class Mxfp4PackedState:
         alpha,
         out = None,
     ):
-        """``alpha * XA @ Bt + X @ D(W).t()``, rounded once."""
         from ..kernels.utils import addmm_
 
         delta = addmm_(X.new_empty((X.shape[0], Bt.shape[1])), XA, Bt, alpha = alpha, beta = 0)
@@ -586,7 +585,6 @@ class Mxfp4PackedState:
         return delta.add_(mxfp4_packed_matmul(X, self.packed, self.scale, transpose = not forward))
 
     def dgrad_accum(self, dY, W, delta):
-        """``delta + dY @ D(W)``, rounded once."""
         return self._add(delta, dY, False)
 
     def dgrad(

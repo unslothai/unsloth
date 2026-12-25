@@ -1209,7 +1209,7 @@ def nvfp4_linear_add(
     global_scale: torch.Tensor,
     delta: torch.Tensor,
 ) -> torch.Tensor:
-    """delta + X @ W.t() for X [M, K], rounded once: nvfp4_linear rounds the base product before a LoRA term is added."""
+    """delta + X @ W.t(), rounded once (nvfp4_linear rounds the base product before the LoRA add)."""
     raw = not _fake_or_dispatched(X, packed, scale, global_scale)
     decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
     out = torch.addmm(delta, X, decode(packed, scale, global_scale, X.dtype).t())

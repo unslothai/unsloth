@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on NVFP4 and MXFP4 bases: base + LoRA is rounded once, so a small LoRA keeps its effect."""
-
 import pytest
 import torch
 import unsloth  # noqa: F401
@@ -17,7 +15,7 @@ def _tensors(dense, seed = 1):
     x = torch.randn(1, M, K, generator = g).to(torch.bfloat16)
     dy = (torch.randn(1, M, N, generator = g) * 1e-3).to(torch.bfloat16)
     A, B = torch.randn(8, K, generator = g), torch.randn(N, 8, generator = g)
-    # LoRA product at 0.02% of the weight's norm: under half a bf16 step of the base output.
+    # Keeps the LoRA term under half a bf16 step of the base output.
     B *= 0.0002 * dense.float().norm() / (B @ A).norm()
     return x, dy, *(t.to(torch.bfloat16).requires_grad_(True) for t in (A, B))
 
@@ -53,7 +51,6 @@ def test_small_lora_keeps_its_effect(make, monkeypatch):
     W, state, dense = make(monkeypatch)
     x, dy, A, B = _tensors(dense)
     got = _run(W, state, A, B, x, dy)
-    # As on the decoded 16-bit weight, bit for bit.
     for a, b in zip(got, _run(dense, None, A, B, x, dy)):
         assert torch.equal(a, b)
     off = _run(W, state, A, torch.zeros_like(B).requires_grad_(True), x, dy)
@@ -96,7 +93,6 @@ def test_nvfp4_compiled_forward_rounds_once(monkeypatch):
     packed, state, dense = _nvfp4(monkeypatch)
     x, _, A, B = _tensors(dense)
     want = U.matmul_lora(x, dense, None, A, B, 1.0, use_global_buffer = False)
-    # The compiled forward's route, run eagerly.
     monkeypatch.setattr(U, "_is_compiling", lambda: True)
     with torch.no_grad():
         got = U.matmul_lora(x, packed, state, A, B, 1.0, use_global_buffer = False)
@@ -105,7 +101,7 @@ def test_nvfp4_compiled_forward_rounds_once(monkeypatch):
 
 @pytest.mark.parametrize("route", ["function", "direct"])
 def test_compiled_nvfp4_lora_keeps_its_gradients(route, monkeypatch):
-    # "direct" differentiates through matmul_lora itself: the rounded-once op has no gradient of its own.
+    # "direct" differentiates matmul_lora itself: the rounded-once op has no gradient.
     packed, state, dense = _nvfp4(monkeypatch)
     x, dy, A, B = _tensors(dense)
     A, B = torch.nn.Parameter(A.detach()), torch.nn.Parameter(B.detach())
