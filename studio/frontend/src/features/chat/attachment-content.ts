@@ -1262,10 +1262,13 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
   const tag = (local: string) => (body.root.prefix ? `${body.root.prefix}:${local}` : local);
   let found = false;
   let budget = 1 << 20;
+  // Mammoth folds an item whose paragraph mark is tracked-deleted into the next one, so the number goes before both.
+  let folded: Element | undefined;
   const label = (p: Element, pPr: Element | undefined) => {
-    // A tracked-deleted paragraph mark removes the item; Mammoth folds its text into the next paragraph.
     const mark = pPr && childElements(pPr, w, "rPr")[0];
-    if (mark && (childElements(mark, w, "del").length || childElements(mark, w, "moveFrom").length)) return;
+    const first = folded?.parentNode === p.parentNode ? folded : undefined;
+    folded = mark && childElements(mark, w, "del").length ? (first ?? p) : undefined;
+    if (folded || (mark && childElements(mark, w, "moveFrom").length)) return;
     const direct = pPr && childElements(pPr, w, "numPr")[0];
     const styleId = wordValue(pPr, "pStyle") ?? defaultStyle;
     const numId = wordValue(direct, "numId") ?? styleNum(styleId, "numId");
@@ -1307,6 +1310,7 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
       }
       if (value.length > 256) return;
     }
+    found = true;
     if (!value.trim()) return;
     budget -= value.length;
     if (budget < 0) return;
@@ -1315,8 +1319,9 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
     t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
     t.appendChild(doc.createTextNode(`${value} `));
     run.appendChild(t);
-    p.insertBefore(run, pPr ? pPr.nextSibling : p.firstChild);
-    found = true;
+    const at = first ?? p;
+    const properties = childElements(at, w, "pPr")[0];
+    at.insertBefore(run, properties ? properties.nextSibling : at.firstChild);
   };
   // Mammoth reads only mc:Fallback, so paragraphs under mc:Choice must not count twice.
   const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -1515,7 +1520,7 @@ export function repackDocxPreviewArchive(
   bytes: Uint8Array,
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
-): { archive: Uint8Array; truncated: boolean; header: string; footer: string } {
+): { archive: Uint8Array; numbered: boolean; truncated: boolean; header: string; footer: string } {
   const archive = unpackDocxEntries(filename, bytes, true, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
@@ -1524,9 +1529,11 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
+  const numbers = writeDocxListNumberParts(() => archive.entries);
   const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
   return {
-    archive: zipSync(archive.entries, { level: 0 }),
+    archive: zipSync({ ...archive.entries, ...numbers }, { level: 0 }),
+    numbered: numbers !== null,
     truncated: cut !== null,
     header: margin("header"),
     footer: margin("footer"),
