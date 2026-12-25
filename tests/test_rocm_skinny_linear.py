@@ -415,7 +415,7 @@ def _interpreter_ok():
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_kernel_under_triton_interpreter(tmp_path):
     script = tmp_path / "interp.py"
@@ -472,7 +472,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
     script = tmp_path / "interp_split_k.py"

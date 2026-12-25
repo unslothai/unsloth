@@ -257,10 +257,9 @@ def pick_config(
     """(BLOCK_N, BLOCK_K, num_warps, SPLIT_K, num_stages) for an [M <= 16, K] x [N, K]^T decode linear.
     Measured on gfx1151 (Radeon 8060S): 64 x 64 tiles, 2 warps and about 256 of K per split were the best or
     within 5% of it for every Qwen3-0.6B projection; the split is capped so wide outputs keep one pass.
-    From 4M weights on (2048 x 2048) it wants strips of 16 x 256 and one or two passes: up to 3x faster, and within 3%
-    of hipBLASLt or ahead of it for 15 shapes. Measure that with another weight in every call, as in a model: one that
-    stays in the cache hides it. RDNA 4 (RX 9060 XT, R9700) is faster with fewer splits for large weights, and with one
-    pass from N = 8192 on."""
+    From 4M weights on (2048 x 2048), 16 x 256 strips in one or two passes are up to 3x faster. Time that with another
+    weight in every call, as in a model: a cached one hides it.
+    RDNA 4 (RX 9060 XT, R9700) is faster with fewer splits for large weights, and with one pass from N = 8192 on."""
     if _FORCED is not None:
         return _FORCED
     if not _HIP:
@@ -283,8 +282,7 @@ def routed(
     K,
     rdna4 = False,
 ):
-    """Shapes the kernel takes: every one on Radeon. There it is up to 4x faster than rocBLAS, and about as fast as
-    hipBLASLt for the largest (14336 x 4096); both libraries keep only a tenth of a young LoRA (0.02% of the weight).
+    """Shapes the kernel takes: every one on Radeon, where both BLAS libraries round most of a small LoRA away.
     L4 (LoRA r32, M = 8 / 16): 0.50-0.99x the cuBLAS base + LoRA time below 48M weight elements (median 0.84x),
     even from there (8B gate / up / down), which keep cuBLAS; one row is CUDA_MIN_ROWS."""
     if not _HIP:
