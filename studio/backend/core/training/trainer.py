@@ -1247,7 +1247,11 @@ class UnslothTrainer:
         counts = low_precision_module_counts(self.model)
         summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
         logger.info(f"{chosen}: low-precision layers {summary}")
-        fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
+        # On RTX 40 / 50 get_peft_model moves the FP8 base to INT8 kernels: what the load gave decides.
+        applied = getattr(self, "_applied_base_precision", None) == self.lora_base_precision
+        fp8_warning = None
+        if not applied:
+            fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
         if fp8_warning:
             # Core prints this only to the log; the run panel would otherwise still read FP8.
             self._record_warning(fp8_warning)
