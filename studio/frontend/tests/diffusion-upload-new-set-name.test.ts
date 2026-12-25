@@ -88,7 +88,10 @@ test("a failed initial or stale set-list request can be retried without enabling
     refresh,
     /catch \{\s+if \(requestId === infoRequestId\.current\) setInfoLoadState\("failed"\)/,
   );
-  assert.match(refresh, /if \(requestId === infoRequestId\.current\) \{\s+setInfo\(i\);/);
+  assert.match(
+    refresh,
+    /if \(requestId === infoRequestId\.current\) \{\s+setInfo\(\(prev\) => keepSame\(prev, i\)\);/,
+  );
 
   const form = source.slice(source.indexOf("{uploadMode ? ("));
   const newSet = form.slice(0, form.indexOf(") : ("));

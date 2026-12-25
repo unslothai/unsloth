@@ -4,8 +4,10 @@
 import {
   type DragEvent,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -57,6 +59,7 @@ import {
 import type { TrainingSeriesPoint } from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- matches images-page.tsx's token access
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { keepSame } from "@/lib/keep-same";
 import { cn } from "@/lib/utils";
 import {
   getCachedUploadLimitLabel,
@@ -414,20 +417,24 @@ function TrainingPresetControl({
 }
 
 // Kept mounted with the page so a long run survives tab switches; polling is gated on `active`.
-export function DiffusionTrainPanel({
-  active,
-  loadedFamily,
-  loadedBaseRepo,
-  onTrainingComplete,
-  onDeploy,
-  onDeployVideo,
-  familyName,
-  onFamilyNameChange,
-  baseChoice,
-  onBaseChoiceChange,
-  onFamiliesChange,
-  savedPresets = false,
-}: {
+/** Apart from the panel: reaching an edge changes the fade here and leaves the settings undrawn. */
+function SettingsScroller({ children }: { children: ReactNode }) {
+  const { attach, onScroll, className } = useScrollFades();
+  return (
+    <div
+      ref={attach}
+      onScroll={onScroll}
+      className={cn(
+        "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden pb-6 pl-0.5 pr-8 pt-[calc(42px*var(--ui-space-scale,1))] @[50rem]:overflow-y-auto",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+interface DiffusionTrainPanelProps {
   active: boolean;
   loadedFamily?: string | null;
   loadedBaseRepo?: string | null;
@@ -442,7 +449,44 @@ export function DiffusionTrainPanel({
   onDeploy?: (args: AdapterDeployRequest) => void;
   // Video-family adapters bake into the video loader instead; absent = no Deploy for them.
   onDeployVideo?: (args: AdapterDeployRequest) => void;
-}) {
+}
+
+/** Images and Video keep this panel mounted behind their other modes and draw themselves on every
+ *  key of a prompt; it is drawn with them only when what it shows changed. */
+export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const [calls] = useState(() => ({
+    onTrainingComplete: () => latest.current.onTrainingComplete?.(),
+    onDeploy: (args: AdapterDeployRequest) => latest.current.onDeploy?.(args),
+    onDeployVideo: (args: AdapterDeployRequest) => latest.current.onDeployVideo?.(args),
+  }));
+  return (
+    <TrainPanel
+      {...props}
+      onTrainingComplete={props.onTrainingComplete && calls.onTrainingComplete}
+      onDeploy={props.onDeploy && calls.onDeploy}
+      onDeployVideo={props.onDeployVideo && calls.onDeployVideo}
+    />
+  );
+}
+
+const TrainPanel = memo(function TrainPanel({
+  active,
+  loadedFamily,
+  loadedBaseRepo,
+  onTrainingComplete,
+  onDeploy,
+  onDeployVideo,
+  familyName,
+  onFamilyNameChange,
+  baseChoice,
+  onBaseChoiceChange,
+  onFamiliesChange,
+  savedPresets = false,
+}: DiffusionTrainPanelProps) {
   const [info, setInfo] = useState<DiffusionTrainingInfo | null>(null);
   const [infoLoadState, setInfoLoadState] = useState<
     "idle" | "loading" | "loaded" | "failed"
@@ -583,11 +627,6 @@ export function DiffusionTrainPanel({
   const seededBaseFamily = useRef<string | null>(null);
 
   const [starting, setStarting] = useState(false);
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
   const { status, poll } = useDiffusionTrainingStatus(active);
   const [prevRuns, setPrevRuns] = useState<DiffusionTrainingRunSummary[]>([]);
   const [viewRun, setViewRun] = useState<DiffusionTrainingRunDetail | null>(null);
@@ -604,7 +643,7 @@ export function DiffusionTrainPanel({
     try {
       const i = await getDiffusionTrainingInfo();
       if (requestId === infoRequestId.current) {
-        setInfo(i);
+        setInfo((prev) => keepSame(prev, i));
         setInfoLoadState("loaded");
       }
       return i;
@@ -613,6 +652,13 @@ export function DiffusionTrainPanel({
       return null;
     }
   }, []);
+
+  // The effect below starts loading: said while rendering, it is part of the same drawing.
+  const [wasActive, setWasActive] = useState(false);
+  if (active !== wasActive) {
+    setWasActive(active);
+    if (active) setInfoLoadState("loading");
+  }
 
   // On first activation, load the dataset list and preselect a trainable base.
   useEffect(() => {
@@ -630,7 +676,7 @@ export function DiffusionTrainPanel({
     let cancelled = false;
     listDiffusionDatasetExamples()
       .then((list) => {
-        if (!cancelled) setExamples(list);
+        if (!cancelled) setExamples((prev) => keepSame(prev, list));
       })
       .catch(() => {
         if (!cancelled) setExamples([]);
@@ -1058,7 +1104,7 @@ export function DiffusionTrainPanel({
     const refetch = () => {
       listDiffusionTrainingRuns()
         .then((r) => {
-          if (!cancelled) setPrevRuns(r.runs);
+          if (!cancelled) setPrevRuns((prev) => keepSame(prev, r.runs));
         })
         .catch(() => {});
     };
@@ -1967,14 +2013,7 @@ export function DiffusionTrainPanel({
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-5 sm:pr-8 @[50rem]:flex-row @[50rem]:overflow-hidden">
       <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
-        <div
-          ref={attachSettingsScroll}
-          onScroll={onSettingsScroll}
-          className={cn(
-            "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden pb-6 pl-0.5 pr-8 pt-[calc(42px*var(--ui-space-scale,1))] @[50rem]:overflow-y-auto",
-            settingsFadeClass,
-          )}
-        >
+        <SettingsScroller>
           <div className="mb-1 flex items-start justify-between gap-3">
             <div className="grid min-w-0 gap-1.5">
               <h2 className="flex items-center gap-2 font-heading text-xl font-medium leading-none">
@@ -2361,7 +2400,7 @@ export function DiffusionTrainPanel({
             />
           </div>
 
-        </div>
+        </SettingsScroller>
         <div
           data-tour="images-train-start"
           className="relative z-10 flex shrink-0 justify-center pt-0.5 pb-4 pl-8 pr-8"
@@ -2723,7 +2762,7 @@ export function DiffusionTrainPanel({
       </AlertDialog>
     </div>
   );
-}
+});
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
