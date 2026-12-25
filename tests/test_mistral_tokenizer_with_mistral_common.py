@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""mistral-common comes with vLLM and with the GGUF converter. Installing it must not change which tokenizer a
-Mistral repo with a tokenizer.json gets: MistralCommonBackend refuses the chats that SFT and DPO train on."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +28,6 @@ def repo(tmp_path, monkeypatch):
 
     import transformers.integrations.mistral.tokenizer as mistral
 
-    # The choice only asks whether the package is there; the class itself is replaced below.
     monkeypatch.setattr(mistral, "is_mistral_common_available", lambda: True)
     monkeypatch.setitem(
         tokenization_auto.TOKENIZER_MAPPING_NAMES, "mistral", "MistralCommonBackend"

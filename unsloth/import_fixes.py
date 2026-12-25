@@ -16583,9 +16583,7 @@ def fix_transformers_nemochonk_native():
 
 
 def fix_transformers_mistral_tokenizer_choice():
-    """With mistral-common installed (vLLM and the GGUF converter bring it), transformers 5.15+ reads a repo that has
-    tekken.json with MistralCommonBackend: no Jinja chat template, and a chat ending in a reply is an error, so
-    training stops. Keep reading tokenizer.json when the repo has one, as without mistral-common: same token ids."""
+    """Prefer tokenizer.json when present: MistralCommonBackend has no Jinja chat template and rejects chats ending in a reply."""
     try:
         from transformers.models.auto import tokenization_auto
         from transformers.utils import cached_file
