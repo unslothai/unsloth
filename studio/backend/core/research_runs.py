@@ -3672,6 +3672,7 @@ class ResearchSupervisor:
                 recovery_finish_reason, recovery_usage = None, None
             synthesis_reasoning += recovery_reasoning
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
+            # An asked-back draft may be a whole report that ends in a question, so only a longer retry replaces it.
             comparable_recovered = _delivered(recovered)
             comparable_report = _delivered(report)
             recovered_whole = (
