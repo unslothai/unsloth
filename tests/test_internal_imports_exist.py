@@ -146,9 +146,8 @@ class _Package:
                         continue
                     if strings is None and self.module(source) is None:
                         strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}
-                    if (
-                        self.module(source) or source not in strings
-                    ):  # else this file registers it in sys.modules
+                    # A module without a file may be one this file registers in sys.modules.
+                    if self.module(source) or source not in strings:
                         out.append(
                             f"{path.relative_to(root)}:{node.lineno}: {alias.name} is not in {source}"
                         )
