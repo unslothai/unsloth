@@ -1761,6 +1761,9 @@ class UnslothTrainer:
                 gpu_ids = gpu_ids,
             )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
+        if not self._offload_layers:
+            # Off (chosen, or GRPO) stays off: Core would offload a 4-bit load that does not fit.
+            os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
         self._full_finetuning = bool(full_finetuning)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.
