@@ -60,3 +60,36 @@ def test_only_widths_that_fit_the_blocks_become_fp8(
         loader_utils._offline_quantize_to_fp8(str(source), "block")
     assert seen[False] == sixteen_bit
     assert seen[True] == {"mlp", "self_attn"} - sixteen_bit
+
+
+def test_remote_code_is_read_with_the_token_and_revision_of_the_caller(monkeypatch):
+    from transformers import (
+        AutoModelForCausalLM,
+        LlamaConfig,
+        LlamaForCausalLM,
+        dynamic_module_utils,
+    )
+
+    seen = []
+
+    def fetch(class_ref, repo, **kwargs):
+        seen.append((class_ref, repo, kwargs))
+        return LlamaForCausalLM
+
+    monkeypatch.setattr(dynamic_module_utils, "get_class_from_dynamic_module", fetch)
+    config = LlamaConfig(
+        vocab_size = 256,
+        hidden_size = 256,
+        intermediate_size = 320,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    config.auto_map = {"AutoModelForCausalLM": "modeling.Model"}
+    skips = loader_utils._fp8_block_skips(
+        AutoModelForCausalLM, config, "org/private", True, revision = "v1", token = "secret"
+    )
+    assert seen == [("modeling.Model", "org/private", {"revision": "v1", "token": "secret"})]
+    assert skips == ["lm_head"] + [
+        f"model.layers.0.mlp.{name}" for name in ("down_proj", "gate_proj", "up_proj")
+    ]

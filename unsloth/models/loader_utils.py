@@ -3023,17 +3023,28 @@ def _private_fp8_cache_dir():
     return directory
 
 
-def _fp8_block_skips(auto_model, config, trust_remote_code):
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
     """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
     from ._meta_init import init_empty_weights_no_alloc
+    from ._utils import resolve_remote_code_model_class
 
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
     except ImportError:
         from transformers.integrations import get_keys_to_not_convert
 
+    # from_config cannot take a token or revision for remote code.
+    is_remote, remote_class = resolve_remote_code_model_class(
+        auto_model, config, model_name, trust_remote_code, **hub_kwargs
+    )
+    if is_remote and remote_class is None:
+        return None  # from_pretrained reports why
     with init_empty_weights_no_alloc():
-        model = auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        model = (
+            remote_class._from_config(config)
+            if is_remote
+            else auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        )
     odd = [
         name
         for name, module in model.named_modules()
@@ -3125,9 +3136,11 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
-        skips = (
-            _fp8_block_skips(auto_model, config, trust_remote_code) if fp8_mode == "block" else None
-        )
+        skips = None
+        if fp8_mode == "block":
+            skips = _fp8_block_skips(
+                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+            )
         qconfig = TorchAoConfig(
             _get_torchao_fp8_config(fp8_mode),
             **({"modules_to_not_convert": skips} if skips else {}),

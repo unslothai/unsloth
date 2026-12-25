@@ -88,4 +88,4 @@ def test_the_fp8_block_width_check_does_not_allocate_the_table():
             return model
 
     with _NoLargeHostTensors():
-        assert loader_utils._fp8_block_skips(Auto, None, False) is None
+        assert loader_utils._fp8_block_skips(Auto, None, "m", False) is None
