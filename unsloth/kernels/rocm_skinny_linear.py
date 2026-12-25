@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Decode linears on RDNA3.5 (gfx1151) ROCm: out[M, N] = X @ W.T + s * (X @ A.T) @ B.T for
+# Decode linears on RDNA 3.5 / 4 ROCm: out[M, N] = X @ W.T + s * (X @ A.T) @ B.T for
 # M <= 16 rows of a 16-bit W, in one Triton pass over W. rocBLAS runs these skinny GEMMs with a 128x128
 # macro tile on gfx1151, so the base GEMM, X @ A.T and the LoRA addmm each cost a full tile pass;
 # here W is streamed once and the rank-r term is accumulated in fp32 beside it (one rounding to
 # W's dtype at the end instead of three). When K is split (SPLIT_K > 1, the default for K >= 384), the
 # fp32 partials go to a [SPLIT_K, 16, N] scratch buffer and a second small launch sums them in a fixed
-# order, so the result is deterministic. On by default only where measured: gfx1151 (Radeon 8060S / Strix Halo), gfx1200
-# (RX 9060 XT) and gfx1201 (RX 9070, Radeon AI PRO R9700). On the latter two rounding the base product before adding the
-# LoRA also lost a quarter of a small adapter. UNSLOTH_ROCM_SKINNY_LINEAR=all enables it on every RDNA 2 to 4 card, =0 disables it.
+# order, so the result is deterministic. On by default only where measured (_ARCHS); on RDNA 4 rounding the base product
+# before the LoRA also lost a quarter of a small adapter. UNSLOTH_ROCM_SKINNY_LINEAR=all: every RDNA 2 to 4 card, =0: off.
 # NVIDIA: on by default on L4 (sm89) and A100 (sm80) for 2 to 16 rows, where cuBLAS runs the two rank-r GEMMs
 # as extra tile passes; UNSLOTH_CUDA_SKINNY_LINEAR=all enables it on every sm80+ card, =0 disables it. Turing (T4)
 # never takes it: Triton ran these shapes 3-10x slower than cuBLAS there. With split K on NVIDIA, the X @ A.T
@@ -258,8 +257,7 @@ def pick_config(
     """(BLOCK_N, BLOCK_K, num_warps, SPLIT_K, num_stages) for an [M <= 16, K] x [N, K]^T decode linear.
     Measured on gfx1151 (Radeon 8060S): 64 x 64 tiles, 2 warps and about 256 of K per split were the best or
     within 5% of it for every Qwen3-0.6B projection; the split is capped so wide outputs keep one pass.
-    RX 9060 XT and R9700 (17 shapes, M = 1 to 16, in graphs): large weights want fewer splits, 4 instead of 8 is 2 to
-    32% faster from 2560 x 2560 on and one pass 1 to 30% from N = 8192 on."""
+    RDNA 4 (RX 9060 XT, R9700) is faster with fewer splits for large weights, and with one pass from N = 8192 on."""
     if _FORCED is not None:
         return _FORCED
     if not _HIP:
@@ -283,7 +281,7 @@ def routed(
     """Shapes the kernel takes. Measured on gfx1151 (Linux and Windows, M = 1 to 16, LoRA r32): faster than
     rocBLAS for every Qwen3-0.6B / Qwen3-4B projection with K <= 3072 and for Llama-3-8B k / v (N = 1024);
     slower for K = 4096 with N >= 2560 (Qwen3-4B o_proj, Llama-3-8B q / gate_up), which keep rocBLAS.
-    RDNA 4 takes every shape: up to 71% less time, only 14336 x 4096 takes 3 to 12% more, and rocBLAS drops small LoRAs.
+    RDNA 4 takes every shape, also the slightly slower 14336 x 4096: rocBLAS drops small LoRAs there.
     L4 (LoRA r32, M = 8 / 16): 0.50-0.99x the cuBLAS base + LoRA time below 48M weight elements (median 0.84x),
     even from there (8B gate / up / down), which keep cuBLAS; one row is CUDA_MIN_ROWS."""
     if not _HIP:
