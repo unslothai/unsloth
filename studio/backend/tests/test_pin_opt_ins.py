@@ -1868,10 +1868,8 @@ STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"
 def test_inkling_uploads_looped_down_experts_early(tmp_path, x86, monkeypatch, arch):
     binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
     assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000]) == ([STAGE_LOOP], {STAGE_LOOP: "1"})
-    # The staging buffer was not measured on the tight plans of 8 to 12 GB cards; an unknown card counts as one.
     for free in ([7600], [12000], None):
         assert _run(binary, CACHE, arch = arch, gpu_free_mib = free)[0] == [], free
-    # Only what was measured: other backends, two cards, a CPU launch and one without the expert cache stay as they are.
     for backend in ("rocm", "vulkan", "metal", "cpu"):
         assert (
             _run(binary, CACHE, arch = arch, backend = backend, gpu_free_mib = [15000])[0] == []
@@ -1879,13 +1877,11 @@ def test_inkling_uploads_looped_down_experts_early(tmp_path, x86, monkeypatch, a
     assert _run(binary, CACHE, arch = arch, n_gpus = 2, gpu_free_mib = [15000])[0] == []
     assert _run(binary, [*CACHE, "-ngl", "0"], arch = arch, gpu_free_mib = [15000])[0] == []
     assert _run(binary, [], arch = arch, gpu_free_mib = [15000])[0] == []
-    # A user's value stays, and the row has its own kill switch.
     _, env = _run(binary, CACHE, env = {STAGE_LOOP: "0"}, arch = arch, gpu_free_mib = [15000])
     assert env == {STAGE_LOOP: "0"}
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_INKLING_STAGE_LOOP", "off")
         assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
-    # Not measured on Windows.
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
 
