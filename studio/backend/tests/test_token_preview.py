@@ -517,14 +517,15 @@ def test_viewer_is_not_asked_offline_or_behind_a_mirror(monkeypatch):
     assert calls == []
 
 
-def test_only_the_token_preview_asks_the_viewer(monkeypatch):
+def test_only_the_token_preview_takes_viewer_rows_unchecked(monkeypatch):
     import inspect
 
     from hub.services.datasets import formatting
     from routes import training as training_routes
 
     assert "viewer_rows = True" in inspect.getsource(training_routes._token_preview_rows)
-    assert "viewer_rows" not in inspect.getsource(formatting.check_format_response)
+    check = inspect.getsource(formatting.check_format_response)
+    assert "viewer_rows" not in check and "viewer_if_same = True" in check
 
 
 def _scripted_service(monkeypatch, alive_key = None):

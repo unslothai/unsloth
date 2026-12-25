@@ -12,9 +12,13 @@ from core.training.account_jobs import (
     visible_cached_path,
 )
 import base64
+import contextvars
 import errno
 import io
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Optional
 
@@ -32,6 +36,7 @@ from hub.services.datasets.local import (
     _TABULAR_EXTS,
     _load_local_preview_slice,
 )
+from hub.services.datasets.viewer_rows import exact_rows, viewer_split
 from hub.utils.dataset_cache import (
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
     latest_cached_dataset_path as _shared_latest_cached_dataset_path,
@@ -398,22 +403,16 @@ _VIEWER_MAX_ROWS = 100
 _VIEWER_MEDIA_TYPES = ("Image", "Audio", "Video", "Pdf")
 
 
-def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Optional[list]:
-    """The first rows from the Hub dataset viewer, a ~100 KB answer where streaming reads a whole parquet
-    row group or JSON block. None whenever it cannot stand in for the stream exactly."""
-    import json
+def _viewer_server(split: str) -> Optional[str]:
+    """The dataset viewer to ask, or None where it cannot answer for the configured Hub."""
     import os
-
-    import httpx
 
     from utils.hf_endpoint import _DEFAULT_HF_ENDPOINT, browser_hf_endpoint, get_hf_datasets_server
     from utils.hub_settings import MODELSCOPE, active_source
     from utils.utils import hf_env_offline
 
-    split = request.train_split or "train"
     if (
-        preview_size > _VIEWER_MAX_ROWS
-        or hf_env_offline()
+        hf_env_offline()
         or active_source() == MODELSCOPE
         or (
             browser_hf_endpoint() != _DEFAULT_HF_ENDPOINT
@@ -422,19 +421,46 @@ def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Op
         or not re.fullmatch(r"[\w.-]+", split)
     ):
         return None
+    return get_hf_datasets_server()
+
+
+def _get_viewer_rows(
+    server: str, dataset: str, config: str, split: str, length: int, hf_token, timeout: float
+):
+    import httpx
+    return httpx.get(
+        # /rows, not /first-rows: first-rows caps its answer by size and returns as few as 28 rows.
+        f"{server}/rows",
+        params = {
+            "dataset": dataset,
+            "config": config,
+            "split": split,
+            "offset": 0,
+            "length": length,
+        },
+        headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else None,
+        timeout = timeout,
+    )
+
+
+def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Optional[list]:
+    """The first rows from the Hub dataset viewer, a ~100 KB answer where streaming reads a whole parquet
+    row group or JSON block. None whenever it cannot stand in for the stream exactly."""
+    import json
+
+    split = request.train_split or "train"
+    server = _viewer_server(split) if preview_size <= _VIEWER_MAX_ROWS else None
+    if server is None:
+        return None
     try:
-        response = httpx.get(
-            # /rows, not /first-rows: first-rows caps its answer by size and returns as few as 28 rows.
-            f"{get_hf_datasets_server()}/rows",
-            params = {
-                "dataset": request.dataset_name,
-                "config": request.subset or "default",
-                "split": split,
-                "offset": 0,
-                "length": preview_size,
-            },
-            headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else None,
-            timeout = 10,
+        response = _get_viewer_rows(
+            server,
+            request.dataset_name,
+            request.subset or "default",
+            split,
+            preview_size,
+            hf_token,
+            10,
         )
         body = response.json() if response.status_code == 200 else None
     except Exception as e:
@@ -457,6 +483,113 @@ def _viewer_rows(request: CheckFormatRequest, hf_token, preview_size: int) -> Op
     return [entry["row"] for entry in entries[:preview_size]]
 
 
+# check-format waits at most this long for the viewer, then streams. Two waits in a row that ran out pause
+# the asking, so a network that cannot reach the viewer does not pay on every check.
+_CHECK_VIEWER_WAIT_S = 2.5
+# Longer than the wait, so a slow request counts as a wait that ran out.
+_CHECK_VIEWER_HTTP_S = 2 * _CHECK_VIEWER_WAIT_S
+_CHECK_VIEWER_PAUSE_S = 5 * 60
+_check_viewer_timeouts = 0
+_check_viewer_paused_until = 0.0
+_check_viewer_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "viewer-rows")
+
+
+def _fetch_streamed_rows_from_viewer(
+    request: CheckFormatRequest,
+    hf_token,
+    preview_size: int,
+    server: str,
+    allow_unlabeled_tier1_fallback: bool,
+) -> Optional[list]:
+    from huggingface_hub import HfApi
+
+    split = request.train_split or "train"
+    api = HfApi()
+    info = api.dataset_info(request.dataset_name, token = hf_token, timeout = _CHECK_VIEWER_HTTP_S)
+    files = [item.rfilename for item in info.siblings or []]
+    card = info.card_data.to_dict() if info.card_data else {}
+    source = viewer_split(
+        request.dataset_name,
+        files,
+        card,
+        subset = request.subset,
+        split = split,
+        tier1_file = _select_tier1_repo_file(
+            files,
+            subset = request.subset,
+            train_split = split,
+            allow_unlabeled_fallback = allow_unlabeled_tier1_fallback,
+        ),
+    )
+    if source is None:
+        return None
+    response = _get_viewer_rows(
+        server,
+        request.dataset_name,
+        source.config,
+        split,
+        preview_size,
+        hf_token,
+        _CHECK_VIEWER_HTTP_S,
+    )
+    # The viewer answers from its last conversion; only one of the current commit counts.
+    if response.status_code != 200 or response.headers.get("x-revision") != info.sha:
+        return None
+    rows = exact_rows(response.json(), card, source, preview_size)
+    if rows and source.file_by_name and source.more_files:
+        # The reader stops at the end of this file. Larger than all the preview rows as JSON, it holds them all.
+        sizes = api.get_paths_info(
+            request.dataset_name,
+            [source.first_file],
+            revision = info.sha,
+            repo_type = "dataset",
+            token = hf_token,
+        )
+        if not sizes or sizes[0].size < 8 * len(response.content) + 256 * 1024:
+            return None
+    return rows
+
+
+def _streamed_rows_from_viewer(
+    request: CheckFormatRequest, hf_token, preview_size: int, allow_unlabeled_tier1_fallback: bool
+) -> Optional[list]:
+    """The rows the stream below would yield, asked of the Hub dataset viewer; None unless certain to be
+    the same ones, and never later than ``_CHECK_VIEWER_WAIT_S``."""
+    global _check_viewer_timeouts, _check_viewer_paused_until
+    if time.monotonic() < _check_viewer_paused_until:
+        return None
+    try:
+        server = _viewer_server(request.train_split or "train")
+        if server is None:
+            return None
+        future = _check_viewer_pool.submit(
+            contextvars.copy_context().run,
+            _fetch_streamed_rows_from_viewer,
+            request,
+            hf_token,
+            preview_size,
+            server,
+            allow_unlabeled_tier1_fallback,
+        )
+        try:
+            rows = future.result(timeout = _CHECK_VIEWER_WAIT_S)
+            _check_viewer_timeouts = 0
+            return rows
+        except FutureTimeoutError:
+            future.cancel()
+            _check_viewer_timeouts += 1
+            if _check_viewer_timeouts >= 2:
+                _check_viewer_timeouts = 0
+                _check_viewer_paused_until = time.monotonic() + _CHECK_VIEWER_PAUSE_S
+            logger.info("Dataset viewer rows took too long; streaming the preview")
+    except Exception as e:
+        logger.info(
+            "Dataset viewer rows unavailable: %s",
+            download_registry.scrub_secrets(str(e), hf_token = hf_token),
+        )
+    return None
+
+
 def load_preview_slice(
     request: CheckFormatRequest,
     hf_token,
@@ -464,11 +597,12 @@ def load_preview_slice(
     *,
     allow_unlabeled_tier1_fallback: bool = False,
     viewer_rows: bool = False,
+    viewer_if_same: bool = False,
 ):
     """The first ``preview_size`` rows of a dataset and its total row count (None when unknown), read the
     way check-format reads them: a local file directly, else the local cache, one data file, or a stream.
     ``hf_token`` and the request paths must already be resolved for the account. ``viewer_rows`` asks the
-    Hub dataset viewer first."""
+    Hub dataset viewer first; ``viewer_if_same`` does too, but takes only rows known to equal the stream's."""
     from itertools import islice
 
     # An audio column decodes on the first preview row, so this precedes every tier.
@@ -524,6 +658,12 @@ def load_preview_slice(
                 },
             )
         elif viewer_rows and (viewer := _viewer_rows(request, hf_token, preview_size)):
+            preview_slice = Dataset.from_list(viewer)
+        elif viewer_if_same and (
+            viewer := _streamed_rows_from_viewer(
+                request, hf_token, preview_size, allow_unlabeled_tier1_fallback
+            )
+        ):
             preview_slice = Dataset.from_list(viewer)
         else:
             preview_slice = None
@@ -651,6 +791,7 @@ def check_format_response(
             hf_token,
             PREVIEW_SIZE,
             allow_unlabeled_tier1_fallback = allow_unlabeled_tier1_fallback,
+            viewer_if_same = True,
         )
         if total_rows is None and hub_rows is not None:
             total_rows = hub_rows()
