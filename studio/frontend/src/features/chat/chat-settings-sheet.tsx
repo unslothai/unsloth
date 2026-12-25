@@ -132,11 +132,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,

@@ -12655,14 +12655,18 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
 def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
     """Directory in root whose marker names this chat, so a later launch finds the fallback."""
     name = _sandbox_name(session_id)
-    # Only names derived from this id: tools can write any owner into the marker.
-    candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
-    # Listed once rather than a scan per candidate (33 names).
+    # Every candidate starts with the chat's name, so no such entry means no folder; folded, as some volumes ignore case.
+    start = name.casefold()
     try:
-        entries = sorted(os.listdir(root))
+        entries = sorted(e for e in os.listdir(root) if e.casefold().startswith(start))
+        if not entries:
+            return None
+    except FileNotFoundError:
+        return None
     except OSError:
         entries = []
-    for candidate in candidates:
+    # Only names derived from this id: tools can write any owner into the marker.
+    for candidate in [os.path.join(root, name), *_fallback_candidates(root, session_id)]:
         base = os.path.basename(candidate)
         prefix = f"{base}{_STAGING_SUFFIX}"
         staged = [os.path.join(root, e) for e in entries if e.startswith(prefix)]
@@ -16788,6 +16792,8 @@ def execute_tool(
             cancel_event = cancel_event,
             output_callback = output_callback,
             session_id = session_id,
+            # Project chats share session_id but may each run another model.
+            chat_id = thread_id or session_id,
             website_policy = website_policy,
             timeout = effective_timeout,
         )
@@ -17628,7 +17634,8 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
     # On, the search has no budget of its own, which would charge turns the prompt has dropped.
-    scope = {**(rag_scope or {}), "autoinject": True}
+    # The passages are looked up in the document by their stored text.
+    scope = {**(rag_scope or {}), "autoinject": True, "column_names": False}
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
@@ -18111,6 +18118,8 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        # A long document may be shortened later, by the stored text of its passages.
+                        column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -18128,6 +18137,8 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
+        if rag_scope.get("column_names") is False:
+            scope["column_names"] = False
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
