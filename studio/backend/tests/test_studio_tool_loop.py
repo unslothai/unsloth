@@ -750,6 +750,24 @@ def test_denied_call_does_not_spend_an_iteration(executed, monkeypatch):
     assert executed[0]["arguments"] == {"query": "2"}
 
 
+@pytest.mark.parametrize("code", ["x", "x{}"])
+def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+    executed, monkeypatch, code
+):
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", lambda *_args, **_kwargs: "deny")
+    monkeypatch.setattr(loop_mod, "decision_reason", lambda _slot: "unattended")
+
+    def call(i):
+        function = {"name": "python", "arguments": json.dumps({"code": code.format(i)})}
+        return {"tool_calls": [{"index": 0, "id": f"c{i}", "function": function}]}
+
+    turns = [[_sse(call(i)), _sse(finish = "tool_calls"), _DONE] for i in range(10)]
+    transport = FakeTransport([*turns, [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [PY], permission_mode = "ask", confirm_calls = True)
+    assert not executed and len(_events(lines, "tool_end")) == 10
+    assert not transport.requests[-1].get("tools") and '"ok"' in "".join(lines)
+
+
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
 def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypatch, verdict):
     """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
