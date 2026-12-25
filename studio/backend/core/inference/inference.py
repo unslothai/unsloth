@@ -887,7 +887,8 @@ def _wait_for_earlier_layer(passed: list, device) -> None:
     """Python queues a whole prompt long before the card has read it, so a stop would come too late.
     One layer stays queued ahead, so the card never waits."""
     backend = getattr(torch, device.type, None) if device is not None else None
-    if backend is None or device.type == "cpu" or not hasattr(backend, "Event"):
+    # torch.mps has events but no streams.
+    if device is None or device.type == "cpu" or not hasattr(backend, "current_stream"):
         return
     event = backend.Event()
     event.record(backend.current_stream(device))

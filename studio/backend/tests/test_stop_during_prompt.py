@@ -145,6 +145,8 @@ def test_the_card_is_never_more_than_one_layer_behind(inference, monkeypatch):
     ]
     inference._wait_for_earlier_layer(passed, torch.device("cpu"))
     inference._wait_for_earlier_layer(passed, None)
+    monkeypatch.setattr(torch, "mps", SimpleNamespace(Event = _Event))  # as in PyTorch: no streams
+    inference._wait_for_earlier_layer(passed, torch.device("mps"))
     assert len(log) == 5
 
 
