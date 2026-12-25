@@ -281,8 +281,8 @@ def test_generate_guard_parks_before_hooking_and_restores_in_finally():
     body = ast.unparse(gen)
     assert body.index("_edit_vae_park_credit(") < body.index("hook_resident_denoiser(")
     assert (
-        "vae_park.credited_memory(reclaimable_snapshot_device_memory(guard_target), guard_vae_park_mib)"
-        in body
+        "vae_park.credited_memory(request_device_memory(reclaimable_snapshot_device_memory(guard_target), "
+        "state.offload_policy), guard_vae_park_mib)" in body
     )
     finals = [n for n in ast.walk(gen) if isinstance(n, ast.Try) and n.finalbody]
     assert any("restore_vae_park()" in ast.unparse(f.finalbody) for f in finals)

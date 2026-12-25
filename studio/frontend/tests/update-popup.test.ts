@@ -23,9 +23,15 @@ const progress = loadWithStubs<typeof Progress>(
     "@/components/tauri/backend-download-progress": downloadLine,
   },
 );
-const { desktopUpdatePercent } = progress;
+const { BACKEND_NOT_STARTED, advanceBackend } = progress;
+const after = (lines: readonly string[]) =>
+  lines.reduce(advanceBackend, BACKEND_NOT_STARTED);
+const desktopUpdatePercent = (
+  status: string,
+  lines: readonly string[],
+  downloaded: number,
+) => progress.desktopUpdatePercent(status, after(lines), downloaded);
 
-// Printed by an update of 2026.12.14 to 2026.12.15 on a Mac, in this order.
 const REAL_UPDATE = [
   "",
   "  🦥 Unsloth Studio Setup",
@@ -67,6 +73,21 @@ test("one bar covers the whole update and never moves back", () => {
   }
   assert.ok(new Set(seen).size >= 12, `the bar hardly moves: ${seen}`);
   assert.ok(seen[0] > 0 && (seen.at(-1) ?? 0) < 100);
+});
+
+test("the bar outlives the log lines it came from", () => {
+  const hook = readSrc("hooks/use-tauri-update.ts");
+  assert.match(
+    hook,
+    /function appendLog\(line: string\) \{\s*setBackendProgress\(\(prev\) => advanceBackend\(prev, line\)\);/,
+  );
+  assert.match(
+    hook,
+    /setLogs\(nextLogs\);\s*setBackendProgress\(BACKEND_NOT_STARTED\);/,
+  );
+  const reached = after(["  transformers   5.15.1 sidecar current"]);
+  const chatty = Array.from({ length: 600 }, () => "collecting");
+  assert.deepEqual(chatty.reduce(advanceBackend, reached), reached);
 });
 
 test("a file download fills only its own stage", () => {
@@ -139,6 +160,7 @@ function render(over: Partial<React.ComponentProps<typeof UpdatePopup>>) {
     React.createElement(UpdatePopup, {
       status: "downloading",
       logs: REAL_UPDATE,
+      backendProgress: after(REAL_UPDATE),
       progress: 40,
       error: null,
       onRetry() {},
@@ -298,7 +320,6 @@ test("the sidebar button stays until the update is installed", () => {
     sidebar,
     /webUpdate\?\.latestVersion \?\? desktopUpdate\?\.info\?\.version/,
   );
-  // Offered before the dismissal check, so closing the card for good keeps the button.
   assert.match(
     readSrc("hooks/use-web-update-check.ts"),
     /setState\(\{ offer: next \}\);\s*if \(next && !isDismissed\(next\)\) setStatus\(next\);/,

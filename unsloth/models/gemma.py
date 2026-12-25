@@ -17,6 +17,7 @@ from .llama import (
     _rope_scaling_as_dict,
 )
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
@@ -49,9 +50,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -205,7 +203,7 @@ def GemmaModel_fast_forward_inference(
     seq_len = past_key_values[0][0].shape[-2]
     kv_seq_len = seq_len + 1
     if bsz != 1:
-        attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+        attention_mask = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -216,7 +214,7 @@ def GemmaModel_fast_forward_inference(
             attention_mask = attention_mask.eq(0)
 
     # Compute rotary_seq_len once to avoid a per-layer GPU-CPU sync from .item().
-    rotary_seq_len = max(kv_seq_len, int(position_ids.max().item()) + 1)
+    rotary_seq_len = max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
     next_decoder_cache = []
     block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)

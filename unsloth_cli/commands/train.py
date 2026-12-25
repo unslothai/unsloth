@@ -209,7 +209,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])),
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 

@@ -109,6 +109,7 @@ from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
     SdCppCancelled,
     SdCppEngine,
+    binary_accelerator,
     find_sd_cpp_binary,
     find_sd_server_binary,
     help_text_identifies_sd_cpp,
@@ -3747,6 +3748,16 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
+    """False when ``binary`` is too old to pick direct conv, or a speed profile turns it off for a VAE on the CPU."""
+    if not binary or not sd_cpp_args_mod.sd_cpp_supports_conv_direct_mode(binary):
+        return False
+    speed = sd_cpp_args_mod.native_speed_flags(
+        sd_cpp_args_mod.NATIVE_SPEED_DEFAULT, ("--vae-on-cpu",), binary_accelerator(binary), binary
+    )
+    return "off" not in speed
+
+
 _RAM_SETTLE_S = 2.0
 
 
@@ -3794,8 +3805,11 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
+    # The "cpu" rows hold for a direct-conv decode: 1024 px takes 2818 MiB, and 6658 MiB with im2col (ROCm builds).
+    # Without it, and on a Mac, the "metal" rows.
+    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3980,7 +3994,7 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 def _batch_one_by_one(state: Any) -> bool:
     """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
-    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    and decodes them all at the end; a server whose weights stay on their device moves none between requests and keeps the
     encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
         "0",
@@ -3994,8 +4008,7 @@ def _batch_one_by_one(state: Any) -> bool:
     # Short of memory, the engine reads what it dropped or could not place again for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    on_device = getattr(state.server, "weights_on_device", None)
-    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -4035,6 +4048,28 @@ def _request_extra_sample_args(state: Any) -> Optional[str]:
         getattr(state, "display_repo_id", None),
         getattr(state, "base_repo", None),
         getattr(state, "gguf_filename", None),
+    )
+
+
+def _vae_tile(
+    state: Any,
+    engine: Any,
+    width: int,
+    height: int,
+    has_refs: bool = False,
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
+    """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
+        return None
+    return sd_cpp_args_mod.vae_tile_for_picture(
+        getattr(state, "offload_flags", ()),
+        getattr(state.family, "name", None),
+        getattr(engine, "binary", None),
+        width,
+        height,
+        whole = not (has_refs or sys.platform == "darwin"),
     )
 
 
@@ -6087,15 +6122,13 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
-                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
                     and (
                         hires_plan is not None
                         or ref_pngs
                         or redraw is not None
-                        or lora_resolved
                         or not _batch_one_by_one(state)
                     )
                 ):
@@ -6401,8 +6434,8 @@ class SdCppDiffusionBackend:
             while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                # The first image may show that the engine drops the model for each decode: the rest is one request.
-                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                # Asked again per image: a decode may drop the model, a restart may offload it. The rest is then one request.
+                single = on_images is not None and _batch_one_by_one(state)
                 count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
@@ -6432,9 +6465,12 @@ class SdCppDiffusionBackend:
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
                     ref_image_args = _request_ref_image_args(state, bool(ref_pngs)),
+                    vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
                 )
+                if "vae_tiling_params" in payload and self._cpu_backend_forced:
+                    del payload["vae_tiling_params"]
                 try:
                     rendered = _render(state.server, payload, max(deadline - time.monotonic(), 1.0))
                 except RuntimeError as first_exc:
@@ -6486,6 +6522,8 @@ class SdCppDiffusionBackend:
                                 multi_gpu = None,
                                 split_physical_gpu_id = None,
                             )
+                        if self._cpu_backend_forced:
+                            payload.pop("vae_tiling_params", None)
                         self._hand_over_replacement(state, server, old_server)
                         # The old server's stop removed its scratch dir, and the staged adapters with it.
                         if lora_payload is not None:
@@ -6964,7 +7002,11 @@ class SdCppDiffusionBackend:
                         state.files,
                         params,
                         output_path = out_path,
-                        offload = list(state.offload_flags) or None,
+                        offload = sd_cpp_args_mod.with_vae_tile(
+                            state.offload_flags,
+                            _vae_tile(state, engine, int(width), int(height), bool(ref_pngs)),
+                        )
+                        or None,
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,

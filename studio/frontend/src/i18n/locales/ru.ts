@@ -1925,7 +1925,6 @@ export const ru = {
       fromAppsDescription:
         "Эти приложения найдены на компьютере. Проверьте, что нужно перенести, прежде чем начать импорт.",
       lastImported: "Последний импорт: {when}",
-      reviewFirst: "Проверить доступные элементы перед импортом",
       recents: "Чаты вне проектов",
       chatCount: "Чаты: {count}",
       chatCountOne: "1 чат",
@@ -1961,7 +1960,26 @@ export const ru = {
       addedInstructions: "Инструкции добавлены в память.",
       addedMcpServer: "Добавлен 1 сервер MCP. Он выключен.",
       addedMcpServers: "Добавлено серверов MCP: {count}. Все они выключены.",
-      notFound: "Чаты из {source} не найдены на этом компьютере.",
+      notFound: "Другие приложения с чатами на этом компьютере не найдены.",
+      unreadable:
+        "{source} найден, но прочитать его чаты не удалось. Закройте приложение и попробуйте снова.",
+      checkingApps: "Поиск приложений на этом компьютере…",
+      llamaCppDescription:
+        "Чаты хранятся в браузере, поэтому сначала экспортируйте их",
+      llamaCppTitle: "Импорт из llama.cpp",
+      llamaCppIntro:
+        "llama.cpp хранит чаты в браузере, в котором вы им пользуетесь, и другие приложения не могут их прочитать. Экспорт займёт всего минуту.",
+      llamaCppOpen: "Откройте llama.cpp в браузере, в котором вы общаетесь.",
+      llamaCppExport:
+        "Перейдите в Settings > Data, выберите Everything и нажмите Export.",
+      llamaCppChoose:
+        "Выберите здесь скачанный файл. При повторном импорте добавится только новое.",
+      chooseFile: "Выбрать файл…",
+      importAlreadyHere: "Уже в Unsloth, нового нет: {count}.",
+      importKnown:
+        "Уже в Unsloth: с новыми сообщениями {updated}, без изменений {unchanged}.",
+      skippedChats:
+        "Пропущено: {count} без сообщений или ранее удалённых из Unsloth.",
       fromFileSection: "Импорт из файлов",
       importFiles: "Файлы…",
       importFolder: "Папка…",
@@ -2567,6 +2585,16 @@ export const ru = {
         sttLoaded: "Загружено",
         sttUnavailable:
           "Компонент не установлен на этом сервере. Выполните `unsloth studio update`, чтобы включить локальную диктовку.",
+        sttWhisperCppPending:
+          "whisper.cpp ещё не установлен, поэтому диктовка работает через Transformers. Studio установит его в фоне, как только появится подходящая версия.",
+        sttWhisperCppMissing:
+          "whisper.cpp не установлен, поэтому диктовка работает через Transformers.",
+        sttWhisperCppIncomplete:
+          "У whisper.cpp не хватает файлов, поэтому диктовка работает через Transformers.",
+        sttWhisperCppRepair:
+          "Чтобы исправить это, выполните `unsloth studio update`.",
+        sttWhisperCppFailed:
+          "Сбой whisper.cpp, поэтому до перезапуска Studio диктовка работает через Transformers.",
         sttRetry: "Повторить",
         sttDownloadChecking: "Проверка состояния скачивания…",
         sttNotDownloaded: "Не скачано",
@@ -7789,6 +7817,16 @@ export const ru = {
       title: "Добро пожаловать в Unsloth",
       titleName: "Привет, {name}",
       body: "Запускай и обучай открытые модели прямо на своём компьютере.",
+    },
+    import: {
+      title: "Перенесите свои чаты",
+      body: "Найдены на этом компьютере. Оригиналы останутся на месте.",
+      doneTitle: "Импортировано",
+      doneBody: "Ваши чаты на боковой панели",
+      failed:
+        "Не удалось импортировать из {sources}. Повторить можно в настройках.",
+      partial:
+        "Некоторые чаты из {sources} не удалось импортировать. Повторить попытку можно в настройках.",
     },
     profile: {
       label: "Твоё имя",
