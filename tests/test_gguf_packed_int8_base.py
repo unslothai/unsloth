@@ -1874,7 +1874,6 @@ def test_prepare_reports_once_across_an_inference_switch(monkeypatch, fake, caps
 
 
 def _tight(monkeypatch, short = 0):
-    """A model whose int8 base fits a 32 GB card only because its packed blocks move to host RAM."""
     monkeypatch.setattr(gp, "_host_available_bytes", lambda: 1 << 40)
     base = _packed_linear(prepared = False)
     out_features, in_features = base.shape
@@ -1892,7 +1891,6 @@ def _trainer(model, name = "SFTTrainer"):
 
 
 def _first_step(trainer):
-    """What the first training step decides (_unsloth_training_step_settling_int8_auto)."""
     from unsloth.models import _utils
     return gp.settle_tight_gguf_int8(trainer.model, not _utils._step_runs_once(trainer))
 
@@ -1911,16 +1909,13 @@ def _first_step(trainer):
 def test_less_room_is_enough_only_for_a_step_that_can_run_again(
     monkeypatch, fake, trainer, world, prepared
 ):
-    """GRPO, several processes and a loop of one's own have no way back from out of memory: main's rule holds there."""
     if world > 1:
         monkeypatch.setenv("WORLD_SIZE", str(world))
     model, base = _tight(monkeypatch)
-    # Loading and get_peft_model know no trainer yet.
     assert gp.prepare_gguf_int8(model) == 0
     assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
     if trainer is not None:
         assert _first_step(_trainer(model, trainer)) == prepared
-    # After an evaluation or generate() in between, the answer is the same.
     gp.drop_gguf_int8_codes(model)
     assert gp.prepare_gguf_int8(model) == prepared
     assert type(base.mxfp4_quant_state()) is (
@@ -1938,7 +1933,6 @@ def test_the_second_set_of_gradients_is_counted(monkeypatch, fake, short, prepar
     # Accumulation sets the earlier gradients aside, so the LoRA's gradients can be on the card twice.
     size = 1 << 14
     model, base = _tight(monkeypatch, short = short - 4 * size)
-    # The fake layer claims a CUDA device; so does this parameter's.
     monkeypatch.setattr(
         gp,
         "_trainable_bytes",
@@ -1970,7 +1964,6 @@ def test_grpo_after_sft_goes_back_to_the_cautious_rule(monkeypatch, fake, capsys
 
 @pytest.mark.parametrize("mode", ["auto", "1", "GRPOTrainer"])
 def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, capsys):
-    """Auto's codes need more room than the blocks: the step runs again on the blocks, and training stays there."""
     from unsloth.models import _utils
 
     if mode == "1":
@@ -2003,7 +1996,6 @@ def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, cap
     assert "UNSLOTH_GGUF_LORA_INT8 = 0" in out and "= 1 always on int8" in out
     assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
     assert torch.equal(base.dequantize_weight(torch.float32), before)
-    # Neither preparing again nor generate() in between brings the codes back.
     assert gp.prepare_gguf_int8(model) == 0
     gp.drop_gguf_int8_codes(model)
     assert gp.prepare_gguf_int8(model) == 0 and "_unsloth_gguf_int8_codes" not in base.__dict__
@@ -2012,8 +2004,6 @@ def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, cap
 @pytest.mark.parametrize("sizes", [(3, 4, 5), (5, 4, 3)], ids = ["growing", "shrinking"])
 @pytest.mark.parametrize("fail_at", [0, 1, 2])
 def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at, sizes):
-    """Accumulation over 3 micro-batches with dropout; one runs out of memory after half of its gradients were added.
-    Gradients, dropout masks and batches are those of a run that never failed."""
     from unsloth.models import _utils
 
     def train(fails):
@@ -2059,7 +2049,6 @@ def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at, s
 
 @pytest.mark.parametrize("name, prepared", [("SFTTrainer", True), ("GRPOTrainer", False)])
 def test_the_trainer_decides_at_its_first_step(monkeypatch, fake, name, prepared):
-    """Through the wrappers Unsloth puts on transformers' Trainer.training_step."""
     from unsloth.models import _utils
 
     class Trainer:
@@ -2072,7 +2061,6 @@ def test_the_trainer_decides_at_its_first_step(monkeypatch, fake, name, prepared
             self.int8.append("_unsloth_gguf_int8_codes" in self.base.__dict__)
             return "loss"
 
-    # Only the wrappers: transformers' own body is rewritten and tested elsewhere.
     monkeypatch.setattr(Trainer.training_step, "__name__", "_unsloth_training_step", raising = False)
     Trainer._unsloth_init_wrapped_for_accelerate_gas = True
     _utils.patch_gradient_accumulation_fix(Trainer)

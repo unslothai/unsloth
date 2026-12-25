@@ -1610,9 +1610,7 @@ def _report_gguf_int8(model, lines):
         print(line)
 
 
-# On a base: Auto's int8 fits only if a step that runs out of memory can go back (settle_tight_gguf_int8 decides).
 _GGUF_INT8_TIGHT = "_unsloth_gguf_int8_tight"
-# On the model: its trainer can do that / a step ran out of memory with int8, so Auto stays on the packed blocks.
 _GGUF_INT8_TIGHT_OK = "_unsloth_gguf_int8_tight_ok"
 _GGUF_INT8_LEFT = "_unsloth_gguf_int8_left"
 
@@ -1626,15 +1624,13 @@ def _trainable_bytes(model, device):
 
 
 def settle_tight_gguf_int8(model, can_retry):
-    """The first training step: int8 with less room, for a trainer that can run a failed step again (_retry_step_on_oom).
-    Others (GRPO, several processes, a training loop of one's own) keep the packed blocks. Returns the layer count."""
+    """First training step: int8 with less room, for a trainer that can run a failed step again (_retry_step_on_oom)."""
     if model is None:
         return 0
     roots = _gguf_int8_roots(model)
     # Swapped layers: the micro-batches of an accumulated step can run interleaved, which has no second try.
     can_retry = can_retry and getattr(model, "_unsloth_block_swap", None) is None
     if not can_retry and any([r.__dict__.pop(_GGUF_INT8_TIGHT_OK, False) for r in roots]):
-        # An earlier trainer of this model could go back, this one cannot.
         bases = automatic_gguf_int8_bases(model)
         for base in bases:
             base.__dict__.pop("_unsloth_gguf_int8_codes", None)
@@ -1760,9 +1756,7 @@ def prepare_gguf_int8(model):
         free = _gguf_int8_usable_bytes(device)
         margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         needed = nbytes + peak[device] + margin
-        # The packed blocks go to host RAM once every layer has its codes: training needs the margin beyond the codes
-        # alone, and both side by side until then. Only for a trainer that can run a failed step again: that takes a
-        # second set of gradients when a step accumulates (_set_grads_aside).
+        # A second set of trainable gradients, filled while a step accumulates (_set_grads_aside), must fit too.
         tight = max(
             nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN,
             nbytes - leaving.get(device, 0) + margin + _trainable_bytes(model, device),
@@ -1934,7 +1928,6 @@ def _drop_gguf_int8(bases):
 
 
 def automatic_gguf_int8_bases(model):
-    """The packed LoRA bases Auto runs as int8, their blocks in host RAM or not; none when the user asked for int8."""
     if model is None or not _gguf_int8_live_mode()[1]:
         return []
     if not any(root.__dict__.get(_GGUF_INT8_MARKED) for root in _gguf_int8_roots(model)):
@@ -1949,7 +1942,6 @@ def automatic_gguf_int8_bases(model):
 
 
 def leave_gguf_int8(model):
-    """Back to the packed blocks for good: a training step ran out of memory with the automatic int8 base."""
     bases = automatic_gguf_int8_bases(model)
     for root in _gguf_int8_roots(model):
         root.__dict__[_GGUF_INT8_LEFT] = True

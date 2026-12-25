@@ -15704,8 +15704,7 @@ def _gguf_int8_can_leave(trainer):
 
 
 def _set_grads_aside(trainer, marks):
-    """On the automatic GGUF int8 base, a micro-batch that adds to gradients of earlier ones fills fresh ones: if it runs
-    out of memory halfway they are dropped, the earlier ones never changed. None: not needed. _add_grads_back adds them."""
+    """Earlier gradients are set aside, so an OOM in a micro-batch that adds to them drops only its partial sum."""
     if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
         return None
     held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
@@ -15724,7 +15723,6 @@ def _add_grads_back(held, finished):
 
 
 def _gguf_int8_after_oom(trainer, marks):
-    """Whether the automatic int8 base of a packed GGUF model makes way: its codes are larger than the blocks."""
     if (
         marks is None
         or not _gguf_int8_can_leave(trainer)
