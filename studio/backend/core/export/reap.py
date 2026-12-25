@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import platform
 import time
 import weakref
 from pathlib import Path
@@ -562,7 +563,7 @@ def _write_registry(entries: list) -> None:
     try:
         path = _registry()
         path.parent.mkdir(parents = True, exist_ok = True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(entries), encoding = "utf-8")
         tmp.replace(path)
     except Exception as exc:
@@ -577,7 +578,8 @@ def _register_staging(path: str) -> None:
         (Path(path) / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
     except OSError as exc:
         logger.debug("Could not mark the export staging folder: %s", exc)
-    _write_registry(_read_registry() + [{"path": str(path), "pid": pid}])
+    entry = {"path": str(path), "pid": pid, "host": platform.node()}
+    _write_registry(_read_registry() + [entry])
 
 
 def _unregister_staging(path: str) -> None:
@@ -592,7 +594,8 @@ def _unregister_staging(path: str) -> None:
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     """Remove staging copies whose worker is gone: a cancel kills the worker, so neither
     ``cleanup_memory`` nor the TemporaryDirectory finalizer runs. ``dead_pid`` is a worker the
-    caller just killed; otherwise an owner counts as gone when its process no longer exists.
+    caller just killed; otherwise an owner counts as gone when its process no longer exists. A pid
+    from another machine or container sharing this home says nothing here, so that entry stays.
     Only folders carrying their owner marker are touched. Never raises."""
     import shutil
 
@@ -604,21 +607,26 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     entries = _read_registry()
     if not entries:
         return
-    keep = []
+    host, done = platform.node(), []
     for entry in entries:
         path, pid = Path(entry["path"]), entry["pid"]
-        if not path.exists():
+        if entry.get("host", host) != host:
+            continue
+        # os.path: Path.exists can raise on an unreachable network drive and fail the export.
+        if not os.path.exists(path):
+            if os.path.exists(path.parent):
+                done.append(entry)
             continue
         gone = pid == dead_pid or (dead_pid is None and alive is not None and not alive(pid))
         try:
             owned = (path / _OWNER_FILE).read_text(encoding = "utf-8").strip() == str(pid)
-        except OSError:
+        except (OSError, ValueError):
             owned = False
         if gone and owned:
             # Windows can hold a just killed worker's files open for a moment.
             for _ in range(10 if pid == dead_pid else 1):
                 shutil.rmtree(path, ignore_errors = True)
-                if not path.exists():
+                if not os.path.exists(path):
                     break
                 # A partial delete can take the marker first; without it no later sweep may finish.
                 try:
@@ -626,9 +634,9 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
                 except OSError:
                     pass
                 time.sleep(0.2)
-            if not path.exists():
+            if not os.path.exists(path):
                 logger.info("Removed a temporary folder left by a stopped export: %s", path)
-                continue
-        keep.append(entry)
-    if keep != entries:
-        _write_registry(keep)
+                done.append(entry)
+    if done:
+        # Read again: another Studio's worker may have registered a folder during a long delete.
+        _write_registry([e for e in _read_registry() if e not in done])

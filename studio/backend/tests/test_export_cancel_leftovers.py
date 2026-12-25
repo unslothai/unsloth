@@ -127,7 +127,7 @@ _KEPT = ["export/Model.Q8_0.gguf", "export/_tmp_model_old/old.gguf"]
 @pytest.mark.parametrize("kind", _KINDS)
 def test_cancel_removes_the_temporary_model(running_export, tmp_path, kind):
     orch, proc = running_export(kind)
-    assert orch._terminate_worker() is True
+    assert orch.cancel_export() is True
     assert not proc.is_alive()
     assert _left(tmp_path) == _KEPT
     orch._proc = None
@@ -194,3 +194,144 @@ def test_a_partial_delete_is_finished_later(tmp_path, monkeypatch, held_for):
     monkeypatch.setattr(shutil, "rmtree", real)
     reap.sweep_reap_staging(dead_pid = os.getpid())
     assert not staging.exists()
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch):
+    from core.export import reap
+    monkeypatch.setattr(reap, "_registry", lambda: tmp_path / "reap_staging.json")
+    return reap
+
+
+def _owned(reap, folder):
+    folder.mkdir()
+    (folder / "model.safetensors").write_bytes(b"weights")
+    reap._register_staging(str(folder))
+    return folder
+
+
+def test_another_machines_worker_is_never_called_dead(tmp_path, monkeypatch, registry):
+    monkeypatch.setattr(registry.platform, "node", lambda: "container-a")
+    live = _owned(registry, tmp_path / "live")
+    monkeypatch.setattr(registry.platform, "node", lambda: "container-b")
+    monkeypatch.setattr("psutil.pid_exists", lambda pid: False)
+    registry.sweep_reap_staging(dead_pid = os.getpid())
+    registry.sweep_reap_staging()
+    assert live.is_dir()
+    monkeypatch.setattr(registry.platform, "node", lambda: "container-a")
+    registry.sweep_reap_staging()
+    assert not live.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows keeps the pid while its handle is open")
+def test_a_reused_pid_is_not_the_stopped_worker(tmp_path, registry):
+    from core.export import orchestrator
+
+    live = _owned(registry, tmp_path / "live")
+    # This process stands for another Studio's worker that got the stopped worker's old pid.
+    orchestrator._sweep_reap_staging_of(os.getpid())
+    assert live.is_dir()
+
+
+def test_a_folder_registered_during_a_delete_stays_registered(tmp_path, monkeypatch, registry):
+    import shutil
+
+    dead = _owned(registry, tmp_path / "dead")
+    other, real = tmp_path / "other", shutil.rmtree
+
+    def rmtree(path, ignore_errors = False):
+        real(path)
+        other.mkdir()
+        registry._write_registry(registry._read_registry() + [{"path": str(other), "pid": 1}])
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    registry.sweep_reap_staging(dead_pid = os.getpid())
+    assert not dead.exists()
+    assert [e["path"] for e in registry._read_registry()] == [str(other)]
+
+
+def test_an_unreachable_drive_neither_fails_an_export_nor_is_forgotten(
+    tmp_path, monkeypatch, registry
+):
+    (tmp_path / "gone").mkdir()
+    left = _owned(registry, tmp_path / "gone" / "left")
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path).startswith(str(tmp_path / "gone")):
+            raise PermissionError(13, "network drive", str(path))
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as unreachable:
+        unreachable.setattr(os, "stat", stat)
+        assert _owned(registry, tmp_path / "new").is_dir()
+    registry.sweep_reap_staging(dead_pid = os.getpid())
+    assert not left.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason = "needs symlinks")
+def test_a_linked_folder_is_never_emptied(tmp_path, registry, monkeypatch):
+    monkeypatch.setattr(registry.time, "sleep", lambda seconds: None)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "notes.txt").write_text("keep")
+    inside = _owned(registry, tmp_path / "staging")
+    (inside / "link").symlink_to(mine, target_is_directory = True)
+    replaced = tmp_path / "replaced"
+    replaced.symlink_to(mine, target_is_directory = True)
+    registry._register_staging(str(replaced))
+    registry.sweep_reap_staging(dead_pid = os.getpid())
+    assert not inside.exists() and (mine / "notes.txt").read_text() == "keep"
+
+
+def test_the_status_lock_is_free_while_a_cancel_deletes(monkeypatch):
+    from core.export import orchestrator
+
+    class Proc:
+        pid, alive = 4242, True
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
+            self.alive = False
+
+        def join(self, timeout = None):
+            pass
+
+    orch = orchestrator.ExportOrchestrator()
+    orch._proc, orch._active_op_id = Proc(), "op"
+    free = []
+    monkeypatch.setattr(
+        orchestrator, "_sweep_reap_staging_of", lambda pid: free.append(not orch._op_lock.locked())
+    )
+    assert orch.cancel_export(expected_op_id = "op") is True
+    assert free == [True]
+    orch._proc = None
+
+
+def test_only_cores_merge_folder_is_owned_and_other_threads_keep_working(
+    tmp_path, monkeypatch, registry
+):
+    import threading
+
+    import test_export_quantized_reused_sibling as harness
+
+    harness._CASES._non_mlx_backend(monkeypatch, "test_export_mkdtemp_backend", [], {})
+    module = sys.modules["test_export_mkdtemp_backend"]
+    reap = harness._real_reap(monkeypatch, tmp_path)
+    make, made = tempfile.mkdtemp, []
+
+    def other():
+        made.append(tempfile.mkdtemp(prefix = "other-", dir = tmp_path))
+        with tempfile.TemporaryDirectory(dir = tmp_path) as folder:
+            made.append(os.listdir(folder))
+
+    with module._own_core_staging():
+        thread = threading.Thread(target = other)
+        thread.start()
+        thread.join()
+        merge = tempfile.mkdtemp(prefix = "unsloth-torchao-", dir = tmp_path)
+    assert tempfile.mkdtemp is make
+    assert os.listdir(made[0]) == [] == made[1]
+    assert os.listdir(merge) == [reap._OWNER_FILE]
