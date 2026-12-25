@@ -1097,6 +1097,40 @@ def test_tool_healing_strip_handles_hyphenated_function_names():
     assert out == "before  after"
 
 
+def test_tool_healing_parses_and_strips_dotted_xml_function_names():
+    import json as _json
+
+    from core.tool_healing import parse_tool_calls_from_text, strip_tool_call_markup
+
+    text = "before <function=fs.read_file><parameter=path>notes.txt</parameter></function> after"
+    calls = parse_tool_calls_from_text(text)
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "fs.read_file"
+    assert _json.loads(calls[0]["function"]["arguments"]) == {"path": "notes.txt"}
+    assert strip_tool_call_markup(text) == "before  after"
+
+
+def test_tool_healing_leaves_separator_only_function_names_as_text():
+    from core.tool_healing import parse_tool_calls_from_text, strip_tool_call_markup
+    for name in ("...", "---", ".-"):
+        text = f"<function={name}><parameter=x>1</parameter></function>"
+        assert not parse_tool_calls_from_text(text)
+        assert strip_tool_call_markup(text) == text
+
+
+def test_tool_healing_handles_incomplete_dotted_xml_function_name():
+    import json as _json
+
+    from core.tool_healing import parse_tool_calls_from_text, strip_tool_call_markup
+
+    text = "before <function=browser.open><parameter=url>https://example.com"
+    calls = parse_tool_calls_from_text(text, allow_incomplete = True)
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "browser.open"
+    assert _json.loads(calls[0]["function"]["arguments"]) == {"url": "https://example.com"}
+    assert strip_tool_call_markup(text, final = True) == "before"
+
+
 def test_tool_healing_strip_handles_gemma_native_tool_call():
     from core.tool_healing import strip_tool_call_markup
     out = strip_tool_call_markup(
