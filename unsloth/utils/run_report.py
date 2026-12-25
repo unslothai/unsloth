@@ -33,6 +33,14 @@ from collections import Counter
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 _MEMORY_ENV = "UNSLOTH_MEMORY_REPORT"
 _BATCH_ENV = "UNSLOTH_BATCH_REPORT"
 _SYNC_ENV = "UNSLOTH_SYNC_REPORT"
@@ -96,7 +104,7 @@ def _cgroup_memory(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
             )
         if path is None:
             return None, None
-        parts = [part for part in path.split("/") if part]
+        parts = [part for part in cgroup_path_in_mount(root, path).split("/") if part]
         for depth in range(len(parts), -1, -1):
             folder = os.path.join(root, *parts[:depth])
             try:
