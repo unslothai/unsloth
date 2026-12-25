@@ -185,22 +185,20 @@ def _packed_rows_verdict(
 _PACK_UNCHECKED_ENV = "UNSLOTH_PACK_UNCHECKED_ROWS"
 
 
-def _measured_to_keep_rows_apart(model, model_config):
+def _measured_to_keep_rows_apart(model):
     """Decided by class and config alone, so every rank answers the same."""
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     module = type(target).__module__
     # Unsloth's compiler puts its copies of transformers' classes in unsloth_compiled_module_*.
     if module.split(".")[0] != "transformers" and not module.startswith("unsloth_compiled_"):
         return False
-    model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
-    if model_type not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS and _uses_multimodal_rope(
-        model_config
-    ):
+    config = getattr(target, "config", None)
+    model_type = str(getattr(config, "model_type", "") or "").removesuffix("_text")
+    if model_type not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS and _uses_multimodal_rope(config):
         return False
     if getattr(model, "_unsloth_varlen_forward_wrapped", False):
         # The wrapper keeps the recurrent state per document; the list measures these classes without it.
         return model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
-    config = getattr(target, "config", None)
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
     # Measured with these two only: a flash attention that ignores the document borders leaks on every class.
     return type(target).__name__ in ROWS_KEPT_APART and getattr(
@@ -216,6 +214,30 @@ def _on_any_rank(failed, mixes):
     if dist is None:
         return failed, mixes
     return _any_rank(dist, failed, None), _any_rank(dist, mixes, None)
+
+
+def _unchecked_packed_rows(
+    model,
+    error,
+    asked = False,
+):
+    """The packed-row check could not run (`error`: an exception or a text). None: rows may be packed all the same, the
+    warning is printed here. Else why they may not. Same answer on every rank, but the caller has to make sure that
+    every rank asks when one of them failed (_on_any_rank)."""
+    if isinstance(error, BaseException):
+        error = f"{type(error).__name__}: {error}"
+    target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
+    name = type(target).__name__
+    why = f"could not be checked for packed rows ({error})"
+    if _measured_to_keep_rows_apart(model):
+        logger.warning(
+            f"Unsloth: {name} {why}; they stay on, since this class keeps packed documents apart."
+        )
+        return None
+    if asked and os.environ.get(_PACK_UNCHECKED_ENV, "0") == "1":
+        logger.warning(f"Unsloth: {name} {why}; packed all the same ({_PACK_UNCHECKED_ENV}=1).")
+        return None
+    return f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1"
 
 
 def _checked_packed_rows(
@@ -243,18 +265,8 @@ def _checked_packed_rows(
         return "mixes", "mixes tokens across packed documents"
     if not failed:
         return verdict, None
-    target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    name = type(target).__name__
-    why = f"could not be checked for packed rows ({failure or 'the check failed on another rank'})"
-    if _measured_to_keep_rows_apart(model, model_config):
-        logger.warning(
-            f"Unsloth: {name} {why}; they stay on, since this class keeps documents apart."
-        )
-        return None, None
-    if asked and os.environ.get(_PACK_UNCHECKED_ENV, "0") == "1":
-        logger.warning(f"Unsloth: {name} {why}; packed all the same ({_PACK_UNCHECKED_ENV}=1).")
-        return None, None
-    return "unchecked", f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1"
+    reason = _unchecked_packed_rows(model, failure or "the check failed on another rank", asked)
+    return None if reason is None else "unchecked", reason
 
 
 def _dpo_padding_free_allowed(model):

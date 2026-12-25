@@ -143,6 +143,9 @@ def _tiny_configs(model_type):
             return False
 
     values = {k: v for k, v in _SMALL.items() if has(k) or k in getattr(cls, "attribute_map", {})}
+    if has("qk_rope_head_dim"):
+        # Multi-head latent attention has no key / value groups: as many as heads.
+        values["num_key_value_heads"] = values.get("num_attention_heads", 4)
     depth = 2
     if isinstance(getattr(default, "layer_types", None), (list, tuple)):
         kinds = list(dict.fromkeys(default.layer_types))
