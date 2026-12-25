@@ -825,14 +825,38 @@ def _is_image_value(value) -> bool:
         return _has_image_header(value)
 
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".svg")
+    # A file name under these keys names another page, not the image this URL serves.
+    _PAGE_QUERY_KEYS = (
+        r"(next|redirect|return|callback|continue|goto|back|dest|destination)([_-]?(to|url|uri|path))?"
+        r"|ref|referr?er|from|to|q|query|search|utm_\w+"
+    )
+    # Only these may be followed by more parameters: "?title=File:a.jpg&action=edit" is a page.
+    _IMAGE_QUERY_KEYS = (
+        r"file|filename|image|img|src|path|asset|photo|picture|attachment|name|key|object|blob|url"
+    )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
-        if lower.startswith(("http://", "https://")) and any(
-            lower.split("?")[0].endswith(ext) for ext in _IMAGE_EXTS
+        # Local names and prose use "?" and "#" literally: "photo#1.png", "How do I make a .png?".
+        if not lower.startswith(("http://", "https://")) and not re.fullmatch(
+            r"/[^\s?#]*\?[^\s=]+=\S*", lower
         ):
+            return lower.endswith(_IMAGE_EXTS)
+        # Not urlsplit: it raises on text such as "http://[your-host]/docs".
+        # A cell with spaces is text that starts with a link, so its "#" starts no fragment.
+        has_space = re.search(r"\s", lower)
+        url = lower if has_space else lower.partition("#")[0]
+        path, _, query = url.partition("?")
+        if path.endswith(_IMAGE_EXTS):
             return True
-        if any(lower.endswith(ext) for ext in _IMAGE_EXTS):
-            return True
+        if url == lower and url.endswith(_IMAGE_EXTS):
+            last_key = query.rpartition("&")[2].partition("=")[0]
+            return not re.fullmatch(_PAGE_QUERY_KEYS, last_key)
+        from urllib.parse import parse_qsl
+
+        return not has_space and any(
+            re.fullmatch(_IMAGE_QUERY_KEYS, key) and val.partition("?")[0].endswith(_IMAGE_EXTS)
+            for key, val in parse_qsl(query)
+        )
 
     return False
 
