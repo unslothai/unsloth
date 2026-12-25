@@ -3,6 +3,9 @@
 
 export const REMOTE_HISTORY_POLL_MS = 4_000;
 
+/** The revision route accepts at most this many thread ids per request (its `_REVISION_THREADS_MAX`). */
+const REVISION_REQUEST_LIMIT = 50;
+
 export type RemoteHistoryRevision = {
   revision: number;
   threads: Record<string, number>;
@@ -57,6 +60,32 @@ function advance(steps: OwnSteps | undefined, from: number): number {
   return at;
 }
 
+/**
+ * One revision read, however many ids that takes. The route 400s above
+ * REVISION_REQUEST_LIMIT ids, so a client watching more threads than the cap asks
+ * in groups and merges — the alternative is every poll failing and all sync
+ * stopping while the watch stream (which caps its own set) keeps firing.
+ */
+async function fetchAllRevisions(
+  deps: RemoteHistorySyncDeps,
+  ids: string[],
+): Promise<RemoteHistoryRevision | null> {
+  if (ids.length <= REVISION_REQUEST_LIMIT) return deps.fetchRevision(ids);
+  let revision: number | null = null;
+  const threads: Record<string, number> = {};
+  for (let at = 0; at < ids.length; at += REVISION_REQUEST_LIMIT) {
+    const part = await deps.fetchRevision(
+      ids.slice(at, at + REVISION_REQUEST_LIMIT),
+    );
+    if (part === null) return null;
+    // One global counter read moments apart: the later read is never behind.
+    revision =
+      revision === null ? part.revision : Math.max(revision, part.revision);
+    Object.assign(threads, part.threads);
+  }
+  return revision === null ? null : { revision, threads };
+}
+
 export function createRemoteHistorySync(
   deps: RemoteHistorySyncDeps,
 ): RemoteHistorySync {
@@ -92,7 +121,7 @@ export function createRemoteHistorySync(
     const writesAtSend = ownWrites;
     let result: RemoteHistoryRevision | null;
     try {
-      result = await deps.fetchRevision([...ids]);
+      result = await fetchAllRevisions(deps, [...ids]);
     } catch {
       return;
     }
