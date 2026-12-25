@@ -2140,7 +2140,12 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 name == t or name.endswith("." + t) for t in targets
             ):
                 continue
-            experts, rows, columns = getattr(param, "_original_shape", param.shape)
+            shape = getattr(param, "_original_shape", param.shape)
+            if len(shape) != 3:  # a flat placeholder: offload_layers keeps the stack in host RAM
+                config = self.config.get_text_config()
+                width = config.moe_intermediate_size * (1 + name.endswith("gate_up_proj"))
+                shape = (config.n_routed_experts, width, config.hidden_size)
+            experts, rows, columns = shape
             rank = ranks.get(get_pattern_key(ranks.keys(), name), lora_config.r)
             count += rank * experts * (rows + columns)
             held[name.rpartition(".")[0]] = experts

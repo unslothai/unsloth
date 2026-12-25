@@ -255,15 +255,19 @@ def test_no_cost_line_when_the_routed_experts_stay_frozen(cpu_peft, capsys):
     assert "routed experts at rank" not in capsys.readouterr().out
 
 
-def test_expert_lora_cost_of_the_released_model():
+@pytest.mark.parametrize("in_host_ram", [False, True])
+def test_expert_lora_cost_of_the_released_model(in_host_ram):
+    # offload_layers leaves one flat element in the module for each stack.
+    sizes = ((1,), (1,)) if in_host_ram else ((384, 4608, 5120), (384, 5120, 2304))
     model = object.__new__(dsv41.DeepseekV41ForCausalLM)
     torch.nn.Module.__init__(model)
+    model.config = dsv41.DeepseekV41TextConfig()
     model.model = torch.nn.ModuleDict({"layers": torch.nn.ModuleList()})
     for _ in range(40):
         layer = torch.nn.ModuleDict({"mlp": torch.nn.ModuleDict({"experts": torch.nn.Module()})})
         with torch.device("meta"):
-            layer["mlp"]["experts"].gate_up_proj = torch.nn.Parameter(torch.empty(384, 4608, 5120))
-            layer["mlp"]["experts"].down_proj = torch.nn.Parameter(torch.empty(384, 5120, 2304))
+            layer["mlp"]["experts"].gate_up_proj = torch.nn.Parameter(torch.empty(sizes[0]))
+            layer["mlp"]["experts"].down_proj = torch.nn.Parameter(torch.empty(sizes[1]))
         model.model["layers"].append(layer)
     config = peft.LoraConfig(
         r = 16, target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
