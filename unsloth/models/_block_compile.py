@@ -2460,6 +2460,31 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+def _graphs_unsafe_dora(layer, note = True):
+    """DoRA on 4-bit weights gives NaN from the first steps with CUDA graphs (two RTX 4060 Ti); LoRA on 4-bit and DoRA
+    on 16-bit weights are right with them."""
+    dora = layer.__dict__.get("_unsloth_block_graphs_dora")
+    if dora is None:
+        lora = dora = False
+        for m in layer.modules():
+            lora = lora or "lora_A" in m._modules
+            weight = getattr(m._modules.get("base_layer"), "_parameters", {}).get("weight")
+            if m._modules.get("lora_magnitude_vector") and (
+                type(weight).__name__ == "Params4bit"
+                or getattr(weight, "quant_state", None) is not None
+            ):
+                dora = True
+                break
+        if lora:  # before that, adapters may still come
+            layer.__dict__["_unsloth_block_graphs_dora"] = dora
+    if dora and note:
+        _rank0_note(
+            "dora",
+            "Unsloth: block CUDA graphs do not support DoRA on 4-bit weights; these blocks run compiled without graphs.",
+        )
+    return dora
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -3671,6 +3696,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_dora(layer, note = False):
+        return "DoRA on 4-bit weights"
     if _graphs_unsafe_tensor_parallel(layer, note = False):
         return "tensor parallel"
     if (
@@ -6825,6 +6852,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_dora(self)
                     or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side

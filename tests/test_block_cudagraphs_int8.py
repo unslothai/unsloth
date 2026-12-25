@@ -130,3 +130,37 @@ def test_the_bitsandbytes_note_points_to_the_unsloth_int8_base(monkeypatch):
     assert bc._graphs_unsafe_int8(_Layer(_Linear8bitLt(8, 8)))
     assert seen and seen[0][0] == "int8"
     assert "bitsandbytes" in seen[0][1] and "load_in_8bit = 'int8'" in seen[0][1]
+
+
+def _lora_layer(four, dora):
+    peft = pytest.importorskip("peft")
+    layer = _Layer(torch.nn.Linear(8, 8, bias = False))
+    layer = peft.get_peft_model(
+        layer, peft.LoraConfig(target_modules = ["down_proj"], r = 2, use_dora = dora)
+    ).base_model.model
+    if four:  # what a loaded Params4bit carries
+        layer.mlp.down_proj.base_layer.weight.quant_state = object()
+    return layer
+
+
+@pytest.mark.parametrize("four, dora", [(True, True), (True, False), (False, True), (False, False)])
+def test_only_dora_on_4bit_weights_never_takes_graphs(four, dora, monkeypatch):
+    from unsloth.models import fsdp2_native
+
+    layer, hidden, notes = _lora_layer(four, dora), torch.zeros(1, 4, 8), []
+    want = "DoRA on 4-bit weights" if four and dora else None
+    assert bc._auto_call_reason(layer, hidden, (), {}) == want
+    assert fsdp2_native._block_never_graphed(layer) == bool(want)
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append(key))
+    monkeypatch.setattr(layer, "modules", None)  # asked once per layer
+    assert bc._graphs_unsafe_dora(layer) == bool(want)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks here
+    assert notes == (["dora"] if want else [])
+
+
+def test_a_block_used_before_it_has_adapters_is_asked_again():
+    peft = pytest.importorskip("peft")
+    layer = _Layer(torch.nn.Linear(8, 8, bias = False))
+    layer.mlp.down_proj.weight.quant_state = object()
+    assert not bc._graphs_unsafe_dora(layer)
+    config = peft.LoraConfig(target_modules = ["down_proj"], r = 2, use_dora = True)
+    assert bc._graphs_unsafe_dora(peft.get_peft_model(layer, config).base_model.model)

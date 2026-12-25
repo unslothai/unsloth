@@ -1806,9 +1806,9 @@ def _enroll_block_cudagraphs(
 
 
 def _block_never_graphed(module):
-    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
+    """MoE, 8-bit and 4-bit DoRA blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8", "_graphs_unsafe_dora"):
         check = getattr(block_compile, name, None)
         if not callable(check):
             continue
