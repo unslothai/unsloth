@@ -82,6 +82,7 @@ interface BackendLoggingDefaults {
   enable_tensorboard?: boolean;
   tensorboard_dir?: string;
   log_frequency?: number;
+  enable_activation_capture?: boolean;
 }
 
 export interface BackendModelConfig {

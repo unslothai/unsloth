@@ -137,6 +137,13 @@ def test_a_non_finite_channel_is_null_and_is_not_pinned():
     assert seen[0]["pinned"] == [50]
 
 
+def test_a_channel_budget_below_the_pinned_count_still_records():
+    x = torch.ones(1, 2, 100)
+    x[..., 50] = 80.0
+    seen, _ = _run(_Model(100), [[x]], max_channels = 4)
+    assert len(seen[0]["channels"]) == 4 and 50 in seen[0]["pinned"]
+
+
 @pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
 def test_data_parallel_replicas_match_one_gpu():
     x = torch.arange(4.0 * 2 * 4).reshape(4, 2, 4).cuda(0)

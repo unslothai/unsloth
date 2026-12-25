@@ -1934,6 +1934,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             config.training ?? {},
             "early_stopping_patience",
           );
+          const importedCapture = config.logging?.enable_activation_capture;
           const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
           const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
           const importsPreference = Object.hasOwn(
@@ -1954,6 +1955,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                       ...(patch.trainOnCompletions !== undefined ? { trainOnCompletions: patch.trainOnCompletions } : {}),
                     },
                   }
+                : {}),
+              ...(typeof importedCapture === "boolean"
+                ? { enableActivationCapture: importedCapture }
                 : {}),
               ...(importsPatience
                 ? {

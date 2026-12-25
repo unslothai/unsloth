@@ -55,7 +55,7 @@ class ActivationCaptureCallback(TrainerCallback):
         self._on_capture = on_capture
         self._captures = captures
         self._max_channels = max_channels
-        self._pinned_channels = pinned_channels
+        self._pinned_channels = min(pinned_channels, max_channels)
         self._seed = seed
         self._hooks: List[torch.utils.hooks.RemovableHook] = []
         # One (rows, sum of |x|) per forward. DataParallel replicas append from their own threads and devices.
