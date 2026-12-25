@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""What a temporary chat makes is listed nowhere until that chat is saved."""
+
 from __future__ import annotations
 
 import asyncio
@@ -46,6 +48,7 @@ def in_chat(
     temporary = True,
     chat = "chat-1",
 ):
+    """Runs ``run`` where a chat's tools run: inside the request the chat route has read."""
     answer = []
 
     def during_the_request(_payload):

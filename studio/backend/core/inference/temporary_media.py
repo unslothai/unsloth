@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Keeps what a temporary chat makes out of the galleries and the Library until that chat is saved"""
+
 from __future__ import annotations
 
 import time
@@ -87,6 +89,7 @@ def _expire(gallery, directory: Path, item_id: str) -> None:
 
 
 def sweep() -> None:
+    """Deletes what temporary chats left behind, a day after it was made."""
     cutoff = time.time() - _KEEP_S
     for gallery in _galleries():
         try:

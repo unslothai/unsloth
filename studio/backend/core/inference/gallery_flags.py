@@ -375,6 +375,7 @@ def forget(directory: Path, item_ids) -> None:
 
 
 def forget_locked(directory: Path, item_ids) -> None:
+    """``forget`` for a caller already inside ``exclusive()``."""
     ids = {i for i in item_ids if i}
     if not ids:
         return
