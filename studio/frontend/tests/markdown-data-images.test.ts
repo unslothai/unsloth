@@ -10,7 +10,7 @@ const TAG = "search-image";
 
 test("withDataImageSupport allows data: image sources through sanitize", () => {
   const pipeline = withDataImageSupport({ [TAG]: ["token"] });
-  assert.equal(pipeline.length, 4);
+  assert.equal(pipeline.length, 5);
   const [, harden] = pipeline[3] as [(...args: never[]) => unknown, Record<string, unknown>];
   assert.equal(harden.allowDataImages, true, "harden stage must be the one that gates data images");
   const [, schema] = pipeline[2] as [unknown, { tagNames: string[]; attributes: Record<string, string[]>; protocols: Record<string, string[]> }];
