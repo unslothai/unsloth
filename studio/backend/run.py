@@ -2854,10 +2854,15 @@ def run_server(
     _gc_threshold = gc.get_threshold()
     if _gc_threshold[0]:
         gc.set_threshold(max(_gc_threshold[0], 100_000), *_gc_threshold[1:])
+    _shared_process = any(name in sys.modules for name in ("torch", "mlx", "IPython"))
     try:
         from main import app, setup_frontend, _desktop_owner, _IS_COLAB
     finally:
         gc.set_threshold(*_gc_threshold)
+    # Full collections over the app's own modules stop every reply, so keep them out. Not in a notebook: Unsloth's
+    # gc_thawed() refreezes a frozen heap with the user's models in it, and those are then never freed.
+    if not _shared_process:
+        gc.freeze()
 
     # A callable, re-asked at shutdown. On app.state: main.py must not import this module.
     app.state.live_sibling_backend = live_sibling_backend
